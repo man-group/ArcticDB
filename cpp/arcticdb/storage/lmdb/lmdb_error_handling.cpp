@@ -8,10 +8,7 @@
 
 #include <arcticdb/storage/lmdb/lmdb_error_handling.hpp>
 
-#include <fmt/ranges.h> // must precede storage_exceptions.hpp: KeyNotFoundException formats a vector of keys
-
 #include <arcticdb/log/log.hpp>
-#include <arcticdb/storage/key_segment_pair.hpp> // brings entity::VariantKey into arcticdb::storage for the below
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/error_code.hpp>

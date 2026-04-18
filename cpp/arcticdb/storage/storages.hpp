@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/storage/async_storage.hpp>
 #include <arcticdb/storage/storage_factory.hpp>
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
@@ -15,6 +16,7 @@
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/storage/single_file_storage.hpp>
 #include <arcticdb/storage/storage.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 
 #include <memory>
 #include <vector>
@@ -48,7 +50,7 @@ class Storages {
 
     void write_if_none(KeySegmentPair& kv) { primary().write_if_none(kv); }
 
-    void update(KeySegmentPair& key_seg, storage::UpdateOpts opts) {
+    void update(KeySegmentPair& key_seg, UpdateOpts opts) {
         ARCTICDB_SAMPLE(StoragesUpdate, 0)
         primary().update(key_seg, opts);
     }
@@ -85,22 +87,22 @@ class Storages {
         for (const auto& storage : storages_) {
             try {
                 return storage->read(VariantKey{variant_key}, visitor, opts);
-            } catch (typename storage::KeyNotFoundException&) {
+            } catch (const KeyNotFoundException&) {
                 ARCTICDB_DEBUG(log::version(), "Keys not found in storage, continuing to next storage");
             }
         }
-        throw storage::KeyNotFoundException(variant_key);
+        throw KeyNotFoundException(variant_key);
     }
 
     KeySegmentPair read_sync_fallthrough(const VariantKey& variant_key) {
         for (const auto& storage : storages_) {
             try {
                 return storage->read(VariantKey{variant_key}, ReadKeyOpts{});
-            } catch (typename storage::KeyNotFoundException&) {
+            } catch (const KeyNotFoundException&) {
                 ARCTICDB_DEBUG(log::version(), "Keys not found in storage, continuing to next storage");
             }
         }
-        throw storage::KeyNotFoundException(variant_key);
+        throw KeyNotFoundException(variant_key);
     }
 
     void read_sync(
@@ -209,9 +211,9 @@ class Storages {
     /** Calls Storage::do_key_path on the primary storage. Remember to check the open mode. */
     [[nodiscard]] std::string key_path(const VariantKey& key) const { return primary().key_path(key); }
 
-    void remove(VariantKey&& variant_key, storage::RemoveOpts opts) { primary().remove(std::move(variant_key), opts); }
+    void remove(VariantKey&& variant_key, RemoveOpts opts) { primary().remove(std::move(variant_key), opts); }
 
-    void remove(std::span<VariantKey> variant_keys, storage::RemoveOpts opts) { primary().remove(variant_keys, opts); }
+    void remove(std::span<VariantKey> variant_keys, RemoveOpts opts) { primary().remove(variant_keys, opts); }
 
     [[nodiscard]] std::optional<size_t> max_delete_batch_size() const { return primary().max_delete_batch_size(); }
 
@@ -231,7 +233,7 @@ class Storages {
                 try {
                     auto key_seg = source.read(VariantKey{key}, ReadKeyOpts{});
                     target.write(std::move(key_seg));
-                    source.remove(std::move(key), storage::RemoveOpts{});
+                    source.remove(std::move(key), RemoveOpts{});
                 } catch (const std::exception& ex) {
                     log::storage().warn("Failed to move key to next storage: {}", ex.what());
                 }

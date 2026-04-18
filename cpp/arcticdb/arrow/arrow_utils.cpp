@@ -15,7 +15,6 @@
 #include <arcticdb/util/collection_utils.hpp>
 #include <fmt/format.h>
 #include <sparrow/layout/array_access.hpp>
-#include <sparrow/layout/primitive_data_access.hpp>
 #include <sparrow/utils/temporal.hpp>
 #include <sparrow/record_batch.hpp>
 #include <string>

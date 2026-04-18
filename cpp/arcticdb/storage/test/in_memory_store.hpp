@@ -8,12 +8,14 @@
 
 #pragma once
 
+#include <arcticdb/codec/codec.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/entity/key.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/variant.hpp>
+#include <arcticdb/stream/piloted_clock.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/storage/storage.hpp>
 

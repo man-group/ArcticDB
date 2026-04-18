@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/entity/data_error.hpp>
+#include <arcticdb/util/error_code_categories.hpp>
 
 namespace arcticdb::entity {
 
@@ -32,7 +33,7 @@ DataError::DataError(
                     version_request_type_ = VersionRequestType::SPECIFIC;
                     version_request_data_ = query.version_id_;
                 },
-                [](const std::shared_ptr<PreloadedIndexQuery>&) {
+                [](const std::shared_ptr<pipelines::PreloadedIndexQuery>&) {
                     // PreloadedIndexQuery is for _collect_schema() usages in the Polars plugin, which does not support
                     // batch reading with joins yet
                     util::raise_rte("_collect_schema() not supported with batch methods");

@@ -9,8 +9,10 @@
 #pragma once
 
 #include <aws/sts/STSClient.h>
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/log/log.hpp>
+#include <arcticdb/storage/async_storage.hpp>
 #include <arcticdb/storage/s3/s3_api.hpp>
 #include <arcticdb/storage/s3/s3_retry_strategy.hpp>
 #include <arcticdb/storage/s3/s3_settings.hpp>

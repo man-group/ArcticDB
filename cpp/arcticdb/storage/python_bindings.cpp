@@ -20,6 +20,8 @@
 #include <arcticdb/storage/s3/s3_settings.hpp>
 #include <arcticdb/storage/python_bindings_common.hpp>
 
+#include <pybind11/stl.h>
+
 namespace py = pybind11;
 
 namespace arcticdb::storage::apy {

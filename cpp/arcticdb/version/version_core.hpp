@@ -14,6 +14,7 @@
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/query.hpp>
+#include <arcticdb/pipeline/query_builders.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/stream/incompletes.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
@@ -27,6 +28,7 @@
 #include <arcticdb/version/merge_options.hpp>
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/util/constructors.hpp>
+#include <arcticdb/util/exception_as_error.hpp>
 #include <arcticdb/version/version_tasks.hpp>
 #include <arcticdb/version/admission_handler.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
