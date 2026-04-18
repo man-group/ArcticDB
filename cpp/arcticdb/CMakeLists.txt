@@ -1038,7 +1038,7 @@ set(arcticdb_python_headers
     python/adapt_read_dataframe.hpp
 )
 set_pdb_name_per_translation_unit(${arcticdb_python_srcs})
-add_library(arcticdb_python STATIC ${arcticdb_python_srcs} ${arcticdb_python_headers})
+add_library(arcticdb_python OBJECT ${arcticdb_python_srcs} ${arcticdb_python_headers})
 if(${ARCTICDB_USE_PCH})
     message(STATUS "Using precompiled headers for target arcticdb_python")
     target_precompile_headers(
@@ -1089,10 +1089,16 @@ set(arcticdb_pybind_module_src
         python/arctic_version.cpp
 )
 set(arcticdb_pybind_module_headers python/arctic_version.hpp)
-pybind11_add_module(arcticdb_ext MODULE ${arcticdb_pybind_module_src} ${arcticdb_pybind_module_headers})
+pybind11_add_module(arcticdb_ext MODULE ${arcticdb_pybind_module_src} ${arcticdb_pybind_module_headers}
+        $<TARGET_OBJECTS:arcticdb_python>)
 set_pdb_name_per_translation_unit(${arcticdb_pybind_module_src})
 if(ARCTICDB_MIMALLOC_NEW_DELETE)
     target_sources(arcticdb_ext PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
+
+if (ARCTICDB_SHARED_CORE AND NOT MSVC)
+   # pybind11 forces hidden visibility. Need default so that global singletons declared in headers can be properly
+   # deduplicated.
+   set_target_properties(arcticdb_ext PROPERTIES CXX_VISIBILITY_PRESET default)
 endif()
 
 if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
