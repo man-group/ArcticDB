@@ -488,10 +488,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
 
     py::class_<StageResult>(version, "StageResult", R"pbdoc(
         Result returned by the stage method containing information about staged segments.
-        
+
         StageResult objects can be passed to finalization methods to specify which staged data to finalize.
         This enables selective finalization of staged data when multiple stage operations have been performed.
-        
+
         Attributes
         ----------
         staged_segments : List[AtomKey]
