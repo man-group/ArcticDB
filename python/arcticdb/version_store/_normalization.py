@@ -1371,14 +1371,18 @@ class MsgPackNormalizer(Normalizer):
     Fall back plan for the time being to store arbitrary data
     """
 
-    def __init__(self, cfg: Optional[VersionStoreConfig.MsgPack] = None):
+    def __init__(self, cfg: Optional[VersionStoreConfig.MsgPack] = None, pickled_subject: str = "data"):
         """
         Parameters
         ----------
         cfg : VersionStoreConfig.MsgPack
             The VersionStoreConfig.MsgPack protobuf object
+        pickled_subject : str
+            What this instance serialises, named in the log message when an object is pickled.
+            This class is the fallback for user data as well as for metadata.
         """
         self.strict_mode = cfg.strict_mode if cfg is not None else False
+        self._pickled_subject = pickled_subject
 
     def normalize(self, obj, enable_python_native_pickling=None):
         packed, nbytes = self._msgpack_padded_packb(obj, enable_python_native_pickling=enable_python_native_pickling)
@@ -1428,7 +1432,7 @@ class MsgPackNormalizer(Normalizer):
             return ExtType(MsgPackSerialization.PY_TIMEDELTA, packb(pd.Timedelta(obj).value))
 
         if enable_python_native_pickling:
-            return ExtType(MsgPackSerialization.PY_PICKLE_3, packb(Pickler.write(obj)))
+            return ExtType(MsgPackSerialization.PY_PICKLE_3, packb(Pickler.write(obj, self._pickled_subject)))
         else:
             raise TypeError("Normalizing data by pickling has been disabled.")
 
@@ -1493,8 +1497,8 @@ class Pickler(object):
         return pd.read_pickle(io.BytesIO(data))
 
     @staticmethod
-    def write(obj):
-        log.log(get_pickled_metadata_loglevel(), f"Pickling metadata - may not be readable by other clients")
+    def write(obj, subject="data"):
+        log.log(get_pickled_metadata_loglevel(), f"Pickling {subject} - may not be readable by other clients")
         return pickle.dumps(obj, protocol=PICKLE_PROTOCOL)
 
 
@@ -1697,7 +1701,7 @@ _WARN_RECURSIVE_METASTRUCT = 8 << 20  # 8MB
 def _init_msgpack_metadata():
     cfg = VersionStoreConfig.MsgPack()
     cfg.max_blob_size = _MAX_USER_DEFINED_META
-    return MsgPackNormalizer(cfg)
+    return MsgPackNormalizer(cfg, pickled_subject="metadata")
 
 
 _msgpack_metadata = _init_msgpack_metadata()
