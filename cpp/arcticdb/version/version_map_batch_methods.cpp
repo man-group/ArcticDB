@@ -9,6 +9,8 @@
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/version/version_functions.hpp>
 
+#include <folly/futures/FutureSplitter.h>
+
 namespace arcticdb {
 
 StreamVersionData::StreamVersionData(const pipelines::VersionQuery& version_query) { react(version_query); }

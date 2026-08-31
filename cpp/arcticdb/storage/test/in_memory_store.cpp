@@ -8,6 +8,7 @@
 
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/entity/key.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/storage/failure_simulation.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
@@ -15,6 +16,8 @@
 #include <arcticdb/util/variant.hpp>
 
 namespace arcticdb {
+
+using namespace arcticdb::stream;
 
 AtomKey InMemoryStore::get_key(
         stream::KeyType key_type, VersionId gen_id, const StreamId& stream_id, const IndexValue& start_index,

@@ -13,8 +13,6 @@
 #include <string>
 #include <unordered_set>
 
-#include <folly/futures/FutureSplitter.h>
-
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/component_manager.hpp>
@@ -192,14 +190,6 @@ ProcessingUnit gather_entities(ComponentManager& component_manager, const std::v
     );
     return res;
 }
-
-using FutureOrSplitter =
-        std::variant<folly::Future<pipelines::SegmentAndSlice>, folly::FutureSplitter<pipelines::SegmentAndSlice>>;
-
-std::vector<FutureOrSplitter> split_futures(
-        std::vector<folly::Future<pipelines::SegmentAndSlice>>&& segment_and_slice_futures,
-        std::vector<EntityFetchCount>& segment_fetch_counts
-);
 
 std::vector<EntityId> push_entities(
         ComponentManager& component_manager, ProcessingUnit&& proc, EntityFetchCount entity_fetch_count = 1

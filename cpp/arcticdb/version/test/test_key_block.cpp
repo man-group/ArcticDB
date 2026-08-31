@@ -9,15 +9,20 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/entity/atom_key.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/version/key_block.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::version_store;
 
-TEST(KeyBlock, BasicRoundtrip) {
-    auto store = test_store("KeyBlock.BasicRoundtrip")->_test_get_store();
+struct KeyBlockTest : arcticdb::TestStore {
+  protected:
+    std::string get_name() override { return "KeyBlock.BasicRoundTrip"; }
+};
+
+TEST_F(KeyBlockTest, BasicRoundtrip) {
+    auto store = test_store_->_test_get_store();
     StreamId block_id{"key_block"};
 
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
@@ -52,8 +57,8 @@ TEST(KeyBlock, BasicRoundtrip) {
     }
 }
 
-TEST(KeyBlock, RemoveKey) {
-    auto store = test_store("KeyBlock.BasicRoundtrip")->_test_get_store();
+TEST_F(KeyBlockTest, RemoveKey) {
+    auto store = test_store_->_test_get_store();
     StreamId block_id{"key_block"};
 
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
@@ -80,8 +85,8 @@ TEST(KeyBlock, RemoveKey) {
     ASSERT_TRUE(key_block.read(streams[1]).has_value());
 }
 
-TEST(KeyBlock, ErrorIfReleasedTwice) {
-    auto store = test_store("KeyBlock.BasicRoundtrip")->_test_get_store();
+TEST_F(KeyBlockTest, ErrorIfReleasedTwice) {
+    auto store = test_store_->_test_get_store();
     StreamId block_id{"key_block"};
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
 
@@ -102,8 +107,8 @@ TEST(KeyBlock, ErrorIfReleasedTwice) {
     ASSERT_THROW(write_key_block(store.get(), std::move(key_block)), InternalException);
 }
 
-TEST(KeyBlock, CopySegmentToNewBlock) {
-    auto store = test_store("KeyBlock.BasicRoundtrip")->_test_get_store();
+TEST_F(KeyBlockTest, CopySegmentToNewBlock) {
+    auto store = test_store_->_test_get_store();
     StreamId block_id{"key_block"};
 
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};

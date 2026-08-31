@@ -9,13 +9,14 @@
 #pragma once
 
 #include <fmt/core.h>
-#include <arcticdb/async/task_scheduler.hpp>
+#include <arcticdb/async/thread_count.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/expression_context.hpp>
 #include <arcticdb/processing/expression_node.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/filter_segment.hpp>
+#include <arcticdb/util/configs_map.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -181,9 +182,8 @@ std::vector<ProcessingUnit> partition_processing_segment(
                     // Partitioning on an empty column should return an empty composite
                     if constexpr (!is_empty_type(TagType::data_type)) {
                         ResolvedGrouperType grouper;
-                        auto num_buckets = ConfigsMap::instance()->get_int(
-                                "Partition.NumBuckets", async::TaskScheduler::instance()->cpu_thread_count()
-                        );
+                        auto num_buckets =
+                                ConfigsMap::instance()->get_int("Partition.NumBuckets", async::get_cpu_thread_count());
                         if (num_buckets > std::numeric_limits<bucket_id>::max()) {
                             log::version().warn(
                                     "GroupBy partitioning buckets capped at {} (received {})",

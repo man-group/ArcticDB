@@ -24,6 +24,7 @@
 #include <arcticdb/util/constants.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/util/decode_path_data.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 using namespace arcticdb;
 
