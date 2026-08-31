@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <limits>
+#include <random>
 #include <type_traits>
 
 TEST(MemSegment, Empty) {

@@ -22,6 +22,7 @@
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constants.hpp>
 #include <arcticdb/util/decode_path_data.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 using namespace arcticdb;
 

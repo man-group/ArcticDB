@@ -11,12 +11,12 @@
 
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/version/version_functions.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/stream/piloted_clock.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb {

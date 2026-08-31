@@ -9,6 +9,7 @@
 #pragma once
 
 #include <arcticdb/async/base_task.hpp>
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/pipeline/column_stats_filter.hpp>
 #include <arcticdb/pipeline/read_frame.hpp>
 #include <arcticdb/pipeline/index_utils.hpp>

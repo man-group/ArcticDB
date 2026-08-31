@@ -242,6 +242,7 @@ set(arcticdb_srcs
         async/bit_rate_stats.hpp
         async/task_scheduler.hpp
         async/tasks.hpp
+        async/thread_count.hpp
         codec/codec.hpp
         codec/encode_common.hpp
         codec/codec-inl.hpp
@@ -507,6 +508,7 @@ set(arcticdb_srcs
         async/bit_rate_stats.cpp
         async/task_scheduler.cpp
         async/tasks.cpp
+        async/thread_count.cpp
         codec/codec.cpp
         codec/encode_v1.cpp
         codec/encode_v2.cpp
@@ -1276,7 +1278,6 @@ if(${TEST})
             storage/test/test_path_validation.cpp
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
-            stream/test/stream_test_common.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
             stream/test/test_protobuf_mappings.cpp
@@ -1328,6 +1329,7 @@ if(${TEST})
             version/test/test_version_map.cpp
             version/test/test_version_map_batch.cpp
             version/test/test_version_store.cpp
+            version/test/store_fixture.cpp
             version/test/version_map_model.hpp
             python/python_handlers.cpp
     )
@@ -1426,7 +1428,6 @@ if(${TEST})
 
     set(benchmark_srcs
             storage/test/in_memory_store.cpp
-            stream/test/stream_test_common.cpp
             arrow/test/arrow_test_utils.hpp
             arrow/test/arrow_test_utils.cpp
             arrow/test/benchmark_arrow_reads.cpp
@@ -1472,7 +1473,6 @@ if(${TEST})
             processing/test/rapidcheck_compact_data.cpp
             processing/test/rapidcheck_resample.cpp
             storage/test/in_memory_store.cpp
-            stream/test/stream_test_common.cpp
             util/test/rapidcheck_bitset.cpp
             util/test/rapidcheck_decimal.cpp
             util/test/rapidcheck_generators.cpp

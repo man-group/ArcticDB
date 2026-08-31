@@ -23,6 +23,8 @@
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/util/key_utils.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
+#include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 #include <chrono>
 #include <thread>
@@ -1087,11 +1089,12 @@ TEST(VersionStore, TestWriteAppendMapHead) {
     ASSERT_EQ(total_rows, num_rows);
 }
 
-TEST(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
+using DeleteIncompleteKeysOnExit = VersionStoreTest;
+
+TEST_F(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
     using namespace arcticdb;
 
-    auto version_store_ptr = test_store("testlib");
-    auto version_store = *version_store_ptr;
+    auto version_store = *test_store_;
     auto store = version_store._test_get_store();
     std::string stream_id{"sym"};
     auto pipeline_context = std::make_shared<PipelineContext>();

@@ -8,6 +8,8 @@
 
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/entity/key.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/storage/failure_simulation.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/stream/piloted_clock.hpp>
@@ -15,6 +17,8 @@
 #include <arcticdb/util/variant.hpp>
 
 namespace arcticdb {
+
+using namespace arcticdb::stream;
 
 AtomKey InMemoryStore::get_key(
         stream::KeyType key_type, VersionId gen_id, const StreamId& stream_id, const IndexValue& start_index,
@@ -286,7 +290,7 @@ folly::Future<pipelines::SliceAndKey> InMemoryStore::
         auto [pk, seg, slice] = std::forward<decltype(input)>(input);
         auto key = get_key(pk.key_type, 0, pk.stream_id, pk.start_index, pk.end_index);
         add_segment(key, std::move(seg));
-        return SliceAndKey{std::move(slice), std::move(key)};
+        return pipelines::SliceAndKey{std::move(slice), std::move(key)};
     });
 }
 
@@ -295,7 +299,7 @@ folly::Future<pipelines::SliceAndKey> InMemoryStore::
     auto [pk, seg, slice] = std::move(input);
     auto key = get_key(pk.key_type, 0, pk.stream_id, pk.start_index, pk.end_index);
     add_segment(key, std::move(seg));
-    return SliceAndKey{std::move(slice), std::move(key)};
+    return pipelines::SliceAndKey{std::move(slice), std::move(key)};
 }
 
 std::vector<folly::Future<bool>> InMemoryStore::batch_key_exists(const std::vector<entity::VariantKey>& keys) {

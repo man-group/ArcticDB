@@ -33,6 +33,7 @@
 #include <arcticdb/version/admission_handler.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <folly/futures/Future.h>
+#include <folly/futures/FutureSplitter.h>
 #include <memory>
 #include <string>
 #include <chrono>
@@ -362,5 +363,13 @@ template<
     aggregator.commit();
     return folly::collect(std::move(write_futures)).get();
 }
+
+using FutureOrSplitter =
+        std::variant<folly::Future<pipelines::SegmentAndSlice>, folly::FutureSplitter<pipelines::SegmentAndSlice>>;
+
+std::vector<FutureOrSplitter> split_futures(
+        std::vector<folly::Future<pipelines::SegmentAndSlice>>&& segment_and_slice_futures,
+        std::vector<EntityFetchCount>& segment_fetch_counts
+);
 
 } // namespace arcticdb

@@ -9,6 +9,7 @@
 #include <vector>
 #include <variant>
 
+#include <arcticdb/async/thread_count.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/segment_reslicer.hpp>
@@ -303,9 +304,7 @@ std::vector<std::vector<EntityId>> AggregationClause::structure_for_processing(
         std::vector<std::vector<EntityId>>&& entity_ids_vec
 ) {
     // Some could be empty, so actual number may be lower
-    auto max_num_buckets = ConfigsMap::instance()->get_int(
-            "Partition.NumBuckets", async::TaskScheduler::instance()->cpu_thread_count()
-    );
+    auto max_num_buckets = ConfigsMap::instance()->get_int("Partition.NumBuckets", async::get_cpu_thread_count());
     max_num_buckets = std::min(max_num_buckets, static_cast<int64_t>(std::numeric_limits<bucket_id>::max()));
     // Preallocate results with expected sizes, erase later if any are empty
     std::vector<std::vector<EntityId>> res(max_num_buckets);

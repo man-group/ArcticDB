@@ -25,6 +25,7 @@
 #include <arcticdb/util/offset_string.hpp>
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/util/test/gtest_utils.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 struct SparseTestStore : arcticdb::TestStore {
   protected:

@@ -6,6 +6,11 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <arcticdb/stream/test/stream_test_common.hpp>
+#pragma once
 
-namespace arcticdb {} // namespace arcticdb
+namespace arcticdb::async {
+
+size_t get_cpu_thread_count();
+size_t get_io_thread_count();
+
+} // namespace arcticdb::async

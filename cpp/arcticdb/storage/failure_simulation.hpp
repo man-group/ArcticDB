@@ -15,6 +15,8 @@
 #include <arcticdb/util/variant.hpp>
 #include <folly/Function.h>
 
+#include <thread>
+
 namespace arcticdb {
 
 #ifdef _WIN32
