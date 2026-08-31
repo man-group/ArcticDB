@@ -11,6 +11,7 @@
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/version/local_versioned_engine.hpp>
+#include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 namespace arcticdb {
 

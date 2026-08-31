@@ -9,7 +9,7 @@
 #pragma once
 
 #include <aws/sts/STSClient.h>
-#include <arcticdb/async/task_scheduler.hpp>
+#include <arcticdb/async/thread_count.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/storage/async_storage.hpp>
@@ -298,9 +298,8 @@ auto get_s3_config_and_set_env_var(const ConfigType& conf) {
         client_configuration.caPath = conf.ca_cert_dir();
     }
 
-    client_configuration.maxConnections = ConfigsMap::instance()->get_int(
-            "S3Storage.MaxConnections", async::TaskScheduler::instance()->io_thread_count()
-    );
+    client_configuration.maxConnections =
+            ConfigsMap::instance()->get_int("S3Storage.MaxConnections", async::get_io_thread_count());
     client_configuration.connectTimeoutMs = ConfigsMap::instance()->get_int(
             "S3Storage.ConnectTimeoutMs", conf.connect_timeout() == 0 ? 30000 : conf.connect_timeout()
     );

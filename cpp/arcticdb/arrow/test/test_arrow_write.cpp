@@ -19,6 +19,7 @@
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 using namespace arcticdb;
 
