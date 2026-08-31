@@ -15,6 +15,7 @@
 #include <folly/container/Enumerate.h>
 
 #include <algorithm>
+#include <random>
 
 using namespace arcticdb;
 

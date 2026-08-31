@@ -18,6 +18,8 @@
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/admission_handler.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
+#include <arcticdb/version/test/in_memory_store_fixture.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
@@ -29,7 +31,6 @@
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/error_code.hpp>
 #include <arcticdb/util/variant.hpp>
-#include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <folly/executors/QueuedImmediateExecutor.h>

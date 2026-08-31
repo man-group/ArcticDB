@@ -14,6 +14,8 @@
 #include <arcticdb/util/test/input_frame_utils.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 
+#include <random>
+
 using namespace arcticdb;
 using namespace std::ranges;
 

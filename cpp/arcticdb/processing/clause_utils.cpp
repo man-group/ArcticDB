@@ -137,20 +137,6 @@ std::vector<EntityId> push_entities(
 
 using SegmentAndSlice = pipelines::SegmentAndSlice;
 
-std::vector<FutureOrSplitter> split_futures(
-        std::vector<folly::Future<SegmentAndSlice>>&& segment_and_slice_futures,
-        std::vector<EntityFetchCount>& segment_fetch_counts
-) {
-    auto res = util::reserve_vector<FutureOrSplitter>(segment_and_slice_futures.size());
-    for (auto&& [index, future] : folly::enumerate(segment_and_slice_futures)) {
-        if (segment_fetch_counts[index] > 1)
-            res.emplace_back(folly::splitFuture(std::move(future)));
-        else
-            res.emplace_back(std::move(future));
-    }
-    return res;
-}
-
 std::shared_ptr<std::vector<EntityFetchCount>> generate_segment_fetch_counts(
         const std::span<const std::vector<size_t>> processing_unit_indexes, const size_t num_segments
 ) {

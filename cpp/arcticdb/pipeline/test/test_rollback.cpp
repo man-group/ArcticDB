@@ -8,11 +8,11 @@
 
 #include <gtest/gtest.h>
 #include <optional>
-#include <type_traits>
 #include <util/test/generators.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/version/versioned_engine.hpp>
+#include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 using namespace arcticdb;
 

@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 TEST(Append, OutOfOrder) {
     using namespace arcticdb;

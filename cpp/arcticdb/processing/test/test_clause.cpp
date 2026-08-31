@@ -11,9 +11,10 @@
 #include <arcticdb/processing/clause.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/util/collection_utils.hpp>
-#include <folly/futures/Future.h>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/grouper.hpp>
+
+#include <random>
 
 template<typename T>
 static void segment_scalar_assert_all_values_equal(
