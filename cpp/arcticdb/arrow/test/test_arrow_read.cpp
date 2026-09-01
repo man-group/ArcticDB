@@ -23,6 +23,7 @@
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constants.hpp>
 #include <arcticdb/version/version_core.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 
 using namespace arcticdb;
 
