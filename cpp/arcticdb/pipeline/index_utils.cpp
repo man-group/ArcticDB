@@ -6,14 +6,11 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <arcticdb/pipeline/index_utils.hpp>
-
-#include <arcticdb/entity/normalization_utils.hpp>
-
-#include <arcticdb/storage/store.hpp>
-#include <arcticdb/pipeline/index_writer.hpp>
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/pipeline/frame_utils.hpp>
-#include <arcticdb/version/version_utils.hpp>
+#include <arcticdb/pipeline/index_writer.hpp>
+#include <arcticdb/pipeline/index_utils.hpp>
+#include <arcticdb/storage/store.hpp>
 
 namespace arcticdb::pipelines::index {
 
