@@ -11,8 +11,9 @@
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
 
+#include <folly/container/Enumerate.h>
+
 #include <algorithm>
-#include <functional>
 
 using namespace arcticdb::entity;
 using namespace arcticdb::stream;
