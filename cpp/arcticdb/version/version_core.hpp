@@ -13,8 +13,8 @@
 #include <arcticdb/entity/compact_data_info.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
-#include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
+#include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/stream/incompletes.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
 #include <arcticdb/pipeline/read_options.hpp>

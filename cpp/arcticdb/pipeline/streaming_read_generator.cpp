@@ -8,6 +8,7 @@
 
 #include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/pipeline/pipeline_utils.hpp>
+#include <arcticdb/pipeline/read_pipeline.hpp>
 #include <arcticdb/pipeline/streaming_read_generator.hpp>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/version/version_core.hpp>

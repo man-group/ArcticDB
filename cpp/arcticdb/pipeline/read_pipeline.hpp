@@ -8,128 +8,60 @@
 
 #pragma once
 
-#include <algorithm>
-#include <arcticdb/entity/types.hpp>
-#include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/util/bitset.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/query.hpp>
+#include <arcticdb/pipeline/read_query.hpp>
 #include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
 
+#include <algorithm>
+#include <span>
+
 namespace arcticdb::pipelines {
 
-inline std::optional<CombinedQuery> combine_filter_functions(std::vector<FilterQuery>& filters) {
-    if (filters.empty())
-        return std::nullopt;
+void build_row_read_query_filters(
+        const ReadQuery& query, bool dynamic_schema, bool column_groups, std::vector<FilterQuery>& queries
+);
 
-    return [&](const index::IndexSegmentReader& container) mutable {
-        auto filter = filters.begin();
-        auto bitset = (*filter)(container, std::unique_ptr<util::BitSet>{});
-        for (++filter; filter != filters.end(); ++filter) {
-            bitset = (*filter)(container, std::move(bitset));
-        }
-        return bitset;
-    };
-}
+std::vector<FilterQuery> build_update_query_filters(
+        const std::optional<IndexRange>& range, const stream::Index& index, const IndexRange& index_range,
+        bool dynamic_schema, bool column_groups
+);
 
-inline SliceAndKey get_row(const index::IndexSegmentReader& isr, size_t row) { return isr.row(row); }
+std::optional<CombinedQuery> combine_filter_functions(std::vector<FilterQuery>& filters);
 
-template<class C>
-void foreach_active_bit(const util::BitSet& bs, C&& visitor) {
-    for (auto r = bs.first(); r != bs.end(); ++r) {
-        visitor(*r);
-    }
-}
-
-inline std::vector<SliceAndKey> filter_index(
+std::vector<SliceAndKey> filter_index(
         const index::IndexSegmentReader& index_segment_reader, std::optional<CombinedQuery>&& query
-) {
-    ARCTICDB_SAMPLE_DEFAULT(FilterIndex)
-    std::vector<SliceAndKey> output{};
-    if (!index_segment_reader.empty()) {
-        if (query) {
-            auto row_bitset = (*query)(index_segment_reader);
-            ARCTICDB_DEBUG(log::version(), "Row bitset has {} bits set of {}", row_bitset->count(), row_bitset->size());
-            output.reserve(row_bitset->count());
-            foreach_active_bit(*row_bitset, [&](auto r) { output.emplace_back(get_row(index_segment_reader, r)); });
-        } else {
-            output.reserve(index_segment_reader.size());
-            for (auto i = 0u; i < index_segment_reader.size(); ++i) {
-                output.emplace_back(get_row(index_segment_reader, i));
-            }
-        }
-    }
-    ARCTICDB_DEBUG(log::version(), "Returning filtered output with {} data keys", output.size());
+);
+
+std::optional<util::BitSet> requested_column_bitset_including_index(
+        const StreamDescriptor& desc, const std::optional<std::vector<std::string>>& columns
+);
+
+void get_column_bitset_in_context(const ReadQuery& query, const std::shared_ptr<PipelineContext>& pipeline_context);
+
+std::vector<FilterQuery> get_column_bitset_and_query_functions(
+        const ReadQuery& query, const std::shared_ptr<PipelineContext>& pipeline_context, bool dynamic_schema,
+        bool column_groups
+);
+
+inline std::vector<SliceAndKey> strictly_before(const IndexRange& range, std::span<const SliceAndKey> input) {
+    std::vector<SliceAndKey> output;
+    std::ranges::copy_if(input, std::back_inserter(output), [&](const auto& sk) {
+        // Key's index ranges are end exclusive
+        return sk.key().index_range().end_ <= range.start_;
+    });
     return output;
 }
 
-inline util::BitSet build_column_bitset(
-        const StreamDescriptor& desc, const folly::F14FastSet<std::string_view>& columns
-) {
-    util::BitSet col_bitset(static_cast<util::BitSetSizeType>(desc.fields().size()));
-    for (std::size_t c = 0; c < static_cast<std::size_t>(desc.fields().size()); ++c) {
-        auto& f = desc.fields(static_cast<int>(c));
-        col_bitset[c] = c < desc.index().field_count() || columns.find(f.name()) != columns.end();
-    }
-
-    ARCTICDB_DEBUG(log::version(), "{} columns set", col_bitset.count());
-    return col_bitset;
-}
-
-inline util::BitSet build_column_bitset(const StreamDescriptor& desc, const std::vector<std::string>& columns) {
-    folly::F14FastSet<std::string_view> col_set{columns.begin(), columns.end()};
-    return build_column_bitset(desc, col_set);
-}
-
-inline auto add_index_column(const std::vector<std::string>& columns, const StreamDescriptor& desc) {
-    std::vector<std::string> columns_with_index{columns};
-    columns_with_index.emplace_back(desc.fields(0).name());
-    return columns_with_index;
-}
-
-inline bool contains_index_column(const std::vector<std::string>& columns, const StreamDescriptor& desc) {
-    return desc.index().field_count() == 0 || std::ranges::find(columns, desc.fields(0).name()) != std::end(columns);
-}
-
-inline std::optional<util::BitSet> requested_column_bitset_including_index(
-        const StreamDescriptor& desc, const std::optional<std::vector<std::string>>& columns
-) {
-    // Add the index column if it's not there
-    if (columns.has_value()) {
-        if (!contains_index_column(*columns, desc)) {
-            ARCTICDB_DEBUG(log::version(), "Specified columns missing index column");
-            return build_column_bitset(desc, add_index_column(*columns, desc));
-        } else {
-            return build_column_bitset(desc, *columns);
-        }
-    }
-    return std::nullopt;
-}
-
-// Returns std::nullopt if all columns are required, which is the case if requested_columns is std::nullopt
-// Otherwise augment the requested_columns bitset with columns that are required by any of the clauses
-std::optional<util::BitSet> overall_column_bitset(
-        const StreamDescriptor& desc, const std::vector<std::shared_ptr<Clause>>& clauses,
-        const std::optional<util::BitSet>& requested_columns
-);
-
-inline void get_column_bitset_in_context(
-        const ReadQuery& query, const std::shared_ptr<PipelineContext>& pipeline_context
-) {
-    pipeline_context->set_selected_columns(query.columns);
-    pipeline_context->overall_column_bitset_ = overall_column_bitset(
-            pipeline_context->on_disk_descriptor(), query.clauses_, pipeline_context->selected_columns_
-    );
-}
-
-inline std::vector<FilterQuery> get_column_bitset_and_query_functions(
-        const ReadQuery& query, const std::shared_ptr<PipelineContext>& pipeline_context, bool dynamic_schema,
-        bool column_groups
-) {
-    using namespace arcticdb::pipelines::index;
-    get_column_bitset_in_context(query, pipeline_context);
-    return build_read_query_filters(pipeline_context, query, dynamic_schema, column_groups);
+inline std::vector<SliceAndKey> strictly_after(const IndexRange& range, std::span<const SliceAndKey> input) {
+    std::vector<SliceAndKey> output;
+    std::ranges::copy_if(input, std::back_inserter(output), [&](const auto& sk) {
+        // Index range filters are end inclusive
+        return sk.key().index_range().start_ > range.end_;
+    });
+    return output;
 }
 
 } // namespace arcticdb::pipelines
