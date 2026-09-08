@@ -10,8 +10,9 @@
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/magic_num.hpp>
 #include <arcticdb/util/memory_tracing.hpp>
-
 #include <arcticdb/util/mimalloc.hpp>
+
+#include <spdlog/common.h>
 
 TEST(Allocator, Tracing) {
     using AllocType = arcticdb::AllocatorImpl<arcticdb::InMemoryTracingPolicy>;

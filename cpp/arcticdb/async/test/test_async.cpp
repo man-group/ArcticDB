@@ -36,6 +36,7 @@
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/key_utils.hpp>
 #include <aws/core/Aws.h>
+#include <spdlog/logger.h>
 
 using namespace arcticdb;
 namespace aa = arcticdb::async;
@@ -922,7 +923,7 @@ struct SleepTask : arcticdb::async::BaseTask {
 TEST(Async, TaskStatsLoggingObserverLogsBothPools) {
     using namespace task_observer_test;
 
-    auto& logger = arcticdb::log::schedule();
+    auto& logger = arcticdb::log::schedule().get();
     auto sink = std::make_shared<CapturingSink>();
     const auto saved_level = logger.level();
     logger.sinks().push_back(sink);
