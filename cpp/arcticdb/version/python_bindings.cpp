@@ -22,6 +22,7 @@
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/query.hpp>
+#include <arcticdb/processing/named_aggregator.hpp>
 #include <arcticdb/processing/operation_types.hpp>
 #include <arcticdb/processing/expression_node.hpp>
 #include <arcticdb/processing/expression_context.hpp>
@@ -36,7 +37,9 @@
 #include <arcticdb/entity/python_bindings_common.hpp>
 #include <arcticdb/pipeline/streaming_read_generator.hpp>
 
-namespace arcticdb::version_store {
+namespace {
+
+using namespace arcticdb;
 
 static consteval timestamp one_day_in_nanoseconds() { return timestamp(24) * 60 * 60 * 1'000'000'000; }
 
@@ -135,6 +138,32 @@ static std::vector<timestamp> generate_buckets(
     return res;
 }
 
+// aggregations is a dict similar to that accepted by Pandas agg method
+// The key-value pairs come in 2 forms:
+// 1: key is the column name to aggregate, value is the aggregation operator. Output column name will be the same as
+// input column name 2: key is the column name to output, value is a pair where the first element is the input column
+// name, and the second element is the aggregation operator These 2 styles can be mixed and matched
+std::vector<NamedAggregator> named_aggregators_from_dict(
+        std::unordered_map<std::string, std::variant<std::string, std::pair<std::string, std::string>>>&& aggregations
+) {
+    std::vector<NamedAggregator> named_aggregators;
+    named_aggregators.reserve(aggregations.size());
+    for (auto& [output_column_name, var_agg_named_agg] : aggregations) {
+        util::variant_match(
+                std::move(var_agg_named_agg),
+                [&](std::string&& agg_operator) {
+                    named_aggregators.emplace_back(std::move(agg_operator), output_column_name, output_column_name);
+                },
+                [&](std::pair<std::string, std::string>&& input_col_and_agg) {
+                    named_aggregators.emplace_back(
+                            std::move(input_col_and_agg.second), std::move(input_col_and_agg.first), output_column_name
+                    );
+                }
+        );
+    }
+    return named_aggregators;
+}
+
 template<ResampleBoundary closed_boundary>
 static void declare_resample_clause(py::module& version) {
     const char* class_name =
@@ -151,10 +180,51 @@ static void declare_resample_clause(py::module& version) {
                  [](ResampleClause<closed_boundary>& self,
                     std::unordered_map<std::string, std::variant<std::string, std::pair<std::string, std::string>>>
                             aggregations) {
-                     self.set_aggregations(python_util::named_aggregators_from_dict(std::move(aggregations)));
+                     self.set_aggregations(named_aggregators_from_dict(std::move(aggregations)));
                  })
             .def("__str__", &ResampleClause<closed_boundary>::to_string);
 }
+
+inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&& r, std::any* const handler) {
+    auto ret = std::move(r);
+    py::list lst;
+    for (auto& res : ret) {
+        util::variant_match(
+                res,
+                [&lst](ReadResult& read_result) {
+                    auto pynorm = python_util::pb_to_python(read_result.norm_meta);
+                    util::check(
+                            std::holds_alternative<proto::descriptors::UserDefinedMetadata>(read_result.user_meta),
+                            "Expected single user metadata in adapt_read_dfs, received vector"
+                    );
+                    auto pyuser_meta = python_util::pb_to_python(
+                            std::get<proto::descriptors::UserDefinedMetadata>(read_result.user_meta)
+                    );
+                    auto multi_key_meta = python_util::pb_to_python(read_result.multi_key_meta);
+                    auto node_results = python_util::node_results_to_python_list(std::move(read_result.node_results));
+                    lst.append(py::make_tuple(
+                            read_result.item,
+                            std::move(read_result.frame_data),
+                            pynorm,
+                            pyuser_meta,
+                            multi_key_meta,
+                            std::move(node_results),
+                            read_result.sorted
+                    ));
+                },
+                [&lst](DataError& data_error) { lst.append(data_error); }
+        );
+    }
+    // The handler data is shared by every symbol in the batch, so its refcounts are applied once
+    if (handler) {
+        apply_global_refcounts(*handler);
+    }
+    return lst;
+}
+
+} // namespace
+
+namespace arcticdb::version_store {
 
 void register_bindings(py::module& version, py::exception<arcticdb::ArcticException>&) {
     // Useful for enterprise
@@ -552,9 +622,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                     [](const std::string& grouping_colum,
                        std::unordered_map<std::string, std::variant<std::string, std::pair<std::string, std::string>>>
                                aggregations) {
-                        return AggregationClause(
-                                grouping_colum, python_util::named_aggregators_from_dict(std::move(aggregations))
-                        );
+                        return AggregationClause(grouping_colum, named_aggregators_from_dict(std::move(aggregations)));
                     }
             ))
             .def("__str__", &AggregationClause::to_string);
@@ -1141,7 +1209,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         std::vector<std::shared_ptr<ReadQuery>>& read_queries,
                         const BatchReadOptions& batch_read_options) {
                         auto handler_data = make_handler_data();
-                        return python_util::adapt_read_dfs(
+                        return adapt_read_dfs(
                                 v.batch_read(
                                         stream_ids, version_queries, read_queries, batch_read_options, handler_data
                                 ),
@@ -1245,7 +1313,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                             };
                             output.emplace_back(std::move(res));
                         }
-                        return python_util::adapt_read_dfs(std::move(output), nullptr);
+                        return adapt_read_dfs(std::move(output), nullptr);
                     },
                     py::call_guard<SingleThreadMutexHolder>(),
                     "Batch restore a group of versions to the versions indicated"
