@@ -2,6 +2,7 @@
 
 #include <arcticdb/entity/key.hpp>
 #include <arcticdb/entity/types.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
 
