@@ -16,6 +16,8 @@
 
 namespace arcticdb {
 
+using entity::DataType;
+
 namespace {
 // A fixed-width UTF column's string pool holds UTF-32, which reaches the packer as raw bytes.
 std::string_view bytes_of(const std::u32string& utf32) {
