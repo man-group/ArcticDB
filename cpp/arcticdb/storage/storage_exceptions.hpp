@@ -13,6 +13,7 @@
 #include <arcticdb/storage/open_mode.hpp>
 
 #include <boost/container/small_vector.hpp>
+#include <fmt/ranges.h>
 
 namespace arcticdb::storage {
 

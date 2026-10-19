@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/codec/codec.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/storage/open_mode.hpp>
