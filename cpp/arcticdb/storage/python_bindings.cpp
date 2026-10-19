@@ -20,6 +20,8 @@
 #include <arcticdb/storage/s3/s3_settings.hpp>
 #include <arcticdb/storage/python_bindings_common.hpp>
 
+#include <pybind11/stl.h>
+
 namespace arcticdb::storage::apy {
 
 using namespace python_util;
@@ -39,9 +41,9 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
 
     py::enum_<ModifiableLibraryOption>(storage, "ModifiableLibraryOption", R"pbdoc(
          Library options that can be modified after library creation.
- 
+
          See also `ModifiableEnterpriseLibraryOption` for enterprise options that can be modified.
- 
+
          See `LibraryOptions` for a description of each option.
      )pbdoc")
             .value("DEDUP", ModifiableLibraryOption::DEDUP)
@@ -52,9 +54,9 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
 
     py::enum_<ModifiableEnterpriseLibraryOption>(storage, "ModifiableEnterpriseLibraryOption", R"pbdoc(
          Enterprise library options that can be modified after library creation.
- 
+
          See also `ModifiableLibraryOption` for non-enterprise options that can be modified.
- 
+
          See `EnterpriseLibraryOptions` for a description of each option.
      )pbdoc")
             .value("REPLICATION", ModifiableEnterpriseLibraryOption::REPLICATION)
