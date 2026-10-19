@@ -31,16 +31,22 @@ void log_with_spdlog(Aws::Utils::Logging::LogLevel log_level, const std::string&
     switch (log_level) {
     case Aws::Utils::Logging::LogLevel::Fatal:
         log::s3().critical(msg);
+        break;
     case Aws::Utils::Logging::LogLevel::Error:
         log::s3().error(msg);
+        break;
     case Aws::Utils::Logging::LogLevel::Warn:
         log::s3().warn(msg);
+        break;
     case Aws::Utils::Logging::LogLevel::Info:
         log::s3().info(msg);
+        break;
     case Aws::Utils::Logging::LogLevel::Debug:
         log::s3().debug(msg);
+        break;
     case Aws::Utils::Logging::LogLevel::Trace:
         log::s3().trace(msg);
+        break;
     default:
         break;
     }
