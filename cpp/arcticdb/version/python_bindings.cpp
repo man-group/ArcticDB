@@ -965,6 +965,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  py::arg("continue_on_error") = true,
                  py::call_guard<SingleThreadMutexHolder>(),
                  "Delete everything. Don't use this unless you want to delete everything")
+            .def("batch_dedup_ratios",
+                 &PythonVersionStore::batch_dedup_ratios,
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
+                 "Report amount of data, whose segments are shared with earlier versions")
             .def("write_versioned_dataframe",
                  &PythonVersionStore::write_versioned_dataframe,
                  py::call_guard<SingleThreadMutexHolder>(),
