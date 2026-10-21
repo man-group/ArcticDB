@@ -9,6 +9,7 @@
 #pragma once
 
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 #include <arcticdb/column_store/row_ref.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/entity/types.hpp>
