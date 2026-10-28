@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pybind11/pybind11.h>
+#include <arcticdb/entity/output_format.hpp>
 #include <arcticdb/pipeline/output_config.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/type_handler.hpp>
@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+
+#include <pybind11/pybind11.h>
 
 // Python 3.12 (PEP 683) made Py_None immortal: Py_INCREF on it is a no-op, so we no longer
 // need to track how many times it was used and replay the INCREFs at end-of-read.
