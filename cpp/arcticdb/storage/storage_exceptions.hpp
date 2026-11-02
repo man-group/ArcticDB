@@ -15,6 +15,8 @@
 #include <boost/container/small_vector.hpp>
 #include <fmt/ranges.h>
 
+#include <fmt/ranges.h>
+
 namespace arcticdb::storage {
 
 class DuplicateKeyException : public ArcticSpecificException<ErrorCode::E_DUPLICATE_KEY> {
