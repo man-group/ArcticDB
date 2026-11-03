@@ -6,7 +6,6 @@
 #include <arcticdb/entity/key.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/storage/library_path.hpp>
-#include <arcticdb/storage/async_storage.hpp>
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/storage/storage_options.hpp>
@@ -18,6 +17,8 @@
 #include <span>
 
 namespace arcticdb::storage {
+
+class AsyncStorage;
 
 using CompressedSize = uint64_t;
 using ObjectSizesVisitor = std::function<void(const VariantKey&, CompressedSize)>;

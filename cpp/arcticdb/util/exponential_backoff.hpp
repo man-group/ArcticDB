@@ -12,7 +12,9 @@
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/util/preprocess.hpp>
 
+#include <optional>
 #include <random>
+#include <thread>
 
 namespace arcticdb {
 
