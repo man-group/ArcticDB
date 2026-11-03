@@ -3,6 +3,7 @@
 #include <arcticdb/pipeline/index_utils.hpp>
 #include <arcticdb/entity/type_utils.hpp>
 #include <arcticdb/processing/schema_combine.hpp>
+#include <arcticdb/stream/protobuf_mappings.hpp>
 #include <arcticdb/stream/segment_aggregator.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
