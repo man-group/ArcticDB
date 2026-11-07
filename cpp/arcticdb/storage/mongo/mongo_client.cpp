@@ -7,6 +7,8 @@
  */
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
+#include <arcticdb/stream/index.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 #include <cstddef>
 #include <iterator>
