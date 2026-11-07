@@ -624,6 +624,7 @@ set(arcticdb_srcs
         storage/s3/s3_client_wrapper.cpp
         storage/s3/s3_client_wrapper.hpp
         storage/python_bindings_common.cpp
+        storage/storage.cpp
         storage/storage_factory.cpp
         storage/storage_utils.cpp
         stream/aggregator.cpp
