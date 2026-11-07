@@ -7,6 +7,8 @@
  */
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
+#include <arcticdb/stream/index.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 #include <bsoncxx/string/to_string.hpp>
 #include <bsoncxx/builder/stream/document.hpp>
