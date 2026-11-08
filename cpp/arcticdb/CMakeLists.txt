@@ -1287,6 +1287,7 @@ if(${TEST})
             processing/test/test_unsorted_aggregation.cpp
             processing/test/test_merge_update.cpp
             processing/test/test_structure_by_time_slice.cpp
+            storage/test/common.cpp
             storage/test/faulty_posix.cpp
             storage/test/test_lmdb_cve.cpp
             storage/test/test_lmdb_flags.cpp
@@ -1296,12 +1297,10 @@ if(${TEST})
             storage/test/test_s3_api.cpp
             storage/test/test_s3_retry_strategy.cpp
             storage/test/test_storage_factory.cpp
-            storage/test/common.hpp
             storage/test/test_storage_exceptions.cpp
             storage/test/test_azure_storage.cpp
             storage/test/test_azure_transport.cpp
             storage/test/test_path_validation.cpp
-            storage/test/common.hpp
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
             storage/test/test_file_backed_storage.cpp
