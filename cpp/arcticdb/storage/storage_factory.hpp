@@ -11,6 +11,7 @@
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/library_path.hpp>
 #include <arcticdb/storage/open_mode.hpp>
+#include <arcticdb/storage/s3/s3_settings.hpp>
 
 namespace arcticdb::storage {
 

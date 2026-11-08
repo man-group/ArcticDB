@@ -8,8 +8,12 @@
 
 #pragma once
 
+#include <gcp_storage.pb.h>
+#include <s3_storage.pb.h>
+#include <fmt/base.h>
+
+#include <cstdint>
 #include <string>
-#include <arcticdb/entity/protobufs.hpp>
 
 namespace arcticdb::storage::s3 {
 
