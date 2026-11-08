@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <arcticdb/codec/codec.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/storage/storage.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
 
 #include <map>
 #include <set>
@@ -19,95 +17,36 @@
 
 namespace arcticdb::storage {
 
-inline VariantKey get_test_key(const std::string& name, entity::KeyType key_type = entity::KeyType::TABLE_DATA) {
-    auto builder = arcticdb::atom_key_builder();
-    return builder.build(name, key_type);
-}
+VariantKey get_test_key(const std::string& name, entity::KeyType key_type = entity::KeyType::TABLE_DATA);
 
-inline Segment get_test_segment(size_t num_rows = 10) {
-    auto segment_in_memory = get_test_frame<arcticdb::stream::TimeseriesIndex>("symbol", {}, num_rows, 0).segment_;
-    auto codec_opts = proto::encoding::VariantCodec();
-    return encode_dispatch(std::move(segment_in_memory), codec_opts, arcticdb::EncodingVersion::V2);
-}
+Segment get_test_segment(size_t num_rows = 10);
 
-inline void write_in_store(
+void write_in_store(Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA);
+
+void update_in_store(Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA);
+
+bool exists_in_store(Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA);
+
+std::string read_in_store(
         Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA
-) {
-    auto variant_key = get_test_key(symbol, key_type);
-    store.write(KeySegmentPair(std::move(variant_key), get_test_segment()));
-}
+);
 
-inline void update_in_store(
-        Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA
-) {
-    auto variant_key = get_test_key(symbol, key_type);
-    store.update(KeySegmentPair(std::move(variant_key), get_test_segment()), arcticdb::storage::UpdateOpts{});
-}
-
-inline bool exists_in_store(
-        Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA
-) {
-    auto variant_key = get_test_key(symbol, key_type);
-    return store.key_exists(variant_key);
-}
-
-inline std::string read_in_store(
-        Storage& store, const std::string& symbol, entity::KeyType key_type = entity::KeyType::TABLE_DATA
-) {
-    auto variant_key = get_test_key(symbol, key_type);
-    auto opts = ReadKeyOpts{};
-    auto result = store.read(std::move(variant_key), opts);
-    return std::get<StringId>(result.atom_key().id());
-}
-
-inline void remove_in_store(
+void remove_in_store(
         Storage& store, const std::vector<std::string>& symbols, entity::KeyType key_type = entity::KeyType::TABLE_DATA
-) {
-    auto to_remove = std::vector<VariantKey>();
-    for (auto& symbol : symbols) {
-        to_remove.emplace_back(get_test_key(symbol, key_type));
-    }
-    auto opts = RemoveOpts();
-    store.remove(std::span(to_remove), opts);
-}
+);
 
-inline std::set<std::string> list_in_store(
+std::set<std::string> list_in_store(
         Storage& store, entity::KeyType key_type = entity::KeyType::TABLE_DATA,
         const std::string& prefix = std::string()
-) {
-    auto keys = std::set<std::string>();
-    store.iterate_type(
-            key_type,
-            [&keys](VariantKey&& key) {
-                auto atom_key = std::get<AtomKey>(key);
-                keys.emplace(std::get<StringId>(atom_key.id()));
-            },
-            prefix
-    );
-    return keys;
-}
+);
 
-inline std::map<std::string, CompressedSize> sizes_in_store(
+std::map<std::string, CompressedSize> sizes_in_store(
         Storage& store, entity::KeyType key_type, const std::string& prefix = std::string()
-) {
-    auto sizes = std::map<std::string, CompressedSize>();
-    store.visit_object_sizes(key_type, prefix, [&sizes](const VariantKey& key, CompressedSize size) {
-        sizes.emplace(std::get<StringId>(variant_key_id(key)), size);
-    });
-    return sizes;
-}
+);
 
-inline std::set<std::string> populate_store(
+std::set<std::string> populate_store(
         Storage& store, std::string_view symbol_prefix, int start, int end,
         entity::KeyType key_type = entity::KeyType::TABLE_DATA
-) {
-    auto symbols = std::set<std::string>();
-    for (int i = start; i < end; ++i) {
-        auto symbol = fmt::format("{}_{}", symbol_prefix, i);
-        write_in_store(store, symbol, key_type);
-        symbols.emplace(symbol);
-    }
-    return symbols;
-}
+);
 
 } // namespace arcticdb::storage
