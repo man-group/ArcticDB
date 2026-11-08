@@ -9,6 +9,7 @@
 #include <arcticdb/column_store/chunked_buffer_hash.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/stream/protobuf_mappings.hpp>
+#include <arcticdb/entity/field_collection_proto.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/entity/protobuf_mappings.hpp>
 #include <arcticdb/codec/encoded_field.hpp>

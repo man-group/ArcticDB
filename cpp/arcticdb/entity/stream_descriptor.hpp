@@ -10,7 +10,6 @@
 
 #include <arcticdb/entity/field_collection.hpp>
 #include <arcticdb/storage/memory_layout.hpp>
-#include <arcticdb/entity/field_collection_proto.hpp>
 #include <arcticdb/entity/types_proto.hpp>
 #include <arcticdb/pipeline/value.hpp>
 #include <arcticdb/entity/normalization_utils.hpp>

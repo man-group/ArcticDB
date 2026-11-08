@@ -14,6 +14,7 @@
 #include <arcticdb/util/dump_bytes.hpp>
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/codec/segment_identifier.hpp>
+#include <arcticdb/codec/segment_proto.hpp>
 
 namespace arcticdb {
 

@@ -8,13 +8,10 @@
 
 #pragma once
 
-#include <arcticdb/storage/common.hpp>
 #include <arcticdb/codec/segment_header.hpp>
+#include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
-#include <arcticdb/util/variant.hpp>
 #include <arcticdb/util/variant_buffer.hpp>
-#include <google/protobuf/arena.h>
-#include <variant>
 #include <any>
 
 namespace arcticdb {
@@ -30,31 +27,11 @@ struct SegmentCompressedSize {
 SegmentCompressedSize compressed(const arcticdb::proto::encoding::SegmentHeader& seg_hdr);
 } // namespace segment_size
 
-struct SegmentHeaderProtoWrapper {
-    arcticdb::proto::encoding::SegmentHeader* header_;
-    std::unique_ptr<google::protobuf::Arena> arena_;
-
-    [[nodiscard]] const auto& proto() const { return *header_; }
-
-    [[nodiscard]] auto& proto() { return *header_; }
-};
-
-SegmentHeaderProtoWrapper decode_protobuf_header(const uint8_t* data, size_t header_bytes_size);
-
 arcticdb::proto::encoding::SegmentHeader generate_v1_header(const SegmentHeader& header, const StreamDescriptor& desc);
 
 static constexpr uint16_t HEADER_VERSION_V1 = 1;
 static constexpr uint16_t HEADER_VERSION_V2 = 2;
 
-inline EncodingVersion encoding_version(const storage::LibraryDescriptor::VariantStoreConfig& cfg) {
-    return util::variant_match(
-            cfg,
-            [](const arcticdb::proto::storage::VersionStoreConfig& version_config) {
-                return EncodingVersion(version_config.encoding_version());
-            },
-            [](std::monostate) { return EncodingVersion::V1; }
-    );
-}
 void set_body_fields(SegmentHeader& seg_hdr, const uint8_t* src);
 
 /*

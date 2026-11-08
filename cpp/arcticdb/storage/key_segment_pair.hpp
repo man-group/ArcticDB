@@ -9,6 +9,7 @@
 #pragma once
 
 #include <arcticdb/entity/key.hpp>
+#include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/codec/segment.hpp>
 
 namespace arcticdb::storage {

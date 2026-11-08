@@ -21,8 +21,6 @@ class Segment;
 
 namespace arcticdb::storage {
 
-using ReadVisitor = std::function<void(const entity::VariantKey&, Segment&&)>;
-
 struct EnvironmentNameTag {};
 using EnvironmentName = util::StringWrappingValue<EnvironmentNameTag>;
 
@@ -55,6 +53,16 @@ struct LibraryDescriptor {
 
     VariantStoreConfig config_ = std::monostate{};
 };
+
+inline EncodingVersion encoding_version(const storage::LibraryDescriptor::VariantStoreConfig& cfg) {
+    return util::variant_match(
+            cfg,
+            [](const arcticdb::proto::storage::VersionStoreConfig& version_config) {
+                return EncodingVersion(version_config.encoding_version());
+            },
+            [](std::monostate) { return EncodingVersion::V1; }
+    );
+}
 
 inline size_t get_stream_length(std::iostream& src) {
     src.seekg(0, std::ios::end);
