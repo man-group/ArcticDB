@@ -9,6 +9,7 @@
 #pragma once
 
 #include <string>
+#include <sstream>
 #include <arcticdb/util/preconditions.hpp>
 #include <limits>
 #include <arcticdb/entity/types.hpp>
