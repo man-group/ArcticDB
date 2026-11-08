@@ -9,11 +9,13 @@
 #pragma once
 
 #include <arcticdb/entity/protobufs.hpp>
-#include <arcticdb/util/random.h>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/preconditions.hpp>
-#include <arcticdb/util/variant.hpp>
 #include <folly/Function.h>
+
+#include <random>
+#include <thread>
+#include <variant>
 
 namespace arcticdb {
 

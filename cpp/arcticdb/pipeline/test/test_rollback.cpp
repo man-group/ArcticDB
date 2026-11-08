@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <util/test/generators.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/version/versioned_engine.hpp>
 
 using namespace arcticdb;
