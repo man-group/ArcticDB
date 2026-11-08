@@ -1260,6 +1260,7 @@ if(${TEST})
             processing/test/test_merge_update.cpp
             processing/test/test_structure_by_time_slice.cpp
             storage/test/common.cpp
+            storage/test/in_memory_store.cpp
             storage/test/test_lmdb_cve.cpp
             storage/test/test_lmdb_flags.cpp
             storage/test/test_local_storages.cpp
