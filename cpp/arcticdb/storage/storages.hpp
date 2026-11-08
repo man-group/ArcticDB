@@ -9,6 +9,7 @@
 #pragma once
 
 #include <arcticdb/storage/async_storage.hpp>
+#include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/storage_factory.hpp>
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>

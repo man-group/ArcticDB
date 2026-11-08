@@ -12,6 +12,7 @@
 #include <arcticdb/codec/default_codecs.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/processing/query_planner.hpp>
+#include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/storage_options.hpp>
 #include <arcticdb/util/optional_defaults.hpp>
@@ -74,7 +75,7 @@ namespace ranges = std::ranges;
 template<class ClockType>
 LocalVersionedEngine::LocalVersionedEngine(const std::shared_ptr<storage::Library>& library, const ClockType&) :
     store_(std::make_shared<async::AsyncStore<ClockType>>(
-            library, codec::default_lz4_codec(), encoding_version(library->config())
+            library, codec::default_lz4_codec(), storage::encoding_version(library->config())
     )),
     symbol_list_(std::make_shared<SymbolList>(version_map_)) {
     initialize(library);

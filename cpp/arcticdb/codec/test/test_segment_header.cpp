@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 #include <arcticdb/codec/segment_header.hpp>
 #include <arcticdb/codec/segment.hpp>
+#include <arcticdb/codec/segment_proto.hpp>
 #include <arcticdb/stream/index.hpp>
 
 TEST(SegmentHeader, WriteAndReadFields) {

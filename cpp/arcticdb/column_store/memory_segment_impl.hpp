@@ -17,6 +17,7 @@
 #include <arcticdb/util/constructors.hpp>
 #include <boost/iterator/iterator_facade.hpp>
 
+#include <google/protobuf/any.pb.h>
 #include <utility>
 
 namespace arcticdb {

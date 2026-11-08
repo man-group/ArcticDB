@@ -4,6 +4,7 @@
 #include <random>
 
 #include <arcticdb/entity/key.hpp>
+#include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/storage/library_path.hpp>
 #include <arcticdb/storage/open_mode.hpp>
@@ -22,6 +23,7 @@ class AsyncStorage;
 
 using CompressedSize = uint64_t;
 using ObjectSizesVisitor = std::function<void(const VariantKey&, CompressedSize)>;
+using ReadVisitor = std::function<void(const entity::VariantKey&, Segment&&)>;
 
 // '*', '<' and '>' are problematic for S3 and are rejected by every backend, so they form the default set of
 // characters disallowed in names. Backends extend this set by overriding Storage::do_unsupported_*_chars().

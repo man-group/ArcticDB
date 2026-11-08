@@ -304,19 +304,20 @@ class ARCTICDB_VISIBILITY_HIDDEN StorageMover {
   public:
     StorageMover(std::shared_ptr<storage::Library> source_library, std::shared_ptr<storage::Library> target_library) :
         source_store_(std::make_shared<async::AsyncStore<util::SysClock>>(
-                source_library, codec::default_lz4_codec(), encoding_version(source_library->config())
+                source_library, codec::default_lz4_codec(), storage::encoding_version(source_library->config())
         )),
         target_store_(std::make_shared<async::AsyncStore<util::SysClock>>(
-                target_library, codec::default_lz4_codec(), encoding_version(target_library->config())
+                target_library, codec::default_lz4_codec(), storage::encoding_version(target_library->config())
         )),
         cfg_() {
         codec::check<ErrorCode::E_ENCODING_VERSION_MISMATCH>(
-                encoding_version(source_library->config()) == encoding_version(target_library->config()),
+                storage::encoding_version(source_library->config()) ==
+                        storage::encoding_version(target_library->config()),
                 "The encoding version of the source library {} is {} which is different than the encoding version {} "
                 "of the target library {}",
                 source_library->name(),
-                encoding_version(source_library->config()),
-                encoding_version(target_library->config()),
+                storage::encoding_version(source_library->config()),
+                storage::encoding_version(target_library->config()),
                 target_library->name()
         );
         auto const& src_cfg = source_library->config();

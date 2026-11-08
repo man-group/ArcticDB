@@ -13,6 +13,7 @@
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/codec/segment_header.hpp>
+#include <arcticdb/util/hash.hpp>
 
 namespace arcticdb {
 

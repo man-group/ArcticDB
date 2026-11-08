@@ -1,7 +1,7 @@
 #pragma once
 
 #include <arcticdb/entity/variant_key.hpp>
-#include <arcticdb/storage/common.hpp>
+#include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/storage_options.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 
