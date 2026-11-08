@@ -20,6 +20,7 @@
 #include <arcticdb/storage/mongo/mongo_storage.hpp>
 #include <arcticdb/storage/mock/mongo_mock_client.hpp>
 #include <arcticdb/storage/test/common.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 
 #include <filesystem>
 #include <memory>
