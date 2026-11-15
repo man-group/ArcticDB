@@ -59,17 +59,48 @@ void densify_buffer_using_bitmap(
     }
 }
 
+namespace detail {
+// A BitMagic visitor that writes the next dense values to the visited positions. The state is copied into
+// __restrict locals so that 8-bit stores, which may alias anything, don't stop the copy loops vectorising.
+template<typename SrcType, typename DestType>
+struct ExpandVisitor {
+    const SrcType* src;
+    DestType* dst;
+    size_t dense_pos = 0;
+
+    int add_bits(BitSet::size_type off, const unsigned char* bits, unsigned n) {
+        const unsigned char* __restrict offsets = bits;
+        const SrcType* __restrict from = src + dense_pos;
+        DestType* __restrict to = dst + off;
+        for (unsigned i = 0; i < n; ++i)
+            // The cast is the requested type promotion, also for signed char sources.
+            // NOLINTNEXTLINE(bugprone-signed-char-misuse)
+            to[offsets[i]] = static_cast<DestType>(from[i]);
+        dense_pos += n;
+        return 0;
+    }
+
+    int add_range(BitSet::size_type off, BitSet::size_type n) {
+        const SrcType* __restrict from = src + dense_pos;
+        DestType* __restrict to = dst + off;
+        for (BitSet::size_type i = 0; i < n; ++i)
+            // NOLINTNEXTLINE(bugprone-signed-char-misuse)
+            to[i] = static_cast<DestType>(from[i]);
+        dense_pos += n;
+        return 0;
+    }
+};
+} // namespace detail
+
 /// Expand packed source-type values to their bitmap positions in the expanded_ptr, casting to DestType.
 template<typename SrcType, typename DestType = SrcType>
 void expand_dense_buffer_and_promote_type(const BitMagic& bv, const uint8_t* dense_ptr, uint8_t* expanded_ptr) {
     util::check(dense_ptr != expanded_ptr, "Expansion of dense buffer is not safe inline");
-    auto src = reinterpret_cast<const SrcType*>(dense_ptr);
-    auto dst = reinterpret_cast<DestType*>(expanded_ptr);
-    size_t dense_pos = 0;
     // A BitMagic visitor decodes a block at a time, which is much faster than an enumerator at any density.
-    // The cast is the requested type promotion, also for signed char sources.
-    // NOLINTNEXTLINE(bugprone-signed-char-misuse)
-    iterate_over_set_positions(bv, [&](size_t pos) { dst[pos] = static_cast<DestType>(src[dense_pos++]); });
+    detail::ExpandVisitor<SrcType, DestType> visitor{
+            reinterpret_cast<const SrcType*>(dense_ptr), reinterpret_cast<DestType*>(expanded_ptr)
+    };
+    bm::for_each_bit(bv, visitor);
 }
 
 template<typename TagType>

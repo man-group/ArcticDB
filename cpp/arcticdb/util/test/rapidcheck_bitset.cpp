@@ -52,13 +52,19 @@ arcticdb::util::BitSet random_run_bitset(size_t num_bits, bool optimize) {
     const auto density = *rc::gen::element(0.0, 0.01, 0.5, 0.95, 0.999, 1.0);
     // Runs of 1 give mostly bit blocks at mid densities, runs longer than a block give full and empty ones
     const auto max_run = *rc::gen::element(size_t(1), size_t(64), size_t(70'000));
+    // set_range builds GAP blocks; setting bits one at a time builds bit blocks
+    const bool bit_by_bit = *rc::gen::arbitrary<bool>();
     util::BitSet bitset(bv_size(num_bits));
     size_t pos = 0;
     while (pos < num_bits) {
         const auto run = std::min(num_bits - pos, *rc::gen::inRange(size_t(1), max_run + 1));
         const bool run_is_set = *rc::gen::inRange(0, 1000) < static_cast<int>(density * 1000);
-        if (run_is_set)
+        if (run_is_set && bit_by_bit) {
+            for (size_t i = pos; i < pos + run; ++i)
+                bitset.set_bit_no_check(bv_size(i));
+        } else if (run_is_set) {
             bitset.set_range(bv_size(pos), bv_size(pos + run - 1), true);
+        }
         pos += run;
     }
     if (optimize)
@@ -94,23 +100,68 @@ RC_GTEST_PROP(BitSet, PackedBitsMatchBitByBit, ()) {
     RC_ASSERT(packed == packed_bits_one_at_a_time(bitset, num_bits));
 }
 
-RC_GTEST_PROP(BitSet, ExpansionMatchesBitByBit, ()) {
+namespace {
+// Tags each kind of BitMagic block in the bitset, so the test output shows which kinds the property covered
+void tag_block_kinds(const arcticdb::util::BitSet& bv) {
+    const auto& blocks = bv.get_blocks_manager();
+    const auto num_blocks = (size_t(bv.size()) + kBitMagicBlockBits - 1) / kBitMagicBlockBits;
+    for (size_t block_index = 0; block_index < num_blocks; ++block_index) {
+        unsigned top_index, sub_index;
+        bm::get_block_coord(bm::bvector<>::block_idx_type(block_index), top_index, sub_index);
+        const bm::word_t* block = blocks.get_block(top_index, sub_index);
+        if (!block)
+            RC_TAG("empty block");
+        else if (BM_IS_GAP(block))
+            RC_TAG("GAP block");
+        else if (IS_FULL_BLOCK(block))
+            RC_TAG("full block");
+        else
+            RC_TAG("bit block");
+    }
+}
+
+// Expands distinct dense values and compares with a bit-by-bit reference. Rows the expansion must not write hold a
+// sentinel. Consecutive dense values differ, also after wrapping in 8-bit types, so any misplaced value shows up.
+template<typename SrcType, typename DestType>
+void check_expansion_matches_bit_by_bit(const arcticdb::util::BitSet& bitset, size_t num_rows) {
     using namespace arcticdb;
-    const auto num_rows = *rc::gen::element(size_t(1), size_t(63), size_t(64), size_t(1000), kBitMagicBlockBits + 1);
-    const auto bitset = random_run_bitset(num_rows, *rc::gen::arbitrary<bool>());
-    // Distinct dense values, promoted from int32 to double, with -1 marking rows the expansion must not write
-    std::vector<int32_t> dense(bitset.count());
-    for (size_t i = 0; i < dense.size(); ++i)
-        dense[i] = static_cast<int32_t>(i * 7 - 3);
-    constexpr double not_written = -1.0;
-    std::vector<double> expected(num_rows, not_written);
+    // std::vector<bool> is packed, so bools are held as bytes
+    using SrcStorage = std::conditional_t<std::is_same_v<SrcType, bool>, uint8_t, SrcType>;
+    using DestStorage = std::conditional_t<std::is_same_v<DestType, bool>, uint8_t, DestType>;
+    std::vector<SrcStorage> dense(bitset.count());
+    for (size_t i = 0; i < dense.size(); ++i) {
+        if constexpr (std::is_same_v<SrcType, bool>)
+            dense[i] = i % 3 == 0;
+        else
+            dense[i] = static_cast<SrcType>(i * 7 + 1);
+    }
+    const auto not_written = static_cast<DestStorage>(std::is_same_v<DestType, bool> ? 0 : 0xAB);
+    std::vector<DestStorage> expected(num_rows, not_written);
     size_t dense_pos = 0;
     for (size_t row = 0; row < num_rows; ++row)
         if (bitset.test(bv_size(row)))
-            expected[row] = dense[dense_pos++];
-    std::vector<double> received(num_rows, not_written);
-    util::expand_dense_buffer_and_promote_type<int32_t, double>(
+            expected[row] = static_cast<DestStorage>(static_cast<DestType>(static_cast<SrcType>(dense[dense_pos++])));
+    std::vector<DestStorage> received(num_rows, not_written);
+    util::expand_dense_buffer_and_promote_type<SrcType, DestType>(
             bitset, reinterpret_cast<const uint8_t*>(dense.data()), reinterpret_cast<uint8_t*>(received.data())
     );
     RC_ASSERT(received == expected);
+}
+} // namespace
+
+RC_GTEST_PROP(BitSet, ExpansionMatchesBitByBit, ()) {
+    using namespace arcticdb;
+    const auto num_rows = *rc::gen::element(
+            size_t(1), size_t(63), size_t(64), size_t(1000), kBitMagicBlockBits + 1, 2 * kBitMagicBlockBits + 77
+    );
+    const auto bitset = random_run_bitset(num_rows, *rc::gen::arbitrary<bool>());
+    tag_block_kinds(bitset);
+    check_expansion_matches_bit_by_bit<int32_t, double>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<double, double>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<int8_t, int8_t>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<uint8_t, uint8_t>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<bool, bool>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<int8_t, int64_t>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<uint8_t, double>(bitset, num_rows);
+    check_expansion_matches_bit_by_bit<uint8_t, int16_t>(bitset, num_rows);
 }
