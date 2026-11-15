@@ -380,7 +380,7 @@ static void decode_or_expand(
                 source_type_desc.visit_tag([&](auto src_tdt) {
                     using SrcType = typename decltype(src_tdt)::DataTypeTag::raw_type;
                     util::expand_dense_buffer_and_promote_type<SrcType, DestType>(
-                            bv.value(), dense_buffer.data(), dest
+                            bv.value(), dense_buffer.data(), dense_num_rows, dest, mapping.num_rows_
                     );
                 });
             });

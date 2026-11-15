@@ -10,7 +10,11 @@
 
 #include <arcticdb/util/magic_num.hpp>
 
+#include <algorithm>
+#include <bit>
 #include <concepts>
+#include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 #include <bitmagic/bm.h>
@@ -92,6 +96,97 @@ bool get_bit_at(const uint8_t* packed_bits, size_t bit_pos);
 void set_bit_at(uint8_t* packed_bits, size_t bit_pos, bool value);
 
 void copy_packed_bits(const uint8_t* src, size_t src_bit_offset, size_t num_bits, uint8_t* dest);
+
+namespace util::detail {
+template<typename Visitor>
+void for_each_set_word_in_gap_block(const bm::gap_word_t* gap_block, size_t block_first, Visitor& visitor) {
+    // gap_block[0] bit 0 is the value of the first run, gap_block[1..] the inclusive ends of alternating runs
+    bool run_is_set = (gap_block[0] & 1) != 0;
+    size_t run_first = 0;
+    const unsigned gap_length = bm::gap_length(gap_block);
+    for (unsigned run_end_index = 1; run_end_index < gap_length; ++run_end_index) {
+        const size_t run_last = gap_block[run_end_index];
+        if (run_is_set)
+            visitor.add_range(block_first + run_first, run_last - run_first + 1);
+        run_is_set = !run_is_set;
+        run_first = run_last + 1;
+    }
+}
+
+template<typename Visitor>
+void for_each_set_word_in_bit_block(const bm::word_t* block, size_t block_first, size_t words, Visitor& visitor) {
+    static_assert(std::endian::native == std::endian::little);
+    // Consecutive all-ones words are reported as one range
+    size_t full_run_first = 0;
+    size_t full_run_words = 0;
+    for (size_t w = 0; w < words; ++w) {
+        uint64_t word;
+        std::memcpy(&word, block + 2 * w, sizeof(word));
+        if (word == ~uint64_t(0)) {
+            if (full_run_words == 0)
+                full_run_first = w;
+            ++full_run_words;
+            continue;
+        }
+        if (full_run_words != 0) {
+            visitor.add_range(block_first + 64 * full_run_first, 64 * full_run_words);
+            full_run_words = 0;
+        }
+        if (word != 0)
+            visitor.add_word(block_first + 64 * w, word);
+    }
+    if (full_run_words != 0)
+        visitor.add_range(block_first + 64 * full_run_first, 64 * full_run_words);
+}
+
+/// Calls f(block_first, block) for each allocated block of bv that starts before end, in order, and stops early,
+/// returning true, once f returns true. Empty blocks and empty top-level slots are skipped.
+template<typename F>
+bool for_each_allocated_block(const bm::bvector<>& bv, size_t end, F&& f) {
+    const size_t num_blocks = (end + bm::gap_max_bits - 1) / bm::gap_max_bits;
+    const auto& blocks = bv.get_blocks_manager();
+    for (size_t block_index = 0; block_index < num_blocks; ++block_index) {
+        unsigned top_index, sub_index;
+        bm::get_block_coord(bm::bvector<>::block_idx_type(block_index), top_index, sub_index);
+        if (sub_index == 0 && !blocks.get_topblock(top_index)) {
+            block_index += bm::set_sub_array_size - 1;
+            continue;
+        }
+        const bm::word_t* block = blocks.get_block(top_index, sub_index);
+        if (block && f(block_index * bm::gap_max_bits, block))
+            return true;
+    }
+    return false;
+}
+} // namespace util::detail
+
+/// Walks the set bits of bv in increasing order, a BitMagic block at a time. No bit at or after end may be set: only
+/// blocks before end are visited and bit blocks are scanned up to the 64-bit word holding end - 1, but full blocks and
+/// GAP runs are reported whole. Runs of set bits (full blocks, GAP runs and all-ones 64-bit words) go to
+/// visitor.add_range(first, n). Every other non-zero 64-bit word of a bit block goes to visitor.add_word(first, word),
+/// where bit k of word is position first + k.
+template<typename Visitor>
+void for_each_set_word(const bm::bvector<>& bv, size_t end, Visitor& visitor) {
+    constexpr size_t words_per_block = bm::gap_max_bits / 64;
+    util::detail::for_each_allocated_block(bv, end, [&](size_t block_first, const bm::word_t* block) {
+        if (IS_FULL_BLOCK(block))
+            visitor.add_range(block_first, bm::gap_max_bits);
+        else if (BM_IS_GAP(block))
+            util::detail::for_each_set_word_in_gap_block(BMGAP_PTR(block), block_first, visitor);
+        else
+            util::detail::for_each_set_word_in_bit_block(
+                    block, block_first, std::min(words_per_block, (end - block_first + 63) / 64), visitor
+            );
+        return false;
+    });
+}
+
+/// Whether any block of bv before end is a bit block, rather than empty, full or GAP
+inline bool has_bit_block(const bm::bvector<>& bv, size_t end) {
+    return util::detail::for_each_allocated_block(bv, end, [](size_t, const bm::word_t* block) {
+        return !IS_FULL_BLOCK(block) && !BM_IS_GAP(block);
+    });
+}
 
 template<util::detail::bitset_visitor_functor functor>
 void iterate_over_set_positions(const bm::bvector<>& bv, size_t from, size_t to, functor&& f) {

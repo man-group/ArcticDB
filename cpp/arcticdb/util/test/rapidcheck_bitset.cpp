@@ -143,11 +143,77 @@ void check_expansion_matches_bit_by_bit(const arcticdb::util::BitSet& bitset, si
             expected[row] = static_cast<DestStorage>(static_cast<DestType>(static_cast<SrcType>(dense[dense_pos++])));
     std::vector<DestStorage> received(num_rows, not_written);
     util::expand_dense_buffer_and_promote_type<SrcType, DestType>(
-            bitset, reinterpret_cast<const uint8_t*>(dense.data()), reinterpret_cast<uint8_t*>(received.data())
+            bitset,
+            reinterpret_cast<const uint8_t*>(dense.data()),
+            dense.size(),
+            reinterpret_cast<uint8_t*>(received.data()),
+            num_rows
     );
     RC_ASSERT(received == expected);
 }
 } // namespace
+
+namespace {
+// Records every position for_each_set_word reports, and checks add_word only gets words that are neither empty nor full
+struct RecordingWordVisitor {
+    std::vector<size_t> positions;
+    void add_range(size_t first, size_t n) {
+        RC_ASSERT(n > 0u);
+        for (size_t i = 0; i < n; ++i)
+            positions.push_back(first + i);
+    }
+    void add_word(size_t first, uint64_t word) {
+        RC_ASSERT(word != 0u);
+        RC_ASSERT(word != ~uint64_t(0));
+        for (size_t bit = 0; bit < 64; ++bit)
+            if ((word >> bit) & 1u)
+                positions.push_back(first + bit);
+    }
+};
+} // namespace
+
+RC_GTEST_PROP(BitSet, SetWordWalkMatchesEnumerator, ()) {
+    using namespace arcticdb;
+    const auto num_rows = *rc::gen::element(
+            size_t(1), size_t(63), size_t(64), size_t(1000), kBitMagicBlockBits + 1, 2 * kBitMagicBlockBits + 77
+    );
+    const auto bitset = random_run_bitset(num_rows, *rc::gen::arbitrary<bool>());
+    tag_block_kinds(bitset);
+    std::vector<size_t> expected;
+    for (auto en = bitset.first(); en.valid(); ++en)
+        expected.push_back(*en);
+    // read_frame also expands default-constructed bitsets, whose size is bm::id_max
+    util::BitSet walked;
+    if (*rc::gen::arbitrary<bool>())
+        walked = bitset;
+    else
+        walked |= bitset;
+    RecordingWordVisitor visitor;
+    for_each_set_word(walked, num_rows, visitor);
+    RC_ASSERT(visitor.positions == expected);
+}
+
+RC_GTEST_PROP(BitSet, SetWordWalkCoversFarBlocks, ()) {
+    using namespace arcticdb;
+    // Single bits and runs anywhere in a default-sized bitset, so the walk crosses BitMagic's top-level block slots
+    util::BitSet bitset;
+    const auto max_pos = size_t(bm::id_max) - 2 * kBitMagicBlockBits;
+    for (auto pos : *rc::gen::container<std::vector<size_t>>(rc::gen::inRange(size_t(0), max_pos)))
+        bitset.set(bv_size(pos));
+    const auto num_runs = *rc::gen::inRange(0, 8);
+    for (int run = 0; run < num_runs; ++run) {
+        const auto first = *rc::gen::inRange(size_t(0), max_pos);
+        bitset.set_range(bv_size(first), bv_size(first + *rc::gen::inRange(size_t(0), 2 * kBitMagicBlockBits)));
+    }
+    if (*rc::gen::arbitrary<bool>())
+        bitset.optimize();
+    std::vector<size_t> expected;
+    for (auto en = bitset.first(); en.valid(); ++en)
+        expected.push_back(*en);
+    RecordingWordVisitor visitor;
+    for_each_set_word(bitset, bm::id_max, visitor);
+    RC_ASSERT(visitor.positions == expected);
+}
 
 RC_GTEST_PROP(BitSet, ExpansionMatchesBitByBit, ()) {
     using namespace arcticdb;
@@ -156,6 +222,8 @@ RC_GTEST_PROP(BitSet, ExpansionMatchesBitByBit, ()) {
     );
     const auto bitset = random_run_bitset(num_rows, *rc::gen::arbitrary<bool>());
     tag_block_kinds(bitset);
+    // Sparse bitsets expand through BitMagic's decoder, denser ones through for_each_set_word
+    RC_TAG(bitset.count() * 8 < num_rows ? "sparse expansion" : "word expansion");
     check_expansion_matches_bit_by_bit<int32_t, double>(bitset, num_rows);
     check_expansion_matches_bit_by_bit<double, double>(bitset, num_rows);
     check_expansion_matches_bit_by_bit<int8_t, int8_t>(bitset, num_rows);
