@@ -2716,3 +2716,18 @@ def test_symbol_concat_arrow_string_types(in_memory_version_store_arrow):
     assert received.schema.field(12).type == pa.string()
     assert received.schema.field(13).type == pa.large_string()
     assert received.schema.field(14).type == pa.dictionary(pa.int32(), pa.large_string())
+
+
+@pytest.mark.parametrize("grouped_by_timestamp", [False, True])
+def test_groupby_keeps_arrow_column_metadata(in_memory_version_store_arrow, grouped_by_timestamp):
+    lib = in_memory_version_store_arrow
+    timestamp_type = pa.timestamp("ns", "America/New_York")
+    times = pa.array(pd.date_range("2025-01-01", periods=3, tz="America/New_York"), timestamp_type)
+    table = pa.table({"group": pa.array(["a", "b", "a"]), "time": times, "value": pa.array([1, 2, 3], pa.int64())})
+    lib.write("sym", table)
+    if grouped_by_timestamp:
+        q = QueryBuilder().groupby("time").agg({"value": "sum"})
+    else:
+        q = QueryBuilder().groupby("group").agg({"time": "max"})
+    received = lib.read("sym", query_builder=q).data
+    assert received.schema.field("time").type == timestamp_type
