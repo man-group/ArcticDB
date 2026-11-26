@@ -38,7 +38,7 @@ from arcticdb_ext.version_store import (
     ArrowOutputConfig,
     CompactDataInfo,
     InternalPandasStringFormat,
-    InternalArrowOutputFormat,
+    InternalRequestedOutputFormat,
     PandasOutputConfig,
     RecordBatchData,
     SortedValue,
@@ -79,11 +79,11 @@ from arcticdb_ext.version_store import PythonVersionStoreBatchReadOptions as _Py
 from arcticdb_ext.version_store import PythonVersionStoreVersionQuery as _PythonVersionStoreVersionQuery
 from arcticdb_ext.version_store import DataError, KeyNotFoundInStageResultInfo
 from arcticdb_ext.version_store import sorted_value_name, PreloadedIndexQuery as _PreloadedIndexQuery
-from arcticdb_ext.version_store import ArrowOutputFrame, InternalOutputFormat, MergeAction, _modify_schema
+from arcticdb_ext.version_store import ArrowOutputFrame, MergeAction, _modify_schema
 from arcticdb.options import (
     RuntimeOptions,
     OutputFormat,
-    output_format_to_internal,
+    output_format_to_requested,
     ArrowOutputStringFormat,
     arrow_output_string_format_to_internal,
 )
@@ -2210,8 +2210,7 @@ class NativeVersionStore:
         self._raise_if_duplicate_symbols_in_batch(symbols)
         _check_batch_kwargs(NativeVersionStore.batch_restore_version, NativeVersionStore.restore_version, kwargs)
         version_queries = self._get_version_queries(len(symbols), as_ofs, **kwargs)
-        read_options, _ = self._get_read_options_and_output_format(**kwargs)
-        raw_results = self.version_store.batch_restore_version(symbols, version_queries, read_options)
+        raw_results = self.version_store.batch_restore_version(symbols, version_queries)
         read_results = [ReadResult(*r) for r in raw_results]
         metadatas = [denormalize_user_metadata(read_result.udm, self._normalizer) for read_result in read_results]
 
@@ -2363,17 +2362,13 @@ class NativeVersionStore:
         output_format = self.resolve_runtime_defaults(
             "output_format", proto_cfg, global_default=OutputFormat.PANDAS, **kwargs
         )
-        read_options.set_dynamic_schema(resolve_defaults("dynamic_schema", proto_cfg, global_default=False, **kwargs))
-        read_options.set_set_tz(resolve_defaults("set_tz", proto_cfg, global_default=False, **kwargs))
-        read_options.set_allow_sparse(resolve_defaults("allow_sparse", proto_cfg, global_default=False, **kwargs))
-        read_options.set_incompletes(resolve_defaults("incomplete", proto_cfg, global_default=False, **kwargs))
-        if output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
+        # Settings left unset are taken from the library configuration in C++
+        read_options.set_dynamic_schema(resolve_defaults("dynamic_schema", None, global_default=None, **kwargs))
+        read_options.set_incompletes(resolve_defaults("incomplete", None, global_default=None, **kwargs))
+        requested_output_format = output_format_to_requested(output_format)
+        read_options.set_output_format(requested_output_format)
+        if requested_output_format != InternalRequestedOutputFormat.PANDAS:
             output_config = ArrowOutputConfig(
-                (
-                    InternalArrowOutputFormat.POLARS
-                    if output_format.lower() == OutputFormat.POLARS.lower()
-                    else InternalArrowOutputFormat.PYARROW
-                ),
                 arrow_output_string_format_to_internal(
                     self.resolve_runtime_defaults(
                         "arrow_string_format_default",
@@ -2390,6 +2385,7 @@ class NativeVersionStore:
                     ).items()
                 },
             )
+            read_options.set_arrow_output_config(output_config)
         else:  # Pandas
             if _use_pyarrow_strings_in_pandas():
                 string_format = InternalPandasStringFormat.ARROW_LARGE_STRING
@@ -2397,8 +2393,7 @@ class NativeVersionStore:
                 string_format = InternalPandasStringFormat.OBJECT_WITH_NANS_ONLY
             else:
                 string_format = InternalPandasStringFormat.OBJECT
-            output_config = PandasOutputConfig(default_string_format=string_format)
-        read_options.set_output_config(output_config)
+            read_options.set_pandas_output_config(PandasOutputConfig(default_string_format=string_format))
         return read_options, output_format
 
     def _get_batch_read_options(
@@ -2451,9 +2446,7 @@ class NativeVersionStore:
 
         batch_read_options = _PythonVersionStoreBatchReadOptions(batch_throw_on_error)
         batch_read_options.set_read_options(read_options_per_symbol)
-        # output_format is also a batch level setting, because we currently don't support mixed output formats
         output_format = self.resolve_runtime_defaults("output_format", {}, global_default=OutputFormat.PANDAS, **kwargs)
-        batch_read_options.set_output_format(output_format_to_internal(output_format))
         return batch_read_options, output_format
 
     def _get_queries(self, as_of, date_range, row_range, columns=None, query_builder=None, **kwargs):
@@ -2931,8 +2924,7 @@ class NativeVersionStore:
         self._validate_kwargs("restore_version", self._valid_read_kwargs, kwargs)
 
         version_query = self._get_version_query(as_of, **kwargs)
-        read_options, _ = self._get_read_options_and_output_format(**kwargs)
-        read_result = ReadResult(*self.version_store.restore_version(symbol, version_query, read_options))
+        read_result = ReadResult(*self.version_store.restore_version(symbol, version_query))
         meta = denormalize_user_metadata(read_result.udm, self._normalizer)
 
         return VersionedItem(

@@ -652,14 +652,13 @@ std::pair<std::vector<Column>, entity::StreamDescriptor> record_batches_to_colum
 }
 
 RecordBatchData empty_record_batch_from_descriptor(
-        const entity::StreamDescriptor& stream_desc, ArrowOutputConfig arrow_output_config,
+        const entity::StreamDescriptor& stream_desc, const ResolvedArrowOutputConfig& arrow_output_config,
         const proto::descriptors::NormalizationMetadata& norm_meta
 ) {
     // The logic here is similar to empty_arrow_array_for_column, but there the string format is dictated by the
-    // column's buffers, whereas here we rely on the ArrowOutputConfig
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
+    // column's buffers, whereas here we rely on the ResolvedArrowOutputConfig
     const auto& default_string_format = arrow_output_config.default_string_format_;
-    const auto& per_column_string_format = arrow_output_config.per_column_string_format_;
+    const auto& per_column_string_format = arrow_output_config.string_format_per_field_;
     sparrow::record_batch record_batch;
     for (const auto& field : stream_desc.fields()) {
         auto arr = details::visit_scalar(field.type(), [&](auto&& tdt) {
@@ -690,12 +689,8 @@ RecordBatchData empty_record_batch_from_descriptor(
                             std::move(validity_bitmap)
                     );
                 }
-                default:
-                    util::raise_rte("Unknown ArrowOutputStringFormat {}", static_cast<uint64_t>(string_format));
-                    // Not all compilers can tell this code is unreachable, and complain about reaching end of
-                    // non-void function
-                    return sparrow::array{};
                 }
+                util::raise_rte("Unknown ArrowOutputStringFormat {}", static_cast<uint64_t>(string_format));
             } else if constexpr (is_time_type(TagType::DataTypeTag::data_type)) {
                 auto opt_column_meta = column_metadata(norm_meta, field.name());
                 const auto timezone = resolve_timezone(opt_column_meta);
@@ -710,89 +705,6 @@ RecordBatchData empty_record_batch_from_descriptor(
     auto struct_array = sparrow::array{record_batch.extract_struct_array()};
     auto [arr, schema] = sparrow::extract_arrow_structures(std::move(struct_array));
     return {arr, schema};
-}
-
-ArrowOutputStringFormat convert_arrow_string_format_enum(
-        const proto::descriptors::ArrowStringFormat& proto_enum, ArrowOutputFormat output_format
-) {
-    switch (proto_enum) {
-    case proto::descriptors::ArrowStringFormat::CATEGORICAL:
-        return ArrowOutputStringFormat::CATEGORICAL;
-    case proto::descriptors::ArrowStringFormat::LARGE_STRING:
-        return ArrowOutputStringFormat::LARGE_STRING;
-    case proto::descriptors::ArrowStringFormat::SMALL_STRING:
-        // Polars doesn't support small string, so map this to large string
-        return output_format == ArrowOutputFormat::POLARS ? ArrowOutputStringFormat::LARGE_STRING
-                                                          : ArrowOutputStringFormat::SMALL_STRING;
-    default:
-        log::version().warn("Unrecognised string format proto, defaulting to large string");
-        return ArrowOutputStringFormat::LARGE_STRING;
-    }
-}
-
-bool check_arrow_config_all_specified(const ArrowOutputConfig& arrow_config) {
-    if (arrow_config.default_string_format_ == ArrowOutputStringFormat::UNSPECIFIED) {
-        return false;
-    } else {
-        return std::ranges::none_of(
-                arrow_config.per_column_string_format_ | std::ranges::views::values,
-                [](ArrowOutputStringFormat per_column_string_format) {
-                    return per_column_string_format == ArrowOutputStringFormat::UNSPECIFIED;
-                }
-        );
-    }
-}
-
-void modify_arrow_output_config_from_norm_meta(
-        const proto::descriptors::NormalizationMetadata& norm_meta, ArrowOutputConfig& arrow_config
-) {
-    if (norm_meta.has_arrow()) {
-        // Data was written as Arrow. Any ArrowOutputStringFormat::UNSPECIFIED should be taken from the norm meta if
-        // present, and become LARGE_STRING otherwise
-        const auto& columns_norm_meta = norm_meta.arrow().columns();
-        if (arrow_config.default_string_format_ == ArrowOutputStringFormat::UNSPECIFIED) {
-            // Add any columns from the norm meta NOT already present in per_column_string_format_
-            for (const auto& [col_name, col_meta] : columns_norm_meta) {
-                if (!arrow_config.per_column_string_format_.contains(col_name) && col_meta.has_string_format()) {
-                    arrow_config.per_column_string_format_[col_name] =
-                            convert_arrow_string_format_enum(col_meta.string_format(), arrow_config.output_format);
-                }
-            }
-            arrow_config.default_string_format_ = ArrowOutputStringFormat::LARGE_STRING;
-        }
-
-        for (auto& [col_name, final_string_format] : arrow_config.per_column_string_format_) {
-            if (final_string_format == ArrowOutputStringFormat::UNSPECIFIED) {
-                if (auto it = columns_norm_meta.find(col_name); it != columns_norm_meta.end()) {
-                    const auto& col_meta = it->second;
-                    if (col_meta.has_string_format()) {
-                        final_string_format =
-                                convert_arrow_string_format_enum(col_meta.string_format(), arrow_config.output_format);
-                    } else {
-                        final_string_format = arrow_config.default_string_format_;
-                    }
-                } else {
-                    final_string_format = arrow_config.default_string_format_;
-                }
-            }
-        }
-    } else {
-        // Data was not written as Arrow. If the default type is unspecified it should become large string. If a
-        // per-column override is unspecified, it should use the default type
-        if (arrow_config.default_string_format_ == ArrowOutputStringFormat::UNSPECIFIED) {
-            arrow_config.default_string_format_ = ArrowOutputStringFormat::LARGE_STRING;
-        }
-        for (auto& string_format : arrow_config.per_column_string_format_ | std::ranges::views::values) {
-            if (string_format == ArrowOutputStringFormat::UNSPECIFIED) {
-                string_format = arrow_config.default_string_format_;
-            }
-        }
-    }
-    ARCTICDB_DEBUG_CHECK(
-            ErrorCode::E_ASSERTION_FAILURE,
-            check_arrow_config_all_specified(arrow_config),
-            "modify_arrow_output_config_from_norm_meta should never result in UNSPECIFIED output types"
-    );
 }
 
 } // namespace arcticdb

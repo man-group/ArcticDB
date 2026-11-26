@@ -124,7 +124,6 @@ TEST_F(IngestionStressStore, ScalarIntAppend) {
     using namespace arcticdb::pipelines;
 
     auto ro = ReadOptions{};
-    ro.set_allow_sparse(true);
     ro.set_dynamic_schema(true);
     ro.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
@@ -218,7 +217,6 @@ TEST_F(IngestionStressStore, ScalarIntDynamicSchema) {
 
     ReadOptions read_options;
     read_options.set_dynamic_schema(true);
-    read_options.set_allow_sparse(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
     read_query->row_filter = universal_range();
@@ -280,7 +278,6 @@ TEST_F(IngestionStressStore, DynamicSchemaWithStrings) {
 
     ReadOptions read_options;
     read_options.set_dynamic_schema(true);
-    read_options.set_allow_sparse(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
     read_query->row_filter = universal_range();

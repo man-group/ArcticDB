@@ -31,29 +31,28 @@ struct SparseTestStore : arcticdb::TestStore {
     std::string get_name() override { return "test.sparse"; }
 };
 
-TEST(ReadOptions, PandasNoneValueForType) {
+TEST(DecodeOptions, PandasNoneValueForType) {
     using namespace arcticdb;
 
-    ReadOptions options;
     const auto utf = make_scalar_type(DataType::UTF_DYNAMIC64);
     const auto ascii = make_scalar_type(DataType::ASCII_DYNAMIC64);
     const auto empty = make_scalar_type(DataType::EMPTYVAL);
     const auto fixed_utf = make_scalar_type(DataType::UTF_FIXED64);
-    EXPECT_EQ(options.pandas_none_value_for_type(utf), PandasMissingValue::None);
-    options.set_output_config(PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY});
-    const ReadOptions& const_options = options;
-    EXPECT_EQ(const_options.pandas_none_value_for_type(utf), PandasMissingValue::NaN);
-    EXPECT_EQ(const_options.pandas_none_value_for_type(ascii), PandasMissingValue::None);
-    EXPECT_EQ(const_options.pandas_none_value_for_type(empty), PandasMissingValue::None);
-    EXPECT_EQ(const_options.pandas_none_value_for_type(fixed_utf), PandasMissingValue::None);
+    EXPECT_EQ(DecodeOptions{}.pandas_none_value_for_type(utf), PandasMissingValue::None);
 
-    options.set_output_config(PandasOutputConfig{PandasStringFormat::ARROW_LARGE_STRING});
-    EXPECT_EQ(const_options.pandas_none_value_for_type(utf), PandasMissingValue::None);
-    EXPECT_EQ(const_options.pandas_none_value_for_type(ascii), PandasMissingValue::None);
-    EXPECT_EQ(const_options.pandas_none_value_for_type(empty), PandasMissingValue::None);
+    const DecodeOptions nans_only{false, PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY}};
+    EXPECT_EQ(nans_only.pandas_none_value_for_type(utf), PandasMissingValue::NaN);
+    EXPECT_EQ(nans_only.pandas_none_value_for_type(ascii), PandasMissingValue::None);
+    EXPECT_EQ(nans_only.pandas_none_value_for_type(empty), PandasMissingValue::None);
+    EXPECT_EQ(nans_only.pandas_none_value_for_type(fixed_utf), PandasMissingValue::None);
 
-    options.set_output_config(ArrowOutputConfig{});
-    EXPECT_THROW(static_cast<void>(const_options.pandas_none_value_for_type(utf)), InternalException);
+    const DecodeOptions arrow_strings{false, PandasOutputConfig{PandasStringFormat::ARROW_LARGE_STRING}};
+    EXPECT_EQ(arrow_strings.pandas_none_value_for_type(utf), PandasMissingValue::None);
+    EXPECT_EQ(arrow_strings.pandas_none_value_for_type(ascii), PandasMissingValue::None);
+    EXPECT_EQ(arrow_strings.pandas_none_value_for_type(empty), PandasMissingValue::None);
+
+    const DecodeOptions arrow{false, ResolvedArrowOutputConfig{}};
+    EXPECT_THROW(static_cast<void>(arrow.pandas_none_value_for_type(utf)), InternalException);
 }
 
 TEST(PythonEmptyHandler, ConvertTypeRespectsDestinationType) {
@@ -69,8 +68,7 @@ TEST(PythonEmptyHandler, ConvertTypeRespectsDestinationType) {
         Column source(source_desc);
         Column dest(dest_desc);
         dest.allocate_and_advance_by(sizeof(PyObject*));
-        ReadOptions options;
-        options.set_output_config(PandasOutputConfig{format});
+        const DecodeOptions options{false, PandasOutputConfig{format}};
         std::any handler_data{PythonHandlerData{}};
 
         PythonEmptyHandler{}.convert_type(
@@ -93,8 +91,7 @@ TEST(PythonEmptyHandler, ConvertTypeRespectsDestinationType) {
 TEST(PythonEmptyHandler, DefaultInitializeKeepsEmptyAsNone) {
     using namespace arcticdb;
 
-    ReadOptions options;
-    options.set_output_config(PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY});
+    const DecodeOptions options{false, PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY}};
     std::any handler_data{PythonHandlerData{}};
     ChunkedBuffer buffer = ChunkedBuffer::presized(sizeof(PyObject*));
 
@@ -120,8 +117,7 @@ TEST(PythonStringHandler, DefaultInitializeRespectsStringType) {
         auto handler = get_type_handler(OutputFormat::PANDAS, make_scalar_type(type));
         ASSERT_NE(handler, nullptr);
 
-        ReadOptions options;
-        options.set_output_config(PandasOutputConfig{format});
+        const DecodeOptions options{false, PandasOutputConfig{format}};
         std::any handler_data{PythonHandlerData{}};
         ChunkedBuffer buffer = ChunkedBuffer::presized(sizeof(PyObject*));
         handler->default_initialize(buffer, 0, sizeof(PyObject*), DecodePathData{}, handler_data, options);
@@ -153,8 +149,7 @@ TEST(PythonStringHandler, PresentNullRespectsStringFormatAndEncoding) {
         PythonHandlerData handler_data;
         PyObject* output = nullptr;
 
-        ReadOptions options;
-        options.set_output_config(PandasOutputConfig{format});
+        const DecodeOptions options{false, PandasOutputConfig{format}};
         write_python_dynamic_strings_to_dest(
                 &output,
                 source,

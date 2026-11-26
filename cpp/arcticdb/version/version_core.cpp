@@ -49,10 +49,8 @@
 
 namespace arcticdb::version_store {
 
-[[nodiscard]] static ReadOptions defragmentation_read_options_generator(const WriteOptions& options) {
-    ReadOptions read_options;
-    read_options.set_dynamic_schema(options.dynamic_schema);
-    return read_options;
+[[nodiscard]] static ReadSettings defragmentation_read_settings(const WriteOptions& options) {
+    return {.dynamic_schema_ = options.dynamic_schema};
 }
 
 namespace ranges = std::ranges;
@@ -830,11 +828,11 @@ std::shared_ptr<std::unordered_set<std::string>> columns_to_decode(
 
 folly::Future<std::vector<EntityId>> read_and_schedule_processing(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query, const ReadSettings& read_settings,
         std::shared_ptr<ComponentManager> component_manager, const bool decode = true, const bool fail_fast = true
 ) {
     const ProcessingConfig processing_config{
-            opt_false(read_options.dynamic_schema()),
+            read_settings.dynamic_schema_,
             pipeline_context->rows_,
             pipeline_context->on_disk_descriptor().index().type()
     };
@@ -886,7 +884,7 @@ struct ReadModifyWriteFlags {
 };
 
 folly::Future<std::vector<EntityId>> read_modify_write_data_keys(
-        const std::shared_ptr<Store>& store, std::shared_ptr<ReadQuery> read_query, const ReadOptions& read_options,
+        const std::shared_ptr<Store>& store, std::shared_ptr<ReadQuery> read_query, const ReadSettings& read_settings,
         const IndexPartialKey& target_partial_index_key, const std::shared_ptr<PipelineContext>& pipeline_context,
         std::shared_ptr<ComponentManager> component_manager, const ReadModifyWriteFlags& flags,
         std::shared_ptr<DeDupMap> de_dup_map = std::make_shared<DeDupMap>()
@@ -907,7 +905,7 @@ folly::Future<std::vector<EntityId>> read_modify_write_data_keys(
             store,
             pipeline_context,
             read_query,
-            read_options,
+            read_settings,
             component_manager,
             flags.decode_and_encode,
             flags.fail_fast
@@ -1271,7 +1269,7 @@ folly::Future<AtomKey> async_write_metadata_impl(
 }
 
 folly::Future<ReadVersionOutput> read_multi_key(
-        const std::shared_ptr<Store>& store, const ReadOptions& read_options, const SegmentInMemory& index_key_seg,
+        const std::shared_ptr<Store>& store, const ReadSettings& read_settings, const SegmentInMemory& index_key_seg,
         std::shared_ptr<std::any> handler_data, AtomKey&& key
 ) {
     std::vector<AtomKey> keys;
@@ -1284,7 +1282,7 @@ folly::Future<ReadVersionOutput> read_multi_key(
     VersionedItem versioned_item{std::move(dup)};
     TimeseriesDescriptor multi_key_desc{index_key_seg.index_descriptor()};
 
-    return read_frame_for_version(store, versioned_item, std::make_shared<ReadQuery>(), read_options, handler_data)
+    return read_frame_for_version(store, versioned_item, std::make_shared<ReadQuery>(), read_settings, handler_data)
             .thenValue([multi_key_desc = std::move(multi_key_desc),
                         keys = std::move(keys),
                         key = std::move(key)](ReadVersionOutput&& read_version_output) mutable {
@@ -1589,11 +1587,11 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
  */
 folly::Future<std::vector<SliceAndKey>> read_process_and_collect(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options
+        const std::shared_ptr<ReadQuery>& read_query, const ReadSettings& read_settings
 ) {
     auto component_manager = std::make_shared<ComponentManager>();
-    pipeline_context->set_output_schema(generate_output_schema(*pipeline_context, *read_query));
-    return read_and_schedule_processing(store, pipeline_context, read_query, read_options, component_manager)
+    pipeline_context->set_output_schema(generate_output_schema(*pipeline_context, *read_query), read_settings);
+    return read_and_schedule_processing(store, pipeline_context, read_query, read_settings, component_manager)
             .thenValue([component_manager, pipeline_context, read_query](std::vector<EntityId>&& processed_entity_ids) {
                 auto proc = gather_entities<
                         std::shared_ptr<SegmentInMemory>,
@@ -1719,7 +1717,7 @@ void check_can_perform_processing(
 
 static void read_indexed_keys_to_pipeline(
         const std::shared_ptr<PipelineContext>& pipeline_context, ReadQuery& read_query,
-        const ReadOptions& read_options, IndexInformation& index_information
+        const ReadSettings& read_settings, IndexInformation& index_information
 ) {
     auto maybe_reader = get_index_segment_reader(pipeline_context, std::move(index_information.index_));
     if (!maybe_reader) {
@@ -1737,7 +1735,7 @@ static void read_indexed_keys_to_pipeline(
     const bool bucketize_dynamic = index_segment_reader.bucketize_dynamic();
     pipeline_context->set_on_disk_descriptor(tsd.as_stream_descriptor());
 
-    const bool dynamic_schema = opt_false(read_options.dynamic_schema());
+    const bool dynamic_schema = read_settings.dynamic_schema_;
     auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
             read_query, pipeline_context, dynamic_schema, bucketize_dynamic
     );
@@ -1774,7 +1772,7 @@ static void read_indexed_keys_to_pipeline(
 static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
         const std::shared_ptr<Store>& store, std::shared_ptr<PipelineContext>& pipeline_context,
         const std::optional<std::vector<StageResult>>& stage_results, const ReadQuery& read_query,
-        const ReadOptions& read_options, const ReadIncompletesFlags& flags
+        const ReadSettings& read_settings, const ReadIncompletesFlags& flags
 ) {
 
     std::vector<AppendMapEntry> incompletes;
@@ -1847,7 +1845,7 @@ static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
         pipeline_context->slice_and_keys_.emplace_back(std::move(entry.slice_and_key_));
     }
 
-    pipeline_context->generate_string_coerced_descriptor(read_options);
+    pipeline_context->generate_string_coerced_descriptor(read_settings);
     pipeline_context->generate_filtered_field_descriptors(read_query.columns);
     pipeline_context->total_rows_ = pipeline_context->calc_rows();
     return true;
@@ -1952,8 +1950,8 @@ void init_sparse_dst_column_before_copy(
 
 void copy_frame_data_to_buffer(
         SegmentInMemory& destination, size_t target_index, SegmentInMemory& source, size_t source_index,
-        const RowRange& row_range, DecodePathData shared_data, std::any& handler_data, const ReadOptions& read_options,
-        const std::optional<Value>& default_value
+        const RowRange& row_range, DecodePathData shared_data, std::any& handler_data,
+        const DecodeOptions& decode_options, const std::optional<Value>& default_value
 ) {
     const auto num_rows = row_range.diff();
     if (num_rows == 0) {
@@ -1972,7 +1970,7 @@ void copy_frame_data_to_buffer(
             dst_column.type(),
             destination.field(target_index).name()
     );
-    auto output_format_for_column = read_options.output_format_for_column_type(dst_column.type());
+    auto output_format_for_column = decode_options.output_format_for_column_type(dst_column.type());
     if (auto handler = get_type_handler(output_format_for_column, src_column.type(), dst_column.type()); handler) {
         const auto type_size = data_type_size(dst_column.type());
         const ColumnMapping mapping{
@@ -1987,7 +1985,7 @@ void copy_frame_data_to_buffer(
                 target_index
         };
         handler->convert_type(
-                src_column, dst_column, mapping, shared_data, handler_data, source.string_pool_ptr(), read_options
+                src_column, dst_column, mapping, shared_data, handler_data, source.string_pool_ptr(), decode_options
         );
     } else {
         auto src_data = src_column.data();
@@ -2130,13 +2128,13 @@ struct CopyToBufferTask : async::BaseTask {
     size_t required_fields_count_;
     DecodePathData shared_data_;
     std::shared_ptr<std::any> handler_data_;
-    const ReadOptions read_options_;
+    const DecodeOptions decode_options_;
     std::shared_ptr<PipelineContext> pipeline_context_;
 
     CopyToBufferTask(
             SegmentInMemory&& source_segment, SegmentInMemory target_segment, FrameSlice frame_slice,
             size_t required_fields_count, DecodePathData shared_data, std::shared_ptr<std::any> handler_data,
-            const ReadOptions& read_options, std::shared_ptr<PipelineContext> pipeline_context
+            std::shared_ptr<PipelineContext> pipeline_context
     ) :
         source_segment_(std::move(source_segment)),
         target_segment_(std::move(target_segment)),
@@ -2144,7 +2142,7 @@ struct CopyToBufferTask : async::BaseTask {
         required_fields_count_(required_fields_count),
         shared_data_(std::move(shared_data)),
         handler_data_(handler_data),
-        read_options_(read_options),
+        decode_options_(pipeline_context->decode_options()),
         pipeline_context_(std::move(pipeline_context)) {}
 
     folly::Unit operator()() {
@@ -2166,7 +2164,7 @@ struct CopyToBufferTask : async::BaseTask {
                         frame_slice_.row_range,
                         shared_data_,
                         *handler_data_,
-                        read_options_,
+                        decode_options_,
                         {}
                 );
             } else {
@@ -2193,7 +2191,7 @@ struct CopyToBufferTask : async::BaseTask {
                         frame_slice_.row_range,
                         shared_data_,
                         *handler_data_,
-                        read_options_,
+                        decode_options_,
                         default_value
                 );
             }
@@ -2204,7 +2202,7 @@ struct CopyToBufferTask : async::BaseTask {
 
 folly::Future<folly::Unit> copy_segments_to_frame(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        SegmentInMemory frame, std::shared_ptr<std::any> handler_data, const ReadOptions& read_options
+        SegmentInMemory frame, std::shared_ptr<std::any> handler_data
 ) {
     const auto required_fields_count =
             pipelines::index::required_fields_info(
@@ -2223,7 +2221,6 @@ folly::Future<folly::Unit> copy_segments_to_frame(
                 required_fields_count,
                 shared_data,
                 handler_data,
-                read_options,
                 pipeline_context
         }));
     }
@@ -2232,7 +2229,7 @@ folly::Future<folly::Unit> copy_segments_to_frame(
 
 folly::Future<SegmentInMemory> prepare_output_frame(
         std::vector<SliceAndKey>&& items, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<Store>& store, const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<Store>& store, std::shared_ptr<std::any> handler_data
 ) {
     pipeline_context->clear_vectors();
     pipeline_context->slice_and_keys_ = std::move(items);
@@ -2246,9 +2243,10 @@ folly::Future<SegmentInMemory> prepare_output_frame(
         row.set_string_pool(row.slice_and_key().segment(store).string_pool_ptr());
     }
 
-    auto frame = allocate_frame(pipeline_context, read_options);
-    return copy_segments_to_frame(store, pipeline_context, frame, handler_data, read_options)
-            .thenValue([frame](auto&&) { return frame; });
+    auto frame = allocate_frame(pipeline_context);
+    return copy_segments_to_frame(store, pipeline_context, frame, handler_data).thenValue([frame](auto&&) {
+        return frame;
+    });
 }
 
 // This future will complete on an IO thread
@@ -2297,7 +2295,7 @@ AtomKey index_key_to_column_stats_key(const IndexTypeKey& index_key) {
 }
 
 void create_column_stats_impl(
-        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadOptions& read_options,
+        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadSettings& read_settings,
         const std::shared_ptr<ReadQuery>& read_query
 ) {
     using namespace arcticdb::pipelines;
@@ -2365,7 +2363,7 @@ void create_column_stats_impl(
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->stream_id_ = versioned_item.key_.id();
     read_query->add_clauses(std::vector{std::make_shared<Clause>(std::move(*clause))});
-    read_indexed_keys_to_pipeline(pipeline_context, *read_query, read_options, index_info);
+    read_indexed_keys_to_pipeline(pipeline_context, *read_query, read_settings, index_info);
 
     // Now pipeline_context->slice_and_keys_ contains all the slices that have any intersection with the requested range
     // and we're about to recalculate them. So drop them from old_column_stats_rows. Our end result will be the union of
@@ -2380,7 +2378,7 @@ void create_column_stats_impl(
 
     auto component_manager = std::make_shared<ComponentManager>();
     auto processed_entity_ids =
-            read_and_schedule_processing(store, pipeline_context, read_query, read_options, component_manager).get();
+            read_and_schedule_processing(store, pipeline_context, read_query, read_settings, component_manager).get();
 
     auto [new_column_stats_rows] = component_manager->get_components<ColumnStatsRow>(processed_entity_ids);
     if (new_column_stats_rows.empty()) {
@@ -2458,25 +2456,23 @@ ColumnStats get_column_stats_info_impl(const std::shared_ptr<Store>& store, cons
 
 folly::Future<SegmentInMemory> do_direct_read_or_process(
         const std::shared_ptr<Store>& store, const std::shared_ptr<ReadQuery>& read_query,
-        const ReadOptions& read_options, const std::shared_ptr<PipelineContext>& pipeline_context,
+        const ReadSettings& read_settings, const std::shared_ptr<PipelineContext>& pipeline_context,
         const DecodePathData& shared_data, std::shared_ptr<std::any> handler_data
 ) {
     const bool direct_read = read_query->clauses_.empty();
     if (!direct_read) {
         ARCTICDB_SAMPLE(RunPipelineAndOutput, 0)
-        return read_process_and_collect(store, pipeline_context, read_query, read_options)
-                .thenValue([store, pipeline_context, read_options, handler_data](std::vector<SliceAndKey>&& segs) {
-                    return prepare_output_frame(std::move(segs), pipeline_context, store, read_options, handler_data);
+        return read_process_and_collect(store, pipeline_context, read_query, read_settings)
+                .thenValue([store, pipeline_context, handler_data](std::vector<SliceAndKey>&& segs) {
+                    return prepare_output_frame(std::move(segs), pipeline_context, store, handler_data);
                 });
     } else {
         ARCTICDB_SAMPLE(MarkAndReadDirect, 0)
         mark_index_slices(pipeline_context);
-        auto frame = allocate_frame(pipeline_context, read_options);
+        auto frame = allocate_frame(pipeline_context);
         util::print_total_mem_usage(__FILE__, __LINE__, __FUNCTION__);
         ARCTICDB_DEBUG(log::version(), "Fetching frame data");
-        return fetch_data(
-                std::move(frame), pipeline_context, store, *read_query, read_options, shared_data, handler_data
-        );
+        return fetch_data(std::move(frame), pipeline_context, store, *read_query, shared_data, handler_data);
     }
 }
 
@@ -2593,13 +2589,13 @@ std::optional<DeleteIncompleteKeysOnExit> get_delete_keys_on_failure(
 static void read_indexed_keys_for_compaction(
         const CompactIncompleteParameters& parameters, const UpdateInfo& update_info,
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        ReadQuery& read_query, const ReadOptions& read_options
+        ReadQuery& read_query, const ReadSettings& read_settings
 ) {
     const bool append_to_existing = parameters.append_ && update_info.previous_index_key_.has_value();
     if (append_to_existing) {
         const auto& key = *(update_info.previous_index_key_);
         IndexInformation index_info = read_index_key_without_column_stats(store, key).get();
-        read_indexed_keys_to_pipeline(pipeline_context, read_query, read_options, index_info);
+        read_indexed_keys_to_pipeline(pipeline_context, read_query, read_settings, index_info);
     }
 }
 
@@ -2637,7 +2633,7 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
     auto read_query = ReadQuery{};
 
     read_indexed_keys_for_compaction(
-            compaction_parameters, update_info, store, pipeline_context, read_query, ReadOptions{}
+            compaction_parameters, update_info, store, pipeline_context, read_query, ReadSettings{}
     );
     validate_slicing_policy_for_compaction(compaction_parameters, update_info, pipeline_context, write_options);
     const auto num_versioned_rows = pipeline_context->total_rows_;
@@ -2657,7 +2653,7 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
             pipeline_context,
             compaction_parameters.stage_results,
             read_query,
-            ReadOptions{},
+            ReadSettings{},
             read_incomplete_flags
     );
 
@@ -2691,13 +2687,12 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
                         pipeline_context->on_disk_descriptor(),
                         write_options.dynamic_schema
                 }));
-                ReadOptions read_options;
-                read_options.set_dynamic_schema(write_options.dynamic_schema);
+                const ReadSettings read_settings{.dynamic_schema_ = write_options.dynamic_schema};
                 auto segments = read_process_and_collect(
                                         store,
                                         pipeline_context,
                                         std::make_shared<ReadQuery>(std::move(read_query)),
-                                        read_options
+                                        read_settings
                 )
                                         .get();
                 if (compaction_parameters.append_ && update_info.previous_index_key_ && !segments.empty()) {
@@ -2778,11 +2773,10 @@ std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
 ) {
 
     ReadQuery read_query;
-    ReadOptions read_options;
-    read_options.set_dynamic_schema(true);
+    const ReadSettings read_settings{.dynamic_schema_ = true};
     std::optional<SegmentInMemory> last_indexed;
     read_indexed_keys_for_compaction(
-            compaction_parameters, update_info, store, pipeline_context, read_query, ReadOptions{}
+            compaction_parameters, update_info, store, pipeline_context, read_query, ReadSettings{}
     );
     validate_slicing_policy_for_compaction(compaction_parameters, update_info, pipeline_context, write_options);
     const bool append_to_existing = compaction_parameters.append_ && update_info.previous_index_key_.has_value();
@@ -2802,7 +2796,7 @@ std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
             pipeline_context,
             compaction_parameters.stage_results,
             read_query,
-            ReadOptions{},
+            ReadSettings{},
             read_incomplete_flags
     );
 
@@ -2891,9 +2885,7 @@ PredefragmentationInfo get_pre_defragmentation_info(
     auto read_query = std::make_shared<ReadQuery>();
     const auto& key = *(update_info.previous_index_key_);
     IndexInformation index_info = read_index_key_without_column_stats(store, key).get();
-    read_indexed_keys_to_pipeline(
-            pipeline_context, *read_query, defragmentation_read_options_generator(options), index_info
-    );
+    read_indexed_keys_to_pipeline(pipeline_context, *read_query, defragmentation_read_settings(options), index_info);
 
     using CompactionStartInfo = std::pair<size_t, size_t>; // row, segment_append_after
     std::vector<CompactionStartInfo> first_col_segment_idx;
@@ -2978,7 +2970,7 @@ VersionedItem defragment_symbol_data_impl(
                                         store,
                                         pre_defragmentation_info.pipeline_context,
                                         pre_defragmentation_info.read_query,
-                                        defragmentation_read_options_generator(options)
+                                        defragmentation_read_settings(options)
                 )
                                         .get();
                 using IndexType = std::remove_reference_t<decltype(idx)>;
@@ -3081,7 +3073,7 @@ void set_row_id_if_index_only(
 
 std::shared_ptr<PipelineContext> setup_pipeline_context(
         const std::shared_ptr<Store>& store, VersionIdentifier version_info, ReadQuery& read_query,
-        const ReadOptions& read_options
+        const ReadSettings& read_settings
 ) {
     using namespace arcticdb::pipelines;
     auto pipeline_context = std::make_shared<PipelineContext>();
@@ -3096,7 +3088,7 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
             },
             [&](const std::shared_ptr<IndexInformation>& index_info) {
                 pipeline_context->stream_id_ = to_atom(index_info->index_.first).id();
-                read_indexed_keys_to_pipeline(pipeline_context, read_query, read_options, *index_info);
+                read_indexed_keys_to_pipeline(pipeline_context, read_query, read_settings, *index_info);
             }
     );
 
@@ -3104,7 +3096,7 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
         return pipeline_context;
     }
 
-    if (read_options.get_incompletes()) {
+    if (read_settings.incompletes_) {
         util::check(
                 std::holds_alternative<IndexRange>(read_query.row_filter), "Streaming read requires date range filter"
         );
@@ -3112,10 +3104,10 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
         const auto existing_range = pipeline_context->index_range();
         if (!existing_range.specified_ || query_range.end_ > existing_range.end_) {
             const ReadIncompletesFlags read_incompletes_flags{
-                    .dynamic_schema = opt_false(read_options.dynamic_schema()), .has_active_version = has_active_version
+                    .dynamic_schema = read_settings.dynamic_schema_, .has_active_version = has_active_version
             };
             read_incompletes_to_pipeline(
-                    store, pipeline_context, std::nullopt, read_query, read_options, read_incompletes_flags
+                    store, pipeline_context, std::nullopt, read_query, read_settings, read_incompletes_flags
             );
         }
     }
@@ -3127,8 +3119,9 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
         );
     }
 
-    pipeline_context->generate_string_coerced_descriptor(read_options);
+    pipeline_context->generate_string_coerced_descriptor(read_settings);
     pipeline_context->generate_filtered_field_descriptors(read_query.columns);
+    pipeline_context->resolve_decode_options(read_settings);
     return pipeline_context;
 }
 
@@ -3154,76 +3147,43 @@ VersionedItem generate_result_versioned_item(const VersionIdentifier& version_in
     );
 }
 
-// TODO 12841500984: Maybe move these to schema_combine.cpp?
-ReadOptions modify_read_options_from_norm_meta(
-        const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
-) {
-    // TODO: Handle ndarray data when requesting ARROW output
-    if (norm_meta.has_np() && read_options.output_format_for_frame() == OutputFormat::PANDAS) {
-        // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as
-        // object
-        auto modified_read_options = read_options.clone();
-        modified_read_options.set_output_config(PandasOutputConfig{PandasStringFormat::OBJECT});
-        return modified_read_options;
-    } else if (read_options.output_format_for_frame() == OutputFormat::ARROW) {
-        auto modified_read_options = read_options.clone();
-        modify_arrow_output_config_from_norm_meta(norm_meta, modified_read_options.arrow_output_config());
-        return modified_read_options;
-    }
-    // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
-    return read_options;
-}
-
-static ReadOptions modify_read_options_from_norm_meta(const PipelineContext& context, const ReadOptions& read_options) {
-    if (context.has_normalization()) {
-        return modify_read_options_from_norm_meta(context.normalization(), read_options);
-    } else {
-        // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
-        return read_options;
-    }
-}
-
 folly::Future<ReadVersionOutput> read_frame_for_version(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query, const ReadSettings& read_settings,
         std::shared_ptr<std::any> handler_data
 ) {
-    auto start_pipeline = [store, read_query, read_options, handler_data](VersionIdentifier&& resolved_version) {
+    auto start_pipeline = [store, read_query, read_settings, handler_data](VersionIdentifier&& resolved_version) {
         auto res_versioned_item = generate_result_versioned_item(resolved_version);
         return async::submit_io_task(
-                       SetupPipelineContextTask{store, std::move(resolved_version), read_query, read_options}
+                       SetupPipelineContextTask{store, std::move(resolved_version), read_query, read_settings}
         )
                 .via(&async::cpu_executor())
                 .thenValue([store,
                             read_query,
-                            read_options,
+                            read_settings,
                             res_versioned_item = std::move(res_versioned_item),
                             handler_data](auto&& pipeline_context) mutable {
                     if (pipeline_context->multi_key_) {
                         return read_multi_key(
                                 store,
-                                read_options,
+                                read_settings,
                                 *pipeline_context->multi_key_,
                                 handler_data,
                                 std::move(res_versioned_item.key_)
                         );
                     }
-                    auto modified_read_options = modify_read_options_from_norm_meta(*pipeline_context, read_options);
                     ARCTICDB_DEBUG(log::version(), "Fetching data to frame");
                     DecodePathData shared_data;
                     return do_direct_read_or_process(
-                                   store, read_query, modified_read_options, pipeline_context, shared_data, handler_data
+                                   store, read_query, read_settings, pipeline_context, shared_data, handler_data
                     )
                             .thenValue([res_versioned_item = std::move(res_versioned_item),
                                         pipeline_context,
-                                        modified_read_options,
                                         handler_data,
                                         read_query,
                                         shared_data](auto&& frame) mutable {
                                 ARCTICDB_DEBUG(log::version(), "Reduce and fix columns");
-                                return reduce_and_fix_columns(
-                                               pipeline_context, frame, modified_read_options, handler_data
-                                )
+                                return reduce_and_fix_columns(pipeline_context, frame, handler_data)
                                         .via(&async::cpu_executor())
                                         .thenValue([res_versioned_item,
                                                     pipeline_context,
@@ -3254,7 +3214,7 @@ folly::Future<ReadVersionOutput> read_frame_for_version(
 
 folly::Future<VersionedItem> read_modify_write_impl(
         const std::shared_ptr<Store>& store, const std::shared_ptr<ReadQuery>& read_query,
-        const ReadOptions& read_options, const WriteOptions& write_options,
+        const ReadSettings& read_settings, const WriteOptions& write_options,
         const IndexPartialKey& target_partial_index_key, const std::shared_ptr<PipelineContext>& pipeline_context,
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 ) {
@@ -3262,7 +3222,7 @@ folly::Future<VersionedItem> read_modify_write_impl(
     return read_modify_write_data_keys(
                    store,
                    read_query,
-                   read_options,
+                   read_settings,
                    target_partial_index_key,
                    pipeline_context,
                    component_manager,
@@ -3311,7 +3271,7 @@ folly::Future<VersionedItem> read_modify_write_impl(
 }
 
 folly::Future<AtomKey> merge_update_impl(
-        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadOptions& read_options,
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadSettings& read_settings,
         const WriteOptions& write_options, const IndexPartialKey& target_partial_index_key,
         std::vector<std::string>&& on, const MergeStrategy& strategy, std::shared_ptr<InputFrame> source,
         std::shared_ptr<DeDupMap> de_dup_map
@@ -3335,7 +3295,7 @@ folly::Future<AtomKey> merge_update_impl(
 
     read_query->clauses_.push_back(merge_update_clause);
     std::shared_ptr<PipelineContext> pipeline_context =
-            setup_pipeline_context(store, std::move(index_information), *read_query, read_options);
+            setup_pipeline_context(store, std::move(index_information), *read_query, read_settings);
 
     // The target is empty.
     if (pipeline_context->rows_ == 0) {
@@ -3395,7 +3355,7 @@ folly::Future<AtomKey> merge_update_impl(
     return read_modify_write_data_keys(
                    store,
                    read_query,
-                   read_options,
+                   read_settings,
                    target_partial_index_key,
                    pipeline_context,
                    component_manager,
@@ -3686,13 +3646,12 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                 auto frame =
                         compact_data_frame.has_value() ? compact_data_frame->frame_ : std::shared_ptr<InputFrame>();
                 IndexPartialKey target_partial_index_key{stream_id, update_info.next_version_id_};
-                ReadOptions read_options;
-                read_options.set_dynamic_schema(dynamic_schema);
+                const ReadSettings read_settings{.dynamic_schema_ = dynamic_schema};
                 auto component_manager = std::make_shared<ComponentManager>();
                 return read_modify_write_data_keys(
                                store,
                                read_query,
-                               read_options,
+                               read_settings,
                                target_partial_index_key,
                                pipeline_context,
                                component_manager,
@@ -3823,12 +3782,11 @@ folly::Future<std::optional<AtomKey>> async_rename_columns_arrow_compat_impl(
                                 return folly::makeFuture(std::move(pipeline_context->slice_and_keys_));
                             } else {
                                 auto component_manager = std::make_shared<ComponentManager>();
-                                ReadOptions read_options;
-                                read_options.set_dynamic_schema(write_options.dynamic_schema);
+                                const ReadSettings read_settings{.dynamic_schema_ = write_options.dynamic_schema};
                                 return read_modify_write_data_keys(
                                                store,
                                                read_query,
-                                               read_options,
+                                               read_settings,
                                                target_partial_index_key,
                                                pipeline_context,
                                                component_manager,
@@ -3890,7 +3848,7 @@ folly::Future<std::optional<AtomKey>> async_rename_columns_arrow_compat_impl(
 
 folly::Future<SymbolProcessingResult> read_and_process(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query, const ReadSettings& read_settings,
         std::shared_ptr<ComponentManager> component_manager
 ) {
     folly::Future<VersionIdentifier> resolved{version_info};
@@ -3902,11 +3860,11 @@ folly::Future<SymbolProcessingResult> read_and_process(
     return std::move(resolved)
             .via(&async::cpu_executor())
             .thenValueInline(
-                    [store, version_info, read_query, read_options, component_manager](auto&& resolved_version
+                    [store, version_info, read_query, read_settings, component_manager](auto&& resolved_version
                     ) -> folly::Future<SymbolProcessingResult> {
                         auto res_versioned_item = generate_result_versioned_item(resolved_version);
                         auto pipeline_context =
-                                setup_pipeline_context(store, std::move(resolved_version), *read_query, read_options);
+                                setup_pipeline_context(store, std::move(resolved_version), *read_query, read_settings);
 
                         schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
                                 !pipeline_context->multi_key_,
@@ -3925,7 +3883,7 @@ folly::Future<SymbolProcessingResult> read_and_process(
                         ARCTICDB_DEBUG(log::version(), "Fetching data to frame");
 
                         return read_and_schedule_processing(
-                                       store, pipeline_context, read_query, read_options, std::move(component_manager)
+                                       store, pipeline_context, read_query, read_settings, std::move(component_manager)
                         )
                                 .thenValueInline([res_versioned_item = std::move(res_versioned_item),
                                                   pipeline_context,

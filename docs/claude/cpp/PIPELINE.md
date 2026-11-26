@@ -125,6 +125,32 @@ none it takes the direct path above (`fetch_data()`); with clauses it goes throu
 have separate read-concurrency controls — `VersionStore.SegmentReadWindow` and
 `VersionStore.NumProcessingUnitsLive` apply only to the clause pipeline.
 
+### Read options
+
+Three types (`pipeline/read_options.hpp`), each built from the previous one:
+
+| Type | Holds | Built by | Used by |
+|------|-------|----------|---------|
+| `ReadOptions` | What a read overrides, as optionals: `dynamic_schema`, `incompletes`, `force_strings_to_*`, plus `RequestedOutputFormat`, a `PandasOutputConfig` and an `ArrowOutputConfig` whose string formats may be unset | Python | Python bindings, `version_store_api` |
+| `ReadSettings` | The same with concrete flags | `resolve_read_settings`, at each `LocalVersionedEngine` read entry point, taking unset flags from `cfg().write_options()` | Version resolution, pipeline setup, incompletes, clause processing |
+| `DecodeOptions` | `segment_schemas_vary` and a concrete `variant<PandasOutputConfig, ResolvedArrowOutputConfig>` | `resolve_decode_options`, against the output normalization metadata and descriptor | Frame allocation, decoding, `reduce_and_fix_columns`, the `ITypeHandler` interface |
+
+- `DecodeOptions` lives on the `PipelineContext` (`decode_options()`). It is resolved at the end of
+  `setup_pipeline_context`, and again by `set_output_schema(FrameSchema&&, const ReadSettings&)` once processing knows
+  the output schema. Contexts that do not come from a read decode as pandas.
+- `segment_schemas_vary` is the library's dynamic schema setting, and is always true for a join
+  (`setup_join_pipeline_context`), whose symbols' row slices lack the columns only other symbols have. Row slices are
+  then decoded by name with promotion, and absent columns are backfilled.
+- `resolve_arrow_output_config` resolves each output field's Arrow string format once:
+  1. A per-column request format, if set. A per-column entry left unset takes the written format, else the default.
+  2. Otherwise the request default, if set.
+  3. Otherwise the written format in `NormalizationMetadata.Arrow.columns`, else `LARGE_STRING`.
+  4. A field named `__idx__x` that matches none of these is looked up again as `x`.
+- ndarray data read as pandas forces object strings.
+- `arrow_output_format(requested_output_format, norm_meta)` decides pandas, PyArrow or Polars output. It is used by
+  `resolve_decode_options` and by `create_python_read_result` on each result and multi-key node.
+- `DecodeOptions` shares immutable data, so copying it into each decoding task is cheap.
+
 ## Column Stats Filtering
 
 ### Location

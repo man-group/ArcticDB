@@ -212,16 +212,16 @@ folly::Future<folly::Unit> LocalVersionedEngine::delete_unreferenced_pruned_inde
 }
 
 void LocalVersionedEngine::create_column_stats_internal(
-        const VersionedItem& versioned_item, const ReadOptions& read_options,
+        const VersionedItem& versioned_item, const ReadSettings& read_settings,
         const std::shared_ptr<ReadQuery>& read_query
 ) {
     ARCTICDB_RUNTIME_SAMPLE(CreateColumnStatsInternal, 0)
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: create_column_stats");
-    create_column_stats_impl(store(), versioned_item, read_options, read_query);
+    create_column_stats_impl(store(), versioned_item, read_settings, read_query);
 }
 
 void LocalVersionedEngine::create_column_stats_version_internal(
-        const StreamId& stream_id, const VersionQuery& version_query, const ReadOptions& read_options,
+        const StreamId& stream_id, const VersionQuery& version_query, const ReadSettings& read_settings,
         const std::shared_ptr<ReadQuery>& read_query
 ) {
     auto versioned_item = get_version_to_read(stream_id, version_query);
@@ -230,7 +230,7 @@ void LocalVersionedEngine::create_column_stats_version_internal(
             "create_column_stats_version_internal: version not found for stream '{}'",
             stream_id
     );
-    create_column_stats_internal(versioned_item.value(), read_options, read_query);
+    create_column_stats_internal(versioned_item.value(), read_settings, read_query);
 }
 
 void LocalVersionedEngine::drop_column_stats_internal(const VersionedItem& versioned_item) {
@@ -452,11 +452,11 @@ IndexRange LocalVersionedEngine::get_index_range(const StreamId& stream_id, cons
 }
 
 VersionIdentifier get_version_identifier(
-        const StreamId& stream_id, const VersionQuery& version_query, const ReadOptions& read_options,
+        const StreamId& stream_id, const VersionQuery& version_query, const ReadSettings& read_settings,
         const std::optional<VersionedItem>& version
 ) {
     if (!version) {
-        if (opt_false(read_options.incompletes())) {
+        if (read_settings.incompletes_) {
             log::version().warn("No index: Key not found for {}, will attempt to use incomplete segments.", stream_id);
             return stream_id;
         } else {
@@ -475,6 +475,7 @@ ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal
         const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
 ) {
     py::gil_scoped_release release_gil;
+    const auto read_settings = resolve_read_settings(read_options, cfg().write_options().dynamic_schema());
     const auto identifier = util::variant_match(
             version_query.content_,
             [&](const std::shared_ptr<PreloadedIndexQuery>& preloaded_index_query) -> VersionIdentifier {
@@ -491,11 +492,11 @@ ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal
             },
             [&](const auto&) -> VersionIdentifier {
                 auto version = get_version_to_read(stream_id, version_query);
-                return get_version_identifier(stream_id, version_query, read_options, version);
+                return get_version_identifier(stream_id, version_query, read_settings, version);
             }
     );
 
-    auto root_result = read_frame_for_version(store(), identifier, read_query, read_options, handler_data).get();
+    auto root_result = read_frame_for_version(store(), identifier, read_query, read_settings, handler_data).get();
     auto& keys = root_result.frame_and_descriptor_.keys_;
     if (keys.empty()) {
         return {std::move(root_result), {}};
@@ -503,7 +504,7 @@ ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal
         std::vector<folly::Future<ReadVersionOutput>> node_futures;
         node_futures.reserve(keys.size());
         for (const auto& key : keys) {
-            node_futures.emplace_back(read_frame_for_version(store(), key, read_query, read_options, handler_data));
+            node_futures.emplace_back(read_frame_for_version(store(), key, read_query, read_settings, handler_data));
         }
         auto node_trys = folly::collectAll(node_futures).get();
         std::vector<ReadVersionOutput> node_results;
@@ -524,6 +525,7 @@ VersionedItem LocalVersionedEngine::read_modify_write_internal(
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 ) {
     py::gil_scoped_release release_gil;
+    const auto read_settings = resolve_read_settings(read_options, cfg().write_options().dynamic_schema());
 
     std::optional<VersionedItem> source_version = get_version_to_read(source_stream, version_query);
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -537,12 +539,12 @@ VersionedItem LocalVersionedEngine::read_modify_write_internal(
             std::make_shared<IndexInformation>(read_index_key_without_column_stats(store(), source_version->key_).get()
             );
     std::shared_ptr<PipelineContext> pipeline_context =
-            setup_pipeline_context(store(), resolved, *read_query, read_options);
+            setup_pipeline_context(store(), resolved, *read_query, read_settings);
     const IndexPartialKey target_partial_index_key{target_stream, target_version};
     VersionedItem versioned_item = read_modify_write_impl(
                                            store(),
                                            read_query,
-                                           read_options,
+                                           read_settings,
                                            write_options_,
                                            target_partial_index_key,
                                            pipeline_context,
@@ -1407,6 +1409,12 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
     }
     auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
     std::vector<folly::Future<ReadVersionWithNodesOutput>> read_versions_futs;
+    const auto library_dynamic_schema = cfg().write_options().dynamic_schema();
+    std::vector<ReadSettings> read_settings_per_symbol;
+    read_settings_per_symbol.reserve(stream_ids.size());
+    for (const auto& read_options : batch_read_options.read_options_per_symbol()) {
+        read_settings_per_symbol.emplace_back(resolve_read_settings(read_options, library_dynamic_schema));
+    }
 
     const auto max_batch_size = ConfigsMap::instance()->get_int("BatchRead.MaxConcurrency", 50);
     ARCTICDB_RUNTIME_DEBUG(log::inmem(), "Running batch read with a maximum concurrency of {}", max_batch_size);
@@ -1422,22 +1430,22 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
                                     &version_queries,
                                     read_query =
                                             read_queries.empty() ? std::make_shared<ReadQuery>() : read_queries[idx],
-                                    read_options = batch_read_options.at(idx),
+                                    read_settings = read_settings_per_symbol[idx],
                                     handler_data](auto&& opt_index_key) {
                             auto version_info = get_version_identifier(
                                     stream_ids[idx],
                                     version_queries[idx],
-                                    read_options,
+                                    read_settings,
                                     opt_index_key.has_value()
                                             ? std::make_optional<VersionedItem>(std::move(*opt_index_key))
                                             : std::nullopt
                             );
-                            return read_frame_for_version(store, version_info, read_query, read_options, handler_data);
+                            return read_frame_for_version(store, version_info, read_query, read_settings, handler_data);
                         })
                         .thenValue([this,
                                     read_query =
                                             read_queries.empty() ? std::make_shared<ReadQuery>() : read_queries[idx],
-                                    read_options = batch_read_options.at(idx),
+                                    read_settings = read_settings_per_symbol[idx],
                                     handler_data](ReadVersionOutput&& result) {
                             auto& keys = result.frame_and_descriptor_.keys_;
                             if (keys.empty()) {
@@ -1446,9 +1454,9 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
                                 std::vector<folly::Future<ReadVersionOutput>> node_futures;
                                 node_futures.reserve(keys.size());
                                 for (const auto& key : keys) {
-                                    node_futures.emplace_back(
-                                            read_frame_for_version(store(), key, read_query, read_options, handler_data)
-                                    );
+                                    node_futures.emplace_back(read_frame_for_version(
+                                            store(), key, read_query, read_settings, handler_data
+                                    ));
                                 }
                                 return folly::collectAll(std::move(node_futures))
                                         .via(&async::cpu_executor())
@@ -1513,11 +1521,19 @@ auto unpack_symbol_processing_results(std::vector<SymbolProcessingResult>&& symb
 }
 
 std::shared_ptr<PipelineContext> setup_join_pipeline_context(
-        std::vector<FrameSchema>&& input_schemas, const std::vector<std::shared_ptr<Clause>>& clauses
+        std::vector<FrameSchema>&& input_schemas, const std::vector<std::shared_ptr<Clause>>& clauses,
+        const ReadSettings& read_settings
 ) {
     auto output_schema = modify_schema(clauses.front()->join_schemas(std::move(input_schemas)), clauses);
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->set_output_schema(std::move(output_schema));
+    // Each symbol's row slices lack the columns only other symbols have
+    pipeline_context->set_decode_options(resolve_decode_options(
+            read_settings,
+            pipeline_context->output_normalization(),
+            pipeline_context->output_descriptor(),
+            /*segment_schemas_vary=*/true
+    ));
     return pipeline_context;
 }
 
@@ -1528,6 +1544,7 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
 ) {
     py::gil_scoped_release release_gil;
     util::check(!clauses.empty(), "Cannot join with no joining clause provided");
+    const auto read_settings = resolve_read_settings(read_options, cfg().write_options().dynamic_schema());
     clauses = plan_query(std::move(clauses));
     auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), *stream_ids, *version_queries);
     std::vector<folly::Future<SymbolProcessingResult>> symbol_processing_result_futs;
@@ -1542,18 +1559,18 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
                                     read_query =
                                             read_queries.empty() ? std::make_shared<ReadQuery>() : read_queries[idx],
                                     idx,
-                                    read_options,
+                                    read_settings,
                                     component_manager](std::optional<AtomKey>&& opt_index_key) {
                             auto version_info = get_version_identifier(
                                     (*stream_ids)[idx],
                                     (*version_queries)[idx],
-                                    read_options,
+                                    read_settings,
                                     opt_index_key.has_value()
                                             ? std::make_optional<VersionedItem>(std::move(*opt_index_key))
                                             : std::nullopt
                             );
                             return read_and_process(
-                                    store, std::move(version_info), read_query, read_options, component_manager
+                                    store, std::move(version_info), read_query, read_settings, component_manager
                             );
                         })
         );
@@ -1564,14 +1581,13 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
     auto clauses_ptr = std::make_shared<std::vector<std::shared_ptr<Clause>>>(std::move(clauses));
     return folly::collect(symbol_processing_result_futs)
             .via(&async::io_executor())
-            .thenValueInline([this, handler_data, clauses_ptr, component_manager, read_options](
+            .thenValueInline([this, handler_data, clauses_ptr, component_manager, read_settings](
                                      std::vector<SymbolProcessingResult>&& symbol_processing_results
                              ) {
                 auto [input_schemas, entity_ids, res_versioned_items, res_metadatas] =
                         unpack_symbol_processing_results(std::move(symbol_processing_results));
-                auto pipeline_context = setup_join_pipeline_context(std::move(input_schemas), *clauses_ptr);
-                auto modified_read_options =
-                        modify_read_options_from_norm_meta(pipeline_context->output_normalization(), read_options);
+                auto pipeline_context =
+                        setup_join_pipeline_context(std::move(input_schemas), *clauses_ptr, read_settings);
                 return schedule_remaining_iterations(std::move(entity_ids), clauses_ptr)
                         .thenValueInline([component_manager](std::vector<EntityId>&& processed_entity_ids) {
                             auto proc = gather_entities<
@@ -1580,31 +1596,17 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
                                     std::shared_ptr<ColRange>>(*component_manager, std::move(processed_entity_ids));
                             return collect_segments(std::move(proc));
                         })
-                        .thenValueInline([store = store(), handler_data, pipeline_context, modified_read_options](
-                                                 std::vector<SliceAndKey>&& slice_and_keys
-                                         ) {
+                        .thenValueInline([store = store(),
+                                          handler_data,
+                                          pipeline_context](std::vector<SliceAndKey>&& slice_and_keys) {
                             return prepare_output_frame(
-                                    std::move(slice_and_keys),
-                                    pipeline_context,
-                                    store,
-                                    modified_read_options,
-                                    handler_data
+                                    std::move(slice_and_keys), pipeline_context, store, handler_data
                             );
                         })
-                        .thenValueInline([handler_data,
-                                          pipeline_context,
-                                          res_versioned_items,
-                                          res_metadatas,
-                                          modified_read_options](SegmentInMemory&& frame) mutable {
-                            // Needed to force our usual backfilling behaviour when columns have been outer-joined and
-                            // some are not present in all input symbols
-                            // modified_read_options might be a shallow copy of the input read_options, so clone again
-                            // here
-                            ReadOptions read_options_with_dynamic_schema = modified_read_options.clone();
-                            read_options_with_dynamic_schema.set_dynamic_schema(true);
-                            return reduce_and_fix_columns(
-                                           pipeline_context, frame, read_options_with_dynamic_schema, handler_data
-                            )
+                        .thenValueInline([handler_data, pipeline_context, res_versioned_items, res_metadatas](
+                                                 SegmentInMemory&& frame
+                                         ) mutable {
+                            return reduce_and_fix_columns(pipeline_context, frame, handler_data)
                                     .thenValueInline([pipeline_context,
                                                       frame,
                                                       res_versioned_items,
@@ -2575,12 +2577,12 @@ VersionedItem LocalVersionedEngine::merge_internal(
     auto index_key_fut = folly::Future<AtomKey>::makeEmpty();
     const bool add_new_symbol_list_entry = !update_info.previous_index_key_.has_value() && cfg().symbol_list();
     if (update_info.previous_index_key_.has_value()) {
-        const ReadOptions read_options;
+        const ReadSettings read_settings{};
         index_key_fut = source->empty() ? async_write_metadata_impl(store(), update_info, std::move(source->user_meta))
                                         : merge_update_impl(
                                                   store(),
                                                   update_info,
-                                                  read_options,
+                                                  read_settings,
                                                   write_options_,
                                                   IndexPartialKey{stream_id, update_info.next_version_id_},
                                                   std::move(on),

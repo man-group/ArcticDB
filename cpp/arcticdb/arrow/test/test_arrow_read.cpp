@@ -21,7 +21,7 @@
 using namespace arcticdb;
 
 SegmentInMemory get_detachable_segment(
-        std::span<const FieldRef> fields, size_t num_rows, size_t chunk_size, const ReadOptions& read_options
+        std::span<const FieldRef> fields, size_t num_rows, size_t chunk_size, const DecodeOptions& read_options
 ) {
     auto desc = get_test_descriptor<stream::TimeseriesIndex>("symbol", fields);
     auto& fields_with_index = desc.fields();
@@ -58,7 +58,8 @@ SegmentInMemory get_detachable_segment(
 // Populates a column with strings as if using OutputFormat::ARROW. Assumes column is already allocated.
 void fill_chunked_string_column(
         Column& column, std::string_view col_name, size_t num_rows, size_t chunk_size,
-        std::shared_ptr<StringPool> string_pool, const std::vector<std::string>& values, const ReadOptions& read_options
+        std::shared_ptr<StringPool> string_pool, const std::vector<std::string>& values,
+        const DecodeOptions& read_options
 ) {
     auto num_chunks = num_rows / chunk_size + (num_rows % chunk_size != 0);
 
@@ -190,8 +191,9 @@ TEST_P(ArrowStringColumnRead, Basic) {
     auto pool = std::make_shared<StringPool>();
     auto handler = ArrowStringHandler();
     auto column_name = "col";
-    auto read_options = ReadOptions();
-    read_options.set_output_config(ArrowOutputConfig{.default_string_format_ = output_string_format()});
+    const DecodeOptions read_options{
+            false, ResolvedArrowOutputConfig{.default_string_format_ = output_string_format()}
+    };
     auto [type_desc, block_config] = handler.output_type_and_block_config(
             TypeDescriptor{DataType::UTF_DYNAMIC64, Dimension::Dim0}, column_name, read_options
     );
@@ -294,7 +296,7 @@ TEST(ArrowRead, ConvertSegmentBasic) {
             scalar_field(DataType::INT64, "bigints"),
             scalar_field(DataType::FLOAT64, "floats"),
     };
-    auto segment = get_detachable_segment(fields, num_rows, chunk_size, ReadOptions{});
+    auto segment = get_detachable_segment(fields, num_rows, chunk_size, DecodeOptions{});
     // Verify the index column has the expected number of chunks
     EXPECT_EQ(segment.column(0).num_blocks(), num_chunks);
 
@@ -330,7 +332,7 @@ TEST(ArrowRead, ConvertSegmentWithTimezones) {
             scalar_field(DataType::NANOSECONDS_UTC64, "col_with_tz"),
             scalar_field(DataType::NANOSECONDS_UTC64, "col_without_tz"),
     };
-    auto segment = get_detachable_segment(fields, num_rows, chunk_size, ReadOptions{});
+    auto segment = get_detachable_segment(fields, num_rows, chunk_size, DecodeOptions{});
     // Verify the index column has the expected number of chunks
     EXPECT_EQ(segment.column(0).num_blocks(), num_chunks);
 
@@ -403,13 +405,13 @@ TEST(ArrowRead, ConvertSegmentMultipleStringColumns) {
         string_values[0].emplace_back(fmt::format("string_{}", row));
         string_values[1].emplace_back(fmt::format("string_{}", str_id_offset + row));
     }
-    auto read_options = ReadOptions();
-    auto per_column_string_format =
-            std::unordered_map<std::string, ArrowOutputStringFormat>{{"str_2", ArrowOutputStringFormat::LARGE_STRING}};
-    read_options.set_output_config(ArrowOutputConfig{
-            .default_string_format_ = ArrowOutputStringFormat::CATEGORICAL,
-            .per_column_string_format_ = per_column_string_format
-    });
+    const DecodeOptions read_options{
+            false,
+            ResolvedArrowOutputConfig{
+                    .string_format_per_field_ = {{"str_2", ArrowOutputStringFormat::LARGE_STRING}},
+                    .default_string_format_ = ArrowOutputStringFormat::CATEGORICAL
+            }
+    };
     auto segment = get_detachable_segment(fields, num_rows, chunk_size, read_options);
     auto string_pool = std::make_shared<StringPool>();
     fill_chunked_string_column(
@@ -467,10 +469,9 @@ class ArrowTimestampConvert : public testing::TestWithParam<TimestampConvertPara
     TypeDescriptor dest_type;
     DetachableBlockConfig block_config;
     size_t dest_size;
-    ReadOptions read_options;
+    DecodeOptions read_options{false, ResolvedArrowOutputConfig{}};
 
     ArrowTimestampConvert() {
-        read_options.set_output_config(ArrowOutputConfig{});
         std::tie(dest_type, block_config) = handler.output_type_and_block_config(source_type, "ts", read_options);
         dest_size = data_type_size(dest_type);
     }
@@ -545,115 +546,3 @@ INSTANTIATE_TEST_SUITE_P(
         ),
         [](const auto& info) { return info.param.name; }
 );
-
-TEST(ModifyArrowOutputConfigFromNormMeta, NonArrowNormMeta) {
-    proto::descriptors::NormalizationMetadata norm_meta;
-    // Accessing like this sets the oneof to df
-    norm_meta.mutable_df();
-
-    // Unspecified -> large string
-    ArrowOutputConfig arrow_output_config{.per_column_string_format_ = {{"col", ArrowOutputStringFormat::UNSPECIFIED}}};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("col"), ArrowOutputStringFormat::LARGE_STRING);
-
-    // Specified default/unspecified per-column makes per-column match the default
-    arrow_output_config = ArrowOutputConfig{
-            .default_string_format_ = ArrowOutputStringFormat::CATEGORICAL,
-            .per_column_string_format_ = {{"col", ArrowOutputStringFormat::UNSPECIFIED}}
-    };
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("col"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // Unspecified default/specified per-column makes the default large string, doesn't change the per-column
-    arrow_output_config =
-            ArrowOutputConfig{.per_column_string_format_ = {{"col", ArrowOutputStringFormat::CATEGORICAL}}};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("col"), ArrowOutputStringFormat::CATEGORICAL);
-}
-
-TEST(ModifyArrowOutputConfigFromNormMeta, ArrowNormMeta) {
-    proto::descriptors::NormalizationMetadata norm_meta;
-    proto::descriptors::NormalizationMetadata::Arrow::ColumnMeta column_meta;
-    column_meta.set_string_format(proto::descriptors::LARGE_STRING);
-    (*norm_meta.mutable_arrow()->mutable_columns())["large string"] = column_meta;
-    column_meta.set_string_format(proto::descriptors::SMALL_STRING);
-    (*norm_meta.mutable_arrow()->mutable_columns())["small string"] = column_meta;
-    column_meta.set_string_format(proto::descriptors::CATEGORICAL);
-    (*norm_meta.mutable_arrow()->mutable_columns())["categorical"] = column_meta;
-
-    // Default unspecified takes all values from norm meta and sets default to large string
-    ArrowOutputConfig arrow_output_config{};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("large string"), ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::SMALL_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("categorical"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // With Polars, default unspecified takes all values from norm meta but mapping small string to large string and
-    // sets default to large string
-    arrow_output_config = ArrowOutputConfig{.output_format = ArrowOutputFormat::POLARS};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("large string"), ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("categorical"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // Default unspecified and a per-column unspecified takes all values from norm meta and sets default to large string
-    arrow_output_config =
-            ArrowOutputConfig{.per_column_string_format_ = {{"small string", ArrowOutputStringFormat::UNSPECIFIED}}};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("large string"), ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::SMALL_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("categorical"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // Default unspecified and a per-column override takes all values from norm meta except per-column overrides and
-    // sets default to large string
-    arrow_output_config =
-            ArrowOutputConfig{.per_column_string_format_ = {{"small string", ArrowOutputStringFormat::CATEGORICAL}}};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("large string"), ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::CATEGORICAL);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("categorical"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // Default specified and a per-column override leave arrow output config unchanged
-    arrow_output_config = ArrowOutputConfig{
-            .default_string_format_ = ArrowOutputStringFormat::SMALL_STRING,
-            .per_column_string_format_ = {{"small string", ArrowOutputStringFormat::CATEGORICAL}}
-    };
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::SMALL_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // Default specified and a per-column override to unspecified sets the per-column unspecified from the norm meta
-    arrow_output_config = ArrowOutputConfig{
-            .default_string_format_ = ArrowOutputStringFormat::CATEGORICAL,
-            .per_column_string_format_ = {{"small string", ArrowOutputStringFormat::UNSPECIFIED}}
-    };
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::SMALL_STRING);
-
-    // Default unspecified and a per-column override of a column not in norm meta maintains the override
-    arrow_output_config =
-            ArrowOutputConfig{.per_column_string_format_ = {{"new", ArrowOutputStringFormat::CATEGORICAL}}};
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("large string"), ArrowOutputStringFormat::LARGE_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("small string"), ArrowOutputStringFormat::SMALL_STRING);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("categorical"), ArrowOutputStringFormat::CATEGORICAL);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("new"), ArrowOutputStringFormat::CATEGORICAL);
-
-    // Default specified and a per-column override to unspecified of a column not in norm meta uses the default
-    arrow_output_config = ArrowOutputConfig{
-            .default_string_format_ = ArrowOutputStringFormat::CATEGORICAL,
-            .per_column_string_format_ = {{"new", ArrowOutputStringFormat::UNSPECIFIED}}
-    };
-    modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
-    ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
-    ASSERT_EQ(arrow_output_config.per_column_string_format_.at("new"), ArrowOutputStringFormat::CATEGORICAL);
-}

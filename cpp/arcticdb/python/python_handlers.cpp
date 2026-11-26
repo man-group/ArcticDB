@@ -28,7 +28,7 @@ static void fill_missing(
 void PythonEmptyHandler::handle_type(
         const uint8_t*& input, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& mapping,
         const DecodePathData&, std::any& handler_data, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE(HandleEmpty, 0)
     ARCTICDB_TRACE(
@@ -54,12 +54,12 @@ void PythonEmptyHandler::handle_type(
     } else {
         util::raise_rte("Unsupported encoding {}", field);
     }
-    convert_type({}, dest_column, mapping, {}, handler_data, string_pool, read_options);
+    convert_type({}, dest_column, mapping, {}, handler_data, string_pool, decode_options);
 }
 
 void PythonEmptyHandler::convert_type(
         const Column&, Column& dest_column, const ColumnMapping& mapping, const DecodePathData&, std::any& handler_data,
-        const std::shared_ptr<StringPool>&, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>&, const DecodeOptions& decode_options
 ) const {
     auto dest_data = dest_column.bytes_at(
             mapping.offset_bytes_, mapping.num_rows_ * get_type_size(mapping.dest_type_desc_.data_type())
@@ -75,7 +75,7 @@ void PythonEmptyHandler::convert_type(
     static_assert(get_type_size(DataType::EMPTYVAL) == sizeof(PyObject*));
 
     if (is_object_type(mapping.dest_type_desc_) || is_empty_type(mapping.dest_type_desc_.data_type())) {
-        const auto missing_value = read_options.pandas_none_value_for_type(mapping.dest_type_desc_);
+        const auto missing_value = decode_options.pandas_none_value_for_type(mapping.dest_type_desc_);
         fill_missing(
                 dest_column.buffer(),
                 mapping.offset_bytes_,
@@ -96,12 +96,12 @@ void PythonEmptyHandler::convert_type(
 int PythonEmptyHandler::type_size() const { return sizeof(PyObject*); }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> PythonEmptyHandler::
-        output_type_and_block_config(const TypeDescriptor&, std::string_view, const ReadOptions&) const {
+        output_type_and_block_config(const TypeDescriptor&, std::string_view, const DecodeOptions&) const {
     return {make_scalar_type(DataType::EMPTYVAL), {}};
 }
 
 void PythonEmptyHandler::
-        default_initialize(ChunkedBuffer& buffer, size_t bytes_offset, size_t byte_size, const DecodePathData&, std::any& any, const ReadOptions&)
+        default_initialize(ChunkedBuffer& buffer, size_t bytes_offset, size_t byte_size, const DecodePathData&, std::any& any, const DecodeOptions&)
                 const {
     auto& handler_data = cast_handler_data(any);
     fill_missing(buffer, bytes_offset, byte_size / type_size(), handler_data, PandasMissingValue::None);
@@ -110,7 +110,7 @@ void PythonEmptyHandler::
 void PythonBoolHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
         const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE(HandleBool, 0)
     util::check(field.has_ndarray(), "Bool handler expected array");
@@ -129,11 +129,11 @@ void PythonBoolHandler::handle_type(
     // TODO: Refactor so that `last_logical_row` is inferred from sparse_map as described in #2932
     decoded_data.set_row_data(static_cast<ssize_t>(m.num_rows_) - 1);
 
-    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
+    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, decode_options);
 }
 
 void PythonBoolHandler::
-        convert_type(const Column& source_column, Column& dest_column, const ColumnMapping& mapping, const arcticdb::DecodePathData&, std::any& any, const std::shared_ptr<StringPool>&, const ReadOptions&)
+        convert_type(const Column& source_column, Column& dest_column, const ColumnMapping& mapping, const arcticdb::DecodePathData&, std::any& any, const std::shared_ptr<StringPool>&, const DecodeOptions&)
                 const {
     const auto& sparse_map = source_column.opt_sparse_map();
     const auto num_bools = sparse_map.has_value() ? sparse_map->count() : mapping.num_rows_;
@@ -167,12 +167,12 @@ void PythonBoolHandler::
 int PythonBoolHandler::type_size() const { return sizeof(PyObject*); }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> PythonBoolHandler::
-        output_type_and_block_config(const TypeDescriptor&, std::string_view, const ReadOptions&) const {
+        output_type_and_block_config(const TypeDescriptor&, std::string_view, const DecodeOptions&) const {
     return {make_scalar_type(DataType::BOOL_OBJECT8), {}};
 }
 
 void PythonBoolHandler::
-        default_initialize(ChunkedBuffer& buffer, size_t bytes_offset, size_t byte_size, const DecodePathData&, std::any& any, const ReadOptions&)
+        default_initialize(ChunkedBuffer& buffer, size_t bytes_offset, size_t byte_size, const DecodePathData&, std::any& any, const DecodeOptions&)
                 const {
     auto& handler_data = cast_handler_data(any);
     fill_missing(buffer, bytes_offset, byte_size / type_size(), handler_data, PandasMissingValue::None);
@@ -181,7 +181,7 @@ void PythonBoolHandler::
 void PythonStringHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
         const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE(PythonHandleString, 0)
     util::check(field.has_ndarray(), "String handler expected array");
@@ -207,14 +207,14 @@ void PythonStringHandler::handle_type(
     decoded_data.set_row_data(static_cast<ssize_t>(m.num_rows_) - 1);
 
     if (is_dynamic_string_type(m.dest_type_desc_.data_type())) {
-        convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
+        convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, decode_options);
     }
 }
 
 void PythonStringHandler::convert_type(
         const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
         const DecodePathData& shared_data, std::any& handler_data, const std::shared_ptr<StringPool>& string_pool,
-        const ReadOptions& read_options
+        const DecodeOptions& decode_options
 ) const {
     auto dest_data = dest_column.bytes_at(mapping.offset_bytes_, mapping.num_rows_ * sizeof(PyObject*));
     auto ptr_dest = reinterpret_cast<PyObject**>(dest_data);
@@ -225,23 +225,23 @@ void PythonStringHandler::convert_type(
             *string_pool,
             shared_data,
             cast_handler_data(handler_data),
-            read_options.pandas_none_value_for_type(mapping.source_type_desc_)
+            decode_options.pandas_none_value_for_type(mapping.source_type_desc_)
     );
 }
 
 int PythonStringHandler::type_size() const { return sizeof(PyObject*); }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> PythonStringHandler::
-        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const ReadOptions&) const {
+        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const DecodeOptions&) const {
     return {input_type, {}};
 }
 
 void PythonStringHandler::default_initialize(
         ChunkedBuffer& buffer, size_t bytes_offset, size_t byte_size, const DecodePathData&, std::any& any,
-        const ReadOptions& read_options
+        const DecodeOptions& decode_options
 ) const {
     auto& handler_data = cast_handler_data(any);
-    const auto python_missing_value = read_options.pandas_none_value_for_type(make_scalar_type(string_type_));
+    const auto python_missing_value = decode_options.pandas_none_value_for_type(make_scalar_type(string_type_));
     fill_missing(buffer, bytes_offset, byte_size / type_size(), handler_data, python_missing_value);
 }
 
@@ -255,7 +255,7 @@ void PythonStringHandler::default_initialize(
 void PythonArrayHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
         const DecodePathData& shared_data, std::any& any, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE(HandleArray, 0)
     util::check(field.has_ndarray(), "Expected ndarray in array object handler");
@@ -265,7 +265,7 @@ void PythonArrayHandler::handle_type(
     // TODO: Refactor so that `last_logical_row` is inferred from sparse_map as described in #2932
     column.set_row_data(static_cast<ssize_t>(m.num_rows_) - 1);
 
-    convert_type(column, dest_column, m, shared_data, any, string_pool, read_options);
+    convert_type(column, dest_column, m, shared_data, any, string_pool, decode_options);
 }
 
 [[nodiscard]] static inline PyObject* initialize_array(
@@ -294,7 +294,7 @@ void PythonArrayHandler::convert_type(
     const arcticdb::DecodePathData&,
     std::any& any,
     const std::shared_ptr<StringPool>&,
-    const ReadOptions&) const { //TODO we don't handle string arrays at the moment
+    const DecodeOptions&) const { //TODO we don't handle string arrays at the moment
     auto* ptr_dest =
             dest_column.ptr_cast<PyObject*>(mapping.offset_bytes_ / type_size(), mapping.num_rows_ * type_size());
     ARCTICDB_SUBSAMPLE(InitArrayAcquireGIL, 0)
@@ -350,14 +350,14 @@ void PythonArrayHandler::convert_type(
 }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> PythonArrayHandler::
-        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const ReadOptions&) const {
+        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const DecodeOptions&) const {
     return {input_type, {}};
 }
 
 int PythonArrayHandler::type_size() const { return sizeof(PyObject*); }
 
 void PythonArrayHandler::
-        default_initialize(ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData&, std::any& any, const ReadOptions&)
+        default_initialize(ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData&, std::any& any, const DecodeOptions&)
                 const {
     auto& handler_data = cast_handler_data(any);
     fill_missing(buffer, offset, byte_size / type_size(), handler_data, PandasMissingValue::None);

@@ -9,13 +9,14 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <variant>
 
 namespace arcticdb {
 
-enum class ArrowOutputStringFormat : uint8_t { CATEGORICAL, LARGE_STRING, SMALL_STRING, UNSPECIFIED };
+enum class ArrowOutputStringFormat : uint8_t { CATEGORICAL, LARGE_STRING, SMALL_STRING };
 
 enum class PandasStringFormat : uint8_t { OBJECT, ARROW_LARGE_STRING, OBJECT_WITH_NANS_ONLY };
 
@@ -23,18 +24,26 @@ enum class PandasMissingValue : uint8_t { None, NaN };
 
 enum class ArrowOutputFormat : uint8_t { PYARROW, POLARS };
 
+/// The output format a read asks for. DecodeOptions holds the format the frame is decoded into.
+enum class RequestedOutputFormat : uint8_t { PANDAS, PYARROW, POLARS };
+
 struct PandasOutputConfig {
     PandasStringFormat default_string_format_ = PandasStringFormat::OBJECT;
 };
 
+/// String formats asked for by a read. An unset format is taken from the normalization metadata of the data read.
 struct ArrowOutputConfig {
-    // Needed only for ArrowOutputStringFormat::UNSPECIFIED, as Polars doesn't support SMALL_STRING. When unspecified,
-    // data written as small string will get read back into large string if Polars is the output format
-    ArrowOutputFormat output_format = ArrowOutputFormat::PYARROW;
-    ArrowOutputStringFormat default_string_format_ = ArrowOutputStringFormat::UNSPECIFIED;
-    std::unordered_map<std::string, ArrowOutputStringFormat> per_column_string_format_ = {};
+    std::optional<ArrowOutputStringFormat> default_string_format_ = std::nullopt;
+    std::unordered_map<std::string, std::optional<ArrowOutputStringFormat>> per_column_string_format_ = {};
 };
 
-using OutputConfig = std::variant<PandasOutputConfig, ArrowOutputConfig>;
+/// The string format of every output field, resolved against the normalization metadata of the data read
+struct ResolvedArrowOutputConfig {
+    ArrowOutputFormat output_format_ = ArrowOutputFormat::PYARROW;
+    std::unordered_map<std::string, ArrowOutputStringFormat> string_format_per_field_ = {};
+    ArrowOutputStringFormat default_string_format_ = ArrowOutputStringFormat::LARGE_STRING;
+};
+
+using ResolvedOutputConfig = std::variant<PandasOutputConfig, ResolvedArrowOutputConfig>;
 
 } // namespace arcticdb

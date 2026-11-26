@@ -271,6 +271,35 @@ def test_symbol_concat_different_column_sets(
     assert_frame_equal(expected, received)
 
 
+@pytest.mark.parametrize("join", ["inner", "outer"])
+def test_symbol_concat_static_schema_row_and_column_sliced_strings(lmdb_library_factory, join, any_output_format):
+    lib = lmdb_library_factory(LibraryOptions(rows_per_segment=2, columns_per_segment=2))
+    lib._nvs._set_output_format_for_pipeline_tests(any_output_format)
+    df_0 = pd.DataFrame(
+        {
+            "num1": np.arange(5, dtype=np.float64),
+            "str1": ["a", None, "c", "d", "e"],
+            "num2": np.arange(5, 10, dtype=np.float64),
+            "str2": ["v", "w", "x", None, "z"],
+        }
+    )
+    df_1 = pd.DataFrame(
+        {
+            "str1": ["f", "g", None],
+            "num1": np.arange(10, 13, dtype=np.float64),
+            "str3": ["p", "q", "r"],
+            "num3": np.arange(13, 16, dtype=np.float64),
+        }
+    )
+    lib.write("sym0", df_0)
+    lib.write("sym1", df_1)
+
+    received = concat(lib.read_batch(["sym0", "sym1"], lazy=True), join=join).collect().data
+    expected = pd.concat([df_0, df_1], join=join)
+    expected.index = pd.RangeIndex(len(expected))
+    assert_frame_equal(expected, received, check_like=True)
+
+
 @pytest.mark.parametrize("dynamic_schema", [True, False])
 @pytest.mark.parametrize("columns_per_segment", [2, 100_000])
 def test_symbol_concat_integer_columns_outer_join(

@@ -25,8 +25,7 @@ static void BM_arrow_string_handler(benchmark::State& state) {
     const auto num_sparse = state.range(2);
     const auto string_output_format = ArrowOutputStringFormat(state.range(3));
     const bool fixed_width_strings = state.range(4);
-    auto read_options = ReadOptions{};
-    read_options.set_output_config(ArrowOutputConfig{.default_string_format_ = string_output_format});
+    const DecodeOptions read_options{false, ResolvedArrowOutputConfig{.default_string_format_ = string_output_format}};
 
     auto handler = ArrowStringHandler();
 
@@ -165,8 +164,7 @@ static void BM_arrow_timestamp_handler(benchmark::State& state) {
     const bool truncate = state.range(3) != 0;
     const auto num_source_chunks = static_cast<size_t>(state.range(4));
 
-    auto read_options = ReadOptions{};
-    read_options.set_output_config(ArrowOutputConfig{});
+    const DecodeOptions read_options{false, ResolvedArrowOutputConfig{}};
 
     auto handler = ArrowTimestampHandler{};
     auto source_type_desc = make_scalar_type(DataType::NANOSECONDS_UTC64);

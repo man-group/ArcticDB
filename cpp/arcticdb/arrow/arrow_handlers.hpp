@@ -16,22 +16,22 @@ struct ArrowStringHandler {
     void handle_type(
             const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
             const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-            const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+            const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
     );
 
     void convert_type(
             const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
             const DecodePathData& shared_data, std::any& handler_data, const std::shared_ptr<StringPool>& string_pool,
-            const ReadOptions& read_options
+            const DecodeOptions& decode_options
     ) const;
 
     [[nodiscard]] std::pair<entity::TypeDescriptor, entity::DetachableBlockConfig> output_type_and_block_config(
-            const entity::TypeDescriptor& input_type, std::string_view column_name, const ReadOptions& read_options
+            const entity::TypeDescriptor& input_type, std::string_view column_name, const DecodeOptions& decode_options
     ) const;
 
     void default_initialize(
             ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& shared_data,
-            std::any& handler_data, const ReadOptions& read_options
+            std::any& handler_data, const DecodeOptions& decode_options
     ) const;
 };
 
@@ -39,22 +39,22 @@ struct ArrowBoolHandler {
     void handle_type(
             const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
             const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-            const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+            const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
     );
 
     void convert_type(
             const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
             const DecodePathData& shared_data, std::any& handler_data, const std::shared_ptr<StringPool>& string_pool,
-            const ReadOptions& read_options
+            const DecodeOptions& decode_options
     ) const;
 
     [[nodiscard]] std::pair<entity::TypeDescriptor, entity::DetachableBlockConfig> output_type_and_block_config(
-            const entity::TypeDescriptor& input_type, std::string_view column_name, const ReadOptions& read_options
+            const entity::TypeDescriptor& input_type, std::string_view column_name, const DecodeOptions& decode_options
     ) const;
 
     void default_initialize(
             ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& shared_data,
-            std::any& handler_data, const ReadOptions& read_options
+            std::any& handler_data, const DecodeOptions& decode_options
     ) const;
 };
 
@@ -62,22 +62,22 @@ struct ArrowTimestampHandler {
     void handle_type(
             const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
             const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-            const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+            const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
     );
 
     void convert_type(
             const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
             const DecodePathData& shared_data, std::any& handler_data, const std::shared_ptr<StringPool>& string_pool,
-            const ReadOptions& read_options
+            const DecodeOptions& decode_options
     ) const;
 
     [[nodiscard]] std::pair<entity::TypeDescriptor, entity::DetachableBlockConfig> output_type_and_block_config(
-            const entity::TypeDescriptor& input_type, std::string_view column_name, const ReadOptions& read_options
+            const entity::TypeDescriptor& input_type, std::string_view column_name, const DecodeOptions& decode_options
     ) const;
 
     void default_initialize(
             ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& shared_data,
-            std::any& handler_data, const ReadOptions& read_options
+            std::any& handler_data, const DecodeOptions& decode_options
     ) const;
 };
 

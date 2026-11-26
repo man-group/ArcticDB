@@ -13,7 +13,10 @@ from arcticdb.dependencies import _PYARROW_AVAILABLE, _POLARS_AVAILABLE
 from arcticdb.dependencies import pyarrow as pa
 from arcticdb.encoding_version import EncodingVersion
 from arcticdb_ext.storage import ModifiableLibraryOption, ModifiableEnterpriseLibraryOption
-from arcticdb_ext.version_store import InternalOutputFormat, InternalArrowOutputStringFormat
+from arcticdb_ext.version_store import (
+    InternalArrowOutputStringFormat,
+    InternalRequestedOutputFormat,
+)
 
 DEFAULT_ENCODING_VERSION = EncodingVersion.V1
 
@@ -218,21 +221,21 @@ class OutputFormat(str, Enum):
     POLARS = "POLARS"
 
 
-def output_format_to_internal(output_format: Union[OutputFormat, str]) -> InternalOutputFormat:
+def output_format_to_requested(output_format: Union[OutputFormat, str]) -> InternalRequestedOutputFormat:
     if output_format.lower() == OutputFormat.PANDAS.lower():
-        return InternalOutputFormat.PANDAS
+        return InternalRequestedOutputFormat.PANDAS
     elif output_format.lower() == OutputFormat.PYARROW.lower():
         if not _PYARROW_AVAILABLE:
             raise ModuleNotFoundError(
                 "ArcticDB's pyarrow optional dependency missing but is required to use arrow output format."
             )
-        return InternalOutputFormat.ARROW
+        return InternalRequestedOutputFormat.PYARROW
     elif output_format.lower() == OutputFormat.POLARS.lower():
         if not _PYARROW_AVAILABLE or not _POLARS_AVAILABLE:
             raise ModuleNotFoundError(
                 "ArcticDB's pyarrow or polars optional dependencies are missing but are required to use polars output format."
             )
-        return InternalOutputFormat.ARROW
+        return InternalRequestedOutputFormat.POLARS
     else:
         raise ValueError(f"Unknown OutputFormat: {output_format}")
 
@@ -280,7 +283,7 @@ class ArrowOutputStringFormat(str, Enum):
 
 def arrow_output_string_format_to_internal(
     arrow_string_format: Union[ArrowOutputStringFormat, "pa.DataType"], output_format: Union[OutputFormat, str]
-) -> InternalArrowOutputStringFormat:
+) -> Optional[InternalArrowOutputStringFormat]:
     if (
         arrow_string_format == ArrowOutputStringFormat.CATEGORICAL
         or arrow_string_format == ArrowOutputStringFormat.DICTIONARY_ENCODED
@@ -305,7 +308,7 @@ def arrow_output_string_format_to_internal(
             )
         return InternalArrowOutputStringFormat.SMALL_STRING
     elif arrow_string_format == ArrowOutputStringFormat.UNSPECIFIED:
-        return InternalArrowOutputStringFormat.UNSPECIFIED
+        return None
     else:
         raise ValueError(f"Unknown ArrowOutputStringFormat: {arrow_string_format}")
 

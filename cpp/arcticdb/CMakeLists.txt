@@ -540,6 +540,7 @@ set(arcticdb_srcs
         pipeline/query.cpp
         pipeline/read_frame.cpp
         pipeline/read_pipeline.cpp
+        pipeline/read_options.cpp
         pipeline/read_query.hpp
         pipeline/read_query.cpp
         pipeline/slicing.cpp
@@ -1136,6 +1137,7 @@ if(${TEST})
             pipeline/test/test_pipeline.cpp
             pipeline/test/test_slicing.cpp
             pipeline/test/test_query.cpp
+            pipeline/test/test_read_options.cpp
             pipeline/test/test_frame_allocation.cpp
             pipeline/test/test_rollback.cpp
             pipeline/test/test_value.cpp

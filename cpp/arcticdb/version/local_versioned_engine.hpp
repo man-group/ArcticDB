@@ -239,12 +239,12 @@ class LocalVersionedEngine : public VersionedEngine {
     );
 
     void create_column_stats_internal(
-            const VersionedItem& versioned_item, const ReadOptions& read_options,
+            const VersionedItem& versioned_item, const ReadSettings& read_settings,
             const std::shared_ptr<ReadQuery>& read_query
     );
 
     void create_column_stats_version_internal(
-            const StreamId& stream_id, const VersionQuery& version_query, const ReadOptions& read_options,
+            const StreamId& stream_id, const VersionQuery& version_query, const ReadSettings& read_settings,
             const std::shared_ptr<ReadQuery>& read_query
     );
 

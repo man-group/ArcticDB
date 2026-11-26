@@ -168,7 +168,7 @@ struct PipelineContext : public std::enable_shared_from_this<PipelineContext> {
 
     void set_selected_columns(const std::optional<std::vector<std::string>>& columns);
 
-    void generate_string_coerced_descriptor(const ReadOptions& read_options);
+    void generate_string_coerced_descriptor(const ReadSettings& read_settings);
 
     void generate_filtered_field_descriptors(const std::optional<std::vector<std::string>>& columns);
 
@@ -269,6 +269,14 @@ struct PipelineContext : public std::enable_shared_from_this<PipelineContext> {
     void set_on_disk_descriptor(const StreamDescriptor& desc);
     [[nodiscard]] bool are_string_fields_coerced() const;
     void set_output_schema(FrameSchema&& output_schema);
+    /// Sets the output schema, and resolves the decode options against it
+    void set_output_schema(FrameSchema&& output_schema, const ReadSettings& read_settings);
+
+    /// Resolves the decode options against the current output descriptor and normalization metadata
+    void resolve_decode_options(const ReadSettings& read_settings);
+    void set_decode_options(DecodeOptions decode_options);
+    /// The options the output frame is decoded with. Pandas output for contexts that do not come from a read.
+    [[nodiscard]] const DecodeOptions& decode_options() const;
 
   private:
     // Carries the normalization metadata and user metadata for the pipeline. On indexed reads it is initialised from
@@ -279,12 +287,13 @@ struct PipelineContext : public std::enable_shared_from_this<PipelineContext> {
     /// The descriptor of the data on disk.
     std::optional<StreamDescriptor> on_disk_descriptor_;
     /// Mutated version of the on_disk_descriptor, where all string columns respect the user defined options in
-    /// ReadOptions::force_strings_to_fixed_ and ReadOptions::force_strings_to_objects_
+    /// ReadSettings::force_strings_to_fixed_ and ReadSettings::force_strings_to_object_
     std::optional<StreamDescriptor> string_coerced_descriptor_;
     /// Holds the schema of the output produced by the processing pipeline. This is what will be returned to the user
     /// after the pipeline runs. Computed by applying the modify_schema methods of all clauses in order they appear in
     /// the pipeline.
     std::optional<FrameSchema> output_schema_;
+    DecodeOptions decode_options_;
 };
 
 } // namespace arcticdb::pipelines

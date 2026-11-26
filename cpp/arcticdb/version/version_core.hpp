@@ -80,7 +80,7 @@ folly::Future<IndexInformation> read_index_key_without_column_stats(
 AtomKey index_key_to_column_stats_key(const IndexTypeKey& index_key);
 
 void create_column_stats_impl(
-        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadOptions& read_options,
+        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadSettings& read_settings,
         const std::shared_ptr<ReadQuery>& read_query
 );
 
@@ -140,19 +140,15 @@ void add_index_columns_to_query(const ReadQuery& read_query, const TimeseriesDes
 /// Keeps the fields of `schema` named in `columns`.
 FrameSchema select_columns(FrameSchema&& schema, const std::unordered_set<std::string_view>& columns);
 
-ReadOptions modify_read_options_from_norm_meta(
-        const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
-);
-
 folly::Future<ReadVersionOutput> read_frame_for_version(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query, const ReadSettings& read_settings,
         std::shared_ptr<std::any> handler_data
 );
 
 folly::Future<SymbolProcessingResult> read_and_process(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query, const ReadSettings& read_settings,
         std::shared_ptr<ComponentManager> component_manager
 );
 
@@ -185,18 +181,18 @@ std::optional<DeleteIncompleteKeysOnExit> get_delete_keys_on_failure(
 
 folly::Future<SegmentInMemory> prepare_output_frame(
         std::vector<SliceAndKey>&& items, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<Store>& store, const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<Store>& store, std::shared_ptr<std::any> handler_data
 );
 
 folly::Future<VersionedItem> read_modify_write_impl(
         const std::shared_ptr<Store>& store, const std::shared_ptr<ReadQuery>& read_query,
-        const ReadOptions& read_options, const WriteOptions& write_options,
+        const ReadSettings& read_settings, const WriteOptions& write_options,
         const IndexPartialKey& target_partial_index_key, const std::shared_ptr<PipelineContext>& pipeline_context,
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 );
 
 folly::Future<AtomKey> merge_update_impl(
-        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadOptions& read_options,
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadSettings& read_settings,
         const WriteOptions& write_options, const IndexPartialKey& target_partial_index_key,
         std::vector<std::string>&& on, const MergeStrategy& strategy, std::shared_ptr<InputFrame> source,
         std::shared_ptr<DeDupMap> de_dup_map
@@ -223,7 +219,7 @@ folly::Future<std::optional<AtomKey>> async_rename_columns_arrow_compat_impl(
 
 std::shared_ptr<PipelineContext> setup_pipeline_context(
         const std::shared_ptr<Store>& store, VersionIdentifier version_info, ReadQuery& read_query,
-        const ReadOptions& read_options
+        const ReadSettings& read_settings
 );
 } // namespace arcticdb::version_store
 

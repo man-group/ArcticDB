@@ -34,7 +34,7 @@ void ensure_timeseries_norm_meta(
 // 12:00+00:00.
 //
 // TODO (monday 11198274752): the caller that decides this should be the library's `set_tz` option, but:
-// - Nothing reads `set_tz`. `ReadOptions::set_tz_` has no getter.
+// - Reads ignore `set_tz`: `ReadOptions` has no such setting.
 // - The compaction paths pass their `sparsify` flag here instead, reusing the parameter slot by coincidence.
 // - The tick compactor always sets `sparsify`, so tick-streamed symbols are always relabelled UTC.
 // Untangling this changes what users read back, so it needs its own rollout.

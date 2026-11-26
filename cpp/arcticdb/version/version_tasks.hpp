@@ -134,16 +134,16 @@ struct SetupPipelineContextTask : async::BaseTask {
     const std::shared_ptr<Store> store_;
     VersionIdentifier version_info_;
     const std::shared_ptr<ReadQuery> read_query_;
-    const ReadOptions read_options_;
+    const ReadSettings read_settings_;
 
     SetupPipelineContextTask(
             std::shared_ptr<Store> store, VersionIdentifier version_info, std::shared_ptr<ReadQuery> read_query,
-            ReadOptions read_options
+            ReadSettings read_settings
     ) :
         store_(std::move(store)),
         version_info_(std::move(version_info)),
         read_query_(std::move(read_query)),
-        read_options_(std::move(read_options)) {}
+        read_settings_(std::move(read_settings)) {}
 
     std::shared_ptr<PipelineContext> operator()();
 };

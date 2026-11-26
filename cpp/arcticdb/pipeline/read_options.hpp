@@ -16,22 +16,23 @@
 #include <arcticdb/util/variant.hpp>
 #include <string_view>
 
-namespace arcticdb::stream {
-std::optional<std::string_view> demangled_name(std::string_view name);
-}
-
 namespace arcticdb {
+
+namespace entity {
+struct StreamDescriptor;
+} // namespace entity
 
 struct ReadOptionsData {
     std::optional<bool> force_strings_to_fixed_;
     std::optional<bool> force_strings_to_object_;
     std::optional<bool> incompletes_;
     std::optional<bool> dynamic_schema_;
-    std::optional<bool> allow_sparse_;
-    std::optional<bool> set_tz_;
-    OutputConfig output_config_ = PandasOutputConfig{};
+    RequestedOutputFormat output_format_ = RequestedOutputFormat::PANDAS;
+    PandasOutputConfig pandas_output_config_;
+    ArrowOutputConfig arrow_output_config_;
 };
 
+/// The settings a read overrides. An unset setting is taken from the library configuration by resolve_read_settings.
 class ReadOptions {
   public:
     ReadOptions() = default;
@@ -50,10 +51,6 @@ class ReadOptions {
 
     void set_dynamic_schema(const std::optional<bool>& dynamic_schema) { data_->dynamic_schema_ = dynamic_schema; }
 
-    void set_allow_sparse(const std::optional<bool>& allow_sparse) { data_->allow_sparse_ = allow_sparse; }
-
-    void set_set_tz(const std::optional<bool>& set_tz) { data_->set_tz_ = set_tz; }
-
     [[nodiscard]] const std::optional<bool>& dynamic_schema() const { return data_->dynamic_schema_; }
 
     [[nodiscard]] const std::optional<bool>& force_strings_to_object() const { return data_->force_strings_to_object_; }
@@ -62,20 +59,61 @@ class ReadOptions {
 
     [[nodiscard]] const std::optional<bool>& incompletes() const { return data_->incompletes_; }
 
-    void set_output_config(OutputConfig&& output_config) { data_->output_config_ = std::move(output_config); }
+    void set_output_format(RequestedOutputFormat output_format) { data_->output_format_ = output_format; }
+
+    [[nodiscard]] RequestedOutputFormat output_format() const { return data_->output_format_; }
+
+    void set_pandas_output_config(const PandasOutputConfig& config) { data_->pandas_output_config_ = config; }
+
+    [[nodiscard]] const PandasOutputConfig& pandas_output_config() const { return data_->pandas_output_config_; }
+
+    void set_arrow_output_config(ArrowOutputConfig config) { data_->arrow_output_config_ = std::move(config); }
+
+    [[nodiscard]] const ArrowOutputConfig& arrow_output_config() const { return data_->arrow_output_config_; }
+
+  private:
+    std::shared_ptr<ReadOptionsData> data_ = std::make_shared<ReadOptionsData>();
+};
+
+/// A read resolved against the library configuration. The output request is resolved later, by
+/// resolve_decode_options, as it depends on the data read.
+struct ReadSettings {
+    bool dynamic_schema_ = false;
+    bool incompletes_ = false;
+    bool force_strings_to_object_ = false;
+    bool force_strings_to_fixed_ = false;
+    RequestedOutputFormat output_format_ = RequestedOutputFormat::PANDAS;
+    PandasOutputConfig pandas_output_config_ = {};
+    ArrowOutputConfig arrow_output_config_ = {};
+};
+
+/// The options a frame is decoded with. Built by resolve_decode_options, or defaulted to pandas output for frames that
+/// do not come from a read.
+class DecodeOptions {
+  public:
+    DecodeOptions() = default;
+
+    DecodeOptions(bool segment_schemas_vary, ResolvedOutputConfig output_config) :
+        data_(std::make_shared<const Data>(segment_schemas_vary, std::move(output_config))) {}
+
+    /// Whether row slices can have schemas that differ from the output schema, as with dynamic schema data or a join of
+    /// several symbols. Their columns are then matched by name, promoted, and backfilled where absent.
+    [[nodiscard]] bool segment_schemas_vary() const { return data_->segment_schemas_vary_; }
+
+    [[nodiscard]] const ResolvedOutputConfig& output_config() const { return data_->output_config_; }
 
     [[nodiscard]] OutputFormat output_format_for_frame() const {
         return util::variant_match(
-                data_->output_config_,
+                output_config(),
                 [](const PandasOutputConfig&) { return OutputFormat::PANDAS; },
-                [](const ArrowOutputConfig&) { return OutputFormat::ARROW; }
+                [](const ResolvedArrowOutputConfig&) { return OutputFormat::ARROW; }
         );
     }
 
     [[nodiscard]] OutputFormat output_format_for_column_type(const entity::TypeDescriptor& type) const {
         return util::variant_match(
-                data_->output_config_,
-                [](const ArrowOutputConfig&) { return OutputFormat::ARROW; },
+                output_config(),
+                [](const ResolvedArrowOutputConfig&) { return OutputFormat::ARROW; },
                 [&](const PandasOutputConfig& pandas) {
                     if (entity::is_sequence_type(type.data_type()) &&
                         pandas.default_string_format_ == PandasStringFormat::ARROW_LARGE_STRING) {
@@ -88,29 +126,12 @@ class ReadOptions {
 
     [[nodiscard]] ArrowOutputStringFormat arrow_string_format_for_column(std::string_view name) const {
         return util::variant_match(
-                data_->output_config_,
-                [&](const ArrowOutputConfig& arrow) -> ArrowOutputStringFormat {
-                    auto try_find = [&](std::string_view n) -> std::optional<ArrowOutputStringFormat> {
-                        auto it = arrow.per_column_string_format_.find(std::string{n});
-                        return it != arrow.per_column_string_format_.end() ? std::optional{it->second} : std::nullopt;
-                    };
-                    if (auto fmt = try_find(name))
-                        return *fmt;
-                    // This could give the incorrect return type if:
-                    //  - The user has explicitly named a column "__idx__blah"
-                    //  - The user has NOT specified a string return type for column "__idx__blah"
-                    //  - The user HAS specified a string return type for column "blah"
-                    // This seems vanishingly unlikely, and to fix would require pushing knowledge of Pandas multiindex
-                    // field counts and fake field positions deep into the decoding pipeline, which is architecturally
-                    // undesirable if it can be avoided. See test_explicit_string_format__idx__prefix and issue
-                    // 10679807500
-                    if (auto demangled = stream::demangled_name(name)) {
-                        if (auto fmt = try_find(*demangled))
-                            return *fmt;
-                    }
-                    return arrow.default_string_format_;
+                output_config(),
+                [&](const ResolvedArrowOutputConfig& arrow) {
+                    const auto it = arrow.string_format_per_field_.find(std::string{name});
+                    return it != arrow.string_format_per_field_.end() ? it->second : arrow.default_string_format_;
                 },
-                [](const PandasOutputConfig& pandas) -> ArrowOutputStringFormat {
+                [](const PandasOutputConfig& pandas) {
                     util::check(
                             pandas.default_string_format_ == PandasStringFormat::ARROW_LARGE_STRING,
                             "Arrow string format requested for a non-arrow column"
@@ -120,43 +141,52 @@ class ReadOptions {
         );
     }
 
-    [[nodiscard]] ArrowOutputConfig& arrow_output_config() {
-        auto& variant_config = data_->output_config_;
-        util::check(
-                std::holds_alternative<ArrowOutputConfig>(variant_config),
-                "ReadOptions::arrow_output_config called for non-Arrow config."
-        );
-        return std::get<ArrowOutputConfig>(variant_config);
-    }
-
-    [[nodiscard]] const ArrowOutputConfig& arrow_output_config() const {
-        return const_cast<ReadOptions*>(this)->arrow_output_config();
-    }
-
     [[nodiscard]] PandasMissingValue pandas_none_value_for_type(const entity::TypeDescriptor& type) const {
-        const auto& variant_config = data_->output_config_;
         util::check(
-                std::holds_alternative<PandasOutputConfig>(variant_config),
-                "ReadOptions::pandas_none_value_for_type called for non-Pandas config."
+                std::holds_alternative<PandasOutputConfig>(output_config()),
+                "DecodeOptions::pandas_none_value_for_type called for non-Pandas config."
         );
-        const auto format = std::get<PandasOutputConfig>(variant_config).default_string_format_;
+        const auto format = std::get<PandasOutputConfig>(output_config()).default_string_format_;
         return format == PandasStringFormat::OBJECT_WITH_NANS_ONLY &&
                                type.data_type() == entity::DataType::UTF_DYNAMIC64
                        ? PandasMissingValue::NaN
                        : PandasMissingValue::None;
     }
 
-    [[nodiscard]] ReadOptions clone() const { return ReadOptions(std::make_shared<ReadOptionsData>(*data_)); }
-
   private:
-    explicit ReadOptions(std::shared_ptr<ReadOptionsData> data) : data_(std::move(data)) {}
-    std::shared_ptr<ReadOptionsData> data_ = std::make_shared<ReadOptionsData>();
+    struct Data {
+        bool segment_schemas_vary_ = false;
+        ResolvedOutputConfig output_config_ = PandasOutputConfig{};
+    };
+
+    // Shared and immutable, so copies into each decoding task are cheap
+    std::shared_ptr<const Data> data_ = std::make_shared<const Data>();
 };
+
+/// Takes each setting the request leaves unset from the library configuration
+[[nodiscard]] ReadSettings resolve_read_settings(const ReadOptions& read_options, bool library_dynamic_schema);
+
+/// The Arrow library a frame with norm_meta is output with, or nullopt for pandas output
+[[nodiscard]] std::optional<ArrowOutputFormat> arrow_output_format(
+        RequestedOutputFormat requested_output_format, const proto::descriptors::NormalizationMetadata& norm_meta
+);
+
+/// Combines a read with the normalization metadata and output descriptor of the data read
+[[nodiscard]] DecodeOptions resolve_decode_options(
+        const ReadSettings& read_settings, const proto::descriptors::NormalizationMetadata& norm_meta,
+        const entity::StreamDescriptor& output_desc, bool segment_schemas_vary
+);
+
+/// Resolves the string format of each field of output_desc. A format the request leaves unset is taken from the Arrow
+/// column metadata in norm_meta, and is LARGE_STRING when there is none.
+[[nodiscard]] ResolvedArrowOutputConfig resolve_arrow_output_config(
+        const ArrowOutputConfig& requested, ArrowOutputFormat output_format,
+        const proto::descriptors::NormalizationMetadata& norm_meta, const entity::StreamDescriptor& output_desc
+);
 
 struct BatchReadOptionsData {
     std::vector<ReadOptions> read_options_per_symbol_;
     bool batch_throw_on_error_;
-    OutputFormat output_format_ = OutputFormat::PANDAS;
 
     BatchReadOptionsData(bool batch_throw_on_error) : batch_throw_on_error_(batch_throw_on_error) {}
 };
@@ -173,13 +203,13 @@ class BatchReadOptions {
 
     [[nodiscard]] ReadOptions at(size_t idx) const { return data_->read_options_per_symbol_.at(idx); }
 
+    [[nodiscard]] const std::vector<ReadOptions>& read_options_per_symbol() const {
+        return data_->read_options_per_symbol_;
+    }
+
     void set_batch_throw_on_error(bool batch_throw_on_error) { data_->batch_throw_on_error_ = batch_throw_on_error; }
 
     [[nodiscard]] bool batch_throw_on_error() const { return data_->batch_throw_on_error_; }
-
-    void set_output_format(OutputFormat output_format) { data_->output_format_ = output_format; }
-
-    [[nodiscard]] OutputFormat output_format() const { return data_->output_format_; }
 
   private:
     std::shared_ptr<BatchReadOptionsData> data_;

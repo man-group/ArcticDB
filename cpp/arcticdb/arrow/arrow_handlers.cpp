@@ -22,7 +22,7 @@ namespace arcticdb {
 void ArrowStringHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
         const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE(ArrowHandleString, 0)
     util::check(field.has_ndarray(), "String handler expected array");
@@ -57,7 +57,7 @@ void ArrowStringHandler::handle_type(
     // TODO: Refactor so that `last_logical_row` is inferred from sparse_map as described in #2932
     decoded_data.set_row_data(static_cast<ssize_t>(m.num_rows_) - 1);
 
-    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
+    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, decode_options);
 }
 
 struct PositionsAfterTruncation {
@@ -375,9 +375,9 @@ void encode_dictionary(
 
 void ArrowStringHandler::convert_type(
         const Column& source_column, Column& dest_column, const ColumnMapping& mapping, const DecodePathData&,
-        std::any&, const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        std::any&, const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) const {
-    auto string_format = read_options.arrow_string_format_for_column(mapping.frame_field_descriptor_.name());
+    auto string_format = decode_options.arrow_string_format_for_column(mapping.frame_field_descriptor_.name());
     switch (string_format) {
     case ArrowOutputStringFormat::CATEGORICAL:
         encode_dictionary(source_column, dest_column, mapping, string_pool);
@@ -388,15 +388,13 @@ void ArrowStringHandler::convert_type(
     case ArrowOutputStringFormat::SMALL_STRING:
         encode_variable_length<int32_t>(source_column, dest_column, mapping, string_pool);
         break;
-    case ArrowOutputStringFormat::UNSPECIFIED:
-        util::raise_rte("ArrowStringHandler::convert_type should never be called with unspecified string format");
     }
 }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> ArrowStringHandler::output_type_and_block_config(
-        const TypeDescriptor&, std::string_view column_name, const ReadOptions& read_options
+        const TypeDescriptor&, std::string_view column_name, const DecodeOptions& decode_options
 ) const {
-    auto string_format = read_options.arrow_string_format_for_column(column_name);
+    auto string_format = decode_options.arrow_string_format_for_column(column_name);
     switch (string_format) {
     case ArrowOutputStringFormat::CATEGORICAL:
         return {make_scalar_type(DataType::UTF_DYNAMIC32), detachable_block_config::Regular{0}};
@@ -404,17 +402,12 @@ std::pair<TypeDescriptor, DetachableBlockConfig> ArrowStringHandler::output_type
         return {make_scalar_type(DataType::UTF_DYNAMIC64), detachable_block_config::Regular{sizeof(int64_t)}};
     case ArrowOutputStringFormat::SMALL_STRING:
         return {make_scalar_type(DataType::UTF_DYNAMIC32), detachable_block_config::Regular{sizeof(int32_t)}};
-    case ArrowOutputStringFormat::UNSPECIFIED:
-        util::raise_rte(
-                "ArrowStringHandler::output_type_and_block_config should never be called with unspecified string format"
-        );
     }
-    // Avoid control reaches end of non-void function style compilation errors
-    return {};
+    util::raise_rte("Unknown ArrowOutputStringFormat {}", static_cast<int>(string_format));
 }
 
 void ArrowStringHandler::
-        default_initialize(ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& /*shared_data*/, std::any& /*handler_data*/, const ReadOptions&)
+        default_initialize(ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& /*shared_data*/, std::any& /*handler_data*/, const DecodeOptions&)
                 const {
     if (!buffer.has_extra_bytes_per_block()) {
         // For categorical string columns the extra_bytes_per_block won't be set.
@@ -433,7 +426,7 @@ void ArrowStringHandler::
 void ArrowBoolHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
         const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     util::check(field.has_ndarray(), "Bool handler expected array");
     const auto& ndarray = field.ndarray();
@@ -451,11 +444,11 @@ void ArrowBoolHandler::handle_type(
     );
     decoded_data.set_row_data(static_cast<ssize_t>(m.num_rows_) - 1);
 
-    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
+    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, decode_options);
 }
 
 void ArrowBoolHandler::
-        convert_type(const Column& source_column, Column& dest_column, const ColumnMapping& m, const DecodePathData&, std::any&, const std::shared_ptr<StringPool>&, const ReadOptions&)
+        convert_type(const Column& source_column, Column& dest_column, const ColumnMapping& m, const DecodePathData&, std::any&, const std::shared_ptr<StringPool>&, const DecodeOptions&)
                 const {
     auto* packed_dest = dest_column.buffer().block_at_offset(m.offset_bytes_)->data();
     const auto positions = get_positions_after_truncation(m);
@@ -495,12 +488,13 @@ void ArrowBoolHandler::
 }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> ArrowBoolHandler::
-        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const ReadOptions&) const {
+        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const DecodeOptions&) const {
     return {input_type, detachable_block_config::Packed{}};
 }
 
 void ArrowBoolHandler::
-        default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&, const ReadOptions&) const {
+        default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&, const DecodeOptions&)
+                const {
     // No-op: The validity bitmap extra buffer is populated with zeros upstream.
     // The packed data buffer does not need initialization since missing values are masked by the bitmap.
 }
@@ -508,7 +502,7 @@ void ArrowBoolHandler::
 void ArrowTimestampHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
         const DecodePathData& shared_data, std::any& handler_data, EncodingVersion encoding_version,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     util::check(field.has_ndarray(), "Timestamp handler expected array");
     const auto& ndarray = field.ndarray();
@@ -533,11 +527,11 @@ void ArrowTimestampHandler::handle_type(
     );
     decoded_data.set_row_data(static_cast<ssize_t>(m.num_rows_) - 1);
 
-    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
+    convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, decode_options);
 }
 
 void ArrowTimestampHandler::
-        convert_type(const Column& source_column, Column& dest_column, const ColumnMapping& m, const DecodePathData&, std::any&, const std::shared_ptr<StringPool>&, const ReadOptions&)
+        convert_type(const Column& source_column, Column& dest_column, const ColumnMapping& m, const DecodePathData&, std::any&, const std::shared_ptr<StringPool>&, const DecodeOptions&)
                 const {
     auto* dest = reinterpret_cast<timestamp*>(dest_column.bytes_at(m.offset_bytes_, m.dest_bytes_));
     const auto positions = get_positions_after_truncation(m);
@@ -596,12 +590,13 @@ void ArrowTimestampHandler::
 }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> ArrowTimestampHandler::
-        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const ReadOptions&) const {
+        output_type_and_block_config(const TypeDescriptor& input_type, std::string_view, const DecodeOptions&) const {
     return {input_type, detachable_block_config::Regular{0}};
 }
 
 void ArrowTimestampHandler::
-        default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&, const ReadOptions&) const {
+        default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&, const DecodeOptions&)
+                const {
     // No-op: The validity bitmap extra buffer is populated with zeros upstream.
     // The data buffer does not need initialization since missing values are masked by the bitmap.
 }

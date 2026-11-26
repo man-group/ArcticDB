@@ -40,9 +40,8 @@ TEST(OutputFrame, AllocateChunked) {
     );
 
     context->set_on_disk_descriptor(std::move(desc));
-    auto read_options = ReadOptions{};
-    read_options.set_output_config(ArrowOutputConfig{.default_string_format_ = ArrowOutputStringFormat::LARGE_STRING});
-    auto frame = allocate_frame(context, read_options);
+    context->set_decode_options(DecodeOptions{false, ResolvedArrowOutputConfig{}});
+    auto frame = allocate_frame(context);
     ASSERT_EQ(frame.row_count(), 720);
 }
 
@@ -71,9 +70,7 @@ TEST(OutputFrame, AllocateContiguousNumpy) {
     );
 
     context->set_on_disk_descriptor(desc);
-    auto read_options = ReadOptions{};
-    read_options.set_output_config(PandasOutputConfig{});
-    auto frame = allocate_frame(context, read_options);
+    auto frame = allocate_frame(context);
     ASSERT_EQ(frame.row_count(), 60);
     for (auto& column : frame.columns()) {
         ASSERT_EQ(column->num_blocks(), 1);
@@ -105,9 +102,8 @@ TEST(OutputFrame, AllocateMixedNumpyArrow) {
     );
 
     context->set_on_disk_descriptor(desc);
-    auto read_options = ReadOptions{};
-    read_options.set_output_config(PandasOutputConfig{PandasStringFormat::ARROW_LARGE_STRING});
-    auto frame = allocate_frame(context, read_options);
+    context->set_decode_options(DecodeOptions{false, PandasOutputConfig{PandasStringFormat::ARROW_LARGE_STRING}});
+    auto frame = allocate_frame(context);
     ASSERT_EQ(frame.row_count(), 60);
     ASSERT_EQ(frame.column(0).num_blocks(), 1);
     ASSERT_EQ(frame.column(1).num_blocks(), 3);

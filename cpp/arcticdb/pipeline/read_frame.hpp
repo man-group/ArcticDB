@@ -19,7 +19,7 @@ namespace arcticdb::pipelines {
 
 struct ReadQuery;
 
-SegmentInMemory allocate_frame(const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options);
+SegmentInMemory allocate_frame(const std::shared_ptr<PipelineContext>& context);
 
 template<typename KeySliceContainer>
 std::optional<util::BitSet> check_and_mark_slices(
@@ -68,34 +68,32 @@ void mark_index_slices(const std::shared_ptr<PipelineContext>& context);
 
 folly::Future<SegmentInMemory> fetch_data(
         SegmentInMemory&& frame, const std::shared_ptr<PipelineContext>& context,
-        const std::shared_ptr<stream::StreamSource>& ssource, const ReadQuery& read_query,
-        const ReadOptions& read_options, DecodePathData shared_data, std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<stream::StreamSource>& ssource, const ReadQuery& read_query, DecodePathData shared_data,
+        std::shared_ptr<std::any> handler_data
 );
 
 void decode_into_frame_static(
         SegmentInMemory& frame, PipelineContextRow& context, const storage::KeySegmentPair& key_seg,
         const DecodePathData& shared_data, std::any& handler_data, const ReadQuery& read_query,
-        const ReadOptions& read_options
+        const DecodeOptions& decode_options
 );
 
 void decode_into_frame_dynamic(
         const SegmentInMemory& frame, PipelineContextRow& context, const storage::KeySegmentPair& key_seg,
         const DecodePathData& shared_data, std::any& handler_data, const ReadQuery& read_query,
-        const ReadOptions& read_options
+        const DecodeOptions& decode_options
 );
 
 folly::Future<folly::Unit> reduce_and_fix_columns(
-        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, const ReadOptions& read_options,
-        std::shared_ptr<std::any> handler_data
+        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, std::shared_ptr<std::any> handler_data
 );
 
 void reduce_and_fix_columns_sync(
-        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, const ReadOptions& read_options,
-        std::shared_ptr<std::any> handler_data
+        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, std::shared_ptr<std::any> handler_data
 );
 
 StreamDescriptor get_filtered_descriptor(
-        const StreamDescriptor& desc, const ReadOptions& read_options,
+        const StreamDescriptor& desc, const DecodeOptions& decode_options,
         const std::shared_ptr<FieldCollection>& filter_columns
 );
 

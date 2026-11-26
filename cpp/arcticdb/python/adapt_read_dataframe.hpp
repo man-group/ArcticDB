@@ -12,8 +12,28 @@
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
 #include <arcticdb/arrow/arrow_utils.hpp>
+#include <arcticdb/pipeline/read_options.hpp>
+#include <arcticdb/util/type_handler.hpp>
+
+#include <algorithm>
+#include <span>
 
 namespace arcticdb {
+
+/// Arrow handler data is empty, so pandas handler data also serves reads whose output format is resolved per symbol
+inline std::shared_ptr<std::any> make_handler_data(std::span<const ReadOptions> read_options) {
+    const bool all_arrow = std::ranges::all_of(read_options, [](const ReadOptions& options) {
+        const auto output_format = options.output_format();
+        return output_format == RequestedOutputFormat::PYARROW || output_format == RequestedOutputFormat::POLARS;
+    });
+    return std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(
+            all_arrow && !read_options.empty() ? OutputFormat::ARROW : OutputFormat::PANDAS
+    ));
+}
+
+inline std::shared_ptr<std::any> make_handler_data(const ReadOptions& read_options) {
+    return make_handler_data(std::span{&read_options, 1});
+}
 
 inline py::tuple adapt_read_df(ReadResult&& ret, std::any* const handler_data) {
     if (handler_data) {

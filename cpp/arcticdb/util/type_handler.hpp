@@ -39,7 +39,7 @@ struct ITypeHandler {
                 const uint8_t*& source, Column& dest_column, const EncodedFieldImpl& encoded_field_info,
                 const ColumnMapping& mapping, const DecodePathData& shared_data, std::any& handler_data,
                 EncodingVersion encoding_version, const std::shared_ptr<StringPool>& string_pool,
-                const ReadOptions& read_options
+                const DecodeOptions& decode_options
         ) {
             folly::poly_call<0>(
                     *this,
@@ -51,7 +51,7 @@ struct ITypeHandler {
                     handler_data,
                     encoding_version,
                     string_pool,
-                    read_options
+                    decode_options
             );
         }
 
@@ -62,24 +62,25 @@ struct ITypeHandler {
         void convert_type(
                 const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
                 const DecodePathData& shared_data, std::any& handler_data,
-                const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+                const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
         ) const {
             folly::poly_call<1>(
-                    *this, source_column, dest_column, mapping, shared_data, handler_data, string_pool, read_options
+                    *this, source_column, dest_column, mapping, shared_data, handler_data, string_pool, decode_options
             );
         }
 
         std::pair<entity::TypeDescriptor, entity::DetachableBlockConfig> output_type_and_block_config(
-                const entity::TypeDescriptor& input_type, std::string_view column_name, const ReadOptions& read_options
+                const entity::TypeDescriptor& input_type, std::string_view column_name,
+                const DecodeOptions& decode_options
         ) const {
-            return folly::poly_call<2>(*this, input_type, column_name, read_options);
+            return folly::poly_call<2>(*this, input_type, column_name, decode_options);
         }
 
         void default_initialize(
                 ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& shared_data,
-                std::any& handler_data, const ReadOptions& read_options
+                std::any& handler_data, const DecodeOptions& decode_options
         ) const {
-            folly::poly_call<3>(*this, buffer, offset, byte_size, shared_data, handler_data, read_options);
+            folly::poly_call<3>(*this, buffer, offset, byte_size, shared_data, handler_data, decode_options);
         }
     };
 

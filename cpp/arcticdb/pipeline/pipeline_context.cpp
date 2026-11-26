@@ -35,9 +35,9 @@ void PipelineContext::set_selected_columns(const std::optional<std::vector<std::
     selected_columns_ = requested_column_bitset_including_index(*on_disk_descriptor_, columns);
 }
 
-void PipelineContext::generate_string_coerced_descriptor(const ReadOptions& read_options) {
-    const bool force_strings_to_object = opt_false(read_options.force_strings_to_object());
-    const bool force_strings_to_fixed = opt_false(read_options.force_strings_to_fixed());
+void PipelineContext::generate_string_coerced_descriptor(const ReadSettings& read_settings) {
+    const bool force_strings_to_object = read_settings.force_strings_to_object_;
+    const bool force_strings_to_fixed = read_settings.force_strings_to_fixed_;
     if (!force_strings_to_object && !force_strings_to_fixed)
         return;
 
@@ -161,6 +161,24 @@ void PipelineContext::set_on_disk_descriptor(const StreamDescriptor& desc) { on_
 [[nodiscard]] bool PipelineContext::are_string_fields_coerced() const { return string_coerced_descriptor_.has_value(); }
 
 void PipelineContext::set_output_schema(FrameSchema&& output_schema) { output_schema_ = std::move(output_schema); }
+
+void PipelineContext::set_output_schema(FrameSchema&& output_schema, const ReadSettings& read_settings) {
+    set_output_schema(std::move(output_schema));
+    resolve_decode_options(read_settings);
+}
+
+void PipelineContext::resolve_decode_options(const ReadSettings& read_settings) {
+    const auto& norm_meta = output_schema_ || has_normalization()
+                                    ? output_normalization()
+                                    : proto::descriptors::NormalizationMetadata::default_instance();
+    decode_options_ = arcticdb::resolve_decode_options(
+            read_settings, norm_meta, output_descriptor(), read_settings.dynamic_schema_
+    );
+}
+
+void PipelineContext::set_decode_options(DecodeOptions decode_options) { decode_options_ = std::move(decode_options); }
+
+const DecodeOptions& PipelineContext::decode_options() const { return decode_options_; }
 
 const StreamDescriptor& PipelineContext::output_descriptor() const {
     if (output_schema_) {

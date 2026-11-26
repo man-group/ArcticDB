@@ -3,7 +3,7 @@
 
 namespace arcticdb {
 std::shared_ptr<pipelines::PipelineContext> SetupPipelineContextTask::operator()() {
-    return version_store::setup_pipeline_context(store_, std::move(version_info_), *read_query_, read_options_);
+    return version_store::setup_pipeline_context(store_, std::move(version_info_), *read_query_, read_settings_);
 }
 
 IndexInformation::IndexInformation(

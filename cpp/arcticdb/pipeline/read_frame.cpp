@@ -45,7 +45,7 @@ void mark_index_slices(const std::shared_ptr<PipelineContext>& context) {
 using BlockConfigPerColumn = SegmentInMemory::BlockConfigPerColumn;
 
 std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_block_config(
-        StreamDescriptor&& descriptor, const ReadOptions& read_options,
+        StreamDescriptor&& descriptor, const DecodeOptions& decode_options,
         const std::shared_ptr<FieldCollection>& filter_columns
 ) {
     // We assume here that filter_columns_ will always contain the index.
@@ -54,7 +54,7 @@ std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_bl
     auto index = stream::index_type_from_descriptor(desc);
     return util::variant_match(
             index,
-            [&desc, &filter_columns, &read_options](const auto& idx
+            [&desc, &filter_columns, &decode_options](const auto& idx
             ) -> std::pair<StreamDescriptor, BlockConfigPerColumn> {
                 const std::shared_ptr<FieldCollection>& fields = filter_columns ? filter_columns : desc.fields_ptr();
                 BlockConfigPerColumn block_config_per_column;
@@ -63,10 +63,10 @@ std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_bl
 
                 for (auto& field : *fields) {
                     if (auto handler = handlers->get_handler(
-                                read_options.output_format_for_column_type(field.type()), field.type()
+                                decode_options.output_format_for_column_type(field.type()), field.type()
                         )) {
                         auto [output_type, block_config] =
-                                handler->output_type_and_block_config(field.type(), field.name(), read_options);
+                                handler->output_type_and_block_config(field.type(), field.name(), decode_options);
                         block_config_per_column.emplace_back(block_config);
                         if (output_type != field.type())
                             field.mutable_type() = output_type;
@@ -82,10 +82,10 @@ std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_bl
 }
 
 std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_block_config(
-        const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options
+        const std::shared_ptr<PipelineContext>& context
 ) {
     return get_filtered_descriptor_and_block_config(
-            context->output_descriptor().clone(), read_options, context->filter_columns_
+            context->output_descriptor().clone(), context->decode_options(), context->filter_columns_
     );
 }
 
@@ -112,17 +112,18 @@ void finalize_segment_setup(
     handle_modified_descriptor(context, output);
 }
 
-SegmentInMemory allocate_frame(const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options) {
+SegmentInMemory allocate_frame(const std::shared_ptr<PipelineContext>& context) {
     ARCTICDB_SAMPLE_DEFAULT(AllocateFrame)
+    const auto& decode_options = context->decode_options();
     auto [offset, row_count] = offset_and_row_count(context);
     auto block_row_counts = output_block_row_counts(context);
-    auto [desc, block_config_per_column] = get_filtered_descriptor_and_block_config(context, read_options);
+    auto [desc, block_config_per_column] = get_filtered_descriptor_and_block_config(context);
     SegmentInMemory output{
             std::move(desc), 0, AllocationType::DETACHABLE, Sparsity::NOT_PERMITTED, block_config_per_column
     };
     for (auto& column : output.columns()) {
         const auto data_size = data_type_size(column->type());
-        if (read_options.output_format_for_column_type(column->type()) == OutputFormat::ARROW) {
+        if (decode_options.output_format_for_column_type(column->type()) == OutputFormat::ARROW) {
             for (auto block_row_count : block_row_counts) {
                 if (block_row_count > 0) {
                     // We can end up with empty segments from the processing pipeline, e.g. when:
@@ -323,11 +324,11 @@ void decode_or_expand(
         ,
         EncodingVersion encoding_version,
         const ColumnMapping& mapping /*where we should write in dest_column and truncate range info*/,
-        const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const DecodeOptions& decode_options
 ) {
     const auto source_type_desc = mapping.source_type_desc_;
     const auto dest_type_desc = mapping.dest_type_desc_;
-    const auto column_format = read_options.output_format_for_column_type(dest_type_desc);
+    const auto column_format = decode_options.output_format_for_column_type(dest_type_desc);
     if (auto handler = get_type_handler(column_format, source_type_desc, dest_type_desc)) {
         handler->handle_type(
                 data,
@@ -338,7 +339,7 @@ void decode_or_expand(
                 handler_data,
                 encoding_version,
                 string_pool,
-                read_options
+                decode_options
         );
     } else {
         ARCTICDB_TRACE(log::version(), "Decoding standard field to position {}", mapping.offset_bytes_);
@@ -624,7 +625,7 @@ void check_data_left_for_subsequent_fields(
 void decode_into_frame_static( // with or without filters, row range or date range
         SegmentInMemory& frame, PipelineContextRow& context, const storage::KeySegmentPair& key_seg,
         const DecodePathData& shared_data, std::any& handler_data, const ReadQuery& read_query,
-        const ReadOptions& read_options
+        const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE_DEFAULT(DecodeIntoFrame)
     ARCTICDB_DEBUG(log::version(), "Statically decoding segment with key {}", key_seg.atom_key());
@@ -655,7 +656,7 @@ void decode_into_frame_static( // with or without filters, row range or date ran
         std::optional<ColumnTruncation> truncate_range;
         const ColumnTruncation no_truncation;
         auto truncate_range_for = [&](const TypeDescriptor& type) -> const ColumnTruncation& {
-            if (read_options.output_format_for_column_type(type) != OutputFormat::ARROW)
+            if (decode_options.output_format_for_column_type(type) != OutputFormat::ARROW)
                 return no_truncation;
             if (!truncate_range) {
                 truncate_range = get_truncate_range(
@@ -705,7 +706,7 @@ void decode_into_frame_static( // with or without filters, row range or date ran
                     encoding_version,
                     mapping,
                     context.string_pool_ptr(),
-                    read_options
+                    decode_options
             );
 
             ARCTICDB_TRACE(
@@ -737,7 +738,7 @@ void check_mapping_type_compatibility(const ColumnMapping& m) {
 void decode_into_frame_dynamic(
         SegmentInMemory& frame, PipelineContextRow& context, const storage::KeySegmentPair& key_seg,
         const DecodePathData& shared_data, std::any& handler_data, const ReadQuery& read_query,
-        const ReadOptions& read_options
+        const DecodeOptions& decode_options
 ) {
     ARCTICDB_SAMPLE_DEFAULT(DecodeIntoFrame)
     ARCTICDB_DEBUG(log::version(), "Dynamically decoding segment with key {}", key_seg.atom_key());
@@ -766,7 +767,7 @@ void decode_into_frame_dynamic(
         std::optional<ColumnTruncation> truncate_range;
         const ColumnTruncation no_truncation;
         auto truncate_range_for = [&](const TypeDescriptor& type) -> const ColumnTruncation& {
-            if (read_options.output_format_for_column_type(type) != OutputFormat::ARROW) {
+            if (decode_options.output_format_for_column_type(type) != OutputFormat::ARROW) {
                 return no_truncation;
             }
             if (!truncate_range) {
@@ -818,7 +819,7 @@ void decode_into_frame_dynamic(
                     encoding_version,
                     mapping,
                     context.string_pool_ptr(),
-                    read_options
+                    decode_options
             );
             ARCTICDB_TRACE(
                     log::codec(),
@@ -861,14 +862,14 @@ class NullValueReducer {
     DecodePathData shared_data_;
     std::shared_ptr<std::any> handler_data_;
     const OutputFormat output_format_;
-    ReadOptions read_options_;
+    DecodeOptions decode_options_;
     std::optional<Value> default_value_;
 
   public:
     NullValueReducer(
             Column& column, std::shared_ptr<PipelineContext>& context, SegmentInMemory frame,
             DecodePathData shared_data, std::shared_ptr<std::any> handler_data, OutputFormat output_format,
-            std::optional<Value> default_value = {}, const ReadOptions& read_options = {}
+            std::optional<Value> default_value = {}, const DecodeOptions& decode_options = {}
     ) :
         column_(column),
         type_bytes_(column_.type().get_type_bytes()),
@@ -878,7 +879,7 @@ class NullValueReducer {
         shared_data_(std::move(shared_data)),
         handler_data_(handler_data),
         output_format_(output_format),
-        read_options_(read_options),
+        decode_options_(decode_options),
         default_value_(default_value) {
         if (column_.data().buffer().allocation_type() != AllocationType::DETACHABLE) {
             // Non-detachable buffers are never truncated, so we can just set the first and last positions to the frame
@@ -935,7 +936,7 @@ class NullValueReducer {
                         num_rows * type_size,
                         shared_data_,
                         *handler_data_,
-                        read_options_
+                        decode_options_
                 );
             } else if (output_format_ != OutputFormat::ARROW || default_value_.has_value()) {
                 // Arrow does not care what values are in the main buffer where the validity bitmap is zero
@@ -972,12 +973,12 @@ struct ReduceColumnTask : async::BaseTask {
     std::shared_ptr<PipelineContext> context_;
     DecodePathData shared_data_;
     std::shared_ptr<std::any> handler_data_;
-    ReadOptions read_options_;
+    DecodeOptions decode_options_;
 
     ReduceColumnTask(
             SegmentInMemory frame, size_t c, std::shared_ptr<FrameSliceMap> slice_map,
             std::shared_ptr<PipelineContext>& context, DecodePathData shared_data,
-            std::shared_ptr<std::any> handler_data, const ReadOptions& read_options
+            std::shared_ptr<std::any> handler_data, const DecodeOptions& decode_options
     ) :
         frame_(std::move(frame)),
         column_index_(c),
@@ -985,13 +986,13 @@ struct ReduceColumnTask : async::BaseTask {
         context_(context),
         shared_data_(std::move(shared_data)),
         handler_data_(handler_data),
-        read_options_(read_options) {}
+        decode_options_(decode_options) {}
 
     folly::Unit operator()() {
         const auto& frame_field = frame_.field(column_index_);
         const auto field_type = frame_field.type().data_type();
         auto& column = frame_.column(static_cast<position_t>(column_index_));
-        const auto dynamic_schema = read_options_.dynamic_schema().value_or(false);
+        const auto dynamic_schema = decode_options_.segment_schemas_vary();
         const auto column_data = slice_map_->columns_.find(frame_field.name());
         const auto& name = frame_field.name();
         const std::optional<Value> default_value = [&]() -> std::optional<Value> {
@@ -1002,7 +1003,7 @@ struct ReduceColumnTask : async::BaseTask {
             return {};
         }();
 
-        auto output_format_for_column = read_options_.output_format_for_column_type(column.type());
+        auto output_format_for_column = decode_options_.output_format_for_column_type(column.type());
         if (dynamic_schema && column_data == slice_map_->columns_.end()) {
             if (is_fixed_string_type(field_type)) {
                 // Special case where we have a fixed-width string column that is all null (e.g. dynamic schema
@@ -1026,7 +1027,7 @@ struct ReduceColumnTask : async::BaseTask {
                         handler_data_,
                         output_format_for_column,
                         default_value,
-                        read_options_
+                        decode_options_
                 };
                 null_reducer.finalize();
             }
@@ -1040,7 +1041,7 @@ struct ReduceColumnTask : async::BaseTask {
                         handler_data_,
                         output_format_for_column,
                         default_value,
-                        read_options_
+                        decode_options_
                 };
                 for (const auto& row : column_data->second) {
                     PipelineContextRow context_row{context_, row.second.context_index_};
@@ -1072,43 +1073,43 @@ struct ReduceColumnTask : async::BaseTask {
 };
 
 void reduce_and_fix_columns_sync(
-        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, const ReadOptions& read_options,
-        std::shared_ptr<std::any> handler_data
+        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, std::shared_ptr<std::any> handler_data
 ) {
     ARCTICDB_SAMPLE_DEFAULT(ReduceAndFixStringCol)
     ARCTICDB_DEBUG(log::version(), "Reduce and fix columns (sync)");
     if (frame.empty())
         return;
 
-    auto slice_map = std::make_shared<FrameSliceMap>(context, read_options.dynamic_schema().value_or(false));
+    const auto& decode_options = context->decode_options();
+    auto slice_map = std::make_shared<FrameSliceMap>(context, decode_options.segment_schemas_vary());
 
     DecodePathData shared_data;
     for (size_t idx = 0; idx < frame.descriptor().fields().size(); ++idx) {
         const auto& frame_field = frame.field(idx);
-        if (read_options.dynamic_schema().value_or(false) ||
+        if (decode_options.segment_schemas_vary() ||
             (slice_map->columns_.contains(frame_field.name()) && is_sequence_type(frame_field.type().data_type()))) {
-            ReduceColumnTask(frame, idx, slice_map, context, shared_data, handler_data, read_options)();
+            ReduceColumnTask(frame, idx, slice_map, context, shared_data, handler_data, decode_options)();
         }
     }
 }
 
 folly::Future<folly::Unit> reduce_and_fix_columns(
-        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, const ReadOptions& read_options,
-        std::shared_ptr<std::any> handler_data
+        std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, std::shared_ptr<std::any> handler_data
 ) {
     ARCTICDB_SAMPLE_DEFAULT(ReduceAndFixStringCol)
     ARCTICDB_DEBUG(log::version(), "Reduce and fix columns");
     if (frame.empty())
         return folly::Unit{};
 
-    auto slice_map = std::make_shared<FrameSliceMap>(context, read_options.dynamic_schema().value_or(false));
+    const auto& decode_options = context->decode_options();
+    auto slice_map = std::make_shared<FrameSliceMap>(context, decode_options.segment_schemas_vary());
 
     // This logic mimics that in ReduceColumnTask operator() to identify whether the task will actually do any work
     // This is to avoid scheduling work that is a no-op
     std::vector<size_t> fields_to_reduce;
     for (size_t idx = 0; idx < frame.descriptor().fields().size(); ++idx) {
         const auto& frame_field = frame.field(idx);
-        if (read_options.dynamic_schema().value_or(false) ||
+        if (decode_options.segment_schemas_vary() ||
             (slice_map->columns_.contains(frame_field.name()) && is_sequence_type(frame_field.type().data_type()))) {
             fields_to_reduce.emplace_back(idx);
         }
@@ -1116,35 +1117,38 @@ folly::Future<folly::Unit> reduce_and_fix_columns(
 
     DecodePathData shared_data;
     static const auto batch_size = ConfigsMap::instance()->get_int("ReduceColumns.BatchSize", 100);
-    return folly::collect(folly::window(
-                                  std::move(fields_to_reduce),
-                                  [context, frame, slice_map, shared_data, read_options, handler_data](size_t field
-                                  ) mutable {
-                                      return async::submit_cpu_task(ReduceColumnTask(
-                                              frame, field, slice_map, context, shared_data, handler_data, read_options
-                                      ));
-                                  },
-                                  batch_size
-                          ))
+    return folly::collect(
+                   folly::window(
+                           std::move(fields_to_reduce),
+                           [context, frame, slice_map, shared_data, decode_options, handler_data](size_t field
+                           ) mutable {
+                               return async::submit_cpu_task(ReduceColumnTask(
+                                       frame, field, slice_map, context, shared_data, handler_data, decode_options
+                               ));
+                           },
+                           batch_size
+                   )
+    )
             .via(&async::io_executor())
             .unit();
 }
 
 folly::Future<SegmentInMemory> fetch_data(
         SegmentInMemory&& frame, const std::shared_ptr<PipelineContext>& context,
-        const std::shared_ptr<stream::StreamSource>& ssource, const ReadQuery& read_query,
-        const ReadOptions& read_options, DecodePathData shared_data, std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<stream::StreamSource>& ssource, const ReadQuery& read_query, DecodePathData shared_data,
+        std::shared_ptr<std::any> handler_data
 ) {
     ARCTICDB_SAMPLE_DEFAULT(FetchSlices)
     if (frame.empty())
         return frame;
 
+    const auto& decode_options = context->decode_options();
     std::vector<std::pair<VariantKey, stream::StreamSource::ReadContinuation>> keys_and_continuations;
     keys_and_continuations.reserve(context->slice_and_keys_.size());
     context->ensure_vectors();
     {
         ARCTICDB_SUBSAMPLE_DEFAULT(QueueReadContinuations)
-        const auto dynamic_schema = read_options.dynamic_schema().value_or(false);
+        const auto dynamic_schema = decode_options.segment_schemas_vary();
         for (auto& row : *context) {
             keys_and_continuations.emplace_back(
                     row.slice_and_key().key(),
@@ -1154,15 +1158,15 @@ folly::Future<SegmentInMemory> fetch_data(
                      shared_data,
                      handler_data,
                      read_query,
-                     read_options](auto&& ks) mutable {
+                     decode_options](auto&& ks) mutable {
                         auto key_seg = std::forward<storage::KeySegmentPair>(ks);
                         if (dynamic_schema) {
                             decode_into_frame_dynamic(
-                                    frame, row, key_seg, shared_data, *handler_data, read_query, read_options
+                                    frame, row, key_seg, shared_data, *handler_data, read_query, decode_options
                             );
                         } else {
                             decode_into_frame_static(
-                                    frame, row, key_seg, shared_data, *handler_data, read_query, read_options
+                                    frame, row, key_seg, shared_data, *handler_data, read_query, decode_options
                             );
                         }
 
