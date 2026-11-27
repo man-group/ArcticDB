@@ -1425,6 +1425,7 @@ if(${TEST})
     gtest_discover_tests(test_unit_arcticdb PROPERTIES DISCOVERY_TIMEOUT 60)
 
     set(benchmark_srcs
+            storage/test/in_memory_store.cpp
             stream/test/stream_test_common.cpp
             arrow/test/arrow_test_utils.hpp
             arrow/test/arrow_test_utils.cpp
@@ -1470,6 +1471,7 @@ if(${TEST})
             column_store/test/rapidcheck_column_map.cpp
             processing/test/rapidcheck_compact_data.cpp
             processing/test/rapidcheck_resample.cpp
+            storage/test/in_memory_store.cpp
             stream/test/stream_test_common.cpp
             util/test/rapidcheck_bitset.cpp
             util/test/rapidcheck_decimal.cpp

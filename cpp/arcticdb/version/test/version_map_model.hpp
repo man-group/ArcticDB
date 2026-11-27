@@ -9,6 +9,7 @@
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
 #include <arcticdb/util/preprocess.hpp>
+#include <arcticdb/stream/piloted_clock.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/version/test/version_backwards_compat.hpp>
