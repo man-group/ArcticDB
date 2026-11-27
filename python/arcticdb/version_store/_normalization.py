@@ -813,6 +813,11 @@ class ArrowTableNormalizer(Normalizer):
         ) or (_POLARS_AVAILABLE and isinstance(arrow_structure, pl.Series))
         if _POLARS_AVAILABLE and isinstance(arrow_structure, pl.Series):
             norm_metadata.arrow.polars_series_name = arrow_structure.name
+        norm_metadata.arrow.source_format = (
+            NormalizationMetadata.Arrow.POLARS
+            if isinstance(arrow_structure, NORMALIZABLE_POLARS_TYPES)
+            else NormalizationMetadata.Arrow.PYARROW
+        )
         arrow_structure = to_pyarrow_table(arrow_structure)
         _check_arrow_column_names(arrow_structure.column_names)
         _check_no_arrow_null_columns(arrow_structure.schema)

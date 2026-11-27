@@ -198,7 +198,7 @@ def test_basic_modifications(lmdb_library):
     lib.write(sym, write_table, index_column=True)
     lib.append(sym, append_table, index_column=True)
     lib.update(sym, update_table)
-    received = lib.read(sym, output_format=OutputFormat.PYARROW).data
+    received = lib.read(sym).data
     expected = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
@@ -232,7 +232,7 @@ def test_batch_modifications(mem_library):
     lib.write_batch([WritePayload(sym, write_table, index_column=True)])
     lib.append_batch([WritePayload(sym, append_table, index_column=True)])
     lib.update_batch([UpdatePayload(sym, update_table)])
-    received = lib.read(sym, output_format=OutputFormat.PYARROW).data
+    received = lib.read(sym).data
     expected = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
@@ -267,7 +267,7 @@ def test_write_pickle(mem_library, batch):
     else:
         lib.write_pickle(sym, table)
     assert not lib._nvs.is_symbol_pickled(sym)
-    received = lib.read(sym, output_format=OutputFormat.PYARROW).data
+    received = lib.read(sym).data
     assert table.equals(received)
 
 
@@ -289,7 +289,7 @@ def test_stage(mem_library):
     lib.stage(sym, table_0, index_column=True)
     lib.stage(sym, table_1, index_column=True)
     lib.finalize_staged_data(sym)
-    received = lib.read(sym, output_format=OutputFormat.PYARROW).data
+    received = lib.read(sym).data
     expected = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
@@ -533,11 +533,10 @@ def test_roundtrip_lower_level_arrow_primitives(mem_library, input_output):
     sym = "test_roundtrip_lower_level_arrow_primitives"
     lib.write(sym, input)
     assert not lib._nvs.is_symbol_pickled(sym)
+    received = lib.read(sym).data
     if isinstance(input, pl.Series):
-        received = lib.read(sym, output_format="polars").data
         polars_assert_series_equal(received, output)
     else:
-        received = lib.read(sym, output_format="pyarrow").data
         assert received.equals(output)
 
 

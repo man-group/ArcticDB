@@ -37,7 +37,7 @@ ReadResult StreamingReadGenerator::read_result() {
     const auto& tsd = index_information_->index_.second.index_descriptor();
     return {versioned_item,
             ArrowOutputFrame{},
-            read_options_->output_format_for_frame(),
+            read_options_->output_format_for_frame(tsd.normalization()),
             tsd.normalization(),
             tsd.user_metadata(),
             {},
@@ -85,9 +85,7 @@ void StreamingReadGenerator::fetch_next_slice() {
                 // This also results in user metadata being passed from C++ to Python repeatedly
                 // Retain the norm meta as well as the frame, as for Arrow output it is converted to match the frame
                 return create_python_read_result(
-                        {},
-                        read_options->output_format_for_frame(),
-                        std::move(read_version_output.frame_and_descriptor_)
+                        {}, *read_options, std::move(read_version_output.frame_and_descriptor_)
                 );
             });
     row_slice.opt_read_result_fut_.emplace(std::move(read_result_fut));
@@ -148,6 +146,7 @@ void StreamingReadGenerator::ensure_index_information() {
     validate_data_format_and_query(isr);
     std::vector<FilterQuery> queries;
     build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);
+    resolve_output_config(isr.tsd().proto().normalization());
     auto slice_and_keys = filter_index(isr, combine_filter_functions(queries));
     // All index keys are currently ordered by column slice and then row slice, this makes us future-proof to swapping
     // that order (e.g. to facilitate binary searching the start/end index/row)
@@ -172,6 +171,16 @@ void StreamingReadGenerator::ensure_index_information() {
     log::version().debug(
             "StreamingReadGenerator: index filtered down to {} row-slices for {}", to_process_.size(), stream_id_
     );
+}
+
+void StreamingReadGenerator::resolve_output_config(const proto::descriptors::NormalizationMetadata& norm_meta) {
+    if (!std::holds_alternative<AutoOutputConfig>(read_options_->output_config())) {
+        return;
+    }
+    // Cloned, as ReadOptions copies share their data with the caller's ReadOptions
+    auto read_options = read_options_->clone();
+    read_options.set_output_config(read_options_->arrow_output_config_for_frame(norm_meta));
+    read_options_ = std::make_shared<ReadOptions>(std::move(read_options));
 }
 
 void StreamingReadGenerator::validate_versioned_item(const std::optional<VersionedItem>& opt_versioned_item) const {

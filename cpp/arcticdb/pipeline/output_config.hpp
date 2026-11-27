@@ -35,6 +35,13 @@ struct ArrowOutputConfig {
     std::unordered_map<std::string, ArrowOutputStringFormat> per_column_string_format_ = {};
 };
 
-using OutputConfig = std::variant<PandasOutputConfig, ArrowOutputConfig>;
+/// OutputFormat.AUTO. ReadOptions::output_config_for_frame resolves it to pandas_, or for data written
+/// as Arrow to arrow_ with the ArrowOutputFormat the data was written with.
+struct AutoOutputConfig {
+    PandasOutputConfig pandas_;
+    ArrowOutputConfig arrow_;
+};
+
+using OutputConfig = std::variant<PandasOutputConfig, ArrowOutputConfig, AutoOutputConfig>;
 
 } // namespace arcticdb
