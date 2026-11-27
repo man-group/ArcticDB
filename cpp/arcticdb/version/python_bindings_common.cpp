@@ -30,7 +30,8 @@ void register_version_store_common_bindings(py::module& version, BindingScope sc
     py::class_<ArrowOutputFrame, std::shared_ptr<ArrowOutputFrame>>(
             version, "ArrowOutputFrame", py::module_local(local_bindings)
     )
-            .def("extract_record_batches", &ArrowOutputFrame::extract_record_batches);
+            .def("extract_record_batches", &ArrowOutputFrame::extract_record_batches)
+            .def_readonly("output_format", &ArrowOutputFrame::output_format_);
 }
 
 } // namespace arcticdb::version_store

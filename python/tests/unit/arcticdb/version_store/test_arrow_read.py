@@ -250,7 +250,6 @@ def test_datetime_col_with_nats_and_sparse(lmdb_version_store_arrow):
     # sparse data, we write the sentinel as a valid (non-null) timestamp value.
     # On read, the handler must detect both sparse gaps AND NaT sentinels as nulls.
     lib = lmdb_version_store_arrow
-    lib.set_output_format(OutputFormat.PYARROW)
     nat_sentinel = np.iinfo(np.int64).min
     timestamps = pa.array(
         [pd.Timestamp("2025-01-01").value, nat_sentinel, None, nat_sentinel, pd.Timestamp("2025-01-02").value, None],

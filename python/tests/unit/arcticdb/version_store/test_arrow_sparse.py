@@ -33,7 +33,6 @@ def test_sparse_arrow_row_range(
     in_memory_store_factory, dynamic_schema, use_query_builder, row_range_start, row_range_width
 ):
     lib = in_memory_store_factory(segment_row_size=5, dynamic_schema=dynamic_schema)
-    lib.set_output_format("pyarrow")
     sym = "test_sparse_arrow_row_range"
     # Three segments of 5 rows with complementary null patterns across dtypes
     str_data = [None, "a", None, "b", None, "c", None, None, None, None, None, None, "d", "e", "f"]
@@ -75,7 +74,6 @@ def test_sparse_arrow_date_range(
     in_memory_store_factory, dynamic_schema, use_query_builder, date_range_start, date_range_width
 ):
     lib = in_memory_store_factory(segment_row_size=5, dynamic_schema=dynamic_schema)
-    lib.set_output_format("pyarrow")
     sym = "test_sparse_arrow_date_range"
     # Three segments of 5 rows with complementary null patterns across dtypes
     dates = pd.date_range("2025-01-01", periods=15)
@@ -172,7 +170,6 @@ def test_sparse_arrow_hypothesis(in_memory_version_store_arrow, df, rows_per_sli
 )
 def test_sparse_column_selection(in_memory_store_factory, column_group_size, use_row_range, index_column, columns):
     lib = in_memory_store_factory(column_group_size=column_group_size)
-    lib.set_output_format("pyarrow")
     sym = "test_sparse_col_selection"
     if index_column:
         ts = pa.Array.from_pandas(pd.date_range("2025-01-01", periods=5), type=pa.timestamp("ns"))
@@ -376,8 +373,8 @@ class TestSparseArrowQueryBuilder:
 
 @pytest.mark.parametrize("write_sparse", [True, False])
 @pytest.mark.parametrize("append_sparse", [True, False])
-def test_sparse_append_roundtrip(in_memory_version_store_arrow, write_sparse, append_sparse, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_sparse_append_roundtrip(in_memory_version_store, write_sparse, append_sparse, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_sparse_append_roundtrip"
     if write_sparse:
         str_data_1 = [None, "b", None]
@@ -429,7 +426,7 @@ def test_sparse_append_roundtrip(in_memory_version_store_arrow, write_sparse, ap
         )
     lib.write(sym, to_format(t1, arrow_output_format))
     lib.append(sym, to_format(t2, arrow_output_format))
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     expected = pa.concat_tables([t1, t2])
     assert_arrow_equal(expected, undictionarify_table(received))
     received_pandas = lib.read(sym, output_format="PANDAS").data
@@ -461,7 +458,7 @@ def test_sparse_write_many_all_null_columns(
     num_rows = 5
     table = pa.table({f"c_{i}": pa.array([i if i % 20 == 0 else None] * num_rows, pa.int64()) for i in range(400)})
     lib.write("sym", table, index_column=False)
-    assert table.equals(lib.read("sym", output_format="pyarrow").data)
+    assert table.equals(lib.read("sym").data)
 
 
 @pytest.mark.parametrize("num_dense_columns", [50, 100, 126])
@@ -471,7 +468,7 @@ def test_sparse_read_trailing_all_null_column(version_store_factory, encoding_ve
     dense = {f"c_{i}": pa.array([i, i], pa.int64()) for i in range(num_dense_columns)}
     table = pa.table({**dense, "all_null": pa.array([None, None], pa.int64())})
     lib.write("sym", table, index_column=False)
-    assert table.equals(lib.read("sym", output_format="pyarrow").data)
+    assert table.equals(lib.read("sym").data)
 
 
 @pytest.mark.parametrize("write_sparse", [True, False])
@@ -487,10 +484,8 @@ def test_sparse_read_trailing_all_null_column(version_store_factory, encoding_ve
         ),
     ],
 )
-def test_sparse_update_roundtrip(
-    in_memory_version_store_arrow, write_sparse, update_sparse, date_range, arrow_output_format
-):
-    lib = in_memory_version_store_arrow
+def test_sparse_update_roundtrip(in_memory_version_store, write_sparse, update_sparse, date_range, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_sparse_update_roundtrip"
     dates = pd.date_range("2025-01-01", periods=6)
     update_dates = pd.date_range("2025-01-03", periods=2)  # replaces rows 2 and 3
@@ -559,7 +554,7 @@ def test_sparse_update_roundtrip(
     applied_update = update_table.filter(pa.array([start <= t <= end for t in update_ts]))
     expected = pa.concat_tables([write_before, applied_update, write_after])
 
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(expected, undictionarify_table(received))
     received_pandas = lib.read(sym, output_format="PANDAS").data.reset_index()
     assert_frame_equal_with_arrow_for_sparse(expected, received_pandas)
@@ -598,7 +593,6 @@ def test_sparse_update_all_nulls(in_memory_version_store_arrow):
 
 def test_sparse_dynamic_schema_combined(in_memory_store_factory):
     lib = in_memory_store_factory(dynamic_schema=True, dynamic_strings=True)
-    lib.set_output_format(OutputFormat.PYARROW)
     sym = "test_sparse_dynschema_combined"
     # Segment 1: int_col (sparse) + bool_col (sparse), no str_col
     t1 = pa.table(
@@ -664,7 +658,6 @@ def test_sparse_dynamic_schema_type_upgrade(
     in_memory_store_factory, write_type, append_type, result_type, row_range, arrow_output_format
 ):
     lib = in_memory_store_factory(dynamic_schema=True)
-    lib.set_output_format(OutputFormat.PYARROW)
     sym = "test_sparse_type_upgrade"
 
     def make_array(values, nulls, typ):
@@ -687,7 +680,7 @@ def test_sparse_dynamic_schema_type_upgrade(
     if row_range is not None:
         expected = expected.slice(offset=row_range[0], length=row_range[1] - row_range[0])
 
-    received = lib.read(sym, row_range=row_range, output_format=arrow_output_format).data
+    received = lib.read(sym, row_range=row_range).data
     received_arrow = to_format(received, OutputFormat.PYARROW)
     assert received_arrow.schema.field("col").type == result_type
     assert_arrow_equal(expected, received)
@@ -737,7 +730,6 @@ class TestSparseArrowGroupBy:
     @pytest.fixture(autouse=True)
     def setup(self, in_memory_store_factory):
         self.lib = in_memory_store_factory(segment_row_size=3)
-        self.lib.set_output_format(OutputFormat.POLARS)
         self.pldf = pl.DataFrame(
             {
                 "group_str": ["a", "a", "b", "b", "b", "a", "all_null", "all_null"],
@@ -782,7 +774,6 @@ class TestSparseArrowResample:
     @pytest.fixture(autouse=True)
     def setup(self, in_memory_store_factory):
         self.lib = in_memory_store_factory(segment_row_size=4)
-        self.lib.set_output_format(OutputFormat.POLARS)
         # First timestamp is 00:15 (mid-bucket) so `origin="start"` produces different bucket
         # boundaries than the default `origin="epoch"`.
         # Bucket 2 (hours 6-8) is fully null for every column when resampled at 3h
@@ -886,7 +877,7 @@ class TestSparseArrowResample:
     rule=st.sampled_from(["1h", "2h", "3h", "6h"]),
     agg_op=st.sampled_from(["sum", "mean", "min", "max", "count", "first", "last"]),
 )
-def test_sparse_polars_resample_hypothesis(in_memory_version_store_arrow, data, rule, agg_op):
+def test_sparse_polars_resample_hypothesis(in_memory_version_store, data, rule, agg_op):
     # Draw a sorted list of unique minute-offsets within 5 days, then matching float values.
     # Unique sorted offsets give strictly-increasing timestamps so bucket sizes vary naturally.
     offsets = sorted(
@@ -899,8 +890,7 @@ def test_sparse_polars_resample_hypothesis(in_memory_version_store_arrow, data, 
             max_size=len(offsets),
         )
     )
-    lib = in_memory_version_store_arrow
-    lib.set_output_format(OutputFormat.POLARS)
+    lib = in_memory_version_store
     sym = "test_sparse_polars_resample_hypothesis"
     base = pd.Timestamp("2025-01-01")
     ts = [base + pd.Timedelta(minutes=int(m)) for m in offsets]
@@ -919,7 +909,6 @@ class TestSparseArrowConcat:
     @pytest.fixture(autouse=True)
     def setup(self, mem_library_factory):
         self.lib = mem_library_factory(LibraryOptions())
-        self.lib._nvs.set_output_format(OutputFormat.POLARS)
 
     @pytest.mark.parametrize(
         "t1,t2",

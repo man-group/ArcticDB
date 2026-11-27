@@ -3158,14 +3158,19 @@ VersionedItem generate_result_versioned_item(const VersionIdentifier& version_in
 ReadOptions modify_read_options_from_norm_meta(
         const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
 ) {
+    if (std::holds_alternative<AutoOutputConfig>(read_options.output_config())) {
+        auto resolved_read_options = read_options.clone();
+        resolved_read_options.set_output_config(read_options.output_config_for_frame(norm_meta));
+        return modify_read_options_from_norm_meta(norm_meta, resolved_read_options);
+    }
     // TODO: Handle ndarray data when requesting ARROW output
-    if (norm_meta.has_np() && read_options.output_format_for_frame() == OutputFormat::PANDAS) {
+    if (norm_meta.has_np() && read_options.output_format_for_frame(norm_meta) == OutputFormat::PANDAS) {
         // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as
         // object
         auto modified_read_options = read_options.clone();
         modified_read_options.set_output_config(PandasOutputConfig{PandasStringFormat::OBJECT});
         return modified_read_options;
-    } else if (read_options.output_format_for_frame() == OutputFormat::ARROW) {
+    } else if (read_options.output_format_for_frame(norm_meta) == OutputFormat::ARROW) {
         auto modified_read_options = read_options.clone();
         modify_arrow_output_config_from_norm_meta(norm_meta, modified_read_options.arrow_output_config());
         return modified_read_options;

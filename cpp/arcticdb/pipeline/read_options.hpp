@@ -64,12 +64,28 @@ class ReadOptions {
 
     void set_output_config(OutputConfig&& output_config) { data_->output_config_ = std::move(output_config); }
 
-    [[nodiscard]] OutputFormat output_format_for_frame() const {
-        return util::variant_match(
-                data_->output_config_,
-                [](const PandasOutputConfig&) { return OutputFormat::PANDAS; },
-                [](const ArrowOutputConfig&) { return OutputFormat::ARROW; }
-        );
+    [[nodiscard]] const OutputConfig& output_config() const { return data_->output_config_; }
+
+    /// The config a frame with norm_meta is output with. OutputFormat.AUTO becomes the pandas config,
+    /// or for data written as Arrow the Arrow config with the ArrowOutputFormat the data was written with.
+    [[nodiscard]] OutputConfig output_config_for_frame(const proto::descriptors::NormalizationMetadata& norm_meta
+    ) const {
+        const auto* auto_config = std::get_if<AutoOutputConfig>(&data_->output_config_);
+        if (auto_config == nullptr) {
+            return data_->output_config_;
+        }
+        if (!norm_meta.has_arrow()) {
+            return auto_config->pandas_;
+        }
+        auto arrow = auto_config->arrow_;
+        arrow.output_format = written_arrow_output_format(norm_meta.arrow());
+        return arrow;
+    }
+
+    [[nodiscard]] OutputFormat output_format_for_frame(const proto::descriptors::NormalizationMetadata& norm_meta
+    ) const {
+        return std::holds_alternative<ArrowOutputConfig>(output_config_for_frame(norm_meta)) ? OutputFormat::ARROW
+                                                                                             : OutputFormat::PANDAS;
     }
 
     [[nodiscard]] OutputFormat output_format_for_column_type(const entity::TypeDescriptor& type) const {
@@ -82,7 +98,8 @@ class ReadOptions {
                         return OutputFormat::ARROW;
                     }
                     return OutputFormat::PANDAS;
-                }
+                },
+                [](const AutoOutputConfig&) -> OutputFormat { raise_unresolved(); }
         );
     }
 
@@ -116,7 +133,8 @@ class ReadOptions {
                             "Arrow string format requested for a non-arrow column"
                     );
                     return ArrowOutputStringFormat::LARGE_STRING;
-                }
+                },
+                [](const AutoOutputConfig&) -> ArrowOutputStringFormat { raise_unresolved(); }
         );
     }
 
@@ -149,6 +167,21 @@ class ReadOptions {
     [[nodiscard]] ReadOptions clone() const { return ReadOptions(std::make_shared<ReadOptionsData>(*data_)); }
 
   private:
+    // Data written before the source format was recorded is output as Polars
+    static ArrowOutputFormat written_arrow_output_format(const proto::descriptors::NormalizationMetadata::Arrow& arrow
+    ) {
+        return arrow.source_format() == proto::descriptors::NormalizationMetadata::Arrow::PYARROW
+                       ? ArrowOutputFormat::PYARROW
+                       : ArrowOutputFormat::POLARS;
+    }
+
+    // Decoding uses the config modify_read_options_from_norm_meta resolved with output_config_for_frame
+    [[noreturn]] static void raise_unresolved() {
+        internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                "OutputFormat.AUTO used before it was resolved from the normalization metadata"
+        );
+    }
+
     explicit ReadOptions(std::shared_ptr<ReadOptionsData> data) : data_(std::move(data)) {}
     std::shared_ptr<ReadOptionsData> data_ = std::make_shared<ReadOptionsData>();
 };
@@ -156,7 +189,6 @@ class ReadOptions {
 struct BatchReadOptionsData {
     std::vector<ReadOptions> read_options_per_symbol_;
     bool batch_throw_on_error_;
-    OutputFormat output_format_ = OutputFormat::PANDAS;
 
     BatchReadOptionsData(bool batch_throw_on_error) : batch_throw_on_error_(batch_throw_on_error) {}
 };
@@ -176,10 +208,6 @@ class BatchReadOptions {
     void set_batch_throw_on_error(bool batch_throw_on_error) { data_->batch_throw_on_error_ = batch_throw_on_error; }
 
     [[nodiscard]] bool batch_throw_on_error() const { return data_->batch_throw_on_error_; }
-
-    void set_output_format(OutputFormat output_format) { data_->output_format_ = output_format; }
-
-    [[nodiscard]] OutputFormat output_format() const { return data_->output_format_; }
 
   private:
     std::shared_ptr<BatchReadOptionsData> data_;

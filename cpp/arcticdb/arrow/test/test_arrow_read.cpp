@@ -17,6 +17,7 @@
 #include <arcticdb/arrow/arrow_handlers.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constants.hpp>
+#include <arcticdb/version/version_core.hpp>
 
 using namespace arcticdb;
 
@@ -656,4 +657,77 @@ TEST(ModifyArrowOutputConfigFromNormMeta, ArrowNormMeta) {
     modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
     ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
     ASSERT_EQ(arrow_output_config.per_column_string_format_.at("new"), ArrowOutputStringFormat::CATEGORICAL);
+}
+
+namespace {
+
+ReadOptions auto_read_options() {
+    ReadOptions read_options;
+    read_options.set_output_config(AutoOutputConfig{
+            PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY},
+            ArrowOutputConfig{.default_string_format_ = ArrowOutputStringFormat::CATEGORICAL}
+    });
+    return read_options;
+}
+
+ArrowOutputFormat output_library(
+        const ReadOptions& read_options, const proto::descriptors::NormalizationMetadata& norm
+) {
+    return std::get<ArrowOutputConfig>(read_options.output_config_for_frame(norm)).output_format;
+}
+
+} // namespace
+
+TEST(ModifyReadOptionsFromNormMeta, AutoFormat) {
+    const auto read_options = auto_read_options();
+
+    proto::descriptors::NormalizationMetadata arrow_norm_meta;
+    arrow_norm_meta.mutable_arrow()->set_source_format(proto::descriptors::NormalizationMetadata::Arrow::PYARROW);
+    ASSERT_EQ(read_options.output_format_for_frame(arrow_norm_meta), OutputFormat::ARROW);
+    const auto arrow_read_options = version_store::modify_read_options_from_norm_meta(arrow_norm_meta, read_options);
+    EXPECT_EQ(arrow_read_options.arrow_output_config().output_format, ArrowOutputFormat::PYARROW);
+    EXPECT_EQ(arrow_read_options.arrow_output_config().default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
+
+    proto::descriptors::NormalizationMetadata pandas_norm_meta;
+    pandas_norm_meta.mutable_df();
+    ASSERT_EQ(read_options.output_format_for_frame(pandas_norm_meta), OutputFormat::PANDAS);
+    const auto pandas_read_options = version_store::modify_read_options_from_norm_meta(pandas_norm_meta, read_options);
+    ASSERT_TRUE(std::holds_alternative<PandasOutputConfig>(pandas_read_options.output_config()));
+    EXPECT_EQ(
+            std::get<PandasOutputConfig>(pandas_read_options.output_config()).default_string_format_,
+            PandasStringFormat::OBJECT_WITH_NANS_ONLY
+    );
+}
+
+TEST(OutputConfigForFrame, AutoLibraryFromSourceFormat) {
+    using Arrow = proto::descriptors::NormalizationMetadata::Arrow;
+    const auto read_options = auto_read_options();
+    proto::descriptors::NormalizationMetadata norm_meta;
+    auto& arrow = *norm_meta.mutable_arrow();
+
+    arrow.set_source_format(Arrow::POLARS);
+    EXPECT_EQ(output_library(read_options, norm_meta), ArrowOutputFormat::POLARS);
+    arrow.set_source_format(Arrow::PYARROW);
+    EXPECT_EQ(output_library(read_options, norm_meta), ArrowOutputFormat::PYARROW);
+
+    arrow.set_source_format(Arrow::UNKNOWN_SOURCE_FORMAT);
+    EXPECT_EQ(output_library(read_options, norm_meta), ArrowOutputFormat::POLARS);
+    arrow.set_one_dimensional(true);
+    EXPECT_EQ(output_library(read_options, norm_meta), ArrowOutputFormat::POLARS);
+}
+
+TEST(OutputConfigForFrame, ExplicitFormatIsUnchanged) {
+    ReadOptions read_options;
+    read_options.set_output_config(ArrowOutputConfig{.output_format = ArrowOutputFormat::PYARROW});
+    proto::descriptors::NormalizationMetadata norm_meta;
+    norm_meta.mutable_arrow()->set_source_format(proto::descriptors::NormalizationMetadata::Arrow::POLARS);
+    EXPECT_EQ(output_library(read_options, norm_meta), ArrowOutputFormat::PYARROW);
+}
+
+TEST(OutputConfigForFrame, UnresolvedAutoRaisesWhenDecoding) {
+    const auto read_options = auto_read_options();
+    EXPECT_THROW(
+            std::ignore = read_options.output_format_for_column_type(make_scalar_type(DataType::UTF_DYNAMIC64)),
+            ArcticException
+    );
 }

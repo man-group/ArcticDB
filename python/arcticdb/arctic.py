@@ -64,7 +64,7 @@ class Arctic:
         self,
         uri: str,
         encoding_version: EncodingVersion = DEFAULT_ENCODING_VERSION,
-        output_format: Union[OutputFormat, str] = OutputFormat.PANDAS,
+        output_format: Union[OutputFormat, str] = OutputFormat.UNSPECIFIED,
         arrow_string_format_default: Union[
             ArrowOutputStringFormat, "pa.DataType"
         ] = ArrowOutputStringFormat.UNSPECIFIED,
@@ -85,7 +85,7 @@ class Arctic:
             When creating new libraries with this Arctic instance, the default encoding version to use.
             Can be overridden by specifying the encoding version in the LibraryOptions argument to create_library.
 
-        output_format: Union[OutputFormat, str], default = OutputFormat.PANDAS
+        output_format: Union[OutputFormat, str], default = OutputFormat.UNSPECIFIED
             Default output format for all read operations on libraries created from this `Arctic` instance.
             Can be overridden per library or per read operation.
             See `OutputFormat` documentation for details on available formats.
@@ -137,7 +137,8 @@ class Arctic:
 
         # A copy, so that the library's options do not change the Arctic instance's defaults or other libraries
         runtime_options = copy.copy(self._runtime_options)
-        if output_format is not None:
+        # UNSPECIFIED defers to the Arctic instance's output format
+        if output_format is not None and output_format.upper() != OutputFormat.UNSPECIFIED:
             runtime_options.set_output_format(output_format=output_format)
         if arrow_string_format_default is not None:
             runtime_options.set_arrow_string_format_default(arrow_string_format_default=arrow_string_format_default)
