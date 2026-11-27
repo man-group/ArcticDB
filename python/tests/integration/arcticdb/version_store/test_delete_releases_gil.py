@@ -13,7 +13,7 @@ import threading
 import pandas as pd
 import pytest
 
-from arcticdb_ext.exceptions import StorageException
+from arcticdb.exceptions import StorageException
 
 # Every delete of this symbol's keys fails - failures are logged to stderr
 SYMBOL = "sym#Failure_Delete_99_0"
@@ -22,8 +22,8 @@ SYMBOL = "sym#Failure_Delete_99_0"
 @contextlib.contextmanager
 def stderr_drained_by_python_thread():
     """
-    Points fd 2 at a pipe drained by a Python thread, as ipykernel does. 
-    
+    Points fd 2 at a pipe drained by a Python thread, as ipykernel does.
+
     The thread needs the GIL after every read, so a call that logs to stderr while holding the GIL deadlocks.
     """
     original_stderr = os.dup(2)
@@ -61,6 +61,7 @@ def delete_snapshot(lib, symbol):
     lib.delete_snapshot("snap")
 
 
+@pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     "delete",
     [
