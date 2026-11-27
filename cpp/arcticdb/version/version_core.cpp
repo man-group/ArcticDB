@@ -3156,8 +3156,9 @@ VersionedItem generate_result_versioned_item(const VersionIdentifier& version_in
 
 // TODO 12841500984: Maybe move these to schema_combine.cpp?
 ReadOptions modify_read_options_from_norm_meta(
-        const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
+        const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& requested_read_options
 ) {
+    const auto read_options = requested_read_options.for_written_format(norm_meta);
     // TODO: Handle ndarray data when requesting ARROW output
     if (norm_meta.has_np() && read_options.output_format_for_frame() == OutputFormat::PANDAS) {
         // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as

@@ -272,11 +272,11 @@ inline py::list node_results_to_python_list(std::vector<NodeReadResult>&& node_r
 inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&& r, std::any* const handler) {
     auto ret = std::move(r);
     py::list lst;
-    std::optional<OutputFormat> output_format = std::nullopt;
+    bool any_pandas = false;
     for (auto& res : ret) {
         util::variant_match(
                 res,
-                [&lst, &output_format](ReadResult& read_result) {
+                [&lst, &any_pandas](ReadResult& read_result) {
                     auto pynorm = pb_to_python(read_result.norm_meta);
                     util::check(
                             std::holds_alternative<proto::descriptors::UserDefinedMetadata>(read_result.user_meta),
@@ -295,17 +295,14 @@ inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&
                             std::move(node_results),
                             read_result.sorted
                     ));
-                    util::check(
-                            !output_format.has_value() || output_format.value() == read_result.output_format,
-                            "All results from a batch operation are expected to have the same output_format"
-                    );
-                    output_format = read_result.output_format;
+                    any_pandas |= read_result.output_format == OutputFormat::PANDAS;
                 },
                 [&lst](DataError& data_error) { lst.append(data_error); }
         );
     }
-    if (handler && output_format.has_value()) {
-        apply_global_refcounts(*handler, *output_format);
+    // The handler data is shared by every symbol in the batch, so its refcounts are applied once
+    if (handler && any_pandas) {
+        apply_global_refcounts(*handler, OutputFormat::PANDAS);
     }
     return lst;
 }

@@ -269,13 +269,13 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def("set_incompletes", &ReadOptions::set_incompletes)
             .def("set_set_tz", &ReadOptions::set_set_tz)
             .def("set_output_config", &ReadOptions::set_output_config)
+            .def("set_same_as_write_arrow_config", &ReadOptions::set_same_as_write_arrow_config)
             .def_property_readonly("incompletes", &ReadOptions::get_incompletes)
             .def_property_readonly("output_format", &ReadOptions::output_format_for_frame);
 
     py::class_<BatchReadOptions>(version, "PythonVersionStoreBatchReadOptions")
             .def(py::init([](bool batch_throw_on_error) { return BatchReadOptions(batch_throw_on_error); }))
             .def("set_read_options", &BatchReadOptions::set_read_options)
-            .def("set_output_format", &BatchReadOptions::set_output_format)
             .def("set_batch_throw_on_error", &BatchReadOptions::set_batch_throw_on_error)
             .def("at", &BatchReadOptions::at);
 
@@ -1065,9 +1065,16 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         const std::vector<VersionQuery>& version_queries,
                         std::vector<std::shared_ptr<ReadQuery>>& read_queries,
                         const BatchReadOptions& batch_read_options) {
-                        auto handler_data = std::make_shared<std::any>(
-                                TypeHandlerRegistry::instance()->get_handler_data(batch_read_options.output_format())
-                        );
+                        // Arrow handler data is empty, so pandas handler data also serves symbols output as Arrow
+                        const auto& per_symbol = batch_read_options.read_options_per_symbol();
+                        const bool all_arrow = !per_symbol.empty() &&
+                                               std::ranges::all_of(per_symbol, [](const ReadOptions& read_options) {
+                                                   return read_options.output_format_for_frame() == OutputFormat::ARROW;
+                                               });
+                        auto handler_data =
+                                std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(
+                                        all_arrow ? OutputFormat::ARROW : OutputFormat::PANDAS
+                                ));
                         return python_util::adapt_read_dfs(
                                 v.batch_read(
                                         stream_ids, version_queries, read_queries, batch_read_options, handler_data

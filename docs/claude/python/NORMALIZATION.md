@@ -132,9 +132,18 @@ Both `pa.Table` and `pl.DataFrame` are handled by `ArrowTableNormalizer`. Polars
 ### Read Path
 
 The `output_format` parameter on read methods controls the return type:
-- `OutputFormat.PANDAS` (default) — returns `pd.DataFrame`
+- `OutputFormat.UNSPECIFIED` (default) — defers to the library, then the `Arctic` instance, then `ARCTICDB_OUTPUT_FORMAT`, then `SAME_AS_WRITE_FORMAT` (`options.py:resolve_output_format`)
+- `OutputFormat.SAME_AS_WRITE_FORMAT` — resolved per symbol in C++, see below
+- `OutputFormat.PANDAS` — returns `pd.DataFrame`
 - `OutputFormat.PYARROW` — returns `pa.Table`
 - `OutputFormat.POLARS` — returns `pl.DataFrame` (converted from `pa.Table` via `pl.from_arrow()`)
+
+`SAME_AS_WRITE_FORMAT`:
+- Python sets the pandas config as the output config, and the Arrow config with `ReadOptions::set_same_as_write_arrow_config`.
+- `ReadOptions::for_written_format(norm_meta)` switches to the Arrow config for Arrow norm meta and leaves any other read unchanged. `modify_read_options_from_norm_meta` (`version_core.cpp`) calls it once the index key's norm meta is read, so decoding always sees a concrete config.
+- `NormalizationMetadata.Arrow.source_format` (set by `ArrowTableNormalizer.normalize`) picks `PYARROW` or `POLARS`. When unset (older writers, pandas converted to Arrow) it is `POLARS`, except an unnamed one-dimensional structure, which is `PYARROW`. `accumulate_arrow_and_arrow_norm` keeps the base schema's source format unless that is unset.
+- `create_python_read_result` calls `for_written_format` for each result and multi-key node with its own output norm meta, so a batch can mix formats. Clauses must therefore keep Arrow norm meta as Arrow: `AggregationClause::modify_schema` edits the embedded pandas metadata of Arrow norm meta rather than replacing it with `df`.
+- `ArrowOutputFrame.output_format` tells `_adapt_frame_data` whether to convert to Polars.
 
 Column names for Arrow output are set in C++ by `prepare_for_arrow_output()` (`cpp/arcticdb/arrow/arrow_schema_utils.cpp`), which converts pandas metadata to Arrow metadata and renames the descriptor's fields in place. It shares its naming rules with `rename_columns_arrow_compat`:
 
