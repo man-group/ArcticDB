@@ -14,7 +14,7 @@
 namespace arcticdb::pipelines {
 
 ReadResult create_python_read_result(
-        const std::variant<VersionedItem, std::vector<VersionedItem>>& version, OutputFormat output_format,
+        const std::variant<VersionedItem, std::vector<VersionedItem>>& version, const ReadOptions& read_options,
         FrameAndDescriptor&& fd,
         std::optional<std::vector<arcticdb::proto::descriptors::UserDefinedMetadata>>&& user_meta,
         std::vector<version_store::ReadVersionOutput>&& node_outputs
@@ -48,32 +48,28 @@ ReadResult create_python_read_result(
         }
     }
 
-    const auto prepare_frame_for_arrow_output = [](FrameAndDescriptor& frame_and_descriptor) {
-        prepare_for_arrow_output(
-                frame_and_descriptor.frame_, *frame_and_descriptor.desc_.mutable_proto().mutable_normalization()
-        );
-    };
     // For OutputFormat::ARROW we convert pandas metadata to arrow before `segment_to_arrow_data` is called.
     // This way all timezone operations and column renames for arrow output are handled in C++ layer.
     // Ideally for OutputFormat::PANDAS we would convert arrow metadata to pandas here as well. However that is
     // impossible since this conversion is inherently lossy. Pandas metadata doesn't have a structure to specify
     // timezones for non index columns.
-    if (output_format == OutputFormat::ARROW) {
-        prepare_frame_for_arrow_output(result);
-        for (auto& node_output : node_outputs) {
-            prepare_frame_for_arrow_output(node_output.frame_and_descriptor_);
-        }
-    }
-
-    auto get_python_frame = [](auto& result, OutputFormat requested_format) -> OutputFrame {
-        const auto& norm = result.desc_.proto().normalization();
-        if (requested_format == OutputFormat::ARROW) {
-            return ArrowOutputFrame{segment_to_arrow_data(result.frame_, norm)};
+    // The format is chosen per frame, as OutputFormat.SAME_AS_WRITE_FORMAT can differ between a frame and its nodes.
+    auto get_python_frame = [&read_options](FrameAndDescriptor& frame_and_descriptor) -> OutputFrame {
+        auto& norm = *frame_and_descriptor.desc_.mutable_proto().mutable_normalization();
+        const auto frame_read_options = read_options.resolve_output_config(norm);
+        if (frame_read_options.output_format_for_frame() == OutputFormat::ARROW) {
+            prepare_for_arrow_output(frame_and_descriptor.frame_, norm);
+            return ArrowOutputFrame{
+                    segment_to_arrow_data(frame_and_descriptor.frame_, norm),
+                    frame_read_options.arrow_output_config().output_format
+            };
         } else {
-            return pipelines::PandasOutputFrame{result.frame_};
+            return pipelines::PandasOutputFrame{frame_and_descriptor.frame_};
         }
     };
-    auto python_frame = get_python_frame(result, output_format);
+    const auto output_format =
+            read_options.resolve_output_config(result.desc_.proto().normalization()).output_format_for_frame();
+    auto python_frame = get_python_frame(result);
     util::print_total_mem_usage(__FILE__, __LINE__, __FUNCTION__);
 
     const auto& desc_proto = result.desc_.proto();
@@ -93,7 +89,7 @@ ReadResult create_python_read_result(
     std::vector<NodeReadResult> node_results;
     for (auto& node_output : node_outputs) {
         auto& node_fd = node_output.frame_and_descriptor_;
-        auto node_python_frame = get_python_frame(node_fd, output_format);
+        auto node_python_frame = get_python_frame(node_fd);
         auto node_metadata = node_fd.desc_.proto().normalization();
         auto node_sorted = node_fd.desc_.sorted();
         node_results.emplace_back(

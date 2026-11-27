@@ -132,9 +132,18 @@ Both `pa.Table` and `pl.DataFrame` are handled by `ArrowTableNormalizer`. Polars
 ### Read Path
 
 The `output_format` parameter on read methods controls the return type:
-- `OutputFormat.PANDAS` (default) — returns `pd.DataFrame`
+- `OutputFormat.UNSPECIFIED` (default) — defers to the library, then the `Arctic` instance, then `ARCTICDB_OUTPUT_FORMAT`, then `SAME_AS_WRITE_FORMAT` (`options.py:resolve_output_format`)
+- `OutputFormat.SAME_AS_WRITE_FORMAT` — each symbol in the format it was written in, see below
+- `OutputFormat.PANDAS` — returns `pd.DataFrame`
 - `OutputFormat.PYARROW` — returns `pa.Table`
 - `OutputFormat.POLARS` — returns `pl.DataFrame` (converted from `pa.Table` via `pl.from_arrow()`)
+
+`SAME_AS_WRITE_FORMAT`:
+- `OutputConfig` (`pipeline/output_config.hpp`) holds an `OutputConfigFormat` selector (`PANDAS`, `ARROW` or `SAME_AS_WRITE`) and both a `PandasOutputConfig` and an `ArrowOutputConfig`. Python sets `SAME_AS_WRITE` with `ReadOptions.set_same_as_write_output_config(pandas, arrow)`.
+- `ReadOptions::resolve_output_config(norm_meta)` (`pipeline/read_options.hpp`) is the one place the format is decided. Arrow norm meta resolves to `ARROW`, with the Arrow library taken from `NormalizationMetadata.Arrow.source_format` (set by `ArrowTableNormalizer.normalize`). When that is unset (older writers, pandas converted to Arrow) the library is Polars, except for an unnamed one-dimensional structure, which is PyArrow. Any other norm meta resolves to `PANDAS`.
+- `modify_read_options_from_norm_meta` (`version_core.cpp`) resolves before decoding, so the decoder sees the real library. The decode-time accessors check that they never see `SAME_AS_WRITE`.
+- `create_python_read_result` resolves again for each frame and multi-key node, so a batch can mix formats, and reports the library in `ArrowOutputFrame.output_format`. `_adapt_frame_data` converts to Polars when that is `POLARS`. Clauses must keep Arrow norm meta as Arrow for the two resolutions to agree.
+- `accumulate_arrow_and_arrow_norm` keeps the base schema's source format unless that is unset.
 
 Column names for Arrow output are set in C++ by `prepare_for_arrow_output()` (`cpp/arcticdb/arrow/arrow_schema_utils.cpp`), which converts pandas metadata to Arrow metadata and renames the descriptor's fields in place. It shares its naming rules with `rename_columns_arrow_compat`:
 

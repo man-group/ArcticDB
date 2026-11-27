@@ -268,7 +268,14 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def("set_allow_sparse", &ReadOptions::set_allow_sparse)
             .def("set_incompletes", &ReadOptions::set_incompletes)
             .def("set_set_tz", &ReadOptions::set_set_tz)
-            .def("set_output_config", &ReadOptions::set_output_config)
+            .def("set_output_config",
+                 [](ReadOptions& self, const PandasOutputConfig& config) { self.set_output_config(config); })
+            .def("set_output_config",
+                 [](ReadOptions& self, const ArrowOutputConfig& config) { self.set_output_config(config); })
+            .def("set_same_as_write_output_config",
+                 [](ReadOptions& self, const PandasOutputConfig& pandas, const ArrowOutputConfig& arrow) {
+                     self.set_output_config(OutputConfig::same_as_write(pandas, arrow));
+                 })
             .def_property_readonly("incompletes", &ReadOptions::get_incompletes)
             .def_property_readonly("output_format", &ReadOptions::output_format_for_frame);
 

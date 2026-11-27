@@ -233,6 +233,13 @@ message NormalizationMetadata {
     }
 
     message Arrow {
+        // The type of object that was written
+        enum SourceFormat {
+            UNKNOWN_SOURCE_FORMAT = 0;
+            PYARROW = 1;
+            POLARS = 2;
+        }
+
         message ColumnMeta {
             // Could make these a oneof, as they are mutually exclusive. But there may be other column-specific
             // metadata in future that is not mutually exclusive, so this is more extensible.
@@ -257,6 +264,9 @@ message NormalizationMetadata {
             PandasDataFrame series = 6;
             NormalisedTimeSeries ts = 7;
         }
+
+        // Unset for Arrow data written by clients that predate this field, and for pandas data converted to Arrow
+        SourceFormat source_format = 8;
     }
 
     oneof input_type {

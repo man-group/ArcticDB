@@ -17,6 +17,7 @@
 #include <arcticdb/arrow/arrow_handlers.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constants.hpp>
+#include <arcticdb/version/version_core.hpp>
 
 using namespace arcticdb;
 
@@ -656,4 +657,76 @@ TEST(ModifyArrowOutputConfigFromNormMeta, ArrowNormMeta) {
     modify_arrow_output_config_from_norm_meta(norm_meta, arrow_output_config);
     ASSERT_EQ(arrow_output_config.default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
     ASSERT_EQ(arrow_output_config.per_column_string_format_.at("new"), ArrowOutputStringFormat::CATEGORICAL);
+}
+
+namespace {
+
+using NormalizationMetadata = proto::descriptors::NormalizationMetadata;
+
+ReadOptions same_as_write_read_options() {
+    ReadOptions read_options;
+    read_options.set_output_config(OutputConfig::same_as_write(
+            PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY},
+            ArrowOutputConfig{.default_string_format_ = ArrowOutputStringFormat::CATEGORICAL}
+    ));
+    return read_options;
+}
+
+NormalizationMetadata arrow_norm_meta(NormalizationMetadata::Arrow::SourceFormat source_format) {
+    NormalizationMetadata norm_meta;
+    norm_meta.mutable_arrow()->set_source_format(source_format);
+    return norm_meta;
+}
+
+ArrowOutputFormat resolved_arrow_output_format(const NormalizationMetadata& norm_meta) {
+    const auto resolved = same_as_write_read_options().resolve_output_config(norm_meta);
+    EXPECT_EQ(resolved.output_format_for_frame(), OutputFormat::ARROW);
+    return resolved.arrow_output_config().output_format;
+}
+
+} // namespace
+
+TEST(ModifyReadOptionsFromNormMeta, SameAsWriteFormat) {
+    const auto read_options = same_as_write_read_options();
+    EXPECT_EQ(read_options.output_format_for_frame(), OutputFormat::PANDAS);
+    EXPECT_THROW(
+            std::ignore = read_options.output_format_for_column_type(make_scalar_type(DataType::INT64)), ArcticException
+    );
+
+    const auto arrow_read_options = version_store::modify_read_options_from_norm_meta(
+            arrow_norm_meta(NormalizationMetadata::Arrow::POLARS), read_options
+    );
+    ASSERT_EQ(arrow_read_options.output_format_for_frame(), OutputFormat::ARROW);
+    EXPECT_EQ(arrow_read_options.arrow_output_config().output_format, ArrowOutputFormat::POLARS);
+    EXPECT_EQ(arrow_read_options.arrow_output_config().default_string_format_, ArrowOutputStringFormat::CATEGORICAL);
+
+    NormalizationMetadata pandas_norm_meta;
+    pandas_norm_meta.mutable_df();
+    const auto pandas_read_options = version_store::modify_read_options_from_norm_meta(pandas_norm_meta, read_options);
+    ASSERT_EQ(pandas_read_options.output_format_for_frame(), OutputFormat::PANDAS);
+    EXPECT_EQ(
+            pandas_read_options.pandas_none_value_for_type(make_scalar_type(DataType::UTF_DYNAMIC64)),
+            PandasMissingValue::NaN
+    );
+}
+
+TEST(ResolveOutputConfig, SameAsWriteLibrary) {
+    using Arrow = NormalizationMetadata::Arrow;
+    EXPECT_EQ(resolved_arrow_output_format(arrow_norm_meta(Arrow::PYARROW)), ArrowOutputFormat::PYARROW);
+    EXPECT_EQ(resolved_arrow_output_format(arrow_norm_meta(Arrow::POLARS)), ArrowOutputFormat::POLARS);
+
+    // Written before the source format was recorded
+    auto unrecorded = arrow_norm_meta(Arrow::UNKNOWN_SOURCE_FORMAT);
+    EXPECT_EQ(resolved_arrow_output_format(unrecorded), ArrowOutputFormat::POLARS);
+    unrecorded.mutable_arrow()->set_one_dimensional(true);
+    EXPECT_EQ(resolved_arrow_output_format(unrecorded), ArrowOutputFormat::PYARROW);
+    unrecorded.mutable_arrow()->set_polars_series_name("");
+    EXPECT_EQ(resolved_arrow_output_format(unrecorded), ArrowOutputFormat::POLARS);
+}
+
+TEST(ResolveOutputConfig, ExplicitFormatIsUnchanged) {
+    ReadOptions read_options;
+    read_options.set_output_config(ArrowOutputConfig{.output_format = ArrowOutputFormat::PYARROW});
+    const auto resolved = read_options.resolve_output_config(arrow_norm_meta(NormalizationMetadata::Arrow::POLARS));
+    EXPECT_EQ(resolved.arrow_output_config().output_format, ArrowOutputFormat::PYARROW);
 }

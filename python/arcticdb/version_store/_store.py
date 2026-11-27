@@ -33,6 +33,7 @@ import time
 
 from arcticdb.dependencies import pyarrow as pa
 from arcticdb.dependencies import polars as pl
+from arcticdb.dependencies import _POLARS_AVAILABLE
 from arcticc.pb2.descriptors_pb2 import IndexDescriptor, TypeDescriptor
 from arcticdb_ext.version_store import (
     ArrowOutputConfig,
@@ -84,6 +85,7 @@ from arcticdb.options import (
     RuntimeOptions,
     OutputFormat,
     output_format_to_internal,
+    resolve_output_format,
     ArrowOutputStringFormat,
     arrow_output_string_format_to_internal,
 )
@@ -2360,15 +2362,14 @@ class NativeVersionStore:
         proto_cfg = self._lib_cfg.lib_desc.version.write_options
         read_options = _PythonVersionStoreReadOptions()
         read_options.set_force_strings_to_object(_assume_false("force_string_to_object", kwargs))
-        output_format = self.resolve_runtime_defaults(
-            "output_format", proto_cfg, global_default=OutputFormat.PANDAS, **kwargs
-        )
+        output_format = self._resolve_output_format(**kwargs)
         read_options.set_dynamic_schema(resolve_defaults("dynamic_schema", proto_cfg, global_default=False, **kwargs))
         read_options.set_set_tz(resolve_defaults("set_tz", proto_cfg, global_default=False, **kwargs))
         read_options.set_allow_sparse(resolve_defaults("allow_sparse", proto_cfg, global_default=False, **kwargs))
         read_options.set_incompletes(resolve_defaults("incomplete", proto_cfg, global_default=False, **kwargs))
-        if output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
-            output_config = ArrowOutputConfig(
+        same_as_write = output_format == OutputFormat.SAME_AS_WRITE_FORMAT
+        if same_as_write or output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
+            arrow_config = ArrowOutputConfig(
                 (
                     InternalArrowOutputFormat.POLARS
                     if output_format.lower() == OutputFormat.POLARS.lower()
@@ -2390,16 +2391,25 @@ class NativeVersionStore:
                     ).items()
                 },
             )
-        else:  # Pandas
+        if same_as_write or output_format_to_internal(output_format) == InternalOutputFormat.PANDAS:
             if _use_pyarrow_strings_in_pandas():
                 string_format = InternalPandasStringFormat.ARROW_LARGE_STRING
             elif _use_python_strings_in_pandas():
                 string_format = InternalPandasStringFormat.OBJECT_WITH_NANS_ONLY
             else:
                 string_format = InternalPandasStringFormat.OBJECT
-            output_config = PandasOutputConfig(default_string_format=string_format)
-        read_options.set_output_config(output_config)
+            pandas_config = PandasOutputConfig(default_string_format=string_format)
+        if same_as_write:
+            read_options.set_same_as_write_output_config(pandas_config, arrow_config)
+        elif output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
+            read_options.set_output_config(arrow_config)
+        else:
+            read_options.set_output_config(pandas_config)
         return read_options, output_format
+
+    def _resolve_output_format(self, **kwargs) -> OutputFormat:
+        library_output_format = None if self._runtime_options is None else self._runtime_options.output_format
+        return resolve_output_format(kwargs.get("output_format"), library_output_format)
 
     def _get_batch_read_options(
         self,
@@ -2451,9 +2461,14 @@ class NativeVersionStore:
 
         batch_read_options = _PythonVersionStoreBatchReadOptions(batch_throw_on_error)
         batch_read_options.set_read_options(read_options_per_symbol)
-        # output_format is also a batch level setting, because we currently don't support mixed output formats
-        output_format = self.resolve_runtime_defaults("output_format", {}, global_default=OutputFormat.PANDAS, **kwargs)
-        batch_read_options.set_output_format(output_format_to_internal(output_format))
+        # The batch level output_format selects the handler data. SAME_AS_WRITE_FORMAT can mix formats in one batch, and
+        # pandas handler data also serves Arrow output.
+        output_format = self._resolve_output_format(**kwargs)
+        batch_read_options.set_output_format(
+            InternalOutputFormat.PANDAS
+            if output_format == OutputFormat.SAME_AS_WRITE_FORMAT
+            else output_format_to_internal(output_format)
+        )
         return batch_read_options, output_format
 
     def _get_queries(self, as_of, date_range, row_range, columns=None, query_builder=None, **kwargs):
@@ -3100,8 +3115,10 @@ class NativeVersionStore:
                 )
             if self._test_convert_arrow_back_to_pandas:
                 data = convert_arrow_to_pandas_for_tests(data)
+            # Without polars installed, data written by Polars is returned as PYARROW by SAME_AS_WRITE_FORMAT
             if (
-                output_format.lower() == OutputFormat.POLARS.lower()
+                frame_data.output_format == InternalArrowOutputFormat.POLARS
+                and _POLARS_AVAILABLE
                 and not norm.WhichOneof("input_type") == "msg_pack_frame"
             ):
                 data = pl.from_arrow(data, rechunk=False)

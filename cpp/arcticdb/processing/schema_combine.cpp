@@ -720,6 +720,9 @@ NormalizationMetadata accumulate_arrow_and_arrow_norm(
         const SchemaCombineOptions& options
 ) {
     auto res = accumulated;
+    if (res.arrow().source_format() == proto::descriptors::NormalizationMetadata::Arrow::UNKNOWN_SOURCE_FORMAT) {
+        res.mutable_arrow()->set_source_format(other.arrow().source_format());
+    }
     // Per-column metadata is merged rather than taking only the base schema's, so that a column only a later
     // schema has keeps what that schema says about it. Presence is checked per column rather than by comparing
     // map sizes, so that a metadata field a future client adds does not make existing data un-appendable.

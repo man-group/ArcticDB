@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import os
 from typing import Optional, Union
 from enum import Enum
 
@@ -195,7 +196,29 @@ class OutputFormat(str, Enum):
     accept the enum values and case-insensitive strings. E.g. all of `OutputFormat.PYARROW`, `"PYARROW"`, `"pyarrow"`
     will be interpreted as `OutputFormat.PYARROW`.
 
-    PANDAS (default):
+    UNSPECIFIED (default):
+        Defers to the next level that specifies a format. The levels, in order of precedence, are:
+
+        1. The `output_format` argument of the read call.
+        2. The `output_format` of the `Library`, set via `Arctic.get_library` or `Arctic.create_library`.
+        3. The `output_format` of the `Arctic` instance.
+        4. The `ARCTICDB_OUTPUT_FORMAT` environment variable, which accepts any value of this enum.
+        5. `SAME_AS_WRITE_FORMAT`.
+
+    SAME_AS_WRITE_FORMAT:
+        Each symbol is returned in the format it was written in:
+
+        - pandas, numpy and pickled data as `PANDAS`.
+        - Polars objects as `POLARS`.
+        - PyArrow objects as `PYARROW`.
+        - A symbol combining pandas and Arrow writes as the Arrow format it was written in.
+        - Arrow data written by ArcticDB versions which did not record its source format as `POLARS`, except PyArrow arrays
+          and chunked arrays, which are returned as `PYARROW`.
+
+        Data written in an Arrow format is returned as `PANDAS` if pyarrow is not installed, and Polars data is
+        returned as `PYARROW` if polars is not installed.
+
+    PANDAS:
         Dataframes are returned as `pandas.DataFrame` or `pandas.Series` objects backed by numpy arrays.
 
     PYARROW:
@@ -213,9 +236,34 @@ class OutputFormat(str, Enum):
         unsorted flag.
     """
 
+    UNSPECIFIED = "UNSPECIFIED"
+    SAME_AS_WRITE_FORMAT = "SAME_AS_WRITE_FORMAT"
     PANDAS = "PANDAS"
     PYARROW = "PYARROW"
     POLARS = "POLARS"
+
+
+OUTPUT_FORMAT_ENV_VAR = "ARCTICDB_OUTPUT_FORMAT"
+
+
+def _parse_output_format(output_format: Union[OutputFormat, str]) -> OutputFormat:
+    try:
+        return OutputFormat(output_format.upper())
+    except (AttributeError, ValueError):
+        raise ValueError(f"Unknown OutputFormat: {output_format}") from None
+
+
+def resolve_output_format(*output_formats: Optional[Union[OutputFormat, str]]) -> OutputFormat:
+    """
+    Returns the first of `output_formats` that is neither None nor UNSPECIFIED, falling back to the
+    ARCTICDB_OUTPUT_FORMAT environment variable and then to SAME_AS_WRITE_FORMAT. Never returns UNSPECIFIED.
+    """
+    candidates = (*output_formats, os.getenv(OUTPUT_FORMAT_ENV_VAR) or None)
+    parsed = (_parse_output_format(candidate) for candidate in candidates if candidate is not None)
+    resolved = next((f for f in parsed if f != OutputFormat.UNSPECIFIED), OutputFormat.SAME_AS_WRITE_FORMAT)
+    if resolved == OutputFormat.SAME_AS_WRITE_FORMAT and not _PYARROW_AVAILABLE:
+        return OutputFormat.PANDAS
+    return resolved
 
 
 def output_format_to_internal(output_format: Union[OutputFormat, str]) -> InternalOutputFormat:
@@ -314,7 +362,7 @@ class RuntimeOptions:
     def __init__(
         self,
         *,
-        output_format: Union[OutputFormat, str] = OutputFormat.PANDAS,
+        output_format: Union[OutputFormat, str] = OutputFormat.UNSPECIFIED,
         arrow_string_format_default: ArrowOutputStringFormat = ArrowOutputStringFormat.UNSPECIFIED,
     ):
         self.output_format = output_format
