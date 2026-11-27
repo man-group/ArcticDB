@@ -13,6 +13,8 @@
 #include <arcticdb/pipeline/pipeline_common.hpp>
 #include <arcticdb/pipeline/index_writer.hpp>
 #include "storage/test/in_memory_store.hpp"
+#include "version/local_versioned_engine.hpp"
+#include "version/version_map.hpp"
 
 TEST(SortIndex, Basic) {
     using namespace arcticdb;
