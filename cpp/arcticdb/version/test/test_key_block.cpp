@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/entity/atom_key.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/version/key_block.hpp>
 
