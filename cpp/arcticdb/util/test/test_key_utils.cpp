@@ -10,6 +10,7 @@
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 
 using namespace arcticdb;
 
