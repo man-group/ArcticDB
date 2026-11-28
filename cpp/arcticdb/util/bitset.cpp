@@ -8,17 +8,86 @@
 
 #include <arcticdb/util/bitset.hpp>
 
+#include <algorithm>
+#include <bit>
+#include <cstring>
+
 namespace arcticdb {
 
-void bitset_to_packed_bits(const bm::bvector<>& bv, uint8_t* dest_ptr) {
-    std::memset(dest_ptr, 0, bitset_packed_size_bytes(bv.size()));
-    auto last = bv.end();
-    for (auto en = bv.first(); en != last; ++en) {
-        size_t bit_pos = *en;
-        size_t byte_idx = bit_pos / 8;
-        size_t bit_idx = bit_pos % 8;
-        dest_ptr[byte_idx] |= (uint8_t(1) << bit_idx);
+namespace {
+// BitMagic splits a bitset into blocks of bm::gap_max_bits (65,536) bits
+constexpr size_t bytes_per_block = bm::gap_max_bits / 8;
+
+// Sets bits [first, last] of LSB-first packed bits: partial bytes at either end are OR-ed with a mask, whole bytes
+// in between are filled
+inline void set_packed_bit_range(uint8_t* dest, size_t first, size_t last) {
+    const size_t first_byte = first / 8;
+    const size_t last_byte = last / 8;
+    // Bits first % 8 and above of the first byte, bits last % 8 and below of the last byte
+    const auto first_byte_mask = static_cast<uint8_t>(0xFFu << (first % 8));
+    const auto last_byte_mask = static_cast<uint8_t>(0xFFu >> (7 - last % 8));
+    if (first_byte == last_byte) {
+        dest[first_byte] |= first_byte_mask & last_byte_mask;
+        return;
     }
+    dest[first_byte] |= first_byte_mask;
+    std::memset(dest + first_byte + 1, 0xFF, last_byte - first_byte - 1);
+    dest[last_byte] |= last_byte_mask;
+}
+
+// Writes the first dest_bits bits of a GAP block into zeroed packed bits. A GAP block is run-length encoded:
+// gap_block[0] is a header whose bit 0 is the value of the first run, and gap_block[1..] are the (inclusive) last
+// positions of consecutive runs, which alternate between clear and set
+void gap_block_to_packed_bits(const bm::gap_word_t* gap_block, uint8_t* dest, size_t dest_bits) {
+    bool run_is_set = (gap_block[0] & 1) != 0;
+    size_t run_first = 0;
+    const unsigned gap_length = bm::gap_length(gap_block);
+    // The last run always ends at gap_max_bits - 1, so the runs cover the whole block and no tail is left over
+    for (unsigned run_end_index = 1; run_end_index < gap_length && run_first < dest_bits; ++run_end_index) {
+        const size_t run_last = gap_block[run_end_index];
+        if (run_is_set)
+            set_packed_bit_range(dest, run_first, std::min(run_last, dest_bits - 1));
+        run_is_set = !run_is_set;
+        run_first = run_last + 1;
+    }
+}
+
+// Writes the first dest_bits bits of the bitset's block_index-th block into zeroed packed bits
+void block_to_packed_bits(
+        const bm::bvector<>::blocks_manager_type& blocks, size_t block_index, uint8_t* dest, size_t dest_bits
+) {
+    // Blocks live in a two-level array: top-level slot, then the block within it
+    unsigned top_index, sub_index;
+    bm::get_block_coord(bm::bvector<>::block_idx_type(block_index), top_index, sub_index);
+    // nullptr is an empty block, which stays zero. A full block comes back as FULL_BLOCK_REAL_ADDR, a real block of
+    // all ones, so it is copied like any bit block
+    const bm::word_t* block = blocks.get_block(top_index, sub_index);
+    if (!block)
+        return;
+    if (BM_IS_GAP(block)) {
+        gap_block_to_packed_bits(BMGAP_PTR(block), dest, dest_bits);
+    } else {
+        // BitMagic's bit blocks are arrays of 32-bit words with bit k of word w at position 32 * w + k, which on a
+        // little-endian host is the same byte layout as Arrow's LSB-first packed bits
+        static_assert(std::endian::native == std::endian::little);
+        std::memcpy(dest, block, dest_bits / 8);
+    }
+}
+} // namespace
+
+void bitset_to_packed_bits(const bm::bvector<>& bv, uint8_t* dest_ptr) {
+    const size_t num_bits = bv.size();
+    const size_t num_bytes = bitset_packed_size_bytes(num_bits);
+    std::memset(dest_ptr, 0, num_bytes);
+    const auto& blocks = bv.get_blocks_manager();
+    for (size_t block_index = 0; block_index * bytes_per_block < num_bytes; ++block_index) {
+        const size_t block_first_byte = block_index * bytes_per_block;
+        const size_t dest_bits = std::min(bytes_per_block, num_bytes - block_first_byte) * 8;
+        block_to_packed_bits(blocks, block_index, dest_ptr + block_first_byte, dest_bits);
+    }
+    // Blocks are copied in whole bytes, so clear any bits of the last byte past num_bits
+    if (num_bits % 8 != 0)
+        dest_ptr[num_bytes - 1] &= static_cast<uint8_t>((1u << (num_bits % 8)) - 1);
 }
 
 void packed_bits_to_buffer(const uint8_t* packed_bits, size_t num_bits, size_t offset, uint8_t* dest_ptr) {

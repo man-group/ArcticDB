@@ -80,6 +80,7 @@ constexpr bm::bvector<>::size_type bv_size(uint64_t val) { return static_cast<bm
 // The number of bytes needed to hold num_bits in a packed bitset
 constexpr size_t bitset_packed_size_bytes(size_t num_bits) { return (num_bits + 7) / 8; }
 
+// Writes bv's bits as Arrow-style packed bits (LSB first), a BitMagic block at a time
 void bitset_to_packed_bits(const bm::bvector<>& bv, uint8_t* dest_ptr);
 
 void packed_bits_to_buffer(const uint8_t* packed_bits, size_t num_bits, size_t offset, uint8_t* dest_ptr);
