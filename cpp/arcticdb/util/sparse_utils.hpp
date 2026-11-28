@@ -62,7 +62,8 @@ void densify_buffer_using_bitmap(
 }
 
 namespace detail {
-// Writes the next dense values to the positions it is given, by for_each_set_word or by a BitMagic visit. The state is
+// Writes the next dense values to the positions it is given, by for_each_set_word or by a BitMagic visit
+// (bm::for_each_bit, which calls add_bits and add_range and needs them to return int; add_word is ours). The state is
 // copied into __restrict locals so that 8-bit stores, which may alias anything, don't stop the copy loop vectorising.
 template<typename SrcType, typename DestType>
 struct ExpandVisitor {

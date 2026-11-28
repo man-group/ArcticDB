@@ -98,8 +98,10 @@ void set_bit_at(uint8_t* packed_bits, size_t bit_pos, bool value);
 void copy_packed_bits(const uint8_t* src, size_t src_bit_offset, size_t num_bits, uint8_t* dest);
 
 namespace util::detail {
+// Calls visitor.add_range(first, n) for each run of set bits of a GAP (run-length encoded) block starting at
+// block_first. The last run always ends at bit gap_max_bits - 1, so the runs cover the whole block
 template<typename Visitor>
-void for_each_set_word_in_gap_block(const bm::gap_word_t* gap_block, size_t block_first, Visitor& visitor) {
+void for_each_set_run_in_gap_block(const bm::gap_word_t* gap_block, size_t block_first, Visitor& visitor) {
     // gap_block[0] bit 0 is the value of the first run, gap_block[1..] the inclusive ends of alternating runs
     bool run_is_set = (gap_block[0] & 1) != 0;
     size_t run_first = 0;
@@ -141,8 +143,10 @@ void for_each_set_word_in_bit_block(const bm::word_t* block, size_t block_first,
 
 /// Calls f(block_first, block) for each allocated block of bv that starts before end, in order, and stops early,
 /// returning true, once f returns true. Empty blocks and empty top-level slots are skipped.
+/// This and the walks built on it read BitMagic's block layout directly, as its public API has no block or word
+/// visitor; the rapidcheck properties in rapidcheck_bitset.cpp compare them with bm::enumerator.
 template<typename F>
-bool for_each_allocated_block(const bm::bvector<>& bv, size_t end, F&& f) {
+bool for_each_allocated_block(const bm::bvector<>& bv, size_t end, const F& f) {
     const size_t num_blocks = (end + bm::gap_max_bits - 1) / bm::gap_max_bits;
     const auto& blocks = bv.get_blocks_manager();
     for (size_t block_index = 0; block_index < num_blocks; ++block_index) {
@@ -172,7 +176,7 @@ void for_each_set_word(const bm::bvector<>& bv, size_t end, Visitor& visitor) {
         if (IS_FULL_BLOCK(block))
             visitor.add_range(block_first, bm::gap_max_bits);
         else if (BM_IS_GAP(block))
-            util::detail::for_each_set_word_in_gap_block(BMGAP_PTR(block), block_first, visitor);
+            util::detail::for_each_set_run_in_gap_block(BMGAP_PTR(block), block_first, visitor);
         else
             util::detail::for_each_set_word_in_bit_block(
                     block, block_first, std::min(words_per_block, (end - block_first + 63) / 64), visitor

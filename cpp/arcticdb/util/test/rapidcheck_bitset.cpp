@@ -223,7 +223,7 @@ RC_GTEST_PROP(BitSet, ExpansionMatchesBitByBit, ()) {
     const auto bitset = random_run_bitset(num_rows, *rc::gen::arbitrary<bool>());
     tag_block_kinds(bitset);
     // Sparse bitsets expand through BitMagic's decoder, denser ones through for_each_set_word
-    RC_TAG(bitset.count() * 8 < num_rows ? "sparse expansion" : "word expansion");
+    RC_TAG(size_t(bitset.count()) * 8 < num_rows ? "sparse expansion" : "word expansion");
     check_expansion_matches_bit_by_bit<int32_t, double>(bitset, num_rows);
     check_expansion_matches_bit_by_bit<double, double>(bitset, num_rows);
     check_expansion_matches_bit_by_bit<int8_t, int8_t>(bitset, num_rows);
