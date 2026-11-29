@@ -430,39 +430,34 @@ ColumnTruncation<Space> get_truncate_range_from_rows(
     return {truncate_start, truncate_end};
 }
 
-SegmentTruncation get_truncate_range_from_index(
-        const Column& column, const RowRange& slice_range, const TimestampRange& timestamp_range
+SegmentTruncation get_segment_truncation_from_segment_index(
+        const Column& segment_index, const TimestampRange& timestamp_range
 ) {
-    auto start_row = lower_bound_idx<timestamp>(column, timestamp_range.first, slice_range.start(), slice_range.end());
-    auto end_row = upper_bound_idx<timestamp>(column, timestamp_range.second, slice_range.start(), slice_range.end());
-    return get_truncate_range_from_rows<RowSpace::SEGMENT>(slice_range, start_row, end_row);
+    const auto start_row = lower_bound_idx<timestamp>(segment_index, timestamp_range.first);
+    const auto end_row = upper_bound_idx<timestamp>(segment_index, timestamp_range.second);
+    return get_truncate_range_from_rows<RowSpace::SEGMENT>(
+            RowRange{0, static_cast<size_t>(segment_index.row_count())}, start_row, end_row
+    );
 }
 
-// As get_truncate_range_from_index, but searches only the slice's own block of the frame's index column. An end
-// iterator at slice_range.end() would load the next segment's block while that segment's decode task may replace it.
-// Locating the block still reads block offsets that truncating tasks update unsynchronised, as decode's bytes_at does.
-FrameTruncation get_truncate_range_from_segment_index_rows(
+// Searches the slice's rows of the frame's index column. The search stops at the slice's last row, which it then
+// checks on its own, as an iterator at slice_range.end() would load the next segment's block while that segment's
+// decode task may replace it. Locating the slice's block still reads block offsets that truncating tasks update
+// unsynchronised, as decode's bytes_at does.
+FrameTruncation get_frame_truncation_from_frame_index(
         const Column& frame_index, const RowRange& slice_range, const TimestampRange& timestamp_range
 ) {
-    // The same precondition lower_bound_idx checks, as the search below reads the block as timestamps directly
-    util::check(
-            !frame_index.is_sparse() &&
-                    search_detail::data_type_compatible_with<timestamp>(frame_index.type().data_type()),
-            "Date range truncation expects a dense timestamp index, got {}",
-            frame_index.type()
-    );
-    const auto num_rows = slice_range.diff();
-    const auto location = frame_index.data().buffer().block_and_offset(slice_range.start() * sizeof(timestamp));
-    util::check(
-            location.offset_ + num_rows * sizeof(timestamp) <= location.block_->logical_size(),
-            "Index rows {} - {} are not in a single block",
-            slice_range.start(),
-            slice_range.end()
-    );
-    const auto* begin = reinterpret_cast<const timestamp*>(location.block_->ptr(location.offset_));
-    const auto* end = begin + num_rows;
-    const auto start_row = slice_range.start() + (std::lower_bound(begin, end, timestamp_range.first) - begin);
-    const auto end_row = slice_range.start() + (std::upper_bound(begin, end, timestamp_range.second) - begin);
+    const auto last_row = slice_range.end() - 1;
+    auto start_row = lower_bound_idx<timestamp>(frame_index, timestamp_range.first, slice_range.start(), last_row);
+    auto end_row = upper_bound_idx<timestamp>(frame_index, timestamp_range.second, slice_range.start(), last_row);
+    // Extend the searches over [start, last_row) to the whole slice
+    const auto last_ts = *frame_index.scalar_at<timestamp>(static_cast<position_t>(last_row));
+    if (start_row == last_row && last_ts < timestamp_range.first) {
+        ++start_row;
+    }
+    if (end_row == last_row && last_ts <= timestamp_range.second) {
+        ++end_row;
+    }
     return get_truncate_range_from_rows(slice_range, start_row, end_row);
 }
 
@@ -513,13 +508,11 @@ FrameTruncation get_truncate_range(
                 if ((time_filter.first > first_ts && time_filter.first <= last_ts) ||
                     (time_filter.second >= first_ts && time_filter.second < last_ts)) {
                     if (context.fetch_index()) {
-                        truncate_rows = get_truncate_range_from_segment_index_rows(
-                                *index_column, adjusted_row_range, time_filter
-                        );
+                        truncate_rows =
+                                get_frame_truncation_from_frame_index(*index_column, adjusted_row_range, time_filter);
                     } else {
-                        const auto segment_truncate = get_truncate_range_from_index(
-                                *index_column, {0, index_column->row_count()}, time_filter
-                        );
+                        const auto segment_truncate =
+                                get_segment_truncation_from_segment_index(*index_column, time_filter);
                         auto to_frame_row = [&](std::optional<size_t> row) -> std::optional<size_t> {
                             return row ? std::optional{*row + adjusted_row_range.first} : std::nullopt;
                         };
