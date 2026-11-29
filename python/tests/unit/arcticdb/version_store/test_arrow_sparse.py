@@ -168,6 +168,33 @@ def test_sparse_arrow_read_ends_inside_later_segment(
         assert last_chunk.buffers()[0] is None, name
 
 
+@pytest.mark.parametrize(
+    "values, rows_per_segment, first_row, last_row",
+    [
+        ([None, False], 1, 1, 1),
+        ([True, None, False], 1, 2, 2),
+        ([None, None, False, False], 1, 1, 1),
+        ([None, None, False, False], 1, 1, 3),
+        ([None, True, False], 2, 2, 2),
+        ([True] * 8 + [None, False], 9, 9, 9),
+    ],
+)
+@pytest.mark.parametrize("dynamic_schema", [True, False])
+def test_bool_arrow_date_range_drops_whole_segment(
+    in_memory_store_factory, values, rows_per_segment, first_row, last_row, dynamic_schema
+):
+    # Starting 1ns after the previous segment's last row still selects that segment, as reads treat its index key's
+    # exclusive end (last row + 1ns) as inclusive, and the read then drops all of its rows
+    lib = in_memory_store_factory(segment_row_size=rows_per_segment, dynamic_schema=dynamic_schema)
+    sym = "test_bool_arrow_date_range_drops_whole_segment"
+    dates = pd.date_range("2025-01-06", periods=len(values), freq="s")
+    table = pa.table({"ts": pa.array(dates, pa.timestamp("ns")), "b": pa.array(values, pa.bool_())})
+    lib.write(sym, table, index_column=True)
+    date_range = (dates[first_row - 1] + pd.Timedelta(1, "ns"), dates[last_row])
+    received = lib.read(sym, output_format=OutputFormat.PYARROW, date_range=date_range).data
+    assert received.column("b").to_pylist() == values[first_row : last_row + 1]
+
+
 @use_of_function_scoped_fixtures_in_hypothesis_checked
 @settings(deadline=None)
 @given(

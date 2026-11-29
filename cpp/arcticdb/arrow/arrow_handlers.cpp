@@ -556,7 +556,11 @@ void ArrowBoolHandler::
         }
         truncate_segment_bitset(validity_bitset, bitmap_truncate);
 
-        if (validity_bitset.count() != validity_bitset.size()) {
+        // The rounding above leaves bits even when truncation drops every row. A bitmap for them would sit at the
+        // next segment's offset, so skip it.
+        const bool keeps_rows =
+                positions.segment_rows.start_.value_or(0) < positions.segment_rows.end_.value_or(m.num_rows_);
+        if (keeps_rows && validity_bitset.count() != validity_bitset.size()) {
             create_dense_bitmap(
                     positions.extra_buffer_position, validity_bitset, dest_column, AllocationType::DETACHABLE
             );
