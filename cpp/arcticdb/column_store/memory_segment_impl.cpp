@@ -59,6 +59,39 @@ bool SegmentInMemoryImpl::Location::operator==(const Location& other) const {
     return row_id_ == other.row_id_ && column_id_ == other.column_id_;
 }
 
+SegmentInMemoryImpl::RowIterator::RowIterator(SegmentInMemoryImpl* parent, ssize_t row_id, size_t column_id) :
+    parent_(parent),
+    row_id_(row_id),
+    column_id_(column_id) {}
+
+SegmentInMemoryImpl::RowIterator::RowIterator(SegmentInMemoryImpl* parent, ssize_t row_id) :
+    RowIterator(parent, row_id, 0) {}
+
+SegmentInMemoryImpl::Location SegmentInMemoryImpl::RowIterator::operator[](difference_type n) const {
+    return *(*this + n);
+}
+
+bool SegmentInMemoryImpl::RowIterator::equal(const RowIterator& other) const {
+    return row_id_ == other.row_id_ && column_id_ == other.column_id_;
+}
+
+SegmentInMemoryImpl::RowIterator::difference_type SegmentInMemoryImpl::RowIterator::distance_to(const RowIterator& other
+) const {
+    return static_cast<difference_type>(other.column_id_) - static_cast<difference_type>(column_id_);
+}
+
+void SegmentInMemoryImpl::RowIterator::increment() { ++column_id_; }
+
+void SegmentInMemoryImpl::RowIterator::decrement() { --column_id_; }
+
+void SegmentInMemoryImpl::RowIterator::advance(difference_type n) { column_id_ += n; }
+
+SegmentInMemoryImpl::Location SegmentInMemoryImpl::RowIterator::dereference() const {
+    return Location{parent_, row_id_, column_id_};
+}
+
+static_assert(std::random_access_iterator<SegmentInMemoryImpl::RowIterator>);
+
 SegmentInMemoryImpl::Row::Row(SegmentInMemoryImpl* parent, ssize_t row_id_) : parent_(parent), row_id_(row_id_) {}
 
 SegmentInMemoryImpl& SegmentInMemoryImpl::Row::segment() const { return *parent_; }
@@ -92,15 +125,9 @@ SegmentInMemoryImpl::Location SegmentInMemoryImpl::Row::operator[](int pos) cons
     return Location{parent_, row_id_, size_t(pos)};
 }
 
-SegmentInMemoryImpl::Row::iterator SegmentInMemoryImpl::Row::begin() { return {parent_, row_id_}; }
+SegmentInMemoryImpl::Row::iterator SegmentInMemoryImpl::Row::begin() const { return {parent_, row_id_}; }
 
-SegmentInMemoryImpl::Row::iterator SegmentInMemoryImpl::Row::end() {
-    return {parent_, row_id_, size_t(parent_->descriptor().fields().size())};
-}
-
-SegmentInMemoryImpl::Row::const_iterator SegmentInMemoryImpl::Row::begin() const { return {parent_, row_id_}; }
-
-SegmentInMemoryImpl::Row::const_iterator SegmentInMemoryImpl::Row::end() const {
+SegmentInMemoryImpl::Row::iterator SegmentInMemoryImpl::Row::end() const {
     return {parent_, row_id_, size_t(parent_->descriptor().fields().size())};
 }
 
@@ -127,7 +154,7 @@ SegmentInMemoryImpl::const_iterator SegmentInMemoryImpl::begin() const {
 
 SegmentInMemoryImpl::const_iterator SegmentInMemoryImpl::end() const {
     util::check(row_id_ != -1, "End iterator called with negative row id, iterator will never terminate");
-    return const_iterator{const_cast<SegmentInMemoryImpl*>(this), row_id_};
+    return const_iterator{const_cast<SegmentInMemoryImpl*>(this), row_id_ + 1};
 }
 
 const Field& SegmentInMemoryImpl::column_descriptor(size_t col) { return (*descriptor_)[col]; }
@@ -152,10 +179,7 @@ ssize_t SegmentInMemoryImpl::offset() const { return offset_; }
 
 void SegmentInMemoryImpl::push_back(const Row& row) {
     for (auto it : folly::enumerate(row)) {
-        it->visit([&it, that = this](const auto& val) {
-            if (val)
-                that->set_scalar(it.index, val.value());
-        });
+        set_value(it.index, it.element);
     }
     end_row();
 }
