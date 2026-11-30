@@ -47,6 +47,9 @@ StaticColumnMappingIterator::StaticColumnMappingIterator(
     first_slice_col_offset_(context.slice_and_key().slice_.col_range.first),
     last_slice_col_offset_(context.slice_and_key().slice_.col_range.second),
     bit_set_(context.get_selected_columns()) {
+    ARCTICDB_DEBUG_CHECK(
+            ErrorCode::E_ASSERTION_FAILURE, first_slice_col_offset_ > 0, "Invalid first column slice offset"
+    );
     prev_col_offset_ = first_slice_col_offset_ - 1;
     if (bit_set_) {
         source_col_ = (*bit_set_)[bv_size(first_slice_col_offset_)]

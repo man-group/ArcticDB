@@ -69,7 +69,7 @@ struct StaticColumnMappingIterator {
     const size_t field_count_;
     const size_t first_slice_col_offset_;
     const size_t last_slice_col_offset_;
-    ssize_t prev_col_offset_ = 0;
+    size_t prev_col_offset_ = 0;
     size_t source_col_ = 0;
     size_t source_field_pos_ = 0;
     size_t dst_col_ = 0;

@@ -409,6 +409,7 @@ set(arcticdb_srcs
         toolbox/query_stats.hpp
         util/allocator.hpp
         util/allocation_tracing.hpp
+        util/arithmetic.hpp
         util/bitset.hpp
         util/buffer.hpp
         util/buffer_pool.hpp

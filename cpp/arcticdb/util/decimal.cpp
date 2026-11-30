@@ -266,7 +266,7 @@ std::string Decimal::to_string(int scale) const {
         scale = 0;
     }
     while (number) {
-        const char digit = static_cast<char>(number % 10) + '0';
+        const char digit = static_cast<char>(number % 10 + '0');
         result.push_back(digit);
         number /= 10;
     }

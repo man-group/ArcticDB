@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/column_store/chunked_buffer.hpp>
+#include <arcticdb/util/arithmetic.hpp>
 
 #include <optional>
 
@@ -14,7 +15,7 @@ namespace arcticdb {
 
 template<size_t BlockSize>
 std::vector<ChunkedBufferImpl<BlockSize>> split(const ChunkedBufferImpl<BlockSize>& input, size_t nbytes) {
-    const auto output_size = std::ceil(double(input.bytes()) / nbytes);
+    const auto output_size = util::ceil_div(input.bytes(), nbytes);
     std::vector<ChunkedBufferImpl<BlockSize>> output;
     output.reserve(static_cast<size_t>(output_size));
     ARCTICDB_DEBUG(log::version(), "Split buffer of size {} into chunks of {}", input.bytes(), nbytes);

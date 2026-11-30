@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/util/string_utils.hpp>
+#include <arcticdb/util/preconditions.hpp>
 
 #include <cctype>
 #include <iomanip>
@@ -17,9 +18,12 @@
 
 namespace arcticdb::util {
 
-static char from_hex(char c) { return std::isdigit(c) != 0 ? c - '0' : c - 'A' + 10; }
+static char from_hex(char c) {
+    ARCTICDB_DEBUG_CHECK(ErrorCode::E_ASSERTION_FAILURE, c > 0, "Calling std::isdigit with negative numbers is UB");
+    return std::isdigit(c) != 0 ? static_cast<char>(c - '0') : static_cast<char>(c - 'A' + 10);
+}
 
-static char decode_char(char a, char b) { return from_hex(a) << 4 | from_hex(b); }
+static char decode_char(char a, char b) { return static_cast<char>(from_hex(a) << 4 | from_hex(b)); }
 
 std::string safe_encode(const std::string& value) {
     std::ostringstream escaped;

@@ -57,7 +57,7 @@ static auto get_unique_counts(const Column& column) {
     for (; it != end; ++it) {
         const auto offset = *it;
         if (offset != not_a_string() && offset != nan_placeholder()) {
-            ++unique_counts[offset];
+            ++unique_counts[static_cast<position_t>(offset)];
         }
     }
     return unique_counts;
