@@ -1020,12 +1020,13 @@ std::vector<std::variant<ReadResult, DataError>> PythonVersionStore::batch_read(
             batch_read_internal(stream_ids, version_queries, read_queries, batch_read_options, handler_data);
     std::vector<std::variant<ReadResult, DataError>> res;
     for (auto&& [idx, read_version_or_error] : folly::enumerate(read_versions_or_errors)) {
+        const auto read_options = batch_read_options.at(idx);
         util::variant_match(
                 read_version_or_error,
-                [&res, &batch_read_options](ReadVersionWithNodesOutput& read_version) {
+                [&res, &read_options](ReadVersionWithNodesOutput& read_version) {
                     res.emplace_back(create_python_read_result(
                             read_version.root_.versioned_item_,
-                            batch_read_options.output_format(),
+                            read_options,
                             std::move(read_version.root_.frame_and_descriptor_),
                             std::nullopt,
                             std::move(read_version.nodes_)
@@ -1069,7 +1070,7 @@ ReadResult PythonVersionStore::batch_read_and_join(
     );
     return create_python_read_result(
             versions_and_frame.versioned_items_,
-            read_options.output_format_for_frame(),
+            read_options,
             std::move(versions_and_frame.frame_and_descriptor_),
             std::move(versions_and_frame.metadatas_)
     );
@@ -1122,7 +1123,7 @@ ReadResult PythonVersionStore::read_dataframe_version(
             read_dataframe_version_internal(stream_id, version_query, read_query, read_options, handler_data);
     return create_python_read_result(
             opt_version_and_frame.root_.versioned_item_,
-            read_options.output_format_for_frame(),
+            read_options,
             std::move(opt_version_and_frame.root_.frame_and_descriptor_),
             std::nullopt,
             std::move(opt_version_and_frame.nodes_)
@@ -1546,9 +1547,7 @@ ReadResult read_dataframe_from_file(
     );
 
     return create_python_read_result(
-            opt_version_and_frame.versioned_item_,
-            read_options.output_format_for_frame(),
-            std::move(opt_version_and_frame.frame_and_descriptor_)
+            opt_version_and_frame.versioned_item_, read_options, std::move(opt_version_and_frame.frame_and_descriptor_)
     );
 }
 

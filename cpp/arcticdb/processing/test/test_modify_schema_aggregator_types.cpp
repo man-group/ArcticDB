@@ -361,6 +361,7 @@ TEST(AggregationClauseModifySchema, ArrowNormalizationMetadataStaysArrow) {
     proto::descriptors::NormalizationMetadata norm_meta;
     auto& arrow = *norm_meta.mutable_arrow();
     arrow.set_has_index(true);
+    arrow.set_source_format(proto::descriptors::NormalizationMetadata::Arrow::POLARS);
     (*arrow.mutable_columns())["time"].set_timezone("Europe/London");
     (*arrow.mutable_columns())["to_group"].set_string_format(proto::descriptors::ArrowStringFormat::CATEGORICAL);
 
@@ -371,6 +372,7 @@ TEST(AggregationClauseModifySchema, ArrowNormalizationMetadataStaysArrow) {
     const auto& output_arrow = schema.norm_metadata_.arrow();
     EXPECT_FALSE(output_arrow.has_index());
     EXPECT_EQ(output_arrow.columns().at("time").timezone(), "Europe/London");
+    EXPECT_EQ(output_arrow.source_format(), proto::descriptors::NormalizationMetadata::Arrow::POLARS);
     EXPECT_EQ(
             output_arrow.columns().at("to_group").string_format(), proto::descriptors::ArrowStringFormat::CATEGORICAL
     );

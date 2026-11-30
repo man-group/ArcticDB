@@ -48,6 +48,14 @@ ReadResult create_python_read_result(
         std::vector<version_store::ReadVersionOutput>&& node_outputs = {}
 );
 
+/// Resolves a SAME_AS_WRITE read separately for the frame and for each node, from their own normalization metadata
+ReadResult create_python_read_result(
+        const std::variant<VersionedItem, std::vector<VersionedItem>>& version, const ReadOptions& read_options,
+        FrameAndDescriptor&& fd,
+        std::optional<std::vector<arcticdb::proto::descriptors::UserDefinedMetadata>>&& user_meta = std::nullopt,
+        std::vector<version_store::ReadVersionOutput>&& node_outputs = {}
+);
+
 namespace detail {
 inline std::pair<std::shared_ptr<PipelineContext>, std::shared_ptr<std::any>> prepare_single_frame_context(
         FrameAndDescriptor& frame_and_desc, const AtomKey& key, std::any& handler_data

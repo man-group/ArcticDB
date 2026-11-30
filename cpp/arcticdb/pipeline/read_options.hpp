@@ -30,6 +30,7 @@ struct ReadOptionsData {
     std::optional<bool> allow_sparse_;
     std::optional<bool> set_tz_;
     OutputConfig output_config_ = PandasOutputConfig{};
+    std::optional<ArrowOutputConfig> same_as_write_arrow_config_;
 };
 
 class ReadOptions {
@@ -63,6 +64,28 @@ class ReadOptions {
     [[nodiscard]] const std::optional<bool>& incompletes() const { return data_->incompletes_; }
 
     void set_output_config(OutputConfig&& output_config) { data_->output_config_ = std::move(output_config); }
+
+    /// Data written as Arrow is output with arrow_config, decided per frame by resolve_output_config. Any other data
+    /// is output with the config set by set_output_config.
+    void set_same_as_write(ArrowOutputConfig arrow_config) {
+        data_->same_as_write_arrow_config_ = std::move(arrow_config);
+    }
+
+    /// The options for outputting data whose normalization metadata is norm_meta. Unchanged unless set_same_as_write
+    /// was called.
+    [[nodiscard]] ReadOptions resolve_output_config(const proto::descriptors::NormalizationMetadata& norm_meta) const {
+        if (!data_->same_as_write_arrow_config_.has_value()) {
+            return *this;
+        }
+        auto resolved = clone();
+        resolved.data_->same_as_write_arrow_config_.reset();
+        if (norm_meta.has_arrow()) {
+            auto arrow_config = *data_->same_as_write_arrow_config_;
+            arrow_config.output_format = written_arrow_output_format(norm_meta.arrow());
+            resolved.set_output_config(std::move(arrow_config));
+        }
+        return resolved;
+    }
 
     [[nodiscard]] OutputFormat output_format_for_frame() const {
         return util::variant_match(
@@ -149,6 +172,22 @@ class ReadOptions {
     [[nodiscard]] ReadOptions clone() const { return ReadOptions(std::make_shared<ReadOptionsData>(*data_)); }
 
   private:
+    // Every Polars Series records a name, so an unnamed one-dimensional structure without a recorded source format
+    // was a PyArrow array. Other Arrow data without one is read as Polars.
+    static ArrowOutputFormat written_arrow_output_format(const proto::descriptors::NormalizationMetadata::Arrow& arrow
+    ) {
+        using Arrow = proto::descriptors::NormalizationMetadata::Arrow;
+        switch (arrow.source_format()) {
+        case Arrow::PYARROW:
+            return ArrowOutputFormat::PYARROW;
+        case Arrow::POLARS:
+            return ArrowOutputFormat::POLARS;
+        default:
+            return arrow.one_dimensional() && !arrow.has_polars_series_name() ? ArrowOutputFormat::PYARROW
+                                                                              : ArrowOutputFormat::POLARS;
+        }
+    }
+
     explicit ReadOptions(std::shared_ptr<ReadOptionsData> data) : data_(std::move(data)) {}
     std::shared_ptr<ReadOptionsData> data_ = std::make_shared<ReadOptionsData>();
 };
@@ -156,7 +195,6 @@ class ReadOptions {
 struct BatchReadOptionsData {
     std::vector<ReadOptions> read_options_per_symbol_;
     bool batch_throw_on_error_;
-    OutputFormat output_format_ = OutputFormat::PANDAS;
 
     BatchReadOptionsData(bool batch_throw_on_error) : batch_throw_on_error_(batch_throw_on_error) {}
 };
@@ -173,13 +211,13 @@ class BatchReadOptions {
 
     [[nodiscard]] ReadOptions at(size_t idx) const { return data_->read_options_per_symbol_.at(idx); }
 
+    [[nodiscard]] const std::vector<ReadOptions>& read_options_per_symbol() const {
+        return data_->read_options_per_symbol_;
+    }
+
     void set_batch_throw_on_error(bool batch_throw_on_error) { data_->batch_throw_on_error_ = batch_throw_on_error; }
 
     [[nodiscard]] bool batch_throw_on_error() const { return data_->batch_throw_on_error_; }
-
-    void set_output_format(OutputFormat output_format) { data_->output_format_ = output_format; }
-
-    [[nodiscard]] OutputFormat output_format() const { return data_->output_format_; }
 
   private:
     std::shared_ptr<BatchReadOptionsData> data_;
