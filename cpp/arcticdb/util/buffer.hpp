@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/variant.hpp>
@@ -21,7 +22,8 @@ struct Buffer;
 
 template<class T, bool owning>
 struct BaseBuffer {
-    template<class B, std::enable_if_t<std::is_same_v<std::decay_t<B>, Buffer>, int> = 0>
+    template<class B>
+    requires std::same_as<std::decay_t<B>, Buffer>
     void copy_to(B& dest) const {
         dest.ensure(derived().bytes());
         std::memcpy(dest.data(), derived().data(), derived().bytes());
