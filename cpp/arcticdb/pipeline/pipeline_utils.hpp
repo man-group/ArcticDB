@@ -48,7 +48,8 @@ ReadResult create_python_read_result(
         std::vector<version_store::ReadVersionOutput>&& node_outputs = {}
 );
 
-/// Chooses the output format of the frame and of each node from their own normalization metadata
+/// Chooses the output format of the frame and of each node from their own normalization metadata, so that
+/// SAME_AS_WRITE can differ between them
 ReadResult create_python_read_result(
         const std::variant<VersionedItem, std::vector<VersionedItem>>& version, const ReadOptions& read_options,
         FrameAndDescriptor&& fd,

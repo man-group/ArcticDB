@@ -25,7 +25,8 @@ enum class PandasMissingValue : uint8_t { None, NaN };
 enum class ArrowOutputFormat : uint8_t { PYARROW, POLARS };
 
 /// The output format a read asks for. DecodeOptions holds the format the frame is decoded into.
-enum class RequestedOutputFormat : uint8_t { PANDAS, PYARROW, POLARS };
+/// SAME_AS_WRITE is PANDAS, PYARROW or POLARS depending on the normalization metadata of the data read.
+enum class RequestedOutputFormat : uint8_t { PANDAS, PYARROW, POLARS, SAME_AS_WRITE };
 
 struct PandasOutputConfig {
     PandasStringFormat default_string_format_ = PandasStringFormat::OBJECT;

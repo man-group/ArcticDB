@@ -34,6 +34,22 @@ ArrowOutputStringFormat convert_arrow_string_format_enum(
     }
 }
 
+ArrowOutputFormat written_arrow_output_format(const proto::descriptors::NormalizationMetadata::Arrow& arrow) {
+    using Arrow = proto::descriptors::NormalizationMetadata::Arrow;
+    switch (arrow.source_format()) {
+    case Arrow::PYARROW:
+        return ArrowOutputFormat::PYARROW;
+    case Arrow::POLARS:
+        return ArrowOutputFormat::POLARS;
+    default:
+        // Every Polars Series records a name, so an unnamed one-dimensional structure was a PyArrow array
+        if (arrow.one_dimensional() && !arrow.has_polars_series_name()) {
+            return ArrowOutputFormat::PYARROW;
+        }
+        return ArrowOutputFormat::POLARS;
+    }
+}
+
 } // namespace
 
 ResolvedArrowOutputConfig resolve_arrow_output_config(
@@ -95,8 +111,7 @@ ReadSettings resolve_read_settings(const ReadOptions& read_options, bool library
 }
 
 std::optional<ArrowOutputFormat> arrow_output_format(
-        RequestedOutputFormat requested_output_format,
-        [[maybe_unused]] const proto::descriptors::NormalizationMetadata& norm_meta
+        RequestedOutputFormat requested_output_format, const proto::descriptors::NormalizationMetadata& norm_meta
 ) {
     switch (requested_output_format) {
     case RequestedOutputFormat::PANDAS:
@@ -105,6 +120,11 @@ std::optional<ArrowOutputFormat> arrow_output_format(
         return ArrowOutputFormat::PYARROW;
     case RequestedOutputFormat::POLARS:
         return ArrowOutputFormat::POLARS;
+    case RequestedOutputFormat::SAME_AS_WRITE:
+        if (norm_meta.has_arrow()) {
+            return written_arrow_output_format(norm_meta.arrow());
+        }
+        return std::nullopt;
     }
     util::raise_rte("Unknown requested output format {}", static_cast<int>(requested_output_format));
 }

@@ -13,7 +13,7 @@ import pytest
 
 from arcticdb import col, concat, LazyDataFrame, LazyDataFrameCollection, QueryBuilder, ReadRequest
 from arcticdb.exceptions import ErrorCode, NormalizationException, NoSuchVersionException, SchemaException
-from arcticdb.options import LibraryOptions
+from arcticdb.options import LibraryOptions, OutputFormat
 from arcticdb.util.test import assert_frame_equal, assert_series_equal
 from tests.util.mark import WINDOWS
 
@@ -1078,7 +1078,7 @@ class TestMixedArrowPandasConcat:
         self.lib.write("arrow_sym", arrow_table)
         self.lib.write("pandas_sym", pandas_df)
         symbols = ["arrow_sym", "pandas_sym"] if arrow_first else ["pandas_sym", "arrow_sym"]
-        result = concat(self.lib.read_batch(symbols, lazy=True)).collect().data
+        result = concat(self.lib.read_batch(symbols, lazy=True, output_format=OutputFormat.PANDAS)).collect().data
         dfs = [arrow_table.to_pandas(), pandas_df] if arrow_first else [pandas_df, arrow_table.to_pandas()]
         expected = pd.concat(dfs, ignore_index=True)
         assert_frame_equal(result, expected)
@@ -1097,7 +1097,7 @@ class TestMixedArrowPandasConcat:
         self.lib.write("arrow_sym", arrow_table, index_column=True)
         self.lib.write("pandas_sym", pandas_df)
         symbols = ["arrow_sym", "pandas_sym"] if arrow_first else ["pandas_sym", "arrow_sym"]
-        result = concat(self.lib.read_batch(symbols, lazy=True)).collect().data
+        result = concat(self.lib.read_batch(symbols, lazy=True, output_format=OutputFormat.PANDAS)).collect().data
         arrow_df = arrow_table.to_pandas().set_index("ts")
         dfs = [arrow_df, pandas_df] if arrow_first else [pandas_df, arrow_df]
         expected = pd.concat(dfs)
@@ -1109,7 +1109,8 @@ class TestMixedArrowPandasConcat:
         pandas_df = pd.DataFrame({"b": [5.0, 6.0], "c": [7.0, 8.0]})
         self.lib.write("arrow_sym", arrow_table)
         self.lib.write("pandas_sym", pandas_df)
-        result = concat(self.lib.read_batch(["arrow_sym", "pandas_sym"], lazy=True), join).collect().data
+        lazy_dfs = self.lib.read_batch(["arrow_sym", "pandas_sym"], lazy=True, output_format=OutputFormat.PANDAS)
+        result = concat(lazy_dfs, join).collect().data
         expected = pd.concat([arrow_table.to_pandas(), pandas_df], join=join, ignore_index=True)
         assert_frame_equal(result, expected, check_like=True)
 
@@ -1157,8 +1158,7 @@ class TestMixedArrowPandasConcat:
         self.lib.write("sym1", t1)
         self.lib.write("sym2", t2)
         result = concat(self.lib.read_batch(["sym1", "sym2"], lazy=True)).collect().data
-        expected = pd.concat([t1.to_pandas(), t2.to_pandas()], ignore_index=True)
-        assert_frame_equal(result, expected)
+        assert result.equals(pa.concat_tables([t1, t2]))
 
     def test_arrow_arrow_concat_with_index(self):
         dates1 = pd.date_range("2025-01-01", periods=3, freq="h")
@@ -1172,5 +1172,4 @@ class TestMixedArrowPandasConcat:
         self.lib.write("sym1", t1, index_column=True)
         self.lib.write("sym2", t2, index_column=True)
         result = concat(self.lib.read_batch(["sym1", "sym2"], lazy=True)).collect().data
-        expected = pd.concat([t1.to_pandas().set_index("ts"), t2.to_pandas().set_index("ts")])
-        assert_frame_equal(result, expected)
+        assert result.equals(pa.concat_tables([t1, t2]))

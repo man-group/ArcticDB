@@ -229,7 +229,8 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
     py::enum_<RequestedOutputFormat>(version, "InternalRequestedOutputFormat")
             .value("PANDAS", RequestedOutputFormat::PANDAS)
             .value("PYARROW", RequestedOutputFormat::PYARROW)
-            .value("POLARS", RequestedOutputFormat::POLARS);
+            .value("POLARS", RequestedOutputFormat::POLARS)
+            .value("SAME_AS_WRITE", RequestedOutputFormat::SAME_AS_WRITE);
 
     py::enum_<ArrowOutputStringFormat>(version, "InternalArrowOutputStringFormat")
             .value("CATEGORICAL", ArrowOutputStringFormat::CATEGORICAL)

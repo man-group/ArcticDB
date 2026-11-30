@@ -63,9 +63,10 @@ ReadResult create_python_read_result_impl(
     const auto get_python_frame = [&arrow_output_format_for_frame](FrameAndDescriptor& frame_and_descriptor
                                   ) -> std::pair<OutputFrame, OutputFormat> {
         auto& norm = *frame_and_descriptor.desc_.mutable_proto().mutable_normalization();
-        if (arrow_output_format_for_frame(norm)) {
+        if (const auto arrow_output_format = arrow_output_format_for_frame(norm)) {
             prepare_for_arrow_output(frame_and_descriptor.frame_, norm);
-            return {ArrowOutputFrame{segment_to_arrow_data(frame_and_descriptor.frame_, norm)}, OutputFormat::ARROW};
+            return {ArrowOutputFrame{segment_to_arrow_data(frame_and_descriptor.frame_, norm), *arrow_output_format},
+                    OutputFormat::ARROW};
         }
         return {pipelines::PandasOutputFrame{frame_and_descriptor.frame_}, OutputFormat::PANDAS};
     };

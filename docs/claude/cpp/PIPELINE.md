@@ -147,8 +147,10 @@ Three types (`pipeline/read_options.hpp`), each built from the previous one:
   3. Otherwise the written format in `NormalizationMetadata.Arrow.columns`, else `LARGE_STRING`.
   4. A field named `__idx__x` that matches none of these is looked up again as `x`.
 - ndarray data read as pandas forces object strings.
-- `arrow_output_format(requested_output_format, norm_meta)` decides pandas, PyArrow or Polars output. It is used by
-  `resolve_decode_options` and by `create_python_read_result` on each result and multi-key node.
+- `arrow_output_format(requested_output_format, norm_meta)` decides pandas, PyArrow or Polars output. For
+  `SAME_AS_WRITE` it reads `NormalizationMetadata.Arrow.source_format`. It is used by `resolve_decode_options` and by
+  `create_python_read_result` on each result and multi-key node, so a batch read can return a different format per
+  symbol.
 - `DecodeOptions` shares immutable data, so copying it into each decoding task is cheap.
 
 ## Column Stats Filtering

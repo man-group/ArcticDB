@@ -212,3 +212,78 @@ TEST(ResolveDecodeOptions, NdArrayStringsAreObjects) {
             std::get<PandasOutputConfig>(resolved.output_config()).default_string_format_, PandasStringFormat::OBJECT
     );
 }
+
+namespace {
+
+using Arrow = NormalizationMetadata::Arrow;
+
+NormalizationMetadata arrow_norm_meta(Arrow::SourceFormat source_format) {
+    NormalizationMetadata norm_meta;
+    norm_meta.mutable_arrow()->set_source_format(source_format);
+    return norm_meta;
+}
+
+std::optional<ArrowOutputFormat> same_as_write(const NormalizationMetadata& norm_meta) {
+    return arrow_output_format(RequestedOutputFormat::SAME_AS_WRITE, norm_meta);
+}
+
+ReadSettings same_as_write_read_settings() {
+    return {.output_format_ = RequestedOutputFormat::SAME_AS_WRITE,
+            .pandas_output_config_ = PandasOutputConfig{PandasStringFormat::OBJECT_WITH_NANS_ONLY},
+            .arrow_output_config_ = ArrowOutputConfig{.default_string_format_ = ArrowOutputStringFormat::CATEGORICAL}};
+}
+
+} // namespace
+
+TEST(ArrowOutputFormat, SameAsWriteRecordedSourceFormat) {
+    EXPECT_EQ(same_as_write(arrow_norm_meta(Arrow::PYARROW)), ArrowOutputFormat::PYARROW);
+    EXPECT_EQ(same_as_write(arrow_norm_meta(Arrow::POLARS)), ArrowOutputFormat::POLARS);
+}
+
+TEST(ArrowOutputFormat, SameAsWriteUnrecordedSourceFormat) {
+    NormalizationMetadata norm_meta;
+    auto& arrow = *norm_meta.mutable_arrow();
+    EXPECT_EQ(same_as_write(norm_meta), ArrowOutputFormat::POLARS);
+    arrow.set_one_dimensional(true);
+    EXPECT_EQ(same_as_write(norm_meta), ArrowOutputFormat::PYARROW);
+    arrow.set_polars_series_name("");
+    EXPECT_EQ(same_as_write(norm_meta), ArrowOutputFormat::POLARS);
+}
+
+TEST(ArrowOutputFormat, SameAsWriteNonArrowDataIsPandas) {
+    NormalizationMetadata pandas_norm_meta;
+    pandas_norm_meta.mutable_df();
+    EXPECT_EQ(same_as_write(pandas_norm_meta), std::nullopt);
+    EXPECT_EQ(same_as_write(NormalizationMetadata{}), std::nullopt);
+}
+
+TEST(ArrowOutputFormat, ExplicitFormatIgnoresSourceFormat) {
+    EXPECT_EQ(
+            arrow_output_format(RequestedOutputFormat::PYARROW, arrow_norm_meta(Arrow::POLARS)),
+            ArrowOutputFormat::PYARROW
+    );
+    EXPECT_EQ(arrow_output_format(RequestedOutputFormat::PANDAS, arrow_norm_meta(Arrow::POLARS)), std::nullopt);
+}
+
+TEST(ResolveDecodeOptions, SameAsWriteArrowWrittenDataUsesArrowConfig) {
+    const auto resolved = resolve_decode_options(
+            same_as_write_read_settings(), arrow_norm_meta(Arrow::POLARS), string_fields_descriptor({"col"}), false
+    );
+    ASSERT_EQ(resolved.output_format_for_frame(), OutputFormat::ARROW);
+    EXPECT_EQ(std::get<ResolvedArrowOutputConfig>(resolved.output_config()).output_format_, ArrowOutputFormat::POLARS);
+    EXPECT_EQ(resolved.arrow_string_format_for_column("col"), ArrowOutputStringFormat::CATEGORICAL);
+}
+
+TEST(ResolveDecodeOptions, SameAsWriteOtherDataUsesPandasConfig) {
+    NormalizationMetadata pandas_norm_meta;
+    pandas_norm_meta.mutable_df();
+    for (const auto& norm_meta : {pandas_norm_meta, NormalizationMetadata{}}) {
+        const auto resolved =
+                resolve_decode_options(same_as_write_read_settings(), norm_meta, string_fields_descriptor({}), false);
+        ASSERT_EQ(resolved.output_format_for_frame(), OutputFormat::PANDAS);
+        EXPECT_EQ(
+                std::get<PandasOutputConfig>(resolved.output_config()).default_string_format_,
+                PandasStringFormat::OBJECT_WITH_NANS_ONLY
+        );
+    }
+}
