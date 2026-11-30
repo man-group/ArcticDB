@@ -23,14 +23,14 @@ void backwards_compat_read_list_from_storage(
     if (key_seg.row_count() > 0) {
         auto data_type = field_desc.type().data_type();
         if (data_type == DataType::UINT64) {
-            for (auto row : key_seg) {
-                auto num_id = key_seg.scalar_at<uint64_t>(row.row_id_, 0u).value();
+            for (size_t row = 0; row < key_seg.row_count(); ++row) {
+                auto num_id = key_seg.scalar_at<uint64_t>(row, 0u).value();
                 ARCTICDB_DEBUG(log::version(), "Reading numeric symbol {}", num_id);
                 symbols.emplace(safe_convert_to_numeric_id(num_id));
             }
         } else if (data_type == DataType::ASCII_DYNAMIC64) {
-            for (auto row : key_seg) {
-                auto sym = key_seg.string_at(row.row_id_, 0u).value();
+            for (size_t row = 0; row < key_seg.row_count(); ++row) {
+                auto sym = key_seg.string_at(row, 0u).value();
                 ARCTICDB_DEBUG(log::version(), "Reading string symbol '{}'", sym);
                 symbols.emplace(std::string{sym});
             }

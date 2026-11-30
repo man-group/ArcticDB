@@ -16,6 +16,7 @@
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/pipeline/frame_utils.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/async/tasks.hpp>
@@ -535,18 +536,17 @@ folly::Future<AtomKey> append_frame(
 static RowRange partial_rewrite_row_range(
         const SegmentInMemory& segment, const IndexRange& range, AffectedSegmentPart affected_end
 ) {
+    using IndexTDT = TimeseriesIndex::TypeDescTag;
+    const auto index_data = segment.column(0).data();
     if (affected_end == AffectedSegmentPart::START) {
         const timestamp start = std::get<timestamp>(range.start_);
-        auto bound = std::lower_bound(std::begin(segment), std::end(segment), start, [](const auto& row, timestamp t) {
-            return row.template index<TimeseriesIndex>() < t;
-        });
-        return {0, bound->row_pos()};
+        const auto bound = exponential_lower_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, start);
+        return {0, bound.current_block_data() == nullptr ? segment.row_count() : size_t(bound->idx())};
     } else {
         const timestamp end = std::get<timestamp>(range.inclusive_end());
-        auto bound = std::upper_bound(std::begin(segment), std::end(segment), end, [](timestamp t, const auto& row) {
-            return t < row.template index<TimeseriesIndex>();
-        });
-        return {bound->row_pos(), segment.row_count()};
+        const auto bound = exponential_upper_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, end);
+        return {bound.current_block_data() == nullptr ? segment.row_count() : size_t(bound->idx()), segment.row_count()
+        };
     }
 }
 
