@@ -19,7 +19,7 @@
 #ifndef WIN32
 #include <aws/core/http/standard/StandardHttpRequest.h>
 #include <aws/core/http/URI.h>
-#include <signal.h>
+#include <csignal>
 #endif
 
 namespace arcticdb::storage::s3 {
