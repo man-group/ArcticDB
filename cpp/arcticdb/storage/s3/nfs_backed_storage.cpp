@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/storage/mock/s3_mock_client.hpp>
 #include <arcticdb/storage/s3/nfs_backed_storage.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
@@ -212,9 +213,7 @@ void NfsBackedStorage::do_remove(VariantKey&& variant_key, RemoveOpts) {
 void NfsBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts) {
     std::vector<VariantKey> enc;
     enc.reserve(variant_keys.size());
-    std::transform(std::begin(variant_keys), std::end(variant_keys), std::back_inserter(enc), [](auto&& key) {
-        return encode_object_id(key);
-    });
+    std::ranges::transform(variant_keys, std::back_inserter(enc), [](auto&& key) { return encode_object_id(key); });
     s3::detail::do_remove_impl(std::span(enc), root_folder_, bucket_name_, *s3_client_, NfsBucketizer{});
 }
 

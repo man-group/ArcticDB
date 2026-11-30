@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/column_store/column_map.hpp>
 #include <arcticdb/util/random.h>
 #include <gtest/gtest.h>
@@ -20,8 +21,7 @@ using namespace arcticdb;
 namespace {
 
 std::optional<size_t> test_find_column_index_by_name(const FieldCollection& frame_fields, std::string_view name) {
-    auto col_in_frame_it =
-            std::find_if(frame_fields.begin(), frame_fields.end(), [name](const Field& f) { return f.name() == name; });
+    auto col_in_frame_it = std::ranges::find_if(frame_fields, [name](const Field& f) { return f.name() == name; });
 
     if (col_in_frame_it != frame_fields.end()) {
         return std::distance(frame_fields.begin(), col_in_frame_it);

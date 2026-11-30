@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/util/variant.hpp>
@@ -146,7 +147,7 @@ std::vector<FrameSlice> HashedSlicer::operator()(const arcticdb::pipelines::Inpu
 
     std::vector<size_t> indices(buckets.size());
     std::iota(std::begin(indices), std::end(indices), index_count);
-    std::sort(std::begin(indices), std::end(indices), [&buckets, index_count = index_count](size_t left, size_t right) {
+    std::ranges::sort(indices, [&buckets, index_count = index_count](size_t left, size_t right) {
         return buckets[left - index_count] < buckets[right - index_count];
     });
 

@@ -36,7 +36,7 @@ void write_snapshot_entry(
     ARCTICDB_DEBUG(log::snapshot(), "Constructing snapshot {}", snapshot_id);
     // Most of the searches in snapshot are for a given symbol, this helps us do a binary search on the segment
     // on read time.
-    std::sort(keys.begin(), keys.end(), [](const AtomKey& l, const AtomKey& r) { return l.id() < r.id(); });
+    std::ranges::sort(keys, [](const AtomKey& l, const AtomKey& r) { return l.id() < r.id(); });
 
     for (const auto& key : keys) {
         ARCTICDB_DEBUG(log::snapshot(), "Adding key {}", key);
@@ -347,17 +347,13 @@ std::unordered_map<SnapshotId, std::optional<VariantKey>> get_keys_for_snapshots
 ) {
     std::vector<VariantKey> ref_keys;
     ref_keys.resize(snap_names.size());
-    std::transform(std::begin(snap_names), std::end(snap_names), std::begin(ref_keys), [](const auto& name) {
-        return get_ref_key(name);
-    });
+    std::ranges::transform(snap_names, std::begin(ref_keys), [](const auto& name) { return get_ref_key(name); });
 
     auto found_keys =
             folly::collect(store->batch_key_exists(ref_keys))
                     .via(&async::io_executor())
                     .thenValue([&snap_names, &ref_keys, store](std::vector<bool> ref_key_exists) {
-                        if (std::all_of(std::begin(ref_key_exists), std::end(ref_key_exists), [](bool b) {
-                                return b;
-                            })) {
+                        if (std::ranges::all_of(ref_key_exists, [](bool b) { return b; })) {
                             return all_ref_keys(snap_names, ref_keys);
                         } else {
                             return get_snapshot_keys_via_iteration(ref_key_exists, snap_names, ref_keys, store);

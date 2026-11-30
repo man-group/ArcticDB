@@ -1,5 +1,6 @@
 #pragma once
 
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/stream/index.hpp>
@@ -99,26 +100,27 @@ class MultiSegmentHeader {
 
     [[nodiscard]] std::optional<std::pair<size_t, size_t>> get_offset_for_key(const AtomKey& key) const {
         ARCTICDB_DEBUG(log::storage(), "Multi segment header searching for key {}", key);
-        const auto& time_symbol_column = segment_.column(0u);
+        const ColumnData time_symbol_data = segment_.column(0u).data();
         const auto time_symbol = time_symbol_from_key(key);
-        auto start_pos = std::lower_bound(
-                time_symbol_column.begin<TimeSymbolTag>(), time_symbol_column.end<TimeSymbolTag>(), time_symbol.data()
-        );
-        if (start_pos == time_symbol_column.end<TimeSymbolTag>()) {
+        const auto start_pos =
+                exponential_lower_bound<TimeSymbolTag, IteratorType::ENUMERATED>(time_symbol_data, time_symbol.data());
+        if (start_pos == time_symbol_data.cend<TimeSymbolTag, IteratorType::ENUMERATED>()) {
             ARCTICDB_DEBUG(log::storage(), "Reached end of column looking for symbol {}", key);
             return std::nullopt;
         }
 
-        ARCTICDB_DEBUG(
-                log::storage(), "Start pos for time symbol {} is {}", time_symbol.data(), start_pos.get_offset()
-        );
-        const auto& creation_ts_column = segment_.column(as_pos(MultiSegmentFields::creation_ts));
+        ARCTICDB_DEBUG(log::storage(), "Start pos for time symbol {} is {}", time_symbol.data(), start_pos->idx());
+        const ColumnData creation_ts_data = segment_.column(as_pos(MultiSegmentFields::creation_ts)).data();
         using CreationTsTag = ScalarTagType<DataTypeTag<DataType::UINT64>>;
-        auto creation_it = creation_ts_column.begin<CreationTsTag>();
-        creation_it.advance(start_pos.get_offset());
-        auto creation_ts_pos =
-                std::lower_bound(creation_it, creation_ts_column.end<CreationTsTag>(), key.creation_ts());
-        if (creation_ts_pos == creation_ts_column.end<CreationTsTag>()) {
+        const auto creation_ts_end = creation_ts_data.cend<CreationTsTag, IteratorType::ENUMERATED>();
+        auto creation_ts_pos = exponential_lower_bound(
+                creation_ts_data.citerator_at<CreationTsTag, IteratorType::ENUMERATED>(
+                        static_cast<size_t>(start_pos->idx())
+                ),
+                creation_ts_end,
+                key.creation_ts()
+        );
+        if (creation_ts_pos == creation_ts_end) {
             ARCTICDB_DEBUG(log::storage(), "Reached end of column looking for timestamp {}", key.creation_ts());
             return std::nullopt;
         }
@@ -126,11 +128,12 @@ class MultiSegmentHeader {
         ARCTICDB_DEBUG(
                 log::storage(),
                 "Starting at creation timestamp {} at offset {}",
-                *creation_ts_pos,
-                creation_ts_pos.get_offset()
+                creation_ts_pos->value(),
+                creation_ts_pos->idx()
         );
-        while (*creation_ts_pos == static_cast<uint64_t>(key.creation_ts())) {
-            const auto creation_ts_offset = creation_ts_pos.get_offset();
+        while (creation_ts_pos != creation_ts_end &&
+               creation_ts_pos->value() == static_cast<uint64_t>(key.creation_ts())) {
+            const auto creation_ts_offset = creation_ts_pos->idx();
             if (const auto found_key = get_key<MultiSegmentFields>(creation_ts_offset, segment_); found_key == key) {
                 ARCTICDB_DEBUG(log::storage(), "Got key {} from multi-segment header", key);
                 return get_offset_and_size<MultiSegmentFields>(creation_ts_offset, segment_);

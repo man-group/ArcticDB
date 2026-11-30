@@ -359,9 +359,11 @@ TEST(ColumnData, LowerBound) {
         column.set_scalar<uint16_t>(i, i * 2);
     }
 
-    auto it = std::lower_bound(column.begin<TDT>(), column.end<TDT>(), 5);
+    const ColumnData data = column.data();
+    const auto range = data.subrange<TDT>();
+    auto it = std::ranges::lower_bound(range, 5);
     ASSERT_EQ(*it, 6);
-    ASSERT_EQ(std::distance(column.begin<TDT>(), it), 3);
+    ASSERT_EQ(std::distance(range.begin(), it), 3);
 }
 
 static FieldStatsImpl generate_stats_from_column(const Column& column) {

@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/util/decimal.hpp>
 #include <string>
 #include <cassert>
@@ -279,7 +280,7 @@ std::string Decimal::to_string(int scale) const {
             result.append(".0");
         }
     }
-    std::reverse(result.begin(), result.end());
+    std::ranges::reverse(result);
     return result;
 }
 

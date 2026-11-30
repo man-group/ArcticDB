@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/memory_segment_impl.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
@@ -774,9 +775,7 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
             row_count()
     );
     std::vector<std::shared_ptr<SegmentInMemoryImpl>> output(segment_counts.size());
-    if (std::all_of(segment_counts.begin(), segment_counts.end(), [](const size_t& segment_count) {
-            return segment_count == 0;
-        })) {
+    if (std::ranges::all_of(segment_counts, [](const size_t& segment_count) { return segment_count == 0; })) {
         return output;
     }
 

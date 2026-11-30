@@ -385,9 +385,7 @@ std::optional<VersionedItem> LocalVersionedEngine::get_version_at_time(
     if (!index_key && std::get<TimestampVersionQuery>(version_query.content_).iterate_snapshots_if_tombstoned) {
         auto index_keys = get_index_keys_in_snapshots(store(), stream_id);
         auto vector_index_keys = std::vector<AtomKey>(index_keys.begin(), index_keys.end());
-        std::sort(std::begin(vector_index_keys), std::end(vector_index_keys), [](auto& k1, auto& k2) {
-            return k1.creation_ts() > k2.creation_ts();
-        });
+        std::ranges::sort(vector_index_keys, [](auto& k1, auto& k2) { return k1.creation_ts() > k2.creation_ts(); });
         index_key = get_index_key_from_time(as_of, vector_index_keys);
     }
 
@@ -711,11 +709,11 @@ VersionedItem LocalVersionedEngine::sort_index(
     auto [index_segment_reader, slice_and_keys] =
             index::read_index_to_vector(store(), *update_info.previous_index_key_);
     if (dynamic_schema) {
-        std::sort(std::begin(slice_and_keys), std::end(slice_and_keys), [](const auto& left, const auto& right) {
+        std::ranges::sort(slice_and_keys, [](const auto& left, const auto& right) {
             return left.key().start_index() < right.key().start_index();
         });
     } else {
-        std::sort(std::begin(slice_and_keys), std::end(slice_and_keys), [](const auto& left, const auto& right) {
+        std::ranges::sort(slice_and_keys, [](const auto& left, const auto& right) {
             auto lt = std::tie(left.slice_.col_range.first, left.key().start_index());
             auto rt = std::tie(right.slice_.col_range.first, right.key().start_index());
             return lt < rt;
@@ -2263,12 +2261,9 @@ SpecificAndLatestVersionKeys LocalVersionedEngine::get_stream_index_map(
             );
         }
         std::vector<StreamId> latest_ids;
-        std::copy_if(
-                std::begin(stream_ids),
-                std::end(stream_ids),
-                std::back_inserter(latest_ids),
-                [&sym_versions](const auto& key) { return sym_versions.find(key) == std::end(sym_versions); }
-        );
+        std::ranges::copy_if(stream_ids, std::back_inserter(latest_ids), [&sym_versions](const auto& key) {
+            return sym_versions.find(key) == std::end(sym_versions);
+        });
         latest_versions = batch_get_latest_version(store(), version_map(), latest_ids, false);
     } else {
         specific_versions = std::make_shared<std::unordered_map<StreamId, AtomKey>>();

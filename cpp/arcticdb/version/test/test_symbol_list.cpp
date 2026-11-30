@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock-matchers.h> // Included in gtest 1.10
 
+#include <algorithm>
 #include <arcticdb/version/symbol_list.hpp>
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
@@ -758,7 +759,7 @@ TEST_F(SymbolListSuite, BackwardsCompat) {
         expected.emplace_back(fmt::format("symbol_{}", i + 1));
     }
 
-    std::sort(std::begin(expected), std::end(expected));
+    std::ranges::sort(expected);
     ASSERT_EQ(all_symbols_match(store, symbol_list, expected), true);
 
     auto old_keys = backwards_compat_get_all_symbol_list_keys(store);

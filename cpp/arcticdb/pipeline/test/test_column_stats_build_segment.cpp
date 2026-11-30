@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <algorithm>
 #include <arcticdb/entity/type_utils.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
@@ -59,10 +60,10 @@ void expect_column_stats_rows_equal(std::vector<ColumnStatsRow> actual, std::vec
         return std::tie(l.type, l.data_col_offset) < std::tie(r.type, r.data_col_offset);
     };
     for (auto& c : actual) {
-        std::sort(c.stats.begin(), c.stats.end(), by_key);
+        std::ranges::sort(c.stats, by_key);
     }
     for (auto& c : expected) {
-        std::sort(c.stats.begin(), c.stats.end(), by_key);
+        std::ranges::sort(c.stats, by_key);
     }
     ASSERT_EQ(actual.size(), expected.size());
     for (size_t i = 0; i < actual.size(); ++i) {

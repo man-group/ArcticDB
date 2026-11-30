@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/util/reliable_storage_lock.hpp>
 
 #include <arcticdb/storage/store.hpp>
@@ -94,8 +95,7 @@ std::pair<std::vector<AcquiredLockId>, std::optional<AcquiredLockId>> ReliableSt
             base_name_ + SEPARATOR
     );
     std::optional<AcquiredLockId> latest =
-            lock_ids.size() == 0 ? std::nullopt
-                                 : std::make_optional<>(*std::max_element(lock_ids.begin(), lock_ids.end()));
+            lock_ids.size() == 0 ? std::nullopt : std::make_optional<>(*std::ranges::max_element(lock_ids));
     return {lock_ids, latest};
 }
 

@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/version/symbol_list.hpp>
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/entity/atom_key.hpp>
@@ -253,7 +254,7 @@ static void add_journal_entry(JournalMapType& update_map, const AtomKey& key) {
 
 static void sort_journal_map(JournalMapType& update_map) {
     for (auto& [symbol, keys] : update_map) {
-        std::sort(keys.begin(), keys.end(), [](const JournalEntryData& a, const JournalEntryData& b) {
+        std::ranges::sort(keys, [](const JournalEntryData& a, const JournalEntryData& b) {
             auto a_ver = a.is_new_style ? a.key_version_id : VersionId{0};
             auto b_ver = b.is_new_style ? b.key_version_id : VersionId{0};
             return std::tie(a_ver, a.creation_ts) < std::tie(b_ver, b.creation_ts);
@@ -338,9 +339,7 @@ static std::optional<SymbolEntryData> timestamps_too_close(
 static bool has_unknown_reference_id(const SymbolEntryData& data) { return data.reference_id_ == unknown_version_id; }
 
 static bool contains_unknown_reference_ids(const std::vector<JournalEntryData>& updated) {
-    return std::any_of(std::begin(updated), std::end(updated), [](const auto& data) {
-        return data.reference_id() == unknown_version_id;
-    });
+    return std::ranges::any_of(updated, [](const auto& data) { return data.reference_id() == unknown_version_id; });
 }
 
 static SymbolVectorResult cannot_validate_symbol_vector() { return {ProblematicResult{true}}; }
@@ -457,9 +456,7 @@ static void resolve_problematic_symbols(
             symbols.emplace_back(symbol, reference_id, reference_pair.second, ActionType::DELETE);
         }
     }
-    std::sort(std::begin(symbols), std::end(symbols), [](const auto& l, const auto& r) {
-        return l.stream_id_ < r.stream_id_;
-    });
+    std::ranges::sort(symbols, [](const auto& l, const auto& r) { return l.stream_id_ < r.stream_id_; });
 }
 
 /// Merges journal entries (JournalEntryData map) with existing compacted or version-key symbols.
@@ -790,9 +787,7 @@ static VariantKey write_symbols(
     ARCTICDB_RUNTIME_DEBUG(log::symbol(), "Writing {} symbols to symbol list cache", symbols.size());
 
     SegmentInMemory segment;
-    if (std::none_of(std::begin(symbols), std::end(symbols), [](const auto& entry) {
-            return entry.action_ == ActionType::ADD;
-        })) {
+    if (std::ranges::none_of(symbols, [](const auto& entry) { return entry.action_ == ActionType::ADD; })) {
         segment = create_empty_segment(stream_id);
     } else {
         segment = write_entries_to_symbol_segment(stream_id, type_holder, symbols);

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/util/bitset.hpp>
@@ -90,8 +91,7 @@ inline auto add_index_column(const std::vector<std::string>& columns, const Stre
 }
 
 inline bool contains_index_column(const std::vector<std::string>& columns, const StreamDescriptor& desc) {
-    return desc.index().field_count() == 0 ||
-           std::find(std::begin(columns), std::end(columns), desc.fields(0).name()) != std::end(columns);
+    return desc.index().field_count() == 0 || std::ranges::find(columns, desc.fields(0).name()) != std::end(columns);
 }
 
 inline std::optional<util::BitSet> requested_column_bitset_including_index(

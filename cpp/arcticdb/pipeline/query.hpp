@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/util/bitset.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
@@ -151,25 +152,17 @@ inline FilterQuery<index::IndexSegmentReader> create_dynamic_col_filter(
                 pos = *en;
                 std::advance(hash_bucket, dist);
                 std::advance(num_buckets, dist);
-                (*res)[*en] = std::find_if(
-                                      cols_hashes.begin(),
-                                      cols_hashes.end(),
-                                      [&num_buckets, &hash_bucket](auto col_hash) {
-                                          return (col_hash % *num_buckets) == (*hash_bucket);
-                                      }
-                              ) != cols_hashes.end();
+                (*res)[*en] = std::ranges::find_if(cols_hashes, [&num_buckets, &hash_bucket](auto col_hash) {
+                                  return (col_hash % *num_buckets) == (*hash_bucket);
+                              }) != cols_hashes.end();
                 ++en;
             }
 
         } else {
             for (std::size_t r = 0, end = isr.size(); r < end; ++r) {
-                (*res)[r] = std::find_if(
-                                    cols_hashes.begin(),
-                                    cols_hashes.end(),
-                                    [&num_buckets, &hash_bucket](auto col_hash) {
-                                        return (col_hash % *num_buckets) == (*hash_bucket);
-                                    }
-                            ) != cols_hashes.end();
+                (*res)[r] = std::ranges::find_if(cols_hashes, [&num_buckets, &hash_bucket](auto col_hash) {
+                                return (col_hash % *num_buckets) == (*hash_bucket);
+                            }) != cols_hashes.end();
                 ++hash_bucket;
                 ++num_buckets;
             }
