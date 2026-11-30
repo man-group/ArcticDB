@@ -64,6 +64,6 @@ struct ArrowOutputFrame {
 
     std::vector<RecordBatchData> extract_record_batches();
 
-    [[nodiscard]] size_t num_blocks() const;
+    [[nodiscard]] std::size_t num_blocks() const;
 };
 } // namespace arcticdb

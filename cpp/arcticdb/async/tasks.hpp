@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/storage_options.hpp>
@@ -370,9 +371,8 @@ struct CopyCompressedInterStoreTask : async::BaseTask {
         auto targets = target_stores_;
         if (check_key_exists_on_targets_) {
             targets.erase(
-                    std::remove_if(
-                            targets.begin(),
-                            targets.end(),
+                    std::ranges::remove_if(
+                            targets,
                             [that = this, &failed_targets](const std::shared_ptr<Store>& target_store) {
                                 try {
                                     return target_store->key_exists_sync(that->key_to_read_);
@@ -388,7 +388,7 @@ struct CopyCompressedInterStoreTask : async::BaseTask {
                                     return true; // Remove from list since we're marking it as failed
                                 }
                             }
-                    ),
+                    ).begin(),
                     targets.end()
             );
         }

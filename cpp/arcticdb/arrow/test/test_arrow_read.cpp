@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <sparrow/record_batch.hpp>
 
 #include <arcticdb/pipeline/column_mapping.hpp>
@@ -679,7 +680,7 @@ TEST_P(ArrowTimestampConvert, NullPositions) {
     handler.convert_type(source, dest, mapping, DecodePathData{}, handler_data, string_pool, read_options);
 
     // Verify
-    bool has_any_nulls = std::any_of(expected_valid.begin(), expected_valid.end(), [](bool v) { return !v; });
+    bool has_any_nulls = std::ranges::any_of(expected_valid, [](bool v) { return !v; });
     EXPECT_EQ(dest.has_extra_buffer(0, ExtraBufferType::BITMAP), has_any_nulls);
     auto arrays = arrow_arrays_from_column(dest, "ts");
     ASSERT_EQ(arrays.size(), 1);

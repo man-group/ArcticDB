@@ -12,9 +12,11 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/entity/atom_key.hpp>
 
 #include <deque>
+#include <functional>
 #include <vector>
 
 namespace arcticdb {
@@ -237,7 +239,7 @@ struct VersionMapEntry {
             return;
 
         // Sorting by creation_ts is safe from clock skew because we don't support parallel writes to the same symbol.
-        std::sort(std::begin(keys_), std::end(keys_), [](const AtomKeyPacked& l, const AtomKeyPacked& r) {
+        std::ranges::sort(keys_, [](const AtomKeyPacked& l, const AtomKeyPacked& r) {
             return l.creation_ts() > r.creation_ts();
         });
     }
@@ -385,9 +387,7 @@ struct VersionMapEntry {
         if (empty())
             return;
 
-        auto first_index = std::find_if(std::begin(keys_), std::end(keys_), [](const auto& key) {
-            return is_index_key_type(key.type());
-        });
+        auto first_index = std::ranges::find_if(keys_, [](const auto& key) { return is_index_key_type(key.type()); });
         if (keys_.size() == 2 && is_tombstone_key_type(keys_[0].type()))
             return;
         util::check(first_index != std::end(keys_), "Didn't find any index keys");
@@ -420,7 +420,7 @@ struct VersionMapEntry {
 
     void check_head() const {
         if (head_) {
-            auto it = std::find_if(keys_.begin(), keys_.end(), [&](auto k) { return head_.value() == k; });
+            auto it = std::ranges::find_if(keys_, [&](auto k) { return head_.value() == k; });
             util::check(
                     it == keys_.end(),
                     "Head should not be in the keys list as this is causing a duplication, head {}, keys {}",
@@ -477,9 +477,8 @@ struct VersionMapEntry {
 
     void validate_types() const {
         util::check(
-                std::all_of(
-                        keys_.begin(),
-                        keys_.end(),
+                std::ranges::all_of(
+                        keys_,
                         [](const AtomKeyPacked& key) {
                             return is_index_key_type(key.type()) || key.type() == KeyType::VERSION ||
                                    is_tombstone_key_type(key.type());
@@ -512,12 +511,7 @@ inline std::optional<VersionId> get_prev_version_in_entry(
     // which will be sorted on version_id
     auto index_keys = entry->get_indexes(false);
 
-    if (auto iterator_lt = std::upper_bound(
-                std::begin(index_keys),
-                std::end(index_keys),
-                version_id,
-                [&](VersionId v_id, const AtomKeyPacked& key) { return key.version_id() < v_id; }
-        );
+    if (auto iterator_lt = std::ranges::upper_bound(index_keys, version_id, std::greater{}, &AtomKeyPacked::version_id);
         iterator_lt != index_keys.end()) {
         return {iterator_lt->version_id()};
     }
@@ -532,12 +526,7 @@ inline std::optional<VersionId> get_next_version_in_entry(
     // which will be sorted on version_id
     auto index_keys = entry->get_indexes(false);
 
-    if (auto iterator_gt = std::lower_bound(
-                std::begin(index_keys),
-                std::end(index_keys),
-                version_id,
-                [&](const AtomKeyPacked& key, VersionId v_id) { return key.version_id() > v_id; }
-        );
+    if (auto iterator_gt = std::ranges::lower_bound(index_keys, version_id, std::greater{}, &AtomKeyPacked::version_id);
         iterator_gt != index_keys.begin()) {
         iterator_gt--;
         return {iterator_gt->version_id()};
@@ -582,7 +571,7 @@ inline std::optional<std::pair<AtomKey, AtomKey>> get_latest_key_pair(const std:
 
 inline void remove_duplicate_index_keys(const std::shared_ptr<VersionMapEntry>& entry) {
     auto& keys = entry->keys_;
-    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    keys.erase(std::ranges::unique(keys).begin(), keys.end());
 }
 } // namespace arcticdb
 
