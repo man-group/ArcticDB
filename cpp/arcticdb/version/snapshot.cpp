@@ -7,11 +7,13 @@
  */
 
 #include <arcticdb/version/snapshot.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
 #include <arcticdb/python/python_utils.hpp>
 
 #include <algorithm>
+#include <functional>
 
 using namespace arcticdb::entity;
 using namespace arcticdb::stream;
@@ -123,21 +125,45 @@ void iterate_snapshots(const std::shared_ptr<Store>& store, folly::Function<void
     }
 }
 
+// First row of a snapshot segment sorted by stream id whose stream id is not less than `stream_id`.
+// Numeric ids are stored as timestamps and string ids as string pool offsets. The comparator maps either to a StreamId
+// so the order matches the one used by stream_id_from_segment.
+static size_t lower_bound_row_for_stream_id(const SegmentInMemory& seg, const StreamId& stream_id) {
+    const auto& column = seg.column(util::lossless_cast<position_t>(pipelines::index::Fields::stream_id));
+    const ColumnData data = column.data();
+    using StringTDT = ScalarTagType<DataTypeTag<DataType::UTF_DYNAMIC64>>;
+    using NumericTDT = ScalarTagType<DataTypeTag<DataType::INT64>>;
+    if (is_sequence_type(column.type().data_type())) {
+        const auto it = exponential_lower_bound<StringTDT, IteratorType::ENUMERATED>(
+                data,
+                stream_id,
+                [&seg](uint64_t offset, const StreamId& id) {
+                    return StreamId{std::string{seg.string_at_offset(static_cast<position_t>(offset))}} < id;
+                }
+        );
+        return it == data.cend<StringTDT, IteratorType::ENUMERATED>() ? static_cast<size_t>(column.row_count())
+                                                                      : static_cast<size_t>(it->idx());
+    }
+    const auto it = exponential_lower_bound<NumericTDT, IteratorType::ENUMERATED>(
+            data, stream_id, [](timestamp numeric_id, const StreamId& id) { return StreamId{numeric_id} < id; }
+    );
+    return it == data.cend<NumericTDT, IteratorType::ENUMERATED>() ? static_cast<size_t>(column.row_count())
+                                                                   : static_cast<size_t>(it->idx());
+}
+
 std::optional<size_t> row_id_for_stream_in_snapshot_segment(
         SegmentInMemory& seg, bool using_ref_key, const StreamId& stream_id, const std::optional<VersionId> version_id
 ) {
     if (using_ref_key) {
         // With ref keys we are sure the snapshot segment has the index atom keys sorted by stream_id.
-        auto lb = std::lower_bound(std::begin(seg), std::end(seg), stream_id, [&](auto& row, StreamId t) {
-            auto row_stream_id = stream_id_from_segment<pipelines::index::Fields>(seg, row.row_id_);
-            return row_stream_id < t;
-        });
-        if (lb == std::end(seg) || stream_id_from_segment<pipelines::index::Fields>(seg, lb->row_id_) != stream_id ||
+        const auto lb = lower_bound_row_for_stream_id(seg, stream_id);
+        if (lb == seg.row_count() ||
+            stream_id_from_segment<pipelines::index::Fields>(seg, static_cast<ssize_t>(lb)) != stream_id ||
             (version_id.has_value() &&
-             version_id_from_segment<pipelines::index::Fields>(seg, lb->row_id_) != *version_id)) {
+             version_id_from_segment<pipelines::index::Fields>(seg, static_cast<ssize_t>(lb)) != *version_id)) {
             return std::nullopt;
         } else {
-            return std::distance(std::begin(seg), lb);
+            return lb;
         }
     } else {
         // Fall back to linear search for old atom key snapshots.

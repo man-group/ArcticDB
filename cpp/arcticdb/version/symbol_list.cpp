@@ -145,8 +145,8 @@ static std::vector<SymbolListEntry> read_old_style_list_from_storage(const Segme
 
     const auto data_type = get_symbol_data_type(seg);
 
-    for (auto row : seg)
-        output.emplace_back(stream_id_from_segment(data_type, seg, row.row_id_, 0u), 0, 0, ActionType::ADD);
+    for (ssize_t row = 0; row < static_cast<ssize_t>(seg.row_count()); ++row)
+        output.emplace_back(stream_id_from_segment(data_type, seg, row, 0u), 0, 0, ActionType::ADD);
 
     return output;
 }
