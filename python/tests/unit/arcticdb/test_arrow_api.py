@@ -61,6 +61,28 @@ def test_read_arctic(mem_storage, lib_name, arctic_output_format, library_output
     assert_frame_equal_with_arrow(df, result)
 
 
+@pytest.mark.parametrize("library_option", ["output_format", "arrow_string_format_default"])
+def test_library_runtime_options_do_not_change_arctic_defaults(mem_storage, lib_name, library_option):
+    ac = mem_storage.create_arctic(output_format=OutputFormat.PYARROW)
+    overrides = {
+        "output_format": OutputFormat.PANDAS,
+        "arrow_string_format_default": ArrowOutputStringFormat.CATEGORICAL,
+    }
+    ac.create_library(f"{lib_name}_other", **{library_option: overrides[library_option]})
+    lib = ac.create_library(lib_name)
+    lib.write("sym", pd.DataFrame({"s": ["a", "b"]}))
+    assert lib.read("sym").data.schema.field("s").type == pa.large_string()
+
+
+def test_set_output_format_does_not_change_other_libraries(mem_storage, lib_name):
+    ac = mem_storage.create_arctic(output_format=OutputFormat.PANDAS)
+    lib = ac.create_library(lib_name)
+    other_lib = ac.create_library(f"{lib_name}_other")
+    other_lib._nvs.set_output_format(OutputFormat.PYARROW)
+    lib.write("sym", pd.DataFrame({"a": [1]}))
+    assert isinstance(lib.read("sym").data, pd.DataFrame)
+
+
 @pytest.mark.parametrize("arctic_output_format", no_str_output_format_args)
 @pytest.mark.parametrize("output_format_override", no_str_output_format_args)
 def test_head(lmdb_storage, lib_name, arctic_output_format, output_format_override):
