@@ -24,7 +24,6 @@
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
-#include <arcticdb/util/clock.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/error_code.hpp>
 
@@ -722,7 +721,7 @@ void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts
     }
 
     std::vector<VariantKey> failed_deletes;
-    for (const auto& [key_type, keys] : keys_by_directory) {
+    for (auto&& [key_type, keys] : keys_by_directory) {
         const fs::path directory_path = storage_dir_ / entity::key_type_long_name(key_type);
         auto cur_key = keys.begin();
         try {
@@ -731,7 +730,7 @@ void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts
                 const std::string key_file_name = to_tokenized_key(*cur_key);
                 const bool success = remove_impl(directory, directory_path, key_file_name);
                 if (!success && !opts.ignores_missing_key_)
-                    failed_deletes.emplace_back(*cur_key);
+                    failed_deletes.emplace_back(std::move(*cur_key));
             }
             directory.sync();
         } catch (const FileNotFoundException&) {
