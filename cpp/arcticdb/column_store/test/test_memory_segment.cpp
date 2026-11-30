@@ -115,6 +115,38 @@ TEST(MemSegment, Iteration) {
     ASSERT_EQ(count, 100);
 }
 
+TEST(MemSegment, ConstIterationVisitsAllRows) {
+    auto frame_wrapper = get_test_timeseries_frame("test_const_iteration", 100, 0);
+    const SegmentInMemory& segment = frame_wrapper.segment_;
+
+    auto count = 0;
+    ssize_t last_row = -1;
+    for (auto it = segment.begin(); it != segment.end(); ++it) {
+        last_row = it->row_id_;
+        ++count;
+    }
+    ASSERT_EQ(count, 100);
+    ASSERT_EQ(last_row, 99);
+}
+
+TEST(MemSegment, RowIteratorValueSurvivesAdvance) {
+    auto frame_wrapper = get_test_timeseries_frame("test_value_survives_advance", 10, 0);
+    auto& segment = frame_wrapper.segment_;
+
+    auto row_it = segment.begin();
+    auto col_it = row_it->begin();
+    const auto location = *col_it;
+    const auto location_via_arrow = col_it->column_id_;
+    ++col_it;
+    ++row_it;
+    ASSERT_EQ(location.row_id_, 0);
+    ASSERT_EQ(location.column_id_, 0);
+    ASSERT_EQ(location_via_arrow, 0);
+    ASSERT_EQ(col_it->column_id_, 1);
+    ASSERT_EQ(col_it->row_id_, 0);
+    ASSERT_EQ(row_it->row_id_, 1);
+}
+
 TEST(MemSegment, IterateAndGetValues) {
     auto frame_wrapper = get_test_timeseries_frame("test_get_values", 100, 0);
     auto& segment = frame_wrapper.segment_;
@@ -186,7 +218,7 @@ TEST(MemSegment, ModifyViaIterator) {
     auto frame_wrapper = get_test_timeseries_frame("modify", num_rows, 0);
     auto& segment = frame_wrapper.segment_;
     for (auto& row : segment) {
-        for (auto& value : row) {
+        for (auto value : row) {
             value.visit([](auto& v) {
                 if constexpr (std::is_same_v<std::remove_cv_t<std::remove_reference_t<decltype(v)>>, bool>) {
                     v |= 1;

@@ -17,6 +17,7 @@
 #include <arcticdb/util/constructors.hpp>
 #include <boost/iterator/iterator_facade.hpp>
 
+#include <iterator>
 #include <utility>
 
 namespace py = pybind11;
@@ -101,43 +102,44 @@ class SegmentInMemoryImpl {
      *
      * As a result this is probably not what you want unless you *know* that it is what you want.
      */
-    template<class ValueType>
     class RowIterator
-        : public boost::iterator_facade<RowIterator<ValueType>, ValueType, boost::random_access_traversal_tag> {
+        : public boost::iterator_facade<RowIterator, Location, boost::random_access_traversal_tag, Location> {
       public:
-        RowIterator(SegmentInMemoryImpl* parent, ssize_t row_id_, size_t column_id) :
-            location_(parent, row_id_, column_id) {}
+        using iterator_concept = std::random_access_iterator_tag;
+        // folly::enumerate converts the address of the element it stores to pointer, so this must be a raw pointer
+        using pointer = Location*;
 
-        RowIterator(SegmentInMemoryImpl* parent, ssize_t row_id_) : location_(parent, row_id_, 0) {}
+        RowIterator() = default;
 
-        template<class OtherValue>
-        explicit RowIterator(const RowIterator<OtherValue>& other) : location_(other.location_) {}
+        RowIterator(SegmentInMemoryImpl* parent, ssize_t row_id, size_t column_id);
+
+        RowIterator(SegmentInMemoryImpl* parent, ssize_t row_id);
+
+        Location operator[](difference_type n) const;
 
       private:
         friend class boost::iterator_core_access;
 
-        template<class>
-        friend class SegmentRowIterator;
+        bool equal(const RowIterator& other) const;
 
-        template<class OtherValue>
-        bool equal(const RowIterator<OtherValue>& other) const {
-            return location_ == other.location_;
-        }
+        difference_type distance_to(const RowIterator& other) const;
 
-        void increment() { ++location_.column_id_; }
+        void increment();
 
-        void decrement() { --location_.column_id_; }
+        void decrement();
 
-        void advance(ptrdiff_t n) { location_.column_id_ += n; }
+        void advance(difference_type n);
 
-        ValueType& dereference() const { return location_; }
+        Location dereference() const;
 
-        mutable Location location_;
+        SegmentInMemoryImpl* parent_ = nullptr;
+        ssize_t row_id_ = 0;
+        size_t column_id_ = 0;
     };
 
     struct Row {
-        using iterator = RowIterator<Location>;
-        using const_iterator = RowIterator<const Location>;
+        using iterator = RowIterator;
+        using const_iterator = RowIterator;
 
         Row() = default;
 
@@ -166,13 +168,9 @@ class SegmentInMemoryImpl {
 
         Location operator[](int pos) const;
 
-        iterator begin();
+        [[nodiscard]] iterator begin() const;
 
-        iterator end();
-
-        [[nodiscard]] const_iterator begin() const;
-
-        [[nodiscard]] const_iterator end() const;
+        [[nodiscard]] iterator end() const;
 
         bool operator==(const Row& other) const;
 
@@ -213,8 +211,8 @@ class SegmentInMemoryImpl {
 
         [[nodiscard]] std::optional<std::string_view> string_at(std::size_t col) const;
 
-        SegmentInMemoryImpl* parent_;
-        ssize_t row_id_;
+        SegmentInMemoryImpl* parent_ = nullptr;
+        ssize_t row_id_ = 0;
     };
 
     template<class ValueType>
@@ -223,17 +221,15 @@ class SegmentInMemoryImpl {
       public:
         using value_type = ValueType;
 
+        SegmentRowIterator() = default;
+
         explicit SegmentRowIterator(SegmentInMemoryImpl* parent) : row_(parent, 0) {}
 
         ~SegmentRowIterator() = default;
 
         SegmentRowIterator(const SegmentRowIterator& other) = default;
 
-        SegmentRowIterator& operator=(const SegmentRowIterator& other) {
-            row_.swap_parent(other.row_);
-            row_.row_id_ = other.row_.row_id_;
-            return *this;
-        }
+        SegmentRowIterator& operator=(const SegmentRowIterator& other) = default;
 
         SegmentRowIterator(SegmentInMemoryImpl* parent, ssize_t row_id_) : row_(parent, row_id_) {}
 
