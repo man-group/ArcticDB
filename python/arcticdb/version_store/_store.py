@@ -2396,6 +2396,7 @@ class NativeVersionStore:
         read_options.set_set_tz(resolve_defaults("set_tz", proto_cfg, global_default=False, **kwargs))
         read_options.set_allow_sparse(resolve_defaults("allow_sparse", proto_cfg, global_default=False, **kwargs))
         read_options.set_incompletes(resolve_defaults("incomplete", proto_cfg, global_default=False, **kwargs))
+        read_options.set_is_tickstreaming_incomplete_on(proto_cfg.incomplete)
         if output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
             output_config = ArrowOutputConfig(
                 (

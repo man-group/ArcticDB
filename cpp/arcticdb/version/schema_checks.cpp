@@ -61,8 +61,9 @@ IncompleteSchemas combine_incomplete_schemas(
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
             !incompletes.empty(), "combine_incomplete_schemas requires at least one incomplete segment"
     );
-    const auto options =
-            within_symbol_combine_options(flags.dynamic_schema, NormalizationOperation::INCOMPLETE, stream_id);
+    const auto options = within_symbol_combine_options(
+            flags.dynamic_schema, NormalizationOperation::INCOMPLETE, stream_id, flags.is_tickstreaming_incomplete_on
+    );
 
     const auto schema_of = [&](const AppendMapEntry& entry) {
         StreamDescriptor descriptor = entry.descriptor().clone();

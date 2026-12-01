@@ -168,3 +168,15 @@ def test_read_incompletes_dynamic(lmdb_version_store_dynamic_schema_v1):
 
     df_col_filter = lib.read(sym, date_range=(None, None), incomplete=True, columns=["col_2", "col_4"]).data
     assert_frame_equal(df_col_filter, pd.concat([df_1, df_2, df_3])[["col_2", "col_4"]])
+
+
+@pytest.mark.parametrize("dynamic_schema", [True, False])
+def test_read_incompletes_keeps_utc_index_in_library_with_incomplete_option(version_store_factory, dynamic_schema):
+    lib = version_store_factory(incomplete=True, dynamic_schema=dynamic_schema)
+    sym = "sym"
+    compacted = pd.DataFrame({"x": [1.0, 2.0]}, index=pd.date_range("2026-11-20", periods=2, tz="UTC", name="time"))
+    staged = pd.DataFrame({"x": [3.0, 4.0]}, index=pd.date_range("2026-11-24", periods=2, name="time"))
+    lib.write(sym, compacted, incomplete=False)
+    lib.library_tool().append_incomplete(sym, staged)
+    result = lib.read(sym, date_range=(pd.Timestamp("2026-11-19"), pd.Timestamp("2026-11-30"))).data
+    assert_frame_equal(result, pd.concat([compacted, staged.tz_localize("UTC")]))

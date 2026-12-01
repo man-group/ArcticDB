@@ -80,6 +80,7 @@ struct ReadIncompletesFlags {
     bool sparsify{false};
     bool dynamic_schema{false};
     bool has_active_version{false};
+    bool is_tickstreaming_incomplete_on{false};
 };
 
 struct WriteIncompleteOptions {

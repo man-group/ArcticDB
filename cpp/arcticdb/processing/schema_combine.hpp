@@ -75,6 +75,7 @@ struct SchemaCombineOptions {
     // operation and stream_id only used for precise error messages
     NormalizationOperation operation;
     std::optional<StreamId> stream_id{};
+    bool is_tickstreaming_incomplete_on{false};
 
     [[nodiscard]] std::string name() const;
 };
@@ -82,7 +83,8 @@ struct SchemaCombineOptions {
 // The options for combining schemas that all belong to one symbol: appending to it, updating it, or finalizing data
 // staged against it. Concatenation across symbols uses concat_options instead.
 SchemaCombineOptions within_symbol_combine_options(
-        bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id = std::nullopt
+        bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id = std::nullopt,
+        bool is_tickstreaming_incomplete_on = false
 );
 
 // Only the symbol-less forms the tests need; every production caller knows its symbol and passes it.

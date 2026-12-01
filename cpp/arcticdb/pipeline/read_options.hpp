@@ -29,6 +29,7 @@ struct ReadOptionsData {
     std::optional<bool> dynamic_schema_;
     std::optional<bool> allow_sparse_;
     std::optional<bool> set_tz_;
+    std::optional<bool> is_tickstreaming_incomplete_on_;
     OutputConfig output_config_ = PandasOutputConfig{};
 };
 
@@ -53,6 +54,14 @@ class ReadOptions {
     void set_allow_sparse(const std::optional<bool>& allow_sparse) { data_->allow_sparse_ = allow_sparse; }
 
     void set_set_tz(const std::optional<bool>& set_tz) { data_->set_tz_ = set_tz; }
+
+    void set_is_tickstreaming_incomplete_on(const std::optional<bool>& is_tickstreaming_incomplete_on) {
+        data_->is_tickstreaming_incomplete_on_ = is_tickstreaming_incomplete_on;
+    }
+
+    [[nodiscard]] bool is_tickstreaming_incomplete_on() const {
+        return opt_false(data_->is_tickstreaming_incomplete_on_);
+    }
 
     [[nodiscard]] const std::optional<bool>& dynamic_schema() const { return data_->dynamic_schema_; }
 
