@@ -13,8 +13,11 @@
 #include <arcticdb/util/bitset.hpp>
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/column_store/block.hpp>
+#include <arcticdb/util/type_traits.hpp>
 
 #include <boost/iterator/iterator_facade.hpp>
+
+#include <ranges>
 
 namespace arcticdb {
 using namespace arcticdb::entity;
@@ -192,6 +195,10 @@ struct ColumnData {
     using IteratorValueType_t =
             typename std::conditional_t<iterator_type == IteratorType::ENUMERATED, Enumeration<T>, PointerWrapper<T>>;
 
+    // value_type the iterators report, so REGULAR iterators satisfy std::indirectly_readable
+    template<class T, IteratorType iterator_type>
+    using IteratorFacadeValueType_t = std::conditional_t<iterator_type == IteratorType::ENUMERATED, Enumeration<T>, T>;
+
     template<class T, IteratorType iterator_type, bool constant>
     using IteratorReferenceType_t = typename std::conditional_t<
             iterator_type == IteratorType::ENUMERATED,
@@ -204,7 +211,7 @@ struct ColumnData {
     template<typename TDT, IteratorType iterator_type, IteratorDensity iterator_density, bool constant>
     using base_iterator_type = boost::iterator_facade<
             ColumnDataIterator<TDT, iterator_type, iterator_density, constant>,
-            IteratorValueType_t<typename TDT::DataTypeTag::raw_type, iterator_type>, boost::forward_traversal_tag,
+            IteratorFacadeValueType_t<typename TDT::DataTypeTag::raw_type, iterator_type>, boost::forward_traversal_tag,
             IteratorReferenceType_t<typename TDT::DataTypeTag::raw_type, iterator_type, constant>&>;
 
     template<typename TDT, IteratorType iterator_type, IteratorDensity iterator_density, bool constant>
@@ -375,7 +382,7 @@ struct ColumnData {
             );
             if constexpr (iterator_type == IteratorType::ENUMERATED) {
                 data_.ptr_ = const_cast<RawType*>(block_begin_ + in_block_offset_);
-                return *const_cast<typename base_type::value_type*>(&data_);
+                return *const_cast<IteratorValueType_t<RawType, iterator_type>*>(&data_);
             } else {
                 return *const_cast<RawType*>(block_begin_ + in_block_offset_);
             }
@@ -388,7 +395,7 @@ struct ColumnData {
         size_t in_block_offset_{0};
         size_t block_size_{0};
         // Mutable is to allow assigning `ptr_` lazily on dereference for ENUMERATED
-        mutable typename base_type::value_type data_;
+        mutable IteratorValueType_t<RawType, iterator_type> data_;
     };
 
     ColumnData(
@@ -530,6 +537,20 @@ struct ColumnData {
         return ColumnDataIterator<TDT, iterator_type, IteratorDensity::DENSE, true>(
                 this, resolved.block_index_, in_block_elem
         );
+    }
+
+    template<
+            util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
+            IteratorDensity density = IteratorDensity::DENSE>
+    std::ranges::subrange<ColumnDataIterator<TDT, type, density, false>> subrange() {
+        return {begin<TDT, type, density>(), end<TDT, type, density>()};
+    }
+
+    template<
+            util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
+            IteratorDensity density = IteratorDensity::DENSE>
+    std::ranges::subrange<ColumnDataIterator<TDT, type, density, true>> subrange() const {
+        return {cbegin<TDT, type, density>(), cend<TDT, type, density>()};
     }
 
     [[nodiscard]] TypeDescriptor type() const { return type_; }
