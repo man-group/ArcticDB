@@ -8,6 +8,8 @@
 
 #include <benchmark/benchmark.h>
 
+#include <algorithm>
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <folly/container/Enumerate.h>
 
@@ -131,13 +133,9 @@ static void BM_iterate_with_iterator(benchmark::State& state) {
     for (auto _ : state) {
         // Starting col from 1 to skip the index
         for (size_t col = 1; col <= num_cols; ++col) {
-            auto data = segment.column(col).data();
+            const Column& column = segment.column(col);
             using tdt = ScalarTagType<DataTypeTag<DataType::UINT64>>;
-            std::for_each(
-                    data.cbegin<tdt, IteratorType::REGULAR, IteratorDensity::DENSE>(),
-                    data.cend<tdt, IteratorType::REGULAR, IteratorDensity::DENSE>(),
-                    [&](auto v) { acc += v; }
-            );
+            arcticdb::for_each<tdt>(column, [&](auto v) { acc += v; });
         }
     }
 }

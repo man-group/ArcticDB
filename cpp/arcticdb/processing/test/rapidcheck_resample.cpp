@@ -34,9 +34,9 @@ RC_GTEST_PROP(Resample, StructureForProcessing, ()) {
 
     // Index values and bucket boundaries are sorted
     auto index_values = unsorted_index_values;
-    std::sort(index_values.begin(), index_values.end());
+    std::ranges::sort(index_values);
     auto bucket_boundaries = unsorted_bucket_boundaries;
-    std::sort(bucket_boundaries.begin(), bucket_boundaries.end());
+    std::ranges::sort(bucket_boundaries);
 
     // Use a single column slice as the interesting behaviour to test is around row-slicing
     ColRange col_range{1, 2};

@@ -7,6 +7,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 
@@ -40,9 +41,11 @@ struct ColumnLowerBound : rc::state::Command<ColumnModel, arcticdb::Column> {
     void run(const ColumnModel& m, arcticdb::Column& sut) const override {
         using namespace arcticdb;
         using TagType = TypeDescriptorTag<DataTypeTag<DataType::UINT64>, DimensionTag<Dimension::Dim0>>;
-        const auto model_it = std::lower_bound(std::begin(m.data), std::end(m.data), value_);
-        const auto sut_it = std::lower_bound(sut.template begin<TagType>(), sut.template end<TagType>(), value_);
-        RC_ASSERT(std::distance(std::begin(m.data), model_it) == std::distance(sut.template begin<TagType>(), sut_it));
+        const auto model_it = std::ranges::lower_bound(m.data, value_);
+        const ColumnData sut_data = sut.data();
+        const auto sut_range = sut_data.subrange<TagType>();
+        const auto sut_it = std::ranges::lower_bound(sut_range, value_);
+        RC_ASSERT(std::distance(std::begin(m.data), model_it) == std::distance(sut_range.begin(), sut_it));
     }
 
     void show(std::ostream& os) const override { os << "Append(" << value_ << ")"; }
@@ -54,9 +57,11 @@ struct ColumnUpperBound : rc::state::Command<ColumnModel, arcticdb::Column> {
     void run(const ColumnModel& m, arcticdb::Column& sut) const override {
         using namespace arcticdb;
         using TagType = TypeDescriptorTag<DataTypeTag<DataType::UINT64>, DimensionTag<Dimension::Dim0>>;
-        const auto model_it = std::upper_bound(std::begin(m.data), std::end(m.data), value_);
-        const auto sut_it = std::upper_bound(sut.template begin<TagType>(), sut.template end<TagType>(), value_);
-        RC_ASSERT(std::distance(std::begin(m.data), model_it) == std::distance(sut.template begin<TagType>(), sut_it));
+        const auto model_it = std::ranges::upper_bound(m.data, value_);
+        const ColumnData sut_data = sut.data();
+        const auto sut_range = sut_data.subrange<TagType>();
+        const auto sut_it = std::ranges::upper_bound(sut_range, value_);
+        RC_ASSERT(std::distance(std::begin(m.data), model_it) == std::distance(sut_range.begin(), sut_it));
     }
 
     void show(std::ostream& os) const override { os << "Append(" << value_ << ")"; }
@@ -147,7 +152,7 @@ RC_GTEST_PROP(Column, SearchSorted, (const std::vector<int64_t>& input, int64_t 
     using namespace arcticdb;
     RC_PRE(input.size() > 0u);
     auto sorted_input = input;
-    std::sort(sorted_input.begin(), sorted_input.end());
+    std::ranges::sort(sorted_input);
     auto n = sorted_input.size();
     auto smallest_value = sorted_input[0];
     auto largest_value = sorted_input[n - 1];

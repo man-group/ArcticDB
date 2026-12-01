@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/stream/python_bindings.hpp>
 
 #include <pybind11/operators.h>
@@ -25,7 +26,7 @@ using namespace arcticdb::python_util;
 static std::vector<FieldWrapper> field_collection_to_ref_vector(const FieldCollection& fields) {
     auto result = std::vector<FieldWrapper>{};
     result.reserve(fields.size());
-    std::transform(fields.begin(), fields.end(), std::back_inserter(result), [](const Field& field) {
+    std::ranges::transform(fields, std::back_inserter(result), [](const Field& field) {
         return FieldWrapper{field.type(), field.name()};
     });
     return result;

@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <functional>
 #include <arcticdb/util/test/test_utils.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
@@ -115,6 +117,38 @@ TEST(MemSegment, Iteration) {
     ASSERT_EQ(count, 100);
 }
 
+TEST(MemSegment, ConstIterationVisitsAllRows) {
+    auto frame_wrapper = get_test_timeseries_frame("test_const_iteration", 100, 0);
+    const SegmentInMemory& segment = frame_wrapper.segment_;
+
+    auto count = 0;
+    ssize_t last_row = -1;
+    for (auto it = segment.begin(); it != segment.end(); ++it) {
+        last_row = it->row_id_;
+        ++count;
+    }
+    ASSERT_EQ(count, 100);
+    ASSERT_EQ(last_row, 99);
+}
+
+TEST(MemSegment, RowIteratorValueSurvivesAdvance) {
+    auto frame_wrapper = get_test_timeseries_frame("test_value_survives_advance", 10, 0);
+    auto& segment = frame_wrapper.segment_;
+
+    auto row_it = segment.begin();
+    auto col_it = row_it->begin();
+    const auto location = *col_it;
+    const auto location_via_arrow = col_it->column_id_;
+    ++col_it;
+    ++row_it;
+    ASSERT_EQ(location.row_id_, 0);
+    ASSERT_EQ(location.column_id_, 0);
+    ASSERT_EQ(location_via_arrow, 0);
+    ASSERT_EQ(col_it->column_id_, 1);
+    ASSERT_EQ(col_it->row_id_, 0);
+    ASSERT_EQ(row_it->row_id_, 1);
+}
+
 TEST(MemSegment, IterateAndGetValues) {
     auto frame_wrapper = get_test_timeseries_frame("test_get_values", 100, 0);
     auto& segment = frame_wrapper.segment_;
@@ -160,7 +194,7 @@ TEST(MemSegment, CopyViaIterator) {
     auto frame_wrapper = get_test_timeseries_frame("test_get_values", 100, 0);
     auto& source = frame_wrapper.segment_;
     auto target = get_test_empty_timeseries_segment("to_sort", 0u);
-    std::copy(std::begin(source), std::end(source), std::back_inserter(target));
+    std::ranges::copy(source, std::back_inserter(target));
 
     for (auto row : folly::enumerate(target)) {
         for (auto value : folly::enumerate(*row)) {
@@ -186,7 +220,7 @@ TEST(MemSegment, ModifyViaIterator) {
     auto frame_wrapper = get_test_timeseries_frame("modify", num_rows, 0);
     auto& segment = frame_wrapper.segment_;
     for (auto& row : segment) {
-        for (auto& value : row) {
+        for (auto value : row) {
             value.visit([](auto& v) {
                 if constexpr (std::is_same_v<std::remove_cv_t<std::remove_reference_t<decltype(v)>>, bool>) {
                     v |= 1;
@@ -220,7 +254,7 @@ TEST(MemSegment, StdFindIf) {
     auto num_rows = 100u;
     auto frame_wrapper = get_test_timeseries_frame("modify", num_rows, 0);
     auto& segment = frame_wrapper.segment_;
-    const auto it = std::find_if(std::begin(segment), std::end(segment), [](SegmentInMemory::Row& row) {
+    const auto it = std::ranges::find_if(segment, [](SegmentInMemory::Row& row) {
         return row.template index<TimeseriesIndex>() == 50;
     });
     auto val_it = it->begin();
@@ -234,18 +268,12 @@ TEST(MemSegment, LowerBound) {
     auto frame_wrapper = get_test_timeseries_frame("modify", num_rows, 0);
     auto& segment = frame_wrapper.segment_;
     auto odds_segment = SegmentInMemory{segment.descriptor(), num_rows / 2};
-    std::copy_if(
-            std::begin(segment),
-            std::end(segment),
-            std::back_inserter(odds_segment),
-            [](SegmentInMemory::Row& row) { return row.template index<TimeseriesIndex>() & 1; }
-    );
-    auto lb = std::lower_bound(
-            std::begin(odds_segment),
-            std::end(odds_segment),
-            timestamp(50),
-            [](SegmentInMemory::Row& row, timestamp t) { return row.template index<TimeseriesIndex>() < t; }
-    );
+    std::ranges::copy_if(segment, std::back_inserter(odds_segment), [](SegmentInMemory::Row& row) {
+        return row.template index<TimeseriesIndex>() & 1;
+    });
+    auto lb = std::ranges::lower_bound(odds_segment, timestamp(50), std::less{}, [](SegmentInMemory::Row& row) {
+        return row.template index<TimeseriesIndex>();
+    });
     ASSERT_EQ(lb->index<TimeseriesIndex>(), 51);
 }
 
@@ -389,9 +417,9 @@ TEST(MemSegment, DoubleReverse) {
     auto segment = get_standard_timeseries_segment("test_clone");
     auto copied = segment.clone();
     ASSERT_EQ(segment.is_index_sorted(), true);
-    std::reverse(segment.begin(), segment.end());
+    std::ranges::reverse(segment);
     ASSERT_EQ(segment.is_index_sorted(), false);
-    std::reverse(segment.begin(), segment.end());
+    std::ranges::reverse(segment);
     bool equal = segment == copied;
     ASSERT_EQ(equal, true);
 }
@@ -399,7 +427,7 @@ TEST(MemSegment, DoubleReverse) {
 TEST(MemSegment, SortReversed) {
     auto segment = get_standard_timeseries_segment("test_clone");
     auto copied = segment.clone();
-    std::reverse(segment.begin(), segment.end());
+    std::ranges::reverse(segment);
     ASSERT_EQ(segment.is_index_sorted(), false);
     segment.sort("time");
     bool equal = segment == copied;

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <util/cursored_buffer.hpp>
 #include <util/buffer.hpp>
@@ -175,7 +176,7 @@ class FieldCollection {
     }
 
     [[nodiscard]] std::optional<std::size_t> find_field(std::string_view view) const {
-        auto it = std::find_if(begin(), end(), [&](const auto& field) { return field.name() == view; });
+        auto it = std::ranges::find_if(*this, [&](const auto& field) { return field.name() == view; });
 
         if (it == end())
             return std::nullopt;

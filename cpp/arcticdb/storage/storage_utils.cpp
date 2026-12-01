@@ -62,7 +62,7 @@ static AtomKey write_table_index_tree_from_source_to_target(
 
         // Process
         for (auto iter = index_segment_reader.begin(); iter != index_segment_reader.end(); ++iter) {
-            auto& sk = *iter;
+            const auto& sk = *iter;
             auto& key = sk.key();
             std::optional<entity::AtomKey> key_to_write = atom_key_builder()
                                                                   .version_id(new_version_id.value_or(key.version_id()))

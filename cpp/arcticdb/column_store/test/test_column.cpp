@@ -16,6 +16,7 @@
 #include <arcticdb/util/test/test_utils.hpp>
 
 #include <arcticdb/column_store/column_algorithms.hpp>
+#include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 
@@ -358,9 +359,11 @@ TEST(ColumnData, LowerBound) {
         column.set_scalar<uint16_t>(i, i * 2);
     }
 
-    auto it = std::lower_bound(column.begin<TDT>(), column.end<TDT>(), 5);
+    const ColumnData data = column.data();
+    const auto range = data.subrange<TDT>();
+    auto it = std::ranges::lower_bound(range, 5);
     ASSERT_EQ(*it, 6);
-    ASSERT_EQ(std::distance(column.begin<TDT>(), it), 3);
+    ASSERT_EQ(std::distance(range.begin(), it), 3);
 }
 
 static FieldStatsImpl generate_stats_from_column(const Column& column) {
@@ -631,6 +634,103 @@ TEST(ColumnSearch, GallopProbeAtFirstBlockEnd) {
     std::vector<int64_t> probes{0, 4, 5, 6, 10, 16};
     check_search_on_column(values, make_irregular_blocks(values, std::vector<size_t>{5, 5, 5}), probes, "fixed-5");
     check_search_on_column(values, make_irregular_blocks(values, std::vector<size_t>{5, 5, 5}), probes, "fixed-5", 2);
+}
+
+TEST(ColumnSearch, StringColumnWithStringPoolComparator) {
+    StringPool pool;
+    const std::vector<std::string> strings{"apple", "banana", "banana", "cherry", "fig", "grape"};
+    std::vector<uint64_t> offsets;
+    for (const auto& str : strings) {
+        offsets.push_back(static_cast<uint64_t>(pool.get(str).offset()));
+    }
+    const Column col = make_single_block_column<uint64_t>(offsets, DataType::UTF_DYNAMIC64);
+    using StringTDT = TypeDescriptorTag<DataTypeTag<DataType::UTF_DYNAMIC64>, DimensionTag<Dimension::Dim0>>;
+    struct PoolComp {
+        const StringPool* pool;
+        bool operator()(uint64_t offset, const std::string& str) const {
+            return pool->get_const_view(static_cast<position_t>(offset)) < str;
+        }
+        bool operator()(const std::string& str, uint64_t offset) const {
+            return str < pool->get_const_view(static_cast<position_t>(offset));
+        }
+    };
+    const PoolComp comp{&pool};
+    const auto data = col.data();
+    const auto begin = data.cbegin<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>();
+    const auto end = data.cend<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>();
+    const auto res_idx = [&](const auto& it) -> ssize_t {
+        return it.current_block_data() != nullptr ? static_cast<ssize_t>(it->idx()) : ssize_t(strings.size());
+    };
+    for (const std::string probe : {"a", "apple", "avocado", "banana", "cherry", "date", "grape", "zebra"}) {
+        const ssize_t expected_lb = std::lower_bound(strings.begin(), strings.end(), probe) - strings.begin();
+        const ssize_t expected_ub = std::upper_bound(strings.begin(), strings.end(), probe) - strings.begin();
+        ASSERT_EQ(
+                res_idx(lower_bound<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
+                        begin, end, probe, comp
+                )),
+                expected_lb
+        ) << probe;
+        ASSERT_EQ(
+                res_idx(upper_bound<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
+                        begin, end, probe, comp
+                )),
+                expected_ub
+        ) << probe;
+        ASSERT_EQ(
+                res_idx(exponential_lower_bound<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
+                        begin, end, probe, comp
+                )),
+                expected_lb
+        ) << probe;
+        ASSERT_EQ(
+                res_idx(exponential_upper_bound<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
+                        begin, end, probe, comp
+                )),
+                expected_ub
+        ) << probe;
+    }
+}
+
+TEST(ColumnSearch, ExponentialBoundsWithCustomComparator) {
+    // Descending column searched with std::greater, which checks the comp argument order in the upper bound variants.
+    std::vector<int64_t> values;
+    for (int64_t v = 200; v > 0; v -= 2) {
+        values.insert(values.end(), v % 10 == 0 ? 3 : 1, v);
+    }
+    const Column col = make_regular_blocks(values);
+    const auto column_data = col.data();
+    const auto begin = column_data.cbegin<SearchTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>();
+    const auto end = column_data.cend<SearchTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>();
+    const auto res_idx = [&](const auto& it) -> ssize_t {
+        return it.current_block_data() != nullptr ? static_cast<ssize_t>(it->idx()) : ssize_t(values.size());
+    };
+    for (const int64_t probe :
+         {int64_t{300},
+          int64_t{200},
+          int64_t{199},
+          int64_t{150},
+          int64_t{101},
+          int64_t{50},
+          int64_t{2},
+          int64_t{1},
+          int64_t{0}}) {
+        const ssize_t expected_lb =
+                std::lower_bound(values.begin(), values.end(), probe, std::greater<int64_t>{}) - values.begin();
+        const ssize_t expected_ub =
+                std::upper_bound(values.begin(), values.end(), probe, std::greater<int64_t>{}) - values.begin();
+        ASSERT_EQ(
+                res_idx(exponential_lower_bound<SearchTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
+                        begin, end, probe, std::greater<int64_t>{}
+                )),
+                expected_lb
+        ) << probe;
+        ASSERT_EQ(
+                res_idx(exponential_upper_bound<SearchTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
+                        begin, end, probe, std::greater<int64_t>{}
+                )),
+                expected_ub
+        ) << probe;
+    }
 }
 
 TEST(ColumnStats, MultipleBlocks) {

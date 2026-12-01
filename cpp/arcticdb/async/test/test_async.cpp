@@ -7,6 +7,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/library_index.hpp>
@@ -809,7 +810,7 @@ TEST(AsyncStoreRemoveKeys, AsyncSplitsIntoChunksRespectingBatchSize) {
     store->remove_keys(make_keys(10), as::RemoveOpts{}).get();
 
     auto sizes = storage->recorded_call_sizes();
-    std::sort(sizes.begin(), sizes.end());
+    std::ranges::sort(sizes);
     ASSERT_EQ(sizes, std::vector<size_t>({1, 3, 3, 3}));
 }
 
@@ -959,7 +960,7 @@ TEST(Async, TaskStatsLoggingObserverLogsBothPools) {
 
     logger.set_level(saved_level);
     auto& sinks = logger.sinks();
-    sinks.erase(std::remove(sinks.begin(), sinks.end(), sink), sinks.end());
+    sinks.erase(std::ranges::remove(sinks, sink).begin(), sinks.end());
 
     const auto cpu_line = find_line("task_stats pool=CPU");
     const auto io_line = find_line("task_stats pool=IO");

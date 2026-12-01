@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/arrow/arrow_schema_utils.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
@@ -1006,13 +1007,7 @@ VersionedItem delete_range_impl(
     auto combined = combine_filter_functions(queries);
     auto affected_keys = filter_index(index_segment_reader, std::move(combined));
     std::vector<SliceAndKey> unaffected_keys;
-    std::set_difference(
-            std::begin(index_segment_reader),
-            std::end(index_segment_reader),
-            std::begin(affected_keys),
-            std::end(affected_keys),
-            std::back_inserter(unaffected_keys)
-    );
+    std::ranges::set_difference(index_segment_reader, affected_keys, std::back_inserter(unaffected_keys));
 
     auto [intersect_before, intersect_after] = async_intersecting_segments(
                                                        std::make_shared<std::vector<SliceAndKey>>(affected_keys),
@@ -1036,7 +1031,7 @@ VersionedItem delete_range_impl(
     };
     auto flattened_slice_and_keys = flatten_and_fix_rows(groups, row_count);
 
-    std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
+    std::ranges::sort(flattened_slice_and_keys);
     auto version_key_fut = util::variant_match(
             index,
             [&index_segment_reader, &flattened_slice_and_keys, &stream_id, &update_info, &store, &row_count](auto idx) {
@@ -1106,13 +1101,7 @@ static std::vector<SliceAndKey> get_keys_not_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, std::span<const SliceAndKey> affected_keys
 ) {
     std::vector<SliceAndKey> unaffected_keys;
-    std::set_difference(
-            index_segment_reader.begin(),
-            index_segment_reader.end(),
-            affected_keys.begin(),
-            affected_keys.end(),
-            std::back_inserter(unaffected_keys)
-    );
+    std::ranges::set_difference(index_segment_reader, affected_keys, std::back_inserter(unaffected_keys));
     return unaffected_keys;
 }
 
@@ -1139,7 +1128,7 @@ static std::pair<std::vector<SliceAndKey>, size_t> get_slice_and_keys_for_update
             affected_keys.size(),
             flattened_slice_and_keys.size()
     );
-    std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
+    std::ranges::sort(flattened_slice_and_keys);
     return {flattened_slice_and_keys, row_count};
 }
 
@@ -1173,7 +1162,7 @@ folly::Future<AtomKey> async_update_impl(
                                     dynamic_schema,
                                     index_segment_reader = std::move(index_segment_reader),
                                     tsd = std::move(tsd)](std::vector<SliceAndKey>&& new_slice_and_keys) mutable {
-                            std::sort(std::begin(new_slice_and_keys), std::end(new_slice_and_keys));
+                            std::ranges::sort(new_slice_and_keys);
                             auto affected_keys =
                                     get_keys_affected_by_update(index_segment_reader, *frame, query, dynamic_schema);
                             auto unaffected_keys =
@@ -2920,11 +2909,11 @@ PredefragmentationInfo get_pre_defragmentation_info(
         }
         ++segment_idx;
         if (compaction_start_info && slice.row_range.start() < compaction_start_info->first) {
-            auto start_point = std::lower_bound(
-                    first_col_segment_idx.begin(),
-                    first_col_segment_idx.end(),
+            auto start_point = std::ranges::lower_bound(
+                    first_col_segment_idx,
                     slice.row_range.start(),
-                    [](auto lhs, auto rhs) { return lhs.first < rhs; }
+                    std::less{},
+                    &decltype(first_col_segment_idx)::value_type::first
             );
             if (start_point != first_col_segment_idx.end())
                 compaction_start_info = *start_point;
