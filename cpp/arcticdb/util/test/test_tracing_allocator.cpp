@@ -67,11 +67,17 @@ TEST(Allocator, PrintMemUsage) {
 
 #ifdef ARCTICDB_USE_MIMALLOC
 TEST(Allocator, UsesMimalloc) {
+    // Conda builds leave operator new on the CRT heap
+#ifdef ARCTICDB_MIMALLOC_NEW_DELETE
+    constexpr bool new_delete_in_mimalloc = true;
+#else
+    constexpr bool new_delete_in_mimalloc = false;
+#endif
     auto cpp_obj = std::make_unique<uint64_t>(42);
-    EXPECT_TRUE(mi_is_in_heap_region(cpp_obj.get()));
+    EXPECT_EQ(mi_is_in_heap_region(cpp_obj.get()), new_delete_in_mimalloc);
 
     std::vector<uint8_t> vec(4096, 1);
-    EXPECT_TRUE(mi_is_in_heap_region(vec.data()));
+    EXPECT_EQ(mi_is_in_heap_region(vec.data()), new_delete_in_mimalloc);
 
     uint8_t* detachable = arcticdb::allocate_detachable_memory(8192);
     EXPECT_TRUE(mi_is_in_heap_region(detachable));

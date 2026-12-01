@@ -36,8 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Configure sccache
         uses: ./.github/actions/setup_sccache
@@ -123,8 +123,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Configure sccache
         uses: ./.github/actions/setup_sccache
@@ -218,8 +218,8 @@ jobs:
 
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Configure sccache
         uses: ./.github/actions/setup_sccache
@@ -379,8 +379,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Runner environment
         run: |
