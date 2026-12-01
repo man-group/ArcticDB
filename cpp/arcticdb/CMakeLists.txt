@@ -45,7 +45,7 @@ find_package(azure-identity-cpp CONFIG REQUIRED)
 find_package(azure-storage-blobs-cpp CONFIG REQUIRED)
 find_package(PCRE2 REQUIRED COMPONENTS 8BIT 32BIT)
 
-if(ARCTICDB_MIMALLOC_ENABLED)
+if(ARCTICDB_MIMALLOC_ENABLED AND NOT ARCTICDB_USING_CONDA)
     find_package(mimalloc CONFIG REQUIRED)
 endif()
 
@@ -1034,7 +1034,7 @@ if (NOT WIN32)
     endif()
 endif ()
 
-if(ARCTICDB_MIMALLOC_ENABLED)
+if(ARCTICDB_MIMALLOC_NEW_DELETE)
     set_pdb_name_per_translation_unit(util/mimalloc_override.cpp)
     add_library(arcticdb_mimalloc_override OBJECT util/mimalloc_override.cpp)
     target_link_libraries(
@@ -1052,7 +1052,7 @@ set(arcticdb_pybind_module_src
 set(arcticdb_pybind_module_headers python/arctic_version.hpp)
 pybind11_add_module(arcticdb_ext MODULE ${arcticdb_pybind_module_src} ${arcticdb_pybind_module_headers})
 set_pdb_name_per_translation_unit(${arcticdb_pybind_module_src})
-if(ARCTICDB_MIMALLOC_ENABLED)
+if(ARCTICDB_MIMALLOC_NEW_DELETE)
     target_sources(arcticdb_ext PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
 endif()
 
@@ -1123,7 +1123,19 @@ if(${TEST})
     unset(Python_USE_STATIC_LIBS)
     find_package(Python 3 COMPONENTS Interpreter Development REQUIRED)
     find_package(Arrow REQUIRED)
-    find_package(rapidcheck REQUIRED)
+    if(WIN32 AND ARCTICDB_USING_CONDA)
+        # conda-forge's rapidcheck is a DLL on Windows. Its headers use static data members defined in the library,
+        # which cannot be imported from a DLL without dllimport annotations, so it is built statically from the submodule.
+        block()
+            set(BUILD_SHARED_LIBS OFF)
+            set(RC_ENABLE_GTEST ON CACHE BOOL "" FORCE)
+            # /Zi would write every object's debug info to one .pdb, which breaks parallel and sccache builds
+            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/rapidcheck ${CMAKE_BINARY_DIR}/third_party/rapidcheck EXCLUDE_FROM_ALL)
+        endblock()
+    else()
+        find_package(rapidcheck REQUIRED)
+    endif()
     find_package(benchmark REQUIRED)
 
     python_utils_dump_vars_if_enabled("Python for test compilation")
@@ -1263,7 +1275,7 @@ if(${TEST})
     set(EXECUTABLE_PERMS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE) # 755
 
     add_executable(test_unit_arcticdb ${unit_test_srcs})
-    if(ARCTICDB_MIMALLOC_ENABLED)
+    if(ARCTICDB_MIMALLOC_NEW_DELETE)
         target_sources(test_unit_arcticdb PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
     endif()
 
@@ -1293,12 +1305,16 @@ if(${TEST})
         # 2. Copy all required DLLs to the folder with the exe
         # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
         # The same approach is used for rapidcheck tests
-        add_custom_command(
-	        TARGET test_unit_arcticdb POST_BUILD
-	        COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
-	        COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
-	        COMMAND_EXPAND_LISTS
-        )
+        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+        # under Library/lib, where they are not
+        if(NOT ARCTICDB_USING_CONDA)
+            add_custom_command(
+                TARGET test_unit_arcticdb POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
     else()
         set(COMMON_PUBLIC_TEST_LIBRARIES
                 arcticdb_core_static
@@ -1440,12 +1456,16 @@ if(${TEST})
         # 2. Copy all required DLLs to the folder with the exe
         # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
         # The same approach is used for unit tests
-        add_custom_command(
-	        TARGET arcticdb_rapidcheck_tests POST_BUILD
-	        COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>"
-	        COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests> $<TARGET_FILE_DIR:arcticdb_rapidcheck_tests>
-	        COMMAND_EXPAND_LISTS
-        )
+        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+        # under Library/lib, where they are not
+        if(NOT ARCTICDB_USING_CONDA)
+            add_custom_command(
+                TARGET arcticdb_rapidcheck_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests> $<TARGET_FILE_DIR:arcticdb_rapidcheck_tests>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
         target_compile_options(arcticdb_rapidcheck_tests PRIVATE /FI "util/test/gtest.hpp")
     else()
         target_link_libraries(arcticdb_rapidcheck_tests

@@ -88,7 +88,7 @@ jobs:
       preset:                    windows-cl-conda-release
       install_mongodb:           false
       free_disk_space:           false
-      run_cpp_tests:             false  # C++ tests disabled on Windows (linking issue)
+      run_cpp_tests:             ${{inputs.disable_cpp_tests != true}}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
