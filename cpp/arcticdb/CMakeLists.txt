@@ -1334,12 +1334,16 @@ if(${TEST})
         # 2. Copy all required DLLs to the folder with the exe
         # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
         # The same approach is used for rapidcheck tests
-        add_custom_command(
-	        TARGET test_unit_arcticdb POST_BUILD
-	        COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
-	        COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
-	        COMMAND_EXPAND_LISTS
-        )
+        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+        # under Library/lib, where they are not
+        if(NOT ARCTICDB_USING_CONDA)
+            add_custom_command(
+                TARGET test_unit_arcticdb POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
     else()
         set(COMMON_PUBLIC_TEST_LIBRARIES
                 arcticdb_core_static
@@ -1482,12 +1486,16 @@ if(${TEST})
         # 2. Copy all required DLLs to the folder with the exe
         # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
         # The same approach is used for unit tests
-        add_custom_command(
-	        TARGET arcticdb_rapidcheck_tests POST_BUILD
-	        COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>"
-	        COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests> $<TARGET_FILE_DIR:arcticdb_rapidcheck_tests>
-	        COMMAND_EXPAND_LISTS
-        )
+        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+        # under Library/lib, where they are not
+        if(NOT ARCTICDB_USING_CONDA)
+            add_custom_command(
+                TARGET arcticdb_rapidcheck_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests> $<TARGET_FILE_DIR:arcticdb_rapidcheck_tests>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
         target_compile_options(arcticdb_rapidcheck_tests PRIVATE /FI "util/test/gtest.hpp")
     else()
         target_link_libraries(arcticdb_rapidcheck_tests
