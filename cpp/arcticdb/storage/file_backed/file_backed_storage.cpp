@@ -21,6 +21,7 @@
 #include <arcticdb/storage/file_backed/file_backed_storage.hpp>
 #include <arcticdb/storage/file_backed/posix_interface.hpp>
 #include <arcticdb/storage/file_backed/real_posix.hpp>
+#include <arcticdb/storage/fs_layout.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
@@ -53,6 +54,7 @@ static constexpr std::string_view TMP_FILE_PREFIX(".tmp");
 static constexpr std::string_view SILLY_RENAME_FILE_PREFIX(".nfs");
 
 using namespace arcticdb;
+using namespace arcticdb::entity;
 using storage::file_backed::PosixInterface;
 
 // This exception should never escape the TU. It will get translated.
@@ -96,9 +98,7 @@ std::string generate_tmp_file_name() {
     return fmt::format("{}_{}_{}", TMP_FILE_PREFIX, getpid(), gen());
 }
 
-fs::path get_key_subpath(const VariantKey& key) {
-    return fs::path(entity::key_type_long_name(variant_key_type(key))) / to_tokenized_key(key);
-}
+fs::path get_key_subpath(const VariantKey& key) { return storage::fs_layout::key_subpath(key); }
 
 bool is_tmp_file_name(std::string_view file_name) noexcept { return file_name.starts_with(TMP_FILE_PREFIX); }
 bool is_silly_rename(std::string_view file_name) noexcept { return file_name.starts_with(SILLY_RENAME_FILE_PREFIX); }
@@ -177,14 +177,18 @@ int open_fd(PosixInterface& posix, const fs::path& storage_dir, const fs::path& 
     raise_io_error(errno, fmt::format("Failed to open {}", pathname.c_str()));
 }
 
-void create_directories(PosixInterface& posix, const fs::path& pathname, mode_t mode) {
-    // TODO: Allow recursive mkdir to support bucketization, not important right now.
-    if (posix.mkdir(pathname.c_str(), mode) == 0) {
-        // TODO: Need to sync the parent directory.
-        return;
+// Creates every level of `pathname` which is missing. `storage_dir` is expected to exist and is left alone.
+void create_directories(PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, mode_t mode) {
+    std::vector<fs::path> missing;
+    for (fs::path current = pathname; current != storage_dir && current.has_parent_path();
+         current = current.parent_path())
+        missing.push_back(current);
+
+    for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+        if (posix.mkdir(it->c_str(), mode) == 0 || errno == EEXIST)
+            continue;
+        raise_io_error(errno, fmt::format("Failed to create directory {}", it->c_str()));
     }
-    if (errno != EEXIST)
-        raise_io_error(errno, fmt::format("Failed to create directory {}", pathname.c_str()));
 }
 
 int open_dir(
@@ -199,7 +203,7 @@ int open_dir(
         // fallback.
         if (!mode_if_not_exist)
             throw;
-        create_directories(posix, pathname, *mode_if_not_exist);
+        create_directories(posix, storage_dir, pathname, *mode_if_not_exist);
         return open_fd(posix, storage_dir, pathname, flags, 0);
     }
 }
@@ -268,7 +272,8 @@ class Directory : public FdHolder {
     ) :
         FdHolder(posix, open_dir(posix, storage_dir, pathname, mode_if_not_exist)),
         storage_dir_(storage_dir),
-        pathname_(pathname) {}
+        pathname_(pathname),
+        mode_if_not_exist_(mode_if_not_exist) {}
 
     ARCTICDB_NO_MOVE_OR_COPY(Directory);
 
@@ -293,14 +298,17 @@ class Directory : public FdHolder {
             log::storage().warn("Failed to delete file {}: {}", pathname.c_str(), std::strerror(errno));
     }
 
+    // Another client can remove a shard directory between this object's creation and any use of it. Recreating the
+    // path is the only way back, so the mode supplied at construction is reused.
     void reopen() {
-        Directory fresh(posix_, storage_dir_, pathname_, std::nullopt);
+        Directory fresh(posix_, storage_dir_, pathname_, mode_if_not_exist_);
         swap(fresh);
     }
 
   private:
-    const fs::path& storage_dir_;
-    const fs::path& pathname_;
+    const fs::path storage_dir_;
+    const fs::path pathname_;
+    const std::optional<mode_t> mode_if_not_exist_;
 };
 
 int openat_fd(PosixInterface& posix, Directory& dir, const fs::path& pathname, int flags, mode_t mode) {
@@ -535,7 +543,7 @@ std::optional<VariantKey> try_parse_as_key(const FileEntry& entry, KeyType key_t
     if (is_skipped_name(entry.name))
         return std::nullopt;
     try {
-        return variant_key_from_bytes(reinterpret_cast<const uint8_t*>(entry.name.data()), entry.name.size(), key_type);
+        return storage::fs_layout::key_from_file_name(entry.name, key_type);
     } catch (const ArcticCategorizedException<ErrorCategory::INTERNAL>& e) {
         log::storage().info("File name '{}' could not be parsed into a VariantKey: {}", entry.name, e.what());
         return std::nullopt;
@@ -597,6 +605,21 @@ bool remove_impl(Directory& containing_dir, const fs::path& directory_path, cons
     raise_io_error(errno, fmt::format("Failed to remove file {}: {}", full_path.c_str(), std::strerror(errno)));
 }
 
+// Removes the shard directories a delete has just emptied, stopping at the first one still in use. `shard_subpath`
+// begins with the key-type directory, which is never removed.
+void prune_empty_shards(PosixInterface& posix, const fs::path& storage_dir, const fs::path& shard_subpath) {
+    const fs::path key_type_dir = storage_dir / *shard_subpath.begin();
+    for (fs::path current = storage_dir / shard_subpath; current != key_type_dir; current = current.parent_path()) {
+        if (posix.rmdir(current.c_str()) == 0)
+            continue;
+
+        // EEXIST is what POSIX specifies for a non-empty directory, ENOTEMPTY what Linux returns.
+        if (errno != ENOTEMPTY && errno != EEXIST && errno != ENOENT)
+            log::storage().warn("Failed to remove empty directory {}: {}", current.c_str(), std::strerror(errno));
+        return;
+    }
+}
+
 } // namespace
 
 namespace arcticdb::storage::file_backed {
@@ -646,20 +669,21 @@ FileBackedStorage::~FileBackedStorage() = default;
 std::string FileBackedStorage::name() const { return fmt::format("file_backed_storage-{}", storage_dir_.c_str()); }
 
 void FileBackedStorage::do_write(KeySegmentPair& key_seg) {
-    std::string maybe_safe_file_name_for_key = to_tokenized_key(key_seg.variant_key());
+    const VariantKey& key = key_seg.variant_key();
+    const std::string key_file_name = storage::fs_layout::key_file_name(key);
     Segment& seg = *key_seg.segment_ptr();
-    const fs::path key_dir = storage_dir_ / entity::key_type_long_name(variant_key_type(key_seg.variant_key()));
+    const fs::path key_dir = storage_dir_ / storage::fs_layout::shard_subpath(key);
 
     try {
         return retry_on_estale([&]() {
-            Directory key_type_dir_fd(*posix_, storage_dir_, key_dir, new_dir_mode_);
-            TempFile tmp_key_fd(*posix_, key_type_dir_fd);
+            Directory key_dir_fd(*posix_, storage_dir_, key_dir, new_dir_mode_);
+            TempFile tmp_key_fd(*posix_, key_dir_fd);
             // TODO: Unnecessary copy
             std::vector<std::uint8_t> buffer(seg.calculate_size());
             seg.write_to(buffer.data());
             tmp_key_fd.write_all(buffer);
-            tmp_key_fd.commit_as(maybe_safe_file_name_for_key.c_str());
-            key_type_dir_fd.close();
+            tmp_key_fd.commit_as(key_file_name.c_str());
+            key_dir_fd.close();
         });
     } catch (const FileNotFoundException& e) {
         storage::raise<ErrorCode::E_UNEXPECTED_FILE_STORAGE_ERROR>(e.what());
@@ -695,13 +719,15 @@ KeySegmentPair FileBackedStorage::do_read(VariantKey&& variant_key, ReadKeyOpts)
 }
 
 void FileBackedStorage::do_remove(VariantKey&& key, RemoveOpts opts) {
-    const std::string key_file_name = to_tokenized_key(key);
-    const fs::path directory_path = storage_dir_ / entity::key_type_long_name(variant_key_type(key));
+    const fs::path shard_subpath = storage::fs_layout::shard_subpath(key);
+    const fs::path shard_dir = storage_dir_ / shard_subpath;
     try {
-        Directory directory(*posix_, storage_dir_, directory_path);
-        const bool success = remove_impl(directory, directory_path, key_file_name);
+        Directory directory(*posix_, storage_dir_, shard_dir);
+        const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(key));
         directory.sync();
-        if (!success && !opts.ignores_missing_key_)
+        if (success)
+            prune_empty_shards(*posix_, storage_dir_, shard_subpath);
+        else if (!opts.ignores_missing_key_)
             throw KeyNotFoundException(key);
     } catch (const FileNotFoundException&) {
         // Directory doesn't exist, which is okay. It implies the key is missing.
@@ -711,24 +737,22 @@ void FileBackedStorage::do_remove(VariantKey&& key, RemoveOpts opts) {
 }
 
 void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts opts) {
-    // Note that in the near future, keys will be further divided into subdirectories. The bucket will become a tuple.
     // Group keys into buckets, so that we can cache the directory fd. This avoids path resolution
     // on potentially thousands of files, while also calling sync() once we're done.
-    using Bucket = KeyType;
+    using Bucket = fs::path;
     std::unordered_map<Bucket, std::vector<VariantKey>> keys_by_directory;
     for (const VariantKey& key : variant_keys) {
-        keys_by_directory[variant_key_type(key)].emplace_back(key);
+        keys_by_directory[storage::fs_layout::shard_subpath(key)].emplace_back(key);
     }
 
     std::vector<VariantKey> failed_deletes;
-    for (auto&& [key_type, keys] : keys_by_directory) {
-        const fs::path directory_path = storage_dir_ / entity::key_type_long_name(key_type);
+    for (auto&& [shard_subpath, keys] : keys_by_directory) {
+        const fs::path shard_dir = storage_dir_ / shard_subpath;
         auto cur_key = keys.begin();
         try {
-            Directory directory(*posix_, storage_dir_, directory_path);
+            Directory directory(*posix_, storage_dir_, shard_dir);
             for (; cur_key != keys.end(); ++cur_key) {
-                const std::string key_file_name = to_tokenized_key(*cur_key);
-                const bool success = remove_impl(directory, directory_path, key_file_name);
+                const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(*cur_key));
                 if (!success && !opts.ignores_missing_key_)
                     failed_deletes.emplace_back(std::move(*cur_key));
             }
@@ -739,6 +763,7 @@ void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts
             if (!opts.ignores_missing_key_)
                 std::move(cur_key, keys.end(), std::back_inserter(failed_deletes));
         }
+        prune_empty_shards(*posix_, storage_dir_, shard_subpath);
     }
 
     if (!failed_deletes.empty())
@@ -782,19 +807,13 @@ void FileBackedStorage::do_visit_object_sizes(
     }
 }
 
-[[nodiscard]] std::string FileBackedStorage::do_key_path(const VariantKey& key) const { return get_key_subpath(key); }
+[[nodiscard]] std::string FileBackedStorage::do_key_path(const VariantKey& key) const {
+    return storage::fs_layout::key_subpath(key).generic_string();
+}
 
 [[nodiscard]] const std::set<char>& FileBackedStorage::do_unsupported_symbol_chars() const {
-    static const std::set<char> unsupported_characters = []() {
-        std::set<char> result = GLOBALLY_UNSUPPORTED_CHARS;
-        // Forward slash should be intentionally omitted from this list, it should be escaped. Far too useful to users.
-        // TODO: Remove forward slash from list.
-        for (char x : {'?', '!', '*', '\\', ':', '"', '|', '/'})
-            result.insert(x);
-
-        return result;
-    }();
-    return unsupported_characters;
+    // Key file names are escaped, so every symbol the other backends accept is representable here.
+    return GLOBALLY_UNSUPPORTED_CHARS;
 }
 
 [[nodiscard]] const std::set<char>& FileBackedStorage::do_unsupported_library_chars() const {

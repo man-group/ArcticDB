@@ -21,6 +21,7 @@
 
 #include <arcticdb/storage/file_backed/file_backed_storage.hpp>
 #include <arcticdb/storage/file_backed/real_posix.hpp>
+#include <arcticdb/storage/fs_layout.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/storage/test/common.hpp>
 #include <arcticdb/storage/test/faulty_posix.hpp>
@@ -191,15 +192,14 @@ TEST_F(FileStorageApi, WritesAreVisibleAndReadable) {
 }
 
 TEST_F(FileStorageApi, ForwardSlashAllowedInSymbol) {
-    GTEST_SKIP() << "Known shortcoming. Need to escape forward slashes.";
     const std::string symbol("market/price");
     Segment segment{storage::get_test_segment()};
     auto key = storage::get_test_key(symbol, entity::KeyType::VERSION);
     storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
-    ASSERT_TRUE(exists_in_store(storage(), STREAM_ID, entity::KeyType::VERSION));
+    ASSERT_TRUE(exists_in_store(storage(), symbol, entity::KeyType::VERSION));
 
     auto result = storage().read(entity::VariantKey{key}, {});
-    ASSERT_EQ(std::get<StringId>(result.atom_key().id()), STREAM_ID);
+    ASSERT_EQ(std::get<StringId>(result.atom_key().id()), symbol);
     ASSERT_TRUE(segments_are_identical(segment, result.segment()));
 }
 
@@ -277,13 +277,15 @@ INSTANTIATE_TEST_SUITE_P(
 // An early bug in file path generation led to files being overwritten. Write a few different segments
 // to four files and then try to reread them and match them to original data.
 TEST_F(FileStorageApi, KeysDoNotCollide) {
-    static const std::array<Segment, 4> segments{
+    // Not static: freeing a segment logs through the logger singleton, which is destroyed before function-local
+    // statics are, so an exit-time destructor here would dereference a dead logger.
+    const std::array<Segment, 4> segments{
             storage::get_test_segment(10),
             storage::get_test_segment(20),
             storage::get_test_segment(30),
             storage::get_test_segment(40)
     };
-    static const std::array<entity::AtomKey, 4> keys = {
+    const std::array<entity::AtomKey, 4> keys = {
             atom_key_builder().build(STREAM_ID, entity::KeyType::TABLE_DATA),
             atom_key_builder().build(STREAM_ID, entity::KeyType::TABLE_INDEX),
             atom_key_builder().build(STREAM_ID, entity::KeyType::VERSION),
@@ -379,15 +381,91 @@ TEST_F(FileStorageApi, VisitObjectSizes) {
     ASSERT_EQ(storage::sizes_in_store(storage(), entity::KeyType::VERSION), expected);
 }
 
+TEST_F(FileStorageApi, RemovingTheLastKeyRemovesItsEmptyShards) {
+    const entity::VariantKey key{storage::get_test_key(STREAM_ID, entity::KeyType::VERSION)};
+    const fs::path shard_dir = storage_dir() / storage::fs_layout::shard_subpath(key);
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, storage::get_test_segment()));
+    ASSERT_TRUE(fs::exists(shard_dir));
+
+    storage().remove(entity::VariantKey{key}, storage::RemoveOpts{});
+
+    ASSERT_FALSE(fs::exists(shard_dir));
+    // The key-type directory stays, so listing does not have to create it.
+    ASSERT_TRUE(fs::exists(storage_dir() / "ver"));
+    ASSERT_TRUE(fs::exists(storage_dir()));
+}
+
+TEST_F(FileStorageApi, RemovingAKeyLeavesANonEmptyShardInPlace) {
+    const entity::VariantKey first{atom_key_builder().version_id(1).build(STREAM_ID, entity::KeyType::VERSION)};
+    const entity::VariantKey second{atom_key_builder().version_id(2).build(STREAM_ID, entity::KeyType::VERSION)};
+    ASSERT_EQ(storage::fs_layout::shard_subpath(first), storage::fs_layout::shard_subpath(second));
+    const fs::path shard_dir = storage_dir() / storage::fs_layout::shard_subpath(first);
+
+    storage().write(storage::KeySegmentPair(entity::VariantKey{first}, storage::get_test_segment()));
+    storage().write(storage::KeySegmentPair(entity::VariantKey{second}, storage::get_test_segment()));
+    storage().remove(entity::VariantKey{first}, storage::RemoveOpts{});
+
+    ASSERT_TRUE(fs::exists(shard_dir));
+    ASSERT_TRUE(storage().key_exists(second));
+}
+
+TEST_F(FileStorageApi, RemovingAKeyLeavesSiblingShardsInPlace) {
+    const entity::VariantKey first{storage::get_test_key("symbol_a", entity::KeyType::VERSION)};
+    const entity::VariantKey second{storage::get_test_key("symbol_b", entity::KeyType::VERSION)};
+    ASSERT_NE(storage::fs_layout::shard_subpath(first), storage::fs_layout::shard_subpath(second));
+    const fs::path sibling_dir = storage_dir() / storage::fs_layout::shard_subpath(second);
+
+    storage().write(storage::KeySegmentPair(entity::VariantKey{first}, storage::get_test_segment()));
+    storage().write(storage::KeySegmentPair(entity::VariantKey{second}, storage::get_test_segment()));
+    storage().remove(entity::VariantKey{first}, storage::RemoveOpts{});
+
+    ASSERT_TRUE(fs::exists(sibling_dir));
+    ASSERT_TRUE(storage().key_exists(second));
+}
+
+TEST_F(FileStorageApi, ListingAcrossShardsFindsSurvivingKeys) {
+    std::set<std::string> expected;
+    for (int i = 0; i < 20; ++i) {
+        const std::string symbol = fmt::format("symbol_{}", i);
+        storage::write_in_store(storage(), symbol, entity::KeyType::VERSION);
+        expected.insert(symbol);
+    }
+    storage::populate_store(storage(), "other", 0, 5, entity::KeyType::VERSION);
+
+    for (const char* symbol : {"symbol_3", "symbol_7", "symbol_19"}) {
+        storage().remove(storage::get_test_key(symbol, entity::KeyType::VERSION), storage::RemoveOpts{});
+        expected.erase(symbol);
+    }
+
+    ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION, "symbol"), expected);
+}
+
+TEST_F(FileStorageApi, ShardVanishingDuringWriteIsRecreated) {
+    posix().inject_fault(SyscallId::OPENAT, ENOENT);
+    storage().write(
+            storage::KeySegmentPair(entity::VariantKey{storage::get_test_key(STREAM_ID)}, storage::get_test_segment())
+    );
+    ASSERT_FALSE(posix().uncosumed_faults());
+    ASSERT_TRUE(exists_in_store(storage(), STREAM_ID));
+}
+
+TEST_F(FileStorageApi, FailedShardRemovalDoesNotFailTheDelete) {
+    const entity::VariantKey key{storage::get_test_key(STREAM_ID)};
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, storage::get_test_segment()));
+
+    posix().inject_fault(SyscallId::RMDIR, EACCES);
+    ASSERT_NO_THROW(storage().remove(entity::VariantKey{key}, storage::RemoveOpts{}));
+
+    ASSERT_FALSE(posix().uncosumed_faults());
+    ASSERT_FALSE(storage().key_exists(key));
+}
+
 TEST_F(FileStorageApi, IterateTypeResilience) {
     // Dropping a strange unrecognized kind of file in the directory shouldn't stymie the code.
-    const fs::path keys_dir = storage_dir() / "ver";
-    int res = ::mkdir(keys_dir.c_str(), 0755);
-    ASSERT_EQ(res, 0);
-    // TODO: This file name triggers exception in particular kind of key tokenization scheme we use today, but
-    //       that will change. This test will become useless if it doesn't exercise the exception handling inside
-    //       iterate_type.
-    const fs::path file_path = storage_dir() / "ver" / "*invalid_file_name";
+    const fs::path keys_dir = storage_dir() / "ver" / "042";
+    ASSERT_TRUE(fs::create_directories(keys_dir));
+    // A name the traversal does not recognise, in a directory it does.
+    const fs::path file_path = keys_dir / "*invalid_file_name";
     int fd = ::open(file_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     ASSERT_GE(fd, 0);
     BOOST_SCOPE_EXIT(&fd) { ::close(fd); }
@@ -457,6 +535,7 @@ INSTANTIATE_TEST_SUITE_P(
                 FaultParam(SyscallId::READ, ESTALE, "StaleFdOnRead"sv),
                 FaultParam(SyscallId::WRITE, ESTALE, "StaleFdOnWrite"sv),
                 FaultParam(SyscallId::OPEN, ESTALE, "StaleOnKeyDirOpen"sv),
+                FaultParam(SyscallId::OPENAT, ESTALE, "StaleOnKeyDirReopen"sv),
                 // mkdir doesn't even need to be retried, we just need resilience.
                 FaultParam(SyscallId::MKDIR, EEXIST, "KeyDirExistsOnWrite"sv)
                 // FaultParam(SyscallId::OPEN, EEXIST, "TmpAlreadyExistsOnWrite"sv)

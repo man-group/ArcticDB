@@ -283,6 +283,53 @@ lib = ac.create_library("test")
 |------|---------|
 | `cpp/arcticdb/storage/memory/memory_storage.cpp` | In-memory storage implementation |
 
+## File-backed Storage
+
+Stores keys as files in a plain directory tree, which is what makes local and NFS-backed libraries possible.
+
+### Implementation Details
+
+| File | Purpose |
+|------|---------|
+| `cpp/arcticdb/storage/file_backed/file_backed_storage.{hpp,cpp}` | `Storage` implementation over POSIX calls |
+| `cpp/arcticdb/storage/fs_layout.{hpp,cpp}` | Shard components and file-name encoding |
+| `cpp/arcticdb/storage/file_backed/posix_interface.hpp` | Syscall seam, so tests can inject faults |
+
+### On-disk layout
+
+`fs_layout` defines the path of every key:
+
+| Key class | Path |
+|---|---|
+| Atom | `<library>/<key type>/<id shard>/<hash shard>/<file>` |
+| Ref | `<library>/<key type>/<id shard>/<file>` |
+
+Each shard is one of 1000 directories. The id shard is `murmur3_32(symbol) % 1000` for string ids, and the
+numeric id itself for numeric ones. The hash shard is `content_hash % 1000`, to match what
+`s3/nfs_backed_storage.cpp` does. `SYMBOL_LIST` shards like any other atom key.
+
+The two levels exist because NFS rate-limits creates per directory per client. One directory can only take a few
+hundred creates a second, so a single writer can only go faster by writing into many directories.
+
+Deleting a key removes the shard directories it leaves empty, walking up to but never past the key-type
+directory. A shard whose removal fails is not an error, since another writer may have just put a key in it.
+
+### File names
+
+Names are the tokenized key, escaped in two passes:
+
+1. Every byte outside `[A-Za-z0-9._-]` becomes `~` plus two uppercase hex digits, so the name has no `/` and
+   does not begin with `.`.
+2. Every `*`, the token separator, becomes `%2A`. Layer 1 can never emit `%`, so a single pass over the name
+   splits it back into tokens.
+
+The leading byte of every name is the key descriptor's identifier, which is itself `*`, so every name begins
+with `%2A`. `key_from_file_name` reverses the two passes and hands the result to
+`entity::variant_key_from_bytes`. Names beginning with anything else are not keys and are skipped by iteration.
+
+`util::safe_encode` does something similar and is not used here: it leaves `~` unescaped and does not pad its
+hex digits, so `a~2Fb` and `a/b` collide. `util/test/test_string_utils.cpp` pins those defects.
+
 ## Storage Factory
 
 `create_storage()` in `cpp/arcticdb/storage/storage_factory.cpp` creates the appropriate backend based on `StorageType` (S3, AZURE, LMDB, etc.).
