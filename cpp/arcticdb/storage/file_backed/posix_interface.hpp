@@ -33,6 +33,7 @@ class PosixInterface {
     [[nodiscard]] virtual int link(const char* oldpath, const char* newpath) const = 0;
     [[nodiscard]] virtual int mkdir(const char* pathname, mode_t mode) const = 0;
     [[nodiscard]] virtual int mkdirat(int fd, const char* pathname, mode_t mode) const = 0;
+    [[nodiscard]] virtual int rmdir(const char* pathname) const = 0;
     [[nodiscard]] virtual int stat(const char* pathname, struct stat* statbuf) const = 0;
     [[nodiscard]] virtual int fstat(int fd, struct stat* statbuf) const = 0;
     [[nodiscard]] virtual DIR* opendir(const char* name) const = 0;
