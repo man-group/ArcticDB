@@ -54,10 +54,8 @@ void* raw_realloc(void* p, size_t size) {
 // would leave the numpy and Arrow output buffers on the CRT heap
 uint8_t* allocate_detachable_memory(size_t size) {
 #ifdef ARCTICDB_USE_MIMALLOC
-    auto* ptr = static_cast<uint8_t*>(raw_malloc(size));
-    if (ptr == nullptr)
-        throw std::bad_alloc();
-    return ptr;
+    // Throws std::bad_alloc like std::allocator, where mi_malloc would return nullptr
+    return static_cast<uint8_t*>(mi_new(size));
 #else
     return std::allocator<uint8_t>().allocate(size);
 #endif
