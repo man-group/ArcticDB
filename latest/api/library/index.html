@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.0.0/api/library/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.1.1/api/library/">
       
       
         <link rel="prev" href="../arctic_uri/">
@@ -6441,8 +6441,7 @@ many snapshots.</p>
 <p>See <a href="../../notebooks/ArcticDB_merge/">Merge Notebook</a> for usage examples.</p>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
-<p>Dynamic schema is not supported. Sparse data is not supported. Fortran styled data is not supported.
-PyArrow and Polars sources containing null values are not supported.</p>
+<p>Dynamic schema is not supported. Fortran styled data is not supported.</p>
 </div>
 
 
@@ -6522,13 +6521,16 @@ representing the enum values.</p>
 all specified columns have equal values in both source and target.</p>
 <p>IMPORTANT: For date-time indexed data, the index is always included in matching and cannot be excluded.</p>
 <p>Note on equality semantics:
-    By default (<code>match_na=False</code>), missing values (float NaN, string None/NaN, or NaT in a datetime64
-    column) in an <code>on</code> column match nothing. Non-missing values are compared by plain equality.</p>
+    By default (<code>match_na=False</code>), missing values (float NaN, string None/NaN, NaT in a datetime64
+    column, or a PyArrow/Polars null of any type) in an <code>on</code> column match nothing. Non-missing values
+    are compared by plain equality.</p>
 <pre><code>Set `match_na=True` for missing values to match each other instead:
 - In float columns, NaN is considered equal to NaN.
 - In string columns, None and NaN are indistinguishable. NaN == None, NaN == NaN, None == None,
   and None == NaN all evaluate to True.
 - In datetime64 `on` columns, NaT is considered equal to NaT.
+- PyArrow/Polars nulls of any type, including integer and boolean columns, match each other and
+  match NaN, None or NaT in the column.
 </code></pre>
 <p>If a column name appears more than once in the source or the target it must not be added in the on
 parameter.</p>
@@ -6616,8 +6618,12 @@ with <code>not_matched_by_target="insert"</code>; combining it with an update-on
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Controls whether a missing value (float NaN, string None/NaN, or NaT in a datetime64 <code>on</code>
-column) can match another missing value in the <code>on</code> columns. See "Note on equality semantics" above.</p>
+                <p>Controls whether a missing value (float NaN, string None/NaN, NaT in a datetime64 <code>on</code> column, or a
+PyArrow/Polars null of any type) can match another missing value in the <code>on</code> columns. See "Note on
+equality semantics" above.</p>
+<p>PyArrow and Polars nulls are stored as missing values. A merge that writes a null into a column whose
+values are all present makes the column sparse. Reading it back as pandas returns missing values as NaN
+in float columns, None in string columns, 0 in integer columns and False in boolean columns.</p>
               </div>
               <p>
                   <span class="doc-param-annotation">
@@ -6734,8 +6740,7 @@ update-only strategy and the symbol doesn't exist</p>
             </td>
             <td class="doc-raises-details">
               <div class="doc-md-description">
-                <p>If dynamic schema is used, if source's schema is incompatible with target's schema or if a PyArrow or
-Polars source contains null values</p>
+                <p>If dynamic schema is used or if source's schema is incompatible with target's schema</p>
               </div>
             </td>
           </tr>

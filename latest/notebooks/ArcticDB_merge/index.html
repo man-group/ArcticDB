@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.0.0/notebooks/ArcticDB_merge/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.1.1/notebooks/ArcticDB_merge/">
       
       
         <link rel="prev" href="../ArcticDB_demo_write_as_arrow/">
@@ -2145,6 +2145,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#example-null-matching-with-polars-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: Null Matching with Polars Data
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2626,7 +2637,7 @@
 
 <p>
 <h1>ArcticDB_merge</h1>
-<a href="https://github.com/man-group/ArcticDB/blob/v7.0.0/docs/mkdocs/docs/notebooks/ArcticDB_merge.ipynb">
+<a href="https://github.com/man-group/ArcticDB/blob/v7.1.1/docs/mkdocs/docs/notebooks/ArcticDB_merge.ipynb">
     <span class="twemoji">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
             <title>github</title>
@@ -2638,7 +2649,7 @@
 </a>
 |
 <a
-    href="https://colab.research.google.com/github/man-group/ArcticDB/blob/v7.0.0/docs/mkdocs/docs/notebooks/ArcticDB_merge.ipynb">
+    href="https://colab.research.google.com/github/man-group/ArcticDB/blob/v7.1.1/docs/mkdocs/docs/notebooks/ArcticDB_merge.ipynb">
     <span class="twemoji">
         <svg viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet" focusable="false" width="977" height="602"
             style="height: 28px; width: 28px;">
@@ -5022,6 +5033,7 @@ display(lib.read("multi_exchange").data)</div>
 <li><strong>Float columns</strong>: <code>NaN</code> never matches, not even another <code>NaN</code> (plain IEEE 754 equality, where <code>NaN != NaN</code>).</li>
 <li><strong>String columns</strong>: <code>None</code> and <code>NaN</code> each match nothing, so <code>None</code> does not match <code>None</code> and <code>NaN</code> does not match <code>NaN</code>.</li>
 <li><strong><code>datetime64</code> <code>on</code> columns</strong>: <code>NaT</code> matches nothing, including another <code>NaT</code>.</li>
+<li><strong>PyArrow and Polars nulls</strong> (any type, including integer and boolean columns): a null matches nothing, including another null.</li>
 </ul>
 <p>Non-missing values are always compared by plain equality, in both modes.</p>
 <p>Set <code>match_na=True</code> for missing values to match each other instead:</p>
@@ -5029,6 +5041,7 @@ display(lib.read("multi_exchange").data)</div>
 <li><strong>Float columns</strong>: <code>NaN</code> is considered equal to <code>NaN</code>.</li>
 <li><strong>String columns</strong>: <code>None</code> and <code>NaN</code> are indistinguishable. All of the following are treated as matches: <code>NaN == NaN</code>, <code>NaN == None</code>, <code>None == NaN</code>, <code>None == None</code>.</li>
 <li><strong><code>datetime64</code> <code>on</code> columns</strong>: <code>NaT</code> is considered equal to <code>NaT</code>.</li>
+<li><strong>PyArrow and Polars nulls</strong>: a null is considered equal to another null, and to <code>NaN</code>, <code>None</code> or <code>NaT</code> in the same column.</li>
 </ul>
 <h4 id="example-nan-matching-in-float-columns">Example: NaN Matching in Float Columns<a class="anchor-link" href="#example-nan-matching-in-float-columns">¶</a></h4>
 </div>
@@ -6122,6 +6135,246 @@ display(lib.read("datetime_nat_example").data)</div>
 </div>
 </div>
 </div>
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=8c7f6de5ad">
+<div class="jp-Cell-inputWrapper" tabindex="0">
+<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
+</div>
+<div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
+</div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
+<h4 id="example-null-matching-with-polars-data">Example: Null Matching with Polars Data<a class="anchor-link" href="#example-null-matching-with-polars-data">¶</a></h4><p>PyArrow and Polars nulls are missing values in every column type, including integer and boolean columns, which have no <code>NaN</code>. ArcticDB stores them as sparse columns. Writing and merging PyArrow and Polars data must currently be enabled with the private <code>_set_allow_arrow_input</code> method.</p>
+</div>
+</div>
+</div>
+</div>
+<div class="jp-Cell jp-CodeCell jp-Notebook-cell">
+<div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=45d385b8e6">
+<div class="jp-Cell-inputWrapper" tabindex="0">
+<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
+</div>
+<div class="jp-InputArea jp-Cell-inputArea">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [16]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="CodeMirror cm-s-jupyter">
+<div class="zeroclipboard-container">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-16">
+<div>
+<span class="notice" hidden="">Copied!</span>
+<svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
+<path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 010 1.5h-1.5a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-1.5a.75.75 0 011.5 0v1.5A1.75 1.75 0 019.25 16h-7.5A1.75 1.75 0 010 14.25v-7.5z" fill="currentColor" fill-rule="evenodd"></path>
+<path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0114.25 11h-7.5A1.75 1.75 0 015 9.25v-7.5zm1.75-.25a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-7.5a.25.25 0 00-.25-.25h-7.5z" fill="currentColor" fill-rule="evenodd"></path>
+</svg>
+</div>
+</clipboard-copy>
+</div>
+<div class="highlight-ipynb hl-python"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+
+<span class="n">lib</span><span class="o">.</span><span class="n">_nvs</span><span class="o">.</span><span class="n">_set_allow_arrow_input</span><span class="p">()</span>
+
+<span class="c1"># Target: an integer column with a null</span>
+<span class="n">int_null_data</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"Date"</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">Series</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2025-01-01"</span><span class="p">),</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2025-01-01"</span><span class="p">),</span> <span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2025-01-02"</span><span class="p">)]</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">Datetime</span><span class="p">(</span><span class="s2">"ns"</span><span class="p">)),</span>
+        <span class="s2">"Lot"</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="kc">None</span><span class="p">,</span> <span class="mi">10</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">pl</span><span class="o">.</span><span class="n">Int64</span><span class="p">),</span>
+        <span class="s2">"Price"</span><span class="p">:</span> <span class="p">[</span><span class="mf">100.0</span><span class="p">,</span> <span class="mf">200.0</span><span class="p">,</span> <span class="mf">300.0</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+<span class="n">lib</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s2">"polars_null_example"</span><span class="p">,</span> <span class="n">int_null_data</span><span class="p">,</span> <span class="n">index_column</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Original data (null Lot at 2025-01-01 and 2025-01-02)"</span><span class="p">)</span>
+<span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"polars_null_example"</span><span class="p">,</span> <span class="n">output_format</span><span class="o">=</span><span class="s2">"polars"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+
+<span class="c1"># Source: a correction for the row with a null Lot at 2025-01-01</span>
+<span class="n">correction_null</span> <span class="o">=</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span>
+    <span class="p">{</span>
+        <span class="s2">"Date"</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="s2">"2025-01-01"</span><span class="p">)])</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">Datetime</span><span class="p">(</span><span class="s2">"ns"</span><span class="p">)),</span>
+        <span class="s2">"Lot"</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">Series</span><span class="p">([</span><span class="kc">None</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">pl</span><span class="o">.</span><span class="n">Int64</span><span class="p">),</span>
+        <span class="s2">"Price"</span><span class="p">:</span> <span class="p">[</span><span class="mf">999.0</span><span class="p">],</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Correction data (null in Lot)"</span><span class="p">)</span>
+<span class="n">display</span><span class="p">(</span><span class="n">correction_null</span><span class="p">)</span>
+
+<span class="c1"># match_na=False (the default): null never matches null, so nothing is updated</span>
+<span class="n">lib</span><span class="o">.</span><span class="n">merge</span><span class="p">(</span>
+    <span class="s2">"polars_null_example"</span><span class="p">,</span>
+    <span class="n">correction_null</span><span class="p">,</span>
+    <span class="n">strategy</span><span class="o">=</span><span class="n">MergeStrategy</span><span class="p">(</span><span class="n">matched</span><span class="o">=</span><span class="s2">"update"</span><span class="p">,</span> <span class="n">not_matched_by_target</span><span class="o">=</span><span class="s2">"do_nothing"</span><span class="p">),</span>
+    <span class="n">on</span><span class="o">=</span><span class="p">[</span><span class="s2">"Lot"</span><span class="p">],</span>
+    <span class="n">index_column</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge with match_na=False (default) - null did not match null, nothing changed"</span><span class="p">)</span>
+<span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"polars_null_example"</span><span class="p">,</span> <span class="n">output_format</span><span class="o">=</span><span class="s2">"polars"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+
+<span class="c1"># Reset the target, then merge again with match_na=True to demonstrate the matching mode</span>
+<span class="n">lib</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s2">"polars_null_example"</span><span class="p">,</span> <span class="n">int_null_data</span><span class="p">,</span> <span class="n">index_column</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">lib</span><span class="o">.</span><span class="n">merge</span><span class="p">(</span>
+    <span class="s2">"polars_null_example"</span><span class="p">,</span>
+    <span class="n">correction_null</span><span class="p">,</span>
+    <span class="n">strategy</span><span class="o">=</span><span class="n">MergeStrategy</span><span class="p">(</span><span class="n">matched</span><span class="o">=</span><span class="s2">"update"</span><span class="p">,</span> <span class="n">not_matched_by_target</span><span class="o">=</span><span class="s2">"do_nothing"</span><span class="p">),</span>
+    <span class="n">on</span><span class="o">=</span><span class="p">[</span><span class="s2">"Lot"</span><span class="p">],</span>
+    <span class="n">index_column</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">match_na</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge with match_na=True - null matched null in the integer Lot column"</span><span class="p">)</span>
+<span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"polars_null_example"</span><span class="p">,</span> <span class="n">output_format</span><span class="o">=</span><span class="s2">"polars"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+</pre></div>
+<div class="clipboard-copy-txt" id="cell-16">import polars as pl
+
+lib._nvs._set_allow_arrow_input()
+
+# Target: an integer column with a null
+int_null_data = pl.DataFrame(
+    {
+        "Date": pl.Series(
+            [pd.Timestamp("2025-01-01"), pd.Timestamp("2025-01-01"), pd.Timestamp("2025-01-02")]
+        ).cast(pl.Datetime("ns")),
+        "Lot": pl.Series([None, 10, None], dtype=pl.Int64),
+        "Price": [100.0, 200.0, 300.0],
+    }
+)
+lib.write("polars_null_example", int_null_data, index_column=True)
+print("Original data (null Lot at 2025-01-01 and 2025-01-02)")
+display(lib.read("polars_null_example", output_format="polars").data)
+
+# Source: a correction for the row with a null Lot at 2025-01-01
+correction_null = pl.DataFrame(
+    {
+        "Date": pl.Series([pd.Timestamp("2025-01-01")]).cast(pl.Datetime("ns")),
+        "Lot": pl.Series([None], dtype=pl.Int64),
+        "Price": [999.0],
+    }
+)
+print("Correction data (null in Lot)")
+display(correction_null)
+
+# match_na=False (the default): null never matches null, so nothing is updated
+lib.merge(
+    "polars_null_example",
+    correction_null,
+    strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"),
+    on=["Lot"],
+    index_column=True,
+)
+print("Data after merge with match_na=False (default) - null did not match null, nothing changed")
+display(lib.read("polars_null_example", output_format="polars").data)
+
+# Reset the target, then merge again with match_na=True to demonstrate the matching mode
+lib.write("polars_null_example", int_null_data, index_column=True)
+lib.merge(
+    "polars_null_example",
+    correction_null,
+    strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"),
+    on=["Lot"],
+    index_column=True,
+    match_na=True,
+)
+print("Data after merge with match_na=True - null matched null in the integer Lot column")
+display(lib.read("polars_null_example", output_format="polars").data)</div>
+</div>
+</div>
+</div>
+</div>
+<div class="jp-Cell-outputWrapper">
+<div class="jp-Collapser jp-OutputCollapser jp-Cell-outputCollapser">
+</div>
+<div class="jp-OutputArea jp-Cell-outputArea">
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
+<pre>Original data (null Lot at 2025-01-01 and 2025-01-02)
+</pre>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedHTMLCommon jp-RenderedHTML jp-OutputArea-output" data-mime-type="text/html" tabindex="0">
+<div><style>
+.dataframe > thead > tr,
+.dataframe > tbody > tr {
+  text-align: right;
+  white-space: pre-wrap;
+}
+</style>
+<small>shape: (3, 3)</small><table border="1" class="dataframe"><thead><tr><th>Date</th><th>Lot</th><th>Price</th></tr><tr><td>datetime[ns]</td><td>i64</td><td>f64</td></tr></thead><tbody><tr><td>2025-01-01 00:00:00</td><td>null</td><td>100.0</td></tr><tr><td>2025-01-01 00:00:00</td><td>10</td><td>200.0</td></tr><tr><td>2025-01-02 00:00:00</td><td>null</td><td>300.0</td></tr></tbody></table></div>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
+<pre>Correction data (null in Lot)
+</pre>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedHTMLCommon jp-RenderedHTML jp-OutputArea-output" data-mime-type="text/html" tabindex="0">
+<div><style>
+.dataframe > thead > tr,
+.dataframe > tbody > tr {
+  text-align: right;
+  white-space: pre-wrap;
+}
+</style>
+<small>shape: (1, 3)</small><table border="1" class="dataframe"><thead><tr><th>Date</th><th>Lot</th><th>Price</th></tr><tr><td>datetime[ns]</td><td>i64</td><td>f64</td></tr></thead><tbody><tr><td>2025-01-01 00:00:00</td><td>null</td><td>999.0</td></tr></tbody></table></div>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
+<pre>Data after merge with match_na=False (default) - null did not match null, nothing changed
+</pre>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedHTMLCommon jp-RenderedHTML jp-OutputArea-output" data-mime-type="text/html" tabindex="0">
+<div><style>
+.dataframe > thead > tr,
+.dataframe > tbody > tr {
+  text-align: right;
+  white-space: pre-wrap;
+}
+</style>
+<small>shape: (3, 3)</small><table border="1" class="dataframe"><thead><tr><th>Date</th><th>Lot</th><th>Price</th></tr><tr><td>datetime[ns]</td><td>i64</td><td>f64</td></tr></thead><tbody><tr><td>2025-01-01 00:00:00</td><td>null</td><td>100.0</td></tr><tr><td>2025-01-01 00:00:00</td><td>10</td><td>200.0</td></tr><tr><td>2025-01-02 00:00:00</td><td>null</td><td>300.0</td></tr></tbody></table></div>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
+<pre>Data after merge with match_na=True - null matched null in the integer Lot column
+</pre>
+</div>
+</div>
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedHTMLCommon jp-RenderedHTML jp-OutputArea-output" data-mime-type="text/html" tabindex="0">
+<div><style>
+.dataframe > thead > tr,
+.dataframe > tbody > tr {
+  text-align: right;
+  white-space: pre-wrap;
+}
+</style>
+<small>shape: (3, 3)</small><table border="1" class="dataframe"><thead><tr><th>Date</th><th>Lot</th><th>Price</th></tr><tr><td>datetime[ns]</td><td>i64</td><td>f64</td></tr></thead><tbody><tr><td>2025-01-01 00:00:00</td><td>null</td><td>999.0</td></tr><tr><td>2025-01-01 00:00:00</td><td>10</td><td>200.0</td></tr><tr><td>2025-01-02 00:00:00</td><td>null</td><td>300.0</td></tr></tbody></table></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=274734522b">
+<div class="jp-Cell-inputWrapper" tabindex="0">
+<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
+</div>
+<div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
+</div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
+<p>With <code>match_na=False</code> (the default), the null correction did not match either null row in <code>target</code>'s <code>Lot</code> column, so nothing was updated.</p>
+<p>With <code>match_na=True</code>, the null <code>Lot</code> value matched between <code>source</code> and <code>target</code> at <code>2025-01-01</code>, so only that row was updated. The row with <code>Lot=10</code> at the same timestamp was not affected, and the null row at <code>2025-01-02</code> was not affected because the index did not match.</p>
+<p>Reading a sparse column as pandas returns its missing values as <code>NaN</code> in float columns, <code>None</code> in string columns, <code>0</code> in integer columns and <code>False</code> in boolean columns. Read with <code>output_format="polars"</code> or <code>output_format="pyarrow"</code> to keep them as nulls.</p>
+</div>
+</div>
+</div>
+</div>
 <div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=7m0t30gjnq">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
@@ -6144,10 +6397,10 @@ display(lib.read("datetime_nat_example").data)</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">In [16]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [17]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-16">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-17">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -6189,7 +6442,7 @@ display(lib.read("datetime_nat_example").data)</div>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge — both rows at 2025-01-02 updated"</span><span class="p">)</span>
 <span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"multi_datetime"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-16"># Target: daily prices with a MultiIndex of (date, exchange)
+<div class="clipboard-copy-txt" id="cell-17"># Target: daily prices with a MultiIndex of (date, exchange)
 dates = pd.to_datetime(["2025-01-01", "2025-01-01", "2025-01-02", "2025-01-02", "2025-01-03", "2025-01-03"])
 exchanges = ["NYSE", "LSE", "NYSE", "LSE", "NYSE", "LSE"]
 idx = pd.MultiIndex.from_arrays([dates, exchanges], names=["Date", "Exchange"])
@@ -6438,10 +6691,10 @@ display(lib.read("multi_datetime").data)</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">In [17]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [18]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-17">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-18">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -6473,7 +6726,7 @@ display(lib.read("multi_datetime").data)</div>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge with on=['Exchange'] — only NYSE at 2025-01-02 updated"</span><span class="p">)</span>
 <span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"multi_datetime_on"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-17"># Reset to original data
+<div class="clipboard-copy-txt" id="cell-18"># Reset to original data
 lib.write("multi_datetime_on", multi_target)
 print("Original data")
 display(lib.read("multi_datetime_on").data)
@@ -6712,10 +6965,10 @@ display(lib.read("multi_datetime_on").data)</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">In [18]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [19]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-18">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-19">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -6755,7 +7008,7 @@ display(lib.read("multi_datetime_on").data)</div>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge with on=['Name'] — Phone row updated"</span><span class="p">)</span>
 <span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"catalog"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-18"># Target: product catalog with a MultiIndex of (Category, ProductID)
+<div class="clipboard-copy-txt" id="cell-19"># Target: product catalog with a MultiIndex of (Category, ProductID)
 idx = pd.MultiIndex.from_arrays(
     [["Electronics", "Electronics", "Clothing", "Clothing"],
      [101, 102, 201, 202]],
@@ -7023,10 +7276,10 @@ display(lib.read("catalog").data)</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">In [19]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [20]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-19">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-20">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -7063,7 +7316,7 @@ display(lib.read("catalog").data)</div>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge — new rows appended at the end"</span><span class="p">)</span>
 <span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"inventory_insert"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-19"># Target: a product inventory with a default RangeIndex (non-timeseries)
+<div class="clipboard-copy-txt" id="cell-20"># Target: a product inventory with a default RangeIndex (non-timeseries)
 inventory = pd.DataFrame({
     "SKU": ["A1", "B2", "C3"],
     "Quantity": [10, 20, 30],
@@ -7288,10 +7541,10 @@ display(lib.read("inventory_insert").data)</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">In [20]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [21]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-20">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-21">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -7317,7 +7570,7 @@ display(lib.read("inventory_insert").data)</div>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge — B2 updated in place, new rows appended"</span><span class="p">)</span>
 <span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"inventory_upsert"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-20"># Same target and source, this time updating matched rows as well as inserting new ones
+<div class="clipboard-copy-txt" id="cell-21"># Same target and source, this time updating matched rows as well as inserting new ones
 lib.write("inventory_upsert", inventory)
 print("Original data")
 display(lib.read("inventory_upsert").data)
@@ -7531,10 +7784,10 @@ display(lib.read("inventory_upsert").data)</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">In [21]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="jp-InputPrompt jp-InputArea-prompt">In [22]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-21">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-22">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -7560,7 +7813,7 @@ display(lib.read("inventory_upsert").data)</div>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Data after merge — B2 updated in place, D4 and E5 not inserted"</span><span class="p">)</span>
 <span class="n">display</span><span class="p">(</span><span class="n">lib</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="s2">"inventory_update_only"</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-21"># Same target and source, but this time only updating matched rows — unmatched rows are not inserted
+<div class="clipboard-copy-txt" id="cell-22"># Same target and source, but this time only updating matched rows — unmatched rows are not inserted
 lib.write("inventory_update_only", inventory)
 print("Original data")
 display(lib.read("inventory_update_only").data)
@@ -7782,7 +8035,7 @@ display(lib.read("inventory_update_only").data)</div>
 <div class="jp-InputPrompt jp-InputArea-prompt">In [ ]:</div><div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="CodeMirror cm-s-jupyter">
 <div class="zeroclipboard-container">
-<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-22">
+<clipboard-copy ,="" aria-label="Copy to Clipboard" for="cell-23">
 <div>
 <span class="notice" hidden="">Copied!</span>
 <svg aria-hidden="true" class="clipboard-copy-icon" data-view-component="true" height="20" version="1.1" viewbox="0 0 16 16" width="20">
@@ -7794,7 +8047,7 @@ display(lib.read("inventory_update_only").data)</div>
 </div>
 <div class="highlight-ipynb hl-python"><pre><span></span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-22"></div>
+<div class="clipboard-copy-txt" id="cell-23"></div>
 </div>
 </div>
 </div>

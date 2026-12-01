@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.0.0/technical/contributing/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.1.1/technical/contributing/">
       
       
         <link rel="prev" href="../migration/">
@@ -2502,6 +2502,9 @@ to separately download from <a href="https://www.python.org/downloads/windows/">
 <div class="highlight"><pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>arcticdb<span class="o">[</span>Testing<span class="o">]</span>
 python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>python/tests
 </code></pre></div>
+<p>The moto S3 and GCP simulators used by the tests do not log each HTTP request, including 4xx/5xx responses;
+malformed requests and unhandled server exceptions are still printed to stderr. Set <code>ARCTICDB_MOTO_VERBOSE=1</code>
+to get the per-request log back when debugging a storage test.</p>
 <h2 id="running-c-tests">Running C++ tests<a class="headerlink" href="#running-c-tests" title="Permanent link">&para;</a></h2>
 <p>Configure ArcticDB with TEST=ON (default is OFF):</p>
 <div class="highlight"><pre><span></span><code>cmake<span class="w"> </span>-DPython_EXECUTABLE<span class="o">=</span>&lt;path<span class="w"> </span>to<span class="w"> </span>python&gt;<span class="w"> </span>-DTEST<span class="o">=</span>ON<span class="w"> </span>--preset<span class="w"> </span>linux-debug<span class="w"> </span>cpp

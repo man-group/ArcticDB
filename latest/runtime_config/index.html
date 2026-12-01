@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.0.0/runtime_config/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.1.1/runtime_config/">
       
       
         <link rel="prev" href="../lib_config/">
@@ -1512,6 +1512,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#s3storagechecksummismatchmaxretries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        S3Storage.ChecksumMismatchMaxRetries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#s3storageverifyssl" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2688,6 +2699,31 @@ ARCTICDB_&lt;setting&gt;_str=&lt;value&gt;
 <p class="admonition-title">Has no effect in <code>when_supported</code> checksum mode</p>
 <p>Note if either environment variable <code>AWS_REQUEST_CHECKSUM_CALCULATION</code> or <code>AWS_RESPONSE_CHECKSUM_VALIDATION</code> is set to <code>when_supported</code>, the setting of <code>S3Storage.DeleteObjectsChecksum</code> will have no effect. crc64nvme checksum will always be sent.
 See the <a href="https://docs.aws.amazon.com/sdkref/latest/guide/feature-dataintegrity.html">AWS documentation</a> for more details.</p>
+</div>
+<h3 id="s3storagechecksummismatchmaxretries">S3Storage.ChecksumMismatchMaxRetries<a class="headerlink" href="#s3storagechecksummismatchmaxretries" title="Permanent link">&para;</a></h3>
+<p>Controls retrying an S3 request after a response checksum mismatch, i.e. when the <code>x-amz-checksum-*</code> header of a
+response does not match the body received. The AWS SDK does not retry these by itself.</p>
+<p>A request is retried after a mismatch only while it has been retried fewer than <code>S3Storage.ChecksumMismatchMaxRetries</code>
+times in total, and the AWS SDK's own attempt limit (<code>AWS_MAX_ATTEMPTS</code>) also allows another attempt. The delay between
+retries follows the AWS SDK retry mode (<code>AWS_RETRY_MODE</code>).</p>
+<p>The default is 1. Set it to 0 to disable these retries.</p>
+<p>Each mismatch is logged as a warning. When the retries are exhausted, the read fails with <code>E_S3_RETRYABLE</code>.</p>
+<p>It is read when the S3 client is created, e.g. with <code>ARCTICDB_S3Storage_ChecksumMismatchMaxRetries_int=3</code>.</p>
+<p>Response checksums are only validated if the AWS SDK is asked to, e.g. with
+<code>AWS_RESPONSE_CHECKSUM_VALIDATION=when_supported</code>.</p>
+<div class="admonition warning">
+<p class="admonition-title">Counts every retry of the request, not only checksum mismatches</p>
+<p>The AWS SDK only tracks one retry count per request, covering every error, so this setting is compared against
+that count. A request that hits a mix of retryable errors behaves awkwardly as a result:</p>
+<ul>
+<li>Retries for other errors use it up. With the default of 1, a request that was already retried once for, say, a
+  network error is not retried when it then gets a checksum mismatch, even though it is its first mismatch.</li>
+<li>Retries for checksum mismatches count towards <code>AWS_MAX_ATTEMPTS</code>, so they leave fewer retries for other errors
+  in the same request.</li>
+</ul>
+<p>A request that only hits checksum mismatches is retried up to <code>S3Storage.ChecksumMismatchMaxRetries</code> times, as
+long as <code>AWS_MAX_ATTEMPTS</code> allows it. With the AWS SDK's defaults (<code>AWS_MAX_ATTEMPTS</code> unset), that is at most 2
+retries</p>
 </div>
 <h3 id="s3storageverifyssl">S3Storage.VerifySSL<a class="headerlink" href="#s3storageverifyssl" title="Permanent link">&para;</a></h3>
 <p>Control whether the client should verify the SSL certificate of the storage. If set, this will override the library option set upon library creation.</p>
