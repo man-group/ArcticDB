@@ -74,6 +74,49 @@ TEST(StringUtils, SafeEncodeMixedReverse) {
     ASSERT_EQ(simple, dec);
 }
 
+// A literal '~' followed by two hex digits is read back as an escape, so safe_encode is not injective.
+// Not reachable from the file backend, which uses storage::fs_layout's encoder instead.
+TEST(StringUtils, SafeEncodeDoesNotEscapeEscapeChar) {
+    GTEST_SKIP() << "safe_encode leaves '~' literal while safe_decode reads '~XX' as an escape.";
+    using namespace arcticdb;
+    const std::string input("A~2F");
+    ASSERT_EQ(util::safe_decode(util::safe_encode(input)), input);
+}
+
+TEST(StringUtils, SafeEncodeCollidesWithEscapedSlash) {
+    GTEST_SKIP() << "safe_encode leaves '~' literal, so a symbol holding '~2F' has the same encoding as '/'.";
+    using namespace arcticdb;
+    ASSERT_NE(util::safe_encode("a/b"), util::safe_encode("a~2Fb"));
+}
+
+TEST(StringUtils, SafeEncodeNoZeroPadding) {
+    GTEST_SKIP() << "safe_encode emits a single hex digit for byte values below 0x10, fusing it with the next one.";
+    using namespace arcticdb;
+    const std::string input{
+            "\x01"
+            "A",
+            2
+    };
+    ASSERT_EQ(util::safe_decode(util::safe_encode(input)), input);
+}
+
+TEST(StringUtils, SafeEncodeTrailingLowByte) {
+    GTEST_SKIP() << "safe_encode emits '~1' for byte 0x01, which safe_decode cannot tell from a literal '~'.";
+    using namespace arcticdb;
+    const std::string input{"a\x01", 2};
+    ASSERT_EQ(util::safe_decode(util::safe_encode(input)), input);
+}
+
+// Every byte above 127 round-trips today, but std::isalnum on a negative char is undefined behaviour and a
+// different libc may classify these bytes differently.
+TEST(StringUtils, SafeDecodeHighBytesIsDefined) {
+    using namespace arcticdb;
+    for (int value = 0x80; value < 0x100; ++value) {
+        const std::string input(1, static_cast<char>(value));
+        ASSERT_EQ(util::safe_decode(util::safe_encode(input)), input) << value;
+    }
+}
+
 TEST(StringUtils, StripAsciiPaddingRemovesTrailingNulls) {
     using namespace arcticdb;
     ASSERT_EQ(util::strip_ascii_padding(std::string_view("ab\0\0", 4)), "ab");
