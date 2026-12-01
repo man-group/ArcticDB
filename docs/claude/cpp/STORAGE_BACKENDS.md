@@ -135,6 +135,8 @@ ac = Arctic("azure://Container=mycontainer;AccountName=myaccount;AccountKey=KEY;
 
 ## File Backed Storage
 
+Stores keys as files in a plain directory tree.
+
 ### URI Format
 
 ```
@@ -153,11 +155,44 @@ No config options available.
 | `cpp/arcticdb/storage/file_backed/file_backed_storage.cpp` | FileBackedStorage implementation |
 | `cpp/arcticdb/storage/file_backed/posix_interface.hpp` | Abstract class hiding POSIX system calls |
 | `cpp/arcticdb/storage/file_backed/real_posix.hpp` | Concrete implementation of POSIX system calls |
-| `cpp/arcticdb/storage/test/faulty_posix.hpp` | Concrete implementation of POSIX system calls |
+| `cpp/arcticdb/storage/test/faulty_posix.hpp` | Inject faults into POSIX system calls for tests |
 
 The posix interface serves as a hook to inject file system faults in unit tests. The backend should be
 resilient to known file system failure modes. Some errors can be retried, while others are fatal. In all
 circumstances, the implementation should guarantee the data on disk is not corrupted.
+
+### On-disk layout
+
+`fs_layout` defines the path of every key:
+
+| Key class | Path |
+|---|---|
+| Atom | `<library>/<key type>/<id shard>/<hash shard>/<file>` |
+| Ref | `<library>/<key type>/<id shard>/<file>` |
+
+Each shard is one of 1000 directories. The id shard is `murmur3_32(symbol) % 1000` for string ids, and the
+numeric id itself for numeric ones. The hash shard is `content_hash % 1000`, which has worked well for the
+pre-existing `s3/nfs_backed_storage.cpp`.
+
+The two levels exist because NFS locks directories before it allows creating a file. A single writer can
+only go faster by writing into many directories.
+
+Deleting a key removes the shard directories it leaves empty, walking up to but never past the key-type
+directory. A shard whose removal fails is not an error, since another writer may have just put a key in it.
+
+### File names
+
+Names mimic the existing NfsBackedStorage scheme with some modifications.
+1. The key's component fields are separated with a '%' rather than a '*'. This is in service of Windows,
+   where * is a reserved character.
+2. Symbol names and start/end index values are subject to escaping characters  outside `[A-Za-z0-9._-]`.
+   Each such character becomes `~` plus two uppercase hex digits. This replaces util::safe_encode, which
+   leaves ~ unescaped and does not pad its hex digits, so "a~2Fb" and "a/b" share an encoding. That's a
+   pre-existing collision shortcoming that does not carry over to the new storage engine.
+
+The leading byte of every name is the key descriptor's identifier, which is itself `*`, so every name begins
+with `%2A`. `key_from_file_name` reverses the two passes and hands the result to
+`entity::variant_key_from_bytes`. Names beginning with anything else are not keys and are skipped by iteration.
 
 ### Limitations
 
@@ -169,11 +204,6 @@ in production.
 * Symbol names are a substring of the names of files, which store the symbol's keys. As a result,
   symbol names' lengths are subject to the file system's path limits. Precise character limits are
   still not set in stone.
-* Symbol names are overly restrictive. "/" is interpreted by the implementation as a subdirectory
-  separator leading to file not found errors. While Windows is not yet supported, a future implementation
-  would be even more restrictive of the symbol names, since additional characters are forbidden there:
-  '?', '!', '*', '\\', ':', '"', '|', '/'. A mangling scheme may be introduced by which this restriction
-  is relaxed, which would cause existing written data to be unreadable by future client versions.
 
 ## LMDB Storage
 
