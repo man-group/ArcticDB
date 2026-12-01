@@ -6,7 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#ifdef ARCTICDB_USE_MIMALLOC
+#ifdef ARCTICDB_MIMALLOC_NEW_DELETE
 #ifdef _MSC_VER
 #pragma warning(push, 0)
 #endif
