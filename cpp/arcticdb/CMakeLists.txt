@@ -1147,7 +1147,19 @@ if(${TEST})
     unset(Python_USE_STATIC_LIBS)
     find_package(Python 3 COMPONENTS Interpreter Development REQUIRED)
     find_package(Arrow REQUIRED)
-    find_package(rapidcheck REQUIRED)
+    if(WIN32 AND ARCTICDB_USING_CONDA)
+        # conda-forge's rapidcheck is a DLL on Windows. Its headers use static data members defined in the library,
+        # which cannot be imported from a DLL without dllimport annotations, so it is built statically from the submodule.
+        block()
+            set(BUILD_SHARED_LIBS OFF)
+            set(RC_ENABLE_GTEST ON CACHE BOOL "" FORCE)
+            # /Zi would write every object's debug info to one .pdb, which breaks parallel and sccache builds
+            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/rapidcheck ${CMAKE_BINARY_DIR}/third_party/rapidcheck EXCLUDE_FROM_ALL)
+        endblock()
+    else()
+        find_package(rapidcheck REQUIRED)
+    endif()
     find_package(benchmark REQUIRED)
 
     python_utils_dump_vars_if_enabled("Python for test compilation")
