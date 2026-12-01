@@ -16,10 +16,6 @@ add_subdirectory(lmdbcxx)
 # conda-forge's mimalloc is a DLL whose redirect module replaces malloc for the whole process. Conda builds compile a
 # static copy instead, used only through arcticdb_ext's explicit mi_* calls.
 if(ARCTICDB_MIMALLOC_ENABLED AND ARCTICDB_USING_CONDA)
-    if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/mimalloc/CMakeLists.txt)
-        message(FATAL_ERROR "cpp/third_party/mimalloc is empty. Run `git submodule update --init cpp/third_party/mimalloc`, "
-                            "or configure with -DARCTICDB_USE_MIMALLOC=OFF.")
-    endif()
     set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
     set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
     set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
