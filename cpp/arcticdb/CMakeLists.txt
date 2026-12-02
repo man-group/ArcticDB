@@ -596,7 +596,6 @@ set(arcticdb_srcs
         storage/mongo/mongo_instance.cpp
         storage/mock/mongo_mock_client.cpp
         storage/mongo/mongo_storage.cpp
-        storage/s3/aws_provider_chain.cpp
         storage/s3/nfs_backed_storage.cpp
         storage/s3/ec2_utils.cpp
         storage/s3/s3_api.cpp
