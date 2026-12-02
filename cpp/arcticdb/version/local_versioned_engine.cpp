@@ -2724,15 +2724,19 @@ static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
 }
 
 static double dedup_ratio(
-        std::span<const DataKeyCellCount> cell_counts, ankerl::unordered_dense::set<AtomKey>& seen_data_keys
+        std::span<const DataKeyCellCount> cell_counts, ankerl::unordered_dense::set<AtomKey>& prev_version_data_keys
 ) {
+    ankerl::unordered_dense::set<AtomKey> new_data_keys;
+    new_data_keys.reserve(cell_counts.size());
     size_t newly_added_cells = 0;
     size_t total_cells = 0;
     for (const auto& [data_key, num_cells] : cell_counts) {
         total_cells += num_cells;
-        if (seen_data_keys.insert(data_key).second)
+        new_data_keys.insert(data_key);
+        if (!prev_version_data_keys.contains(data_key))
             newly_added_cells += num_cells;
     }
+    std::swap(prev_version_data_keys, new_data_keys);
 
     return total_cells != 0 ? 1 - static_cast<double>(newly_added_cells) / static_cast<double>(total_cells) : 0.0;
 }
