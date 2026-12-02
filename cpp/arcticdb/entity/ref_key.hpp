@@ -11,6 +11,7 @@
 #include <arcticdb/entity/types.hpp>
 #include <fmt/format.h>
 #include <arcticdb/entity/key.hpp>
+#include <arcticdb/util/hash.hpp>
 
 namespace arcticdb::entity {
 class RefKey {
@@ -86,7 +87,7 @@ struct formatter<RefKey> {
 namespace std {
 template<>
 struct hash<arcticdb::entity::RefKey> {
-    inline arcticdb::HashedValue operator()(const arcticdb::entity::RefKey& k) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::entity::RefKey& k) const noexcept {
         return arcticdb::hash(k.view());
     }
 };

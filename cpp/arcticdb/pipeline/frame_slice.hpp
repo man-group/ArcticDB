@@ -354,14 +354,14 @@ struct formatter<arcticdb::pipelines::RangesAndKey> {
 namespace std {
 template<>
 struct hash<arcticdb::pipelines::RowRange> {
-    inline arcticdb::HashedValue operator()(const arcticdb::pipelines::RowRange& row_range) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::pipelines::RowRange& row_range) const noexcept {
         return std::hash<std::pair<size_t, size_t>>{}(*reinterpret_cast<const std::pair<size_t, size_t>*>(&row_range));
     }
 };
 
 template<>
 struct hash<arcticdb::pipelines::ColRange> {
-    inline arcticdb::HashedValue operator()(const arcticdb::pipelines::ColRange& col_range) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::pipelines::ColRange& col_range) const noexcept {
         return std::hash<std::pair<size_t, size_t>>{}(*reinterpret_cast<const std::pair<size_t, size_t>*>(&col_range));
     }
 };
