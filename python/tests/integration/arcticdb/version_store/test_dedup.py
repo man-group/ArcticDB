@@ -398,7 +398,7 @@ def test_de_dup_with_tombstones_multiple(basic_store_factory):
 @pytest.mark.storage
 def test_snapshot_dedup_basic(basic_store_factory):
     lib = basic_store_factory(
-        column_group_size=2, segment_row_size=2, de_duplication=True, use_tombstones=True  # , snapshot_dedup=True
+        column_group_size=2, segment_row_size=2, de_duplication=True, use_tombstones=True, snapshot_dedup=True
     )
     symbol = "test_snapshot_dedup_basic"
 
