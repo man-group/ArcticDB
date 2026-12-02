@@ -438,14 +438,14 @@ class LocalVersionedEngine : public VersionedEngine {
      * 1 indicates the version consists entirely of segments shared with earlier versions.
      *
      * The calculation uses the segments' row and column sizes as a proxy for size on disk, which does
-     * not take into account variable-length encodings such as strings.
+     * not take into account compression or variable-length encodings such as strings.
      *
      * @param stream_ids
      * @throws NoDataFoundException
      *
      * @return Mapping from symbol version number to measure of de-duplicated data.
      */
-    std::unordered_map<std::tuple<StreamId, VersionId>, double> batch_dedup_ratios_internal(
+    std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> batch_dedup_ratios_internal(
             const std::vector<StreamId>& stream_ids
     ) override;
 

@@ -310,7 +310,7 @@ class PythonVersionStore : public LocalVersionedEngine {
             const bool prune_previous_versions
     );
 
-    std::unordered_map<std::tuple<StreamId, VersionId>, double> batch_dedup_ratios(
+    std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> batch_dedup_ratios(
             const std::vector<StreamId>& stream_ids
     );
 
