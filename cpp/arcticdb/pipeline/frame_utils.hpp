@@ -55,6 +55,8 @@ inline size_t get_max_string_size(
     return max_length;
 }
 
+// The returned TSD shares a std::shared_ptr<FieldCollection> with the input StreamDescriptor, which is error-prone.
+// However, it is sometimes the desired behaviour.
 TimeseriesDescriptor make_timeseries_descriptor(
         size_t total_rows, const StreamDescriptor& desc,
         const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,
