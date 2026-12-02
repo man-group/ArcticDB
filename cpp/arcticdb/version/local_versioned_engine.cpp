@@ -2746,50 +2746,56 @@ using VersionDedupRatios = std::vector<std::tuple<VersionId, double>>;
 std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::batch_dedup_ratios_internal(
         const std::vector<StreamId>& stream_ids
 ) {
+    // TODO: Could provide Config tunables for these if we see a need for it. Both values serve to bound
+    // the amount of data held in RAM during calculation.
+    const size_t symbol_concurrency = async::TaskScheduler::instance()->io_thread_count();
+    const size_t version_concurrency = symbol_concurrency;
+
     const MasterSnapshotMap snap_map =
             get_master_snapshots_map(store(), std::unordered_set<StreamId>{stream_ids.begin(), stream_ids.end()});
 
-    auto per_symbol_scan = [this, &snap_map](const StreamId& stream_id) -> folly::Future<VersionDedupRatios> {
+    auto per_symbol_scan = [this, &snap_map, version_concurrency](const StreamId& stream_id
+                           ) -> folly::Future<VersionDedupRatios> {
         std::vector<AtomKeyPacked> all_version_keys =
                 gather_all_live_versions(store(), version_map(), snap_map, stream_id);
+        const size_t num_version_keys = all_version_keys.size();
 
         if (all_version_keys.empty())
             return VersionDedupRatios{};
 
-        auto fut_cell_counts_per_version =
-                util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(all_version_keys.size());
-        // TODO: Use a window for this too. Keeping too many segments in memory could be dire,
-        //       and I think I can get away with a window because the algorithm here is a reduce().
-        //       I just need to amortize the I/O, and especially need to amortize the possible second
-        //       pointer chase from multi keys.
-        //       Even with window, the number of allocations here is insane though. Vectors everywhere.
-        for (const AtomKeyPacked& key : all_version_keys) {
-            fut_cell_counts_per_version.emplace_back(read_cell_counts(store(), key.to_atom_key(stream_id)));
-        }
-        // Sharp edge: collect() intentional. In the event of exception, unwind. Rely on the outer collectAll()
-        // to keep captures alive for any futures still being executed.
-        // If any of the keys fail to load, there isn't a good partial result to report.
-        return folly::collect(fut_cell_counts_per_version)
-                .via(&async::cpu_executor())
-                .thenValue([all_version_keys = std::move(all_version_keys),
-                            stream_id](std::vector<std::vector<DataKeyCellCount>>&& cell_counts_per_version) {
-                    ankerl::unordered_dense::set<AtomKey> seen_data_keys;
-                    auto partial_results =
-                            util::reserve_vector<std::tuple<VersionId, double>>(cell_counts_per_version.size());
-                    for (size_t i = 0; i < cell_counts_per_version.size(); ++i) {
-                        partial_results.emplace_back(
-                                all_version_keys[i].version_id(),
-                                dedup_ratio(cell_counts_per_version[i], seen_data_keys)
-                        );
-                    }
+        using VersionDataCellCounts = std::pair<VersionId, std::vector<DataKeyCellCount>>;
+        std::vector<folly::Future<VersionDataCellCounts>> version_data_cell_counts = folly::window(
+                &async::cpu_executor(),
+                std::move(all_version_keys),
+                [store = store(), stream_id](const AtomKeyPacked& key) {
+                    return read_cell_counts(store, key.to_atom_key(stream_id))
+                            .thenValueInline([version_id = key.version_id()](std::vector<DataKeyCellCount>&& counts) {
+                                return std::pair{version_id, std::forward<decltype(counts)>(counts)};
+                            });
+                },
+                version_concurrency
+        );
 
-                    return partial_results;
-                });
+        struct DedupFoldState {
+            ankerl::unordered_dense::set<AtomKey> seen_data_keys;
+            VersionDedupRatios ratios;
+        };
+
+        auto compare_with_prev_version = [](DedupFoldState&& state, VersionDataCellCounts&& version_and_counts) {
+            auto& [version_id, counts] = version_and_counts;
+            state.ratios.emplace_back(version_id, dedup_ratio(counts, state.seen_data_keys));
+            return std::move(state);
+        };
+
+        DedupFoldState fold_state;
+        fold_state.ratios.reserve(num_version_keys);
+        return folly::reduce(std::move(version_data_cell_counts), std::move(fold_state), compare_with_prev_version)
+                .thenValueInline([](DedupFoldState&& state) { return std::move(state.ratios); });
     };
 
-    const size_t window_size = async::TaskScheduler::instance()->io_thread_count();
     std::vector<folly::Try<VersionDedupRatios>> results =
-            folly::collectAll(folly::window(&async::io_executor(), stream_ids, per_symbol_scan, window_size)).get();
+            folly::collectAll(folly::window(&async::io_executor(), stream_ids, per_symbol_scan, symbol_concurrency))
+                    .get();
 
     return transform_batch_items_or_throw(std::move(results), stream_ids, TransformBatchResultsFlags{});
 }
