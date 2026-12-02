@@ -12,7 +12,7 @@ from arcticdb_ext.codec import decode_segment
 from arcticdb_ext.storage import KeyType
 from arcticdb_ext.stream import SegmentInMemory
 from arcticdb_ext.tools import LibraryTool as LibraryToolImpl
-from arcticdb_ext.version_store import AtomKey, RefKey
+from arcticdb_ext.version_store import AtomKey, DataError, RefKey
 from arcticdb.version_store._normalization import (
     denormalize_dataframe,
     normalize_dataframe,
@@ -254,19 +254,28 @@ class LibraryTool(LibraryToolImpl):
     def write_segment_in_memory(self, symbol: str, segment: SegmentInMemory, slicing: Slicing):
         self._nvs.version_store._test_write_versioned_segment(symbol, segment, False, slicing)
 
-    def batch_dedup_ratios(self, symbols: Sequence[str]) -> Dict[Tuple[str, int], float]:
+    def batch_dedup_ratios(self, symbols: Sequence[str]) -> List[List[Tuple[str, float]] | DataError]:
         """
-        For each (symbol, version) pair, report amount of data, which is shared with earlier versions.
-        The amounts are floats in the range 0 to 1. 0 indicates no data segments are shared, 1 indicates
-        the version consists entirely of segments shared with earlier versions.
+        For each (symbol, version) pair, report amount of cells in the dataframe, which is shared with
+        earlier versions. The amounts are floats in the range 0 to 1. 0 indicates no data segments are
+        shared, 1 indicates the version consists entirely of segments shared with earlier versions.
 
-        Will raise if any of the symbols do not exist.
+        The calculation uses the segments' row and column sizes as a proxy for size on disk, which does
+        not take into account compression or variable-length encodings such as strings.
 
         Examples
         --------
 
+        >>> ac = Arctic(...)
+        >>> lib = ac.create_library(
+        >>>     "user.dedup_test",
+        >>>     library_options=arcticdb.options.LibraryOptions(dedup=True, rows_per_segment=10)
+        >>> )
         >>> lib.write("symbol", pd.Series(np.arange(10), index=pd.date_range("2020-01-01", periods=10)))
         >>> lib.write("symbol", pd.Series(np.arange(20), index=pd.date_range("2020-01-01", periods=20)))
+        >>> lib._dev_tools.library_tool().batch_dedup_ratios(["symbol"])
+
+        Outputs: [[(0, 0.0), (1, 0.5)]]
 
         Parameters
         ----------
@@ -275,7 +284,8 @@ class LibraryTool(LibraryToolImpl):
 
         Returns
         -------
-        dict[tuple[str, int], float]
-            Mapping from symbol version number to measure of de-duplicated data.
+        List[List[Tuple[str, float]] | DataError]
+            Same length as `symbols` argument. Each element is either a propagated exception or a list
+            of tuples (version_number, de-duplication measurement).
         """
         return self._nvs.version_store.batch_dedup_ratios(symbols)

@@ -2620,9 +2620,7 @@ VersionedItem LocalVersionedEngine::merge_internal(
             .get();
 }
 
-namespace {
-
-void extract_live_versions_from_snapshot_map(
+static void extract_live_versions_from_snapshot_map(
         const MasterSnapshotMap& snap_map, const StreamId& stream_id,
         std::back_insert_iterator<std::vector<AtomKeyPacked>> out
 ) {
@@ -2640,7 +2638,7 @@ void extract_live_versions_from_snapshot_map(
  * @param stream_id
  * @param out
  */
-void gather_all_live_versions(
+static void gather_all_live_versions(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
         const MasterSnapshotMap& snap_map, const StreamId& stream_id,
         std::back_insert_iterator<std::vector<AtomKeyPacked>> out
@@ -2673,10 +2671,9 @@ struct DataKeyCellCount {
     size_t cell_count;
 };
 
-std::vector<DataKeyCellCount> get_data_key_cell_counts(SegmentInMemory&& table_index_segment) {
-    std::vector<DataKeyCellCount> result;
+static std::vector<DataKeyCellCount> get_data_key_cell_counts(SegmentInMemory&& table_index_segment) {
     const pipelines::index::IndexSegmentReader isr(std::move(table_index_segment));
-    result.reserve(isr.size());
+    auto result = util::reserve_vector<DataKeyCellCount>(isr.size());
     for (const SliceAndKey& slice_and_key : isr) {
         const FrameSlice& slice = slice_and_key.slice();
         result.emplace_back(slice_and_key.key(), slice.rows().diff() * slice.columns().diff());
@@ -2684,7 +2681,7 @@ std::vector<DataKeyCellCount> get_data_key_cell_counts(SegmentInMemory&& table_i
     return result;
 }
 
-folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
+static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
         const std::shared_ptr<Store>& store, const AtomKey& index_key
 ) {
     return store->read(index_key)
@@ -2694,8 +2691,9 @@ folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
                     ) -> folly::Future<std::vector<DataKeyCellCount>> {
                         auto& [key, segment] = key_segment;
                         if (variant_key_type(key) == KeyType::MULTI_KEY) {
-                            std::vector<folly::Future<std::vector<DataKeyCellCount>>> sub_counts;
-                            sub_counts.reserve(segment.row_count());
+                            auto sub_counts = util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(
+                                    segment.row_count()
+                            );
                             util::check(
                                     segment.row_count() <= std::numeric_limits<ssize_t>::max(),
                                     "Segment had {} rows which exceeds ssize_t limits",
@@ -2729,7 +2727,7 @@ folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
             );
 }
 
-double dedup_ratio(
+static double dedup_ratio(
         std::span<const DataKeyCellCount> cell_counts, ankerl::unordered_dense::set<AtomKey>& seen_data_keys
 ) {
     size_t newly_added_cells = 0;
@@ -2743,30 +2741,23 @@ double dedup_ratio(
     return total_cells != 0 ? 1 - static_cast<double>(newly_added_cells) / static_cast<double>(total_cells) : 0.0;
 }
 
-} // namespace
+using VersionDedupRatios = std::vector<std::tuple<VersionId, double>>;
 
-std::unordered_map<std::tuple<StreamId, VersionId>, double> LocalVersionedEngine::batch_dedup_ratios_internal(
+std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::batch_dedup_ratios_internal(
         const std::vector<StreamId>& stream_ids
 ) {
     const MasterSnapshotMap snap_map =
             get_master_snapshots_map(store(), std::unordered_set<StreamId>{stream_ids.begin(), stream_ids.end()});
 
-    std::unordered_map<std::tuple<StreamId, VersionId>, double> result;
-    std::mutex result_mutex;
-
-    auto per_symbol_scan = [this, &snap_map, &result, &result_mutex](const StreamId& stream_id
-                           ) -> folly::Future<folly::Unit> {
+    auto per_symbol_scan = [this, &snap_map](const StreamId& stream_id) -> folly::Future<VersionDedupRatios> {
         std::vector<AtomKeyPacked> all_version_keys;
         gather_all_live_versions(store(), version_map(), snap_map, stream_id, std::back_inserter(all_version_keys));
 
-        // TODO: Non-existent stream_id leads to no exceptions and empty keys, so we need an explicit throw.
         if (all_version_keys.empty())
-            throw arcticdb::storage::NoDataFoundException(
-                    fmt::format("batch_dedup_ratios: version not found for symbol '{}'", stream_id)
-            );
+            return VersionDedupRatios{};
 
-        std::vector<folly::Future<std::vector<DataKeyCellCount>>> fut_cell_counts_per_version;
-        fut_cell_counts_per_version.reserve(all_version_keys.size());
+        auto fut_cell_counts_per_version =
+                util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(all_version_keys.size());
         // TODO: Use a window for this too. Keeping too many segments in memory could be dire,
         //       and I think I can get away with a window because the algorithm here is a reduce().
         //       I just need to amortize the I/O, and especially need to amortize the possible second
@@ -2780,12 +2771,11 @@ std::unordered_map<std::tuple<StreamId, VersionId>, double> LocalVersionedEngine
         // If any of the keys fail to load, there isn't a good partial result to report.
         return folly::collect(fut_cell_counts_per_version)
                 .via(&async::cpu_executor())
-                .thenValue([all_version_keys = std::move(all_version_keys), stream_id, &result, &result_mutex](
-                                   std::vector<std::vector<DataKeyCellCount>>&& cell_counts_per_version
-                           ) {
+                .thenValue([all_version_keys = std::move(all_version_keys),
+                            stream_id](std::vector<std::vector<DataKeyCellCount>>&& cell_counts_per_version) {
                     ankerl::unordered_dense::set<AtomKey> seen_data_keys;
-                    std::vector<std::tuple<VersionId, double>> partial_results;
-                    partial_results.reserve(cell_counts_per_version.size());
+                    auto partial_results =
+                            util::reserve_vector<std::tuple<VersionId, double>>(cell_counts_per_version.size());
                     for (size_t i = 0; i < cell_counts_per_version.size(); ++i) {
                         partial_results.emplace_back(
                                 all_version_keys[i].version_id(),
@@ -2793,28 +2783,15 @@ std::unordered_map<std::tuple<StreamId, VersionId>, double> LocalVersionedEngine
                         );
                     }
 
-                    std::lock_guard lock(result_mutex);
-                    for (auto& [version_id, ratio] : partial_results) {
-                        result[std::make_tuple(stream_id, version_id)] = ratio;
-                    }
+                    return partial_results;
                 });
     };
 
     const size_t window_size = async::TaskScheduler::instance()->io_thread_count();
-    std::vector<folly::Try<folly::Unit>> results =
+    std::vector<folly::Try<VersionDedupRatios>> results =
             folly::collectAll(folly::window(stream_ids, per_symbol_scan, window_size)).get();
-    // Propagate first encountered error to the caller, if any.
-    for (size_t i = 0; i < results.size(); ++i) {
-        try {
-            results[i].throwUnlessValue();
-        } catch (const arcticdb::storage::NoDataFoundException&) {
-            throw;
-        } catch (const std::exception& e) {
-            util::raise_rte("batch_dedup_ratios failed for symbol '{}': {}", stream_ids[i], e.what());
-        }
-    }
 
-    return result;
+    return transform_batch_items_or_throw(std::move(results), stream_ids, TransformBatchResultsFlags{});
 }
 
 } // namespace arcticdb::version_store
