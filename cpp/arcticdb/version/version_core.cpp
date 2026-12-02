@@ -3114,9 +3114,7 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
         const auto existing_range = pipeline_context->index_range();
         if (!existing_range.specified_ || query_range.end_ > existing_range.end_) {
             const ReadIncompletesFlags read_incompletes_flags{
-                    .dynamic_schema = opt_false(read_options.dynamic_schema()),
-                    .has_active_version = has_active_version,
-                    .is_tickstreaming_incomplete_on = read_options.is_tickstreaming_incomplete_on()
+                    .dynamic_schema = opt_false(read_options.dynamic_schema()), .has_active_version = has_active_version
             };
             read_incompletes_to_pipeline(
                     store, pipeline_context, std::nullopt, read_query, read_options, read_incompletes_flags
