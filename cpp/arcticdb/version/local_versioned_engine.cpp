@@ -2720,22 +2720,29 @@ static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
             );
 }
 
-static double dedup_ratio(
-        std::span<const DataKeyCellCount> cell_counts, ankerl::unordered_dense::set<AtomKey>& prev_version_data_keys
+struct DedupMeasurement {
+    double ratio;
+    ankerl::unordered_dense::set<AtomKey> cur_version_data_keys;
+};
+
+static DedupMeasurement dedup_ratio(
+        std::span<const DataKeyCellCount> data_cell_counts,
+        const ankerl::unordered_dense::set<AtomKey>& prev_version_data_keys
 ) {
-    ankerl::unordered_dense::set<AtomKey> new_data_keys;
-    new_data_keys.reserve(cell_counts.size());
+    ankerl::unordered_dense::set<AtomKey> cur_version_data_keys;
+    cur_version_data_keys.reserve(data_cell_counts.size());
     size_t newly_added_cells = 0;
     size_t total_cells = 0;
-    for (const auto& [data_key, num_cells] : cell_counts) {
+    for (const auto& [data_key, num_cells] : data_cell_counts) {
         total_cells += num_cells;
-        new_data_keys.insert(data_key);
+        cur_version_data_keys.insert(data_key);
         if (!prev_version_data_keys.contains(data_key))
             newly_added_cells += num_cells;
     }
-    std::swap(prev_version_data_keys, new_data_keys);
 
-    return total_cells != 0 ? 1 - static_cast<double>(newly_added_cells) / static_cast<double>(total_cells) : 0.0;
+    double ratio =
+            total_cells != 0 ? 1 - static_cast<double>(newly_added_cells) / static_cast<double>(total_cells) : 0.0;
+    return DedupMeasurement(ratio, std::move(cur_version_data_keys));
 }
 
 using VersionDedupRatios = std::vector<std::tuple<VersionId, double>>;
@@ -2782,9 +2789,10 @@ std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::b
         };
 
         auto append_ratio_and_advance_seen = [](DedupFoldState&& state, VersionCellCounts&& version_and_counts) {
-            ankerl::unordered_dense::set<AtomKey> newly_seen_data_keys;
-            auto& [version_id, counts] = version_and_counts;
-            state.ratios.emplace_back(version_id, dedup_ratio(counts, state.seen_data_keys));
+            auto& [version_id, data_cell_counts] = version_and_counts;
+            DedupMeasurement measurement = dedup_ratio(data_cell_counts, state.seen_data_keys);
+            state.seen_data_keys = std::move(measurement.cur_version_data_keys);
+            state.ratios.emplace_back(version_id, measurement.ratio);
             return std::move(state);
         };
 
