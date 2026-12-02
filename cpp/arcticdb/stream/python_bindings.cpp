@@ -17,8 +17,6 @@
 #include <arcticdb/entity/protobuf_mappings.hpp>
 #include <arcticdb/entity/types_proto.hpp>
 
-namespace py = pybind11;
-
 namespace arcticdb {
 using namespace arcticdb::python_util;
 
