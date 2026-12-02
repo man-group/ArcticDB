@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 #include <sparrow/c_interface.hpp>
@@ -63,6 +64,6 @@ struct ArrowOutputFrame {
 
     std::vector<RecordBatchData> extract_record_batches();
 
-    [[nodiscard]] std::size_t num_blocks() const;
+    [[nodiscard]] size_t num_blocks() const;
 };
 } // namespace arcticdb
