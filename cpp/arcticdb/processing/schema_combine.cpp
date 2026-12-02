@@ -57,7 +57,7 @@ std::string SchemaCombineOptions::name() const {
 
 SchemaCombineOptions within_symbol_combine_options(
         bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id,
-        bool is_tickstreaming_incomplete_on
+        IndexTimezoneMismatchPolicy index_timezone_mismatch
 ) {
     const auto missing_column = dynamic_schema ? MissingColumnPolicy::KEEP : MissingColumnPolicy::STRICT;
     const auto type_promotion = dynamic_schema ? TypePromotionPolicy::DYNAMIC : TypePromotionPolicy::STATIC;
@@ -66,7 +66,7 @@ SchemaCombineOptions within_symbol_combine_options(
             RequiredNameMismatchPolicy::RAISE,
             operation,
             std::move(stream_id),
-            is_tickstreaming_incomplete_on};
+            index_timezone_mismatch};
 }
 
 SchemaCombineOptions append_options(bool dynamic_schema) {
@@ -84,7 +84,7 @@ SchemaCombineOptions concat_options(JoinType join_type) {
             RequiredNameMismatchPolicy::RECONCILE_TO_UNNAMED,
             NormalizationOperation::CONCAT,
             std::nullopt,
-            false};
+            IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR};
 }
 
 namespace {
@@ -804,8 +804,8 @@ void accumulate_multi_index(
 }
 
 void accumulate_index(PandasIndex& res_index, const PandasIndex& other_index, const SchemaCombineOptions& options) {
-    // Temporary: tick streaming reads keep the existing timezone, as before 7.0.0
-    if (other_index.tz() != res_index.tz() && !options.is_tickstreaming_incomplete_on) {
+    if (other_index.tz() != res_index.tz() &&
+        options.index_timezone_mismatch == IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR) {
         on_timezone_mismatch(options, "Index", res_index.tz(), other_index.tz());
         res_index.clear_tz();
     }

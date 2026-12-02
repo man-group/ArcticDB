@@ -62,7 +62,10 @@ IncompleteSchemas combine_incomplete_schemas(
             !incompletes.empty(), "combine_incomplete_schemas requires at least one incomplete segment"
     );
     const auto options = within_symbol_combine_options(
-            flags.dynamic_schema, NormalizationOperation::INCOMPLETE, stream_id, !flags.via_iteration
+            flags.dynamic_schema,
+            NormalizationOperation::INCOMPLETE,
+            stream_id,
+            flags.via_iteration ? IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR : IndexTimezoneMismatchPolicy::KEEP_FIRST
     );
 
     const auto schema_of = [&](const AppendMapEntry& entry) {
