@@ -2789,7 +2789,7 @@ std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::b
 
     const size_t window_size = async::TaskScheduler::instance()->io_thread_count();
     std::vector<folly::Try<VersionDedupRatios>> results =
-            folly::collectAll(folly::window(stream_ids, per_symbol_scan, window_size)).via(&async::io_executor()).get();
+            folly::collectAll(folly::window(&async::io_executor(), stream_ids, per_symbol_scan, window_size)).get();
 
     return transform_batch_items_or_throw(std::move(results), stream_ids, TransformBatchResultsFlags{});
 }
