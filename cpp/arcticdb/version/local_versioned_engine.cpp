@@ -2666,9 +2666,6 @@ static std::vector<AtomKeyPacked> gather_all_live_versions(
 
 struct DataKeyCellCount {
     // Due to possibility of MULTI_KEYs (recursive normalizers), we must track full AtomKeys.
-    // Unit test covers corner case where de-duplication can lead to multi keys pointing at
-    // index keys whose data key entries have more than one unique StreamId. Can't rely on the
-    // StreamId inherited from the version key.
     AtomKey data_key;
     size_t cell_count;
 };
@@ -2684,21 +2681,21 @@ static std::vector<DataKeyCellCount> get_data_key_cell_counts(SegmentInMemory&& 
 }
 
 static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
-        const std::shared_ptr<Store>& store, const AtomKey& index_key
+        const std::shared_ptr<Store>& store, const AtomKey& version_key
 ) {
-    return store->read(index_key)
+    return store->read(version_key)
             .via(&async::cpu_executor())
             .thenValue(
                     [store](std::pair<entity::VariantKey, SegmentInMemory>&& key_segment
                     ) -> folly::Future<std::vector<DataKeyCellCount>> {
                         auto& [key, segment] = key_segment;
                         if (variant_key_type(key) == KeyType::MULTI_KEY) {
-                            auto sub_counts = util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(
-                                    segment.row_count()
-                            );
                             util::check(
                                     segment.row_count() <= std::numeric_limits<ssize_t>::max(),
                                     "Segment had {} rows which exceeds ssize_t limits",
+                                    segment.row_count()
+                            );
+                            auto sub_counts = util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(
                                     segment.row_count()
                             );
                             ssize_t row_count = static_cast<ssize_t>(segment.row_count());
@@ -2751,26 +2748,29 @@ std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::b
     const size_t symbol_concurrency = async::TaskScheduler::instance()->io_thread_count();
     const size_t version_concurrency = symbol_concurrency;
 
-    const MasterSnapshotMap snap_map =
+    const MasterSnapshotMap master_snapshot_map =
             get_master_snapshots_map(store(), std::unordered_set<StreamId>{stream_ids.begin(), stream_ids.end()});
 
-    auto per_symbol_scan = [this, &snap_map, version_concurrency](const StreamId& stream_id
-                           ) -> folly::Future<VersionDedupRatios> {
+    auto scan_symbol = [this, &master_snapshot_map, version_concurrency](const StreamId& stream_id
+                       ) -> folly::Future<VersionDedupRatios> {
         std::vector<AtomKeyPacked> all_version_keys =
-                gather_all_live_versions(store(), version_map(), snap_map, stream_id);
+                gather_all_live_versions(store(), version_map(), master_snapshot_map, stream_id);
         const size_t num_version_keys = all_version_keys.size();
 
         if (all_version_keys.empty())
             return VersionDedupRatios{};
 
-        using VersionDataCellCounts = std::pair<VersionId, std::vector<DataKeyCellCount>>;
-        std::vector<folly::Future<VersionDataCellCounts>> version_data_cell_counts = folly::window(
+        using VersionCellCounts = std::pair<VersionId, std::vector<DataKeyCellCount>>;
+        std::vector<folly::Future<VersionCellCounts>> cell_counts_by_version = folly::window(
                 &async::cpu_executor(),
                 std::move(all_version_keys),
-                [store = store(), stream_id](const AtomKeyPacked& key) {
-                    return read_cell_counts(store, key.to_atom_key(stream_id))
-                            .thenValueInline([version_id = key.version_id()](std::vector<DataKeyCellCount>&& counts) {
-                                return std::pair{version_id, std::forward<decltype(counts)>(counts)};
+                [store = store(), stream_id](const AtomKeyPacked& version_key) {
+                    return read_cell_counts(store, version_key.to_atom_key(stream_id))
+                            .thenValueInline([version_id = version_key.version_id(
+                                              )](std::vector<DataKeyCellCount>&& data_cell_counts) {
+                                return std::pair{
+                                        version_id, std::forward<decltype(data_cell_counts)>(data_cell_counts)
+                                };
                             });
                 },
                 version_concurrency
@@ -2781,23 +2781,23 @@ std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::b
             VersionDedupRatios ratios;
         };
 
-        auto compare_with_prev_version = [](DedupFoldState&& state, VersionDataCellCounts&& version_and_counts) {
+        auto append_ratio_and_advance_seen = [](DedupFoldState&& state, VersionCellCounts&& version_and_counts) {
+            ankerl::unordered_dense::set<AtomKey> newly_seen_data_keys;
             auto& [version_id, counts] = version_and_counts;
             state.ratios.emplace_back(version_id, dedup_ratio(counts, state.seen_data_keys));
             return std::move(state);
         };
 
-        DedupFoldState fold_state;
-        fold_state.ratios.reserve(num_version_keys);
-        return folly::reduce(std::move(version_data_cell_counts), std::move(fold_state), compare_with_prev_version)
+        DedupFoldState initial_state;
+        initial_state.ratios.reserve(num_version_keys);
+        return folly::reduce(std::move(cell_counts_by_version), std::move(initial_state), append_ratio_and_advance_seen)
                 .thenValueInline([](DedupFoldState&& state) { return std::move(state.ratios); });
     };
 
-    std::vector<folly::Try<VersionDedupRatios>> results =
-            folly::collectAll(folly::window(&async::io_executor(), stream_ids, per_symbol_scan, symbol_concurrency))
-                    .get();
+    std::vector<folly::Try<VersionDedupRatios>> per_symbol_results =
+            folly::collectAll(folly::window(&async::io_executor(), stream_ids, scan_symbol, symbol_concurrency)).get();
 
-    return transform_batch_items_or_throw(std::move(results), stream_ids, TransformBatchResultsFlags{});
+    return transform_batch_items_or_throw(std::move(per_symbol_results), stream_ids, TransformBatchResultsFlags{});
 }
 
 } // namespace arcticdb::version_store

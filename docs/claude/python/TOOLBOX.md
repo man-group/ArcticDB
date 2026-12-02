@@ -120,6 +120,23 @@ index_df = tool.read_index("my_symbol")
 index_df = tool.read_index("my_symbol", as_of=5)
 ```
 
+## Measuring De-duplication
+
+`batch_dedup_ratios(symbols)` reports, for every live version of each symbol, how much of its data is
+shared with earlier versions. The ratio is over cells, computed from the row and column extents of the
+TABLE_DATA segments listed in each version's TABLE_INDEX, so it approximates sharing of uncompressed data
+rather than bytes on disk. Versions that are tombstoned but still held by a snapshot are included. One
+failed symbol does not fail the batch: its slot in the result holds the `DataError` instead.
+
+```python
+tool.batch_dedup_ratios(["sym_a", "sym_b"])
+# [[(0, 0.0), (1, 0.5)], [(0, 0.0)]]
+```
+
+The engine side is `PythonVersionStore::batch_dedup_ratios`; see
+[../cpp/VERSIONING.md](../cpp/VERSIONING.md#de-duplication-measurement) for how versions are ordered and
+counted.
+
 ## Working with Segments
 
 ### Convert DataFrame to Segment

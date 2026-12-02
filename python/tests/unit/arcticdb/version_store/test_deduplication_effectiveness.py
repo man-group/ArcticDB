@@ -10,8 +10,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from arcticdb.exceptions import NoDataFoundException
-
 SEGMENT_SIZE = 10
 
 
@@ -144,7 +142,6 @@ def test_batch_operation(in_memory_store_factory):
     lib.delete_version("symbol1", 0)
 
     result = lib.library_tool().batch_dedup_ratios(["symbol1", "symbol2"])
-    expected = {("symbol1", 0): 0.0, ("symbol1", 1): 1 / 3, ("symbol2", 0): 0, ("symbol2", 1): 1 / 2}
     expected1 = [(0, 0.0), (1, 1 / 3)]
     expected2 = [(0, 0.0), (1, 1 / 2)]
     check_symbol_results(result[0], expected1)
@@ -160,6 +157,9 @@ def test_empty_writes(in_memory_store_factory):
 
 
 def test_recursive_normalizers(in_memory_store_factory):
+    # Unit test covers corner case where de-duplication can lead to multi keys pointing at
+    # index keys whose data key entries have more than one unique StreamId. Can't rely on the
+    # StreamId inherited from the version key.
     lib = in_memory_store_factory(segment_row_size=SEGMENT_SIZE, de_duplication=True)
     df1 = gen_series(SEGMENT_SIZE)
     df2 = gen_series(2 * SEGMENT_SIZE)
