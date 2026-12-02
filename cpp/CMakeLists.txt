@@ -40,7 +40,10 @@ option(ARCTICDB_USING_THREAD_SANITIZER "Enable thread sanitizer." OFF)
 option(ARCTICDB_USING_UB_SANITIZER "Enable undefined behavior sanitizer." OFF)
 option(ARCTICDB_LOG_PERFORMANCE "Whether to log performance timings." OFF)
 option(ARCTICDB_COUNT_ALLOCATION "Override new and delete to count allocations." OFF)
-option(ARCTICDB_USE_MIMALLOC "Use mimalloc allocator for Windows static (non-conda) builds." ON)
+option(ARCTICDB_USE_MIMALLOC "Use mimalloc allocator for top-level Windows static (non-conda) builds." ON)
+set(ARCTICDB_PYBIND11_INTERNALS_KIND "_arcticdb_mimalloc" CACHE STRING
+    "pybind11 PYBIND11_INTERNALS_KIND suffix used when mimalloc is enabled so arcticdb_ext gets isolated pybind11 internals."
+)
 option(ARCTICDB_KEEP_DEBUG_SYMBOLS "Whether to keep debug symbols in RelWithDebInfo builds." OFF)
 option(ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT "Enables pretty printing of segments. The printing can affect runtime" OFF)
 set(ARCTICDB_PDB_GENERATION_MODE "TARGET" CACHE STRING
@@ -96,15 +99,14 @@ endif()
 # Static (/MT) Windows builds link every C++ dependency into arcticdb_ext.pyd, so routing
 # operator new/delete and arcticdb::Allocator through mimalloc is self-contained. Conda builds
 # link shared third-party DLLs against the dynamic CRT (/MD), where overriding new/delete only
-# inside arcticdb_ext would cause cross-DLL heap mismatches. ARCTICDB_COUNT_ALLOCATIONS defines its own
+# inside arcticdb_ext would cause cross-DLL heap mismatches. Subproject builds (PROJECT_IS_TOP_LEVEL
+# false) leave mimalloc off because a parent project may share arcticdb_core_static across multiple
+# .pyd modules or omit mimalloc from its vcpkg.json. ARCTICDB_COUNT_ALLOCATIONS defines its own
 # operator new/delete.
 set(ARCTICDB_MIMALLOC_ENABLED OFF)
-if(ARCTICDB_USE_MIMALLOC AND WIN32 AND NOT ARCTICDB_USING_CONDA AND NOT ARCTICDB_COUNT_ALLOCATIONS)
+if(ARCTICDB_USE_MIMALLOC AND PROJECT_IS_TOP_LEVEL AND WIN32 AND NOT ARCTICDB_USING_CONDA AND NOT ARCTICDB_COUNT_ALLOCATIONS)
     set(ARCTICDB_MIMALLOC_ENABLED ON)
     add_compile_definitions(ARCTICDB_USE_MIMALLOC)
-    # pybind11 shares its internals with every module that has the same internals ID, and those modules
-    # free each other's allocations, so arcticdb_ext gets an ID of its own.
-    add_compile_definitions("PYBIND11_INTERNALS_KIND=\"_arcticdb_mimalloc\"")
     message(STATUS "Building ArcticDB with mimalloc allocator")
 endif()
 

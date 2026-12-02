@@ -19,9 +19,9 @@ import ctypes, json
 import arcticdb
 api = ctypes.pythonapi
 api.PyInterpreterState_Get.restype = ctypes.c_void_p
-api.PyInterpreterState_GetDict.restype = ctypes.py_object
+api.PyInterpreterState_GetDict.restype = ctypes.c_void_p
 api.PyInterpreterState_GetDict.argtypes = [ctypes.c_void_p]
-state = api.PyInterpreterState_GetDict(api.PyInterpreterState_Get())
+state = ctypes.cast(api.PyInterpreterState_GetDict(api.PyInterpreterState_Get()), ctypes.py_object).value
 print(json.dumps([k for k in state if "pybind11_internals" in str(k)]))
 """
 

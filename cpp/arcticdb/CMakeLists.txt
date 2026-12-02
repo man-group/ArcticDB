@@ -980,6 +980,30 @@ target_link_libraries(arcticdb_core PRIVATE
 
 target_compile_definitions(arcticdb_core PUBLIC PCRE2_CODE_UNIT_WIDTH=0 ENTT_ID_TYPE=std::uint64_t)
 
+if(ARCTICDB_MIMALLOC_ENABLED)
+    if("${ARCTICDB_PYBIND11_INTERNALS_KIND}" STREQUAL "")
+        message(FATAL_ERROR
+            "ARCTICDB_PYBIND11_INTERNALS_KIND must be non-empty when mimalloc is enabled "
+            "(to build without mimalloc, pass -DARCTICDB_USE_MIMALLOC=OFF)."
+        )
+    endif()
+    # pybind11 shares its internals with every module that has the same internals ID, and those modules
+    # free each other's allocations, so arcticdb_ext gets an ID of its own. Propagated via
+    # arcticdb_core_static and arcticdb_core so every pybind11 TU in the module shares the same ID.
+    target_compile_definitions(
+        arcticdb_core_object
+        PRIVATE "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+    target_compile_definitions(
+        arcticdb_core_static
+        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+    target_compile_definitions(
+        arcticdb_core
+        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+endif()
+
 GENERATE_EXPORT_HEADER(arcticdb_core)
 
 ## Core python bindings, private only ##
@@ -1035,6 +1059,9 @@ endif ()
 
 if(ARCTICDB_MIMALLOC_ENABLED)
     set_pdb_name_per_translation_unit(util/mimalloc_override.cpp)
+    # OBJECT library linked only into final targets (arcticdb_ext, test_unit_arcticdb), not arcticdb_core_static:
+    # MSVC skips unused static-lib archive members so global operator new/delete overrides can be dropped, and
+    # static-lib consumers shouldn't inherit global allocator overrides.
     add_library(arcticdb_mimalloc_override OBJECT util/mimalloc_override.cpp)
     target_link_libraries(arcticdb_mimalloc_override PRIVATE ${ARCTICDB_MIMALLOC_TARGET})
 endif()

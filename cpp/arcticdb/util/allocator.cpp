@@ -317,7 +317,7 @@ void AllocatorImpl<TracingPolicy, ClockType>::trim() {
      * thread's heap, not memory held by worker threads. Elsewhere this is a no-op.
      */
 #if defined(ARCTICDB_USE_MIMALLOC)
-    mi_collect(false);
+    mi_collect(true);
 #elif defined(__linux__) && defined(__GLIBC__)
     malloc_trim(0);
 #endif
