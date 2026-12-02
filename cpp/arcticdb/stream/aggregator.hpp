@@ -34,9 +34,9 @@ struct AggregationStats {
 
     void update_many(size_t rows, size_t num_bytes);
 
-    inline void update_rows(size_t rows) { total_rows_ += rows; }
+    void update_rows(size_t rows) { total_rows_ += rows; }
 
-    [[nodiscard]] inline size_t total_rows() const { return total_rows_; }
+    [[nodiscard]] size_t total_rows() const { return total_rows_; }
 };
 
 class RowCountSegmentPolicy {

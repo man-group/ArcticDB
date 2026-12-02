@@ -855,8 +855,7 @@ class VersionMapImpl {
         return true;
     }
 
-    bool inline has_loaded_earliest_version(const VersionMapEntry& entry, const LoadStrategy& requested_load_strategy)
-            const {
+    bool has_loaded_earliest_version(const VersionMapEntry& entry, const LoadStrategy& requested_load_strategy) const {
         const bool has_loaded_earliest_include_deleted = entry.load_progress_.is_earliest_version_loaded;
         const bool tombstone_all_covers_remainder =
                 entry.is_tombstoned_via_tombstone_all(entry.load_progress_.oldest_loaded_index_version_);

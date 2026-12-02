@@ -86,7 +86,7 @@ struct formatter<RefKey> {
 namespace std {
 template<>
 struct hash<arcticdb::entity::RefKey> {
-    inline arcticdb::HashedValue operator()(const arcticdb::entity::RefKey& k) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::entity::RefKey& k) const noexcept {
         return arcticdb::hash(k.view());
     }
 };

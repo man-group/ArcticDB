@@ -91,7 +91,7 @@ inline AtomKey key_from_old_style_bytes(const uint8_t* data, size_t size, KeyTyp
     return atom_key_from_tokens<OldKeyField>(arr, id_variant_type, index_variant_type, key_type);
 }
 
-constexpr inline size_t max_string_size() { return std::numeric_limits<uint8_t>::max(); }
+constexpr size_t max_string_size() { return std::numeric_limits<uint8_t>::max(); }
 
 template<typename T>
 inline void serialize_string(const std::string& str, CursoredBuffer<T>& output) {

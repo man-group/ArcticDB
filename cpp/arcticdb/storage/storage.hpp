@@ -146,7 +146,7 @@ class Storage {
 
     virtual void cleanup() {}
 
-    inline bool key_exists(const VariantKey& key) { return do_key_exists(key); }
+    bool key_exists(const VariantKey& key) { return do_key_exists(key); }
 
     void iterate_type(KeyType key_type, const IterateTypeVisitor& visitor, const std::string& prefix = std::string()) {
         const IterateTypePredicate predicate_visitor = [&visitor](VariantKey&& k) {
