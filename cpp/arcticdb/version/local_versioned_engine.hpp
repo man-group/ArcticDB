@@ -441,7 +441,6 @@ class LocalVersionedEngine : public VersionedEngine {
      * not take into account compression or variable-length encodings such as strings.
      *
      * @param stream_ids
-     * @throws NoDataFoundException
      *
      * @return Mapping from symbol version number to measure of de-duplicated data.
      */
