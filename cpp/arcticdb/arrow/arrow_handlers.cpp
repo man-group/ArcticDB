@@ -100,7 +100,7 @@ void encode_variable_length(
     auto dest_ptr = reinterpret_cast<OffsetType*>(
             dest_column.bytes_at(mapping.offset_bytes_, mapping.dest_bytes_ + mapping.dest_size_)
     );
-    util::BitSet dest_bitset;
+    util::BitSet dest_bitset(bm::BM_GAP, bm::gap_len_table<true>::_len, static_cast<util::BitSetSizeType>(mapping.num_rows_));
     util::BitSet::bulk_insert_iterator inserter(dest_bitset);
     bool populate_inverted_bitset = !source_column.opt_sparse_map().has_value();
     auto strings = details::visit_type(
@@ -237,7 +237,7 @@ void encode_dictionary(
     int32_t unique_offset_count = 0;
     auto dest_ptr = reinterpret_cast<int32_t*>(dest_column.bytes_at(mapping.offset_bytes_, mapping.dest_bytes_));
 
-    util::BitSet dest_bitset;
+    util::BitSet dest_bitset(bm::BM_GAP, bm::gap_len_table<true>::_len, static_cast<util::BitSetSizeType>(mapping.num_rows_));
     util::BitSet::bulk_insert_iterator inserter(dest_bitset);
     // For dense columns we populate an inverted bitmap (i.e. set the bits where values are missing)
     // This makes processing fully dense columns faster because it doesn't need to insert often into the bitmap.
