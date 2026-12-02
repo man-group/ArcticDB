@@ -8,6 +8,8 @@
 
 #include <gtest/gtest.h>
 
+#include <random>
+
 #include <sparrow/record_batch.hpp>
 
 #include <arcticdb/pipeline/column_mapping.hpp>
@@ -68,7 +70,8 @@ void convert_string_segment(
         const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options, FrameTruncation truncate = {}
 ) {
     const auto dest_size = data_type_size(dest.type());
-    const auto num_rows = source.row_count();
+    // Rows, not row_count(), which for a sparse column counts only the stored values
+    const auto num_rows = static_cast<size_t>(source.last_row() + 1);
     auto field_wrapper = FieldWrapper(dest.type(), col_name);
     auto mapping = ColumnMapping(
             source.type(),
@@ -277,11 +280,166 @@ TEST_P(ArrowStringColumnRead, Basic) {
 }
 
 namespace {
+constexpr size_t kBitMagicBlockBits = bm::gap_max_bits;
+// Every this-many-th stored value is None rather than a string
+constexpr size_t kNoneEvery = 37;
+// Rows read back as "s<row % kDistinctStrings>", so the dictionary has repeats
+constexpr size_t kDistinctStrings = 211;
+constexpr size_t kMaxRunLength = 5'000;
+
+// Decides row by row whether each row is stored, with probability `density`: independently (mostly BitMagic bit blocks
+// at mid densities), or in runs of up to kMaxRunLength rows (GAP and full blocks)
+class StoredRowPattern {
+  public:
+    StoredRowPattern(double density, bool runs, std::mt19937& rng) :
+        stored_(density),
+        run_length_(1, kMaxRunLength),
+        runs_(runs),
+        rng_(rng) {}
+
+    bool next_row_is_stored() {
+        if (!runs_)
+            return stored_(rng_);
+        if (run_left_-- == 0) {
+            in_stored_run_ = stored_(rng_);
+            run_left_ = run_length_(rng_);
+        }
+        return in_stored_run_;
+    }
+
+  private:
+    std::bernoulli_distribution stored_;
+    std::uniform_int_distribution<size_t> run_length_;
+    bool runs_;
+    std::mt19937& rng_;
+    bool in_stored_run_ = false;
+    // Rows left in the current run; the first row starts a new one
+    size_t run_left_ = 0;
+};
+
+// A sparse dynamic-string column of num_rows rows, stored as StoredRowPattern decides, with every kNoneEvery-th stored
+// value None. Returns the column and the value each row should read back as
+std::pair<Column, std::vector<std::optional<std::string>>> sparse_string_column(
+        size_t num_rows, double density, bool runs, StringPool& pool, std::mt19937& rng
+) {
+    auto column = Column(kDynamicStringType, 0, AllocationType::DYNAMIC, Sparsity::PERMITTED);
+    std::vector<std::optional<std::string>> expected(num_rows);
+    StoredRowPattern pattern(density, runs, rng);
+    size_t stored_count = 0;
+    for (size_t row = 0; row < num_rows; ++row) {
+        if (!pattern.next_row_is_stored())
+            continue;
+        if (stored_count++ % kNoneEvery == kNoneEvery - 1) {
+            column.set_scalar(static_cast<ssize_t>(row), not_a_string());
+        } else {
+            expected[row] = fmt::format("s{}", row % kDistinctStrings);
+            column.set_scalar(static_cast<ssize_t>(row), pool.get(expected[row].value()).offset());
+        }
+    }
+    // A segment with no stored values still decodes with a (empty) sparse map
+    if (stored_count == 0)
+        column.opt_sparse_map() = util::BitMagic();
+    // At density 1 every row is stored, so the column has no sparse map and the dense path is tested
+    if (column.opt_sparse_map().has_value())
+        column.sparse_map().optimize();
+    column.set_row_data(static_cast<ssize_t>(num_rows) - 1);
+    return {std::move(column), std::move(expected)};
+}
+
+// The number of rows in [start, end) whose value in `array` (which starts at row start) differs from expected
+size_t count_mismatches(
+        const sparrow::array& array, const std::vector<std::optional<std::string>>& expected, size_t start, size_t end
+) {
+    size_t mismatches = 0;
+    for (size_t row = start; row < end; ++row) {
+        auto value = array[row - start];
+        const bool matches = value.has_value() == expected[row].has_value() &&
+                             (!value.has_value() ||
+                              std::get<sparrow::nullable<std::string_view>>(value).get() == expected[row].value());
+        mismatches += !matches;
+    }
+    return mismatches;
+}
+
+// Converts a dynamic-string column, the only segment of its frame, to Arrow
+Column convert_to_arrow(
+        const Column& source, const std::shared_ptr<StringPool>& pool, ArrowOutputStringFormat format,
+        FrameTruncation truncation = {}
+) {
+    const auto num_rows = static_cast<size_t>(source.last_row() + 1);
+    auto read_options = ReadOptions();
+    read_options.set_output_config(ArrowOutputConfig{.default_string_format_ = format});
+    auto [dest_type, block_config] =
+            ArrowStringHandler().output_type_and_block_config(kDynamicStringType, "col", read_options);
+    auto dest = Column(dest_type, 0, AllocationType::DETACHABLE, Sparsity::NOT_PERMITTED, block_config);
+    allocate_chunked_column(dest, num_rows, num_rows);
+    convert_string_segment(source, dest, "col", 0, pool, read_options, truncation);
+    return dest;
+}
+} // namespace
+
+TEST_P(ArrowStringColumnRead, SparseColumn) {
+    // Reads row ranges of sparse string columns of every density, with the stored rows independent or in runs, and
+    // checks each row's value
+    const size_t num_rows = 150'000; // Three BitMagic blocks, the last one partial
+    std::mt19937 rng(17);
+    const std::vector<std::pair<size_t, size_t>> row_ranges{
+            {0, num_rows},                      // whole column, no truncation
+            {1, num_rows},                      // starts just after the first row
+            {63, kBitMagicBlockBits + 65},      // spans a block boundary, unaligned to words
+            {64, 128},                          // one 64-bit word
+            {70'000, 70'001},                   // one row
+            {kBitMagicBlockBits, num_rows - 3}, // starts on a block boundary
+            {num_rows - 1'000, num_rows}        // the tail of the partial last block
+    };
+    for (double density : {0.0, 0.001, 0.01, 0.05, 0.5, 0.95, 1.0}) {
+        for (bool runs : {false, true}) {
+            auto pool = std::make_shared<StringPool>();
+            auto [source, expected] = sparse_string_column(num_rows, density, runs, *pool, rng);
+            for (auto [start, end] : row_ranges) {
+                SCOPED_TRACE(fmt::format("density {} runs {} rows [{}, {})", density, runs, start, end));
+                const bool whole_column = start == 0 && end == num_rows;
+                auto dest = convert_to_arrow(
+                        source,
+                        pool,
+                        output_string_format(),
+                        whole_column ? FrameTruncation{} : FrameTruncation{start, end}
+                );
+                auto arrays = arrow_arrays_from_column(dest, "col");
+                ASSERT_EQ(arrays.size(), 1);
+                ASSERT_EQ(arrays[0].size(), end - start);
+                EXPECT_EQ(count_mismatches(arrays[0], expected, start, end), 0u);
+            }
+        }
+    }
+}
+
+TEST_P(ArrowStringColumnRead, SparseMapWithMoreBitsThanValues) {
+    // A corrupt segment: its sparse map claims more stored values than the column holds
+    const size_t num_rows = 1'000;
+    auto pool = std::make_shared<StringPool>();
+    auto source = Column(kDynamicStringType, 0, AllocationType::DYNAMIC, Sparsity::PERMITTED);
+    const size_t stored_every = 10;
+    for (size_t row = 0; row < num_rows; row += stored_every)
+        source.set_scalar(static_cast<ssize_t>(row), pool->get(fmt::format("s{}", row)).offset());
+    source.set_row_data(static_cast<ssize_t>(num_rows) - 1);
+    // 100 stored values, but the map now claims 550 stored rows
+    source.sparse_map().set_range(num_rows / 2, num_rows - 1);
+    // Release builds have no iterator bounds check, so the read itself must reject the map
+    try {
+        convert_to_arrow(source, pool, output_string_format());
+        FAIL() << "Expected the read to reject the sparse map";
+    } catch (const ArcticException& e) {
+        EXPECT_NE(std::string(e.what()).find("more set bits"), std::string::npos) << e.what();
+    }
+}
+
+namespace {
 // Row `row` of a test string column; every third row is missing when sparse
 std::optional<std::string> test_string(size_t row, bool sparse) {
     if (sparse && row % 3 == 1)
         return std::nullopt;
-    return fmt::format("s{}", row % 211);
+    return fmt::format("s{}", row % kDistinctStrings);
 }
 
 Column test_string_source_column(StringPool& pool, size_t num_rows, bool sparse) {
