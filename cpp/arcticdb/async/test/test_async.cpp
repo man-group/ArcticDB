@@ -39,8 +39,6 @@
 using namespace arcticdb;
 namespace aa = arcticdb::async;
 namespace as = arcticdb::storage;
-namespace asl = arcticdb::storage::lmdb;
-namespace ast = arcticdb::stream;
 
 TEST(Async, SinkBasic) {
     as::EnvironmentName environment_name{"research"};
@@ -90,7 +88,6 @@ TEST(Async, DeDupTest) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("lmdb_local");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto env_config = arcticdb::get_test_environment_config(library_path, storage_name, environment_name);
     auto config_resolver = as::create_in_memory_resolver(env_config);
@@ -441,7 +438,6 @@ TEST(Async, CopyCompressedInterStore) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto config = proto::nfs_backed_storage::Config();
     config.set_use_mock_storage_for_testing(true);
@@ -496,7 +492,6 @@ TEST(Async, CopyCompressedInterStoreNoSuchKeyOnWrite) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto config = proto::nfs_backed_storage::Config();
     config.set_use_mock_storage_for_testing(true);
@@ -569,7 +564,6 @@ TEST(Async, CopyCompressedInterStoreKeyExistsCheckFailure) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto config = proto::nfs_backed_storage::Config();
     config.set_use_mock_storage_for_testing(true);

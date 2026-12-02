@@ -18,7 +18,6 @@
 #include <arcticdb/util/test/test_utils.hpp>
 
 namespace ac = arcticdb;
-namespace as = arcticdb::storage;
 namespace ae = arcticdb::entity;
 
 namespace {

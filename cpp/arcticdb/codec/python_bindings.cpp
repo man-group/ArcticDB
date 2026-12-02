@@ -18,7 +18,6 @@
 #include <memory>
 #include <algorithm>
 
-namespace py = pybind11;
 using namespace arcticdb::python_util;
 
 namespace arcticdb {

@@ -33,9 +33,6 @@ MAKE_GTEST_FMT(FailureType, "{}")
 static const StorageFailureSimulator::ParamActionSequence RAISE_ONCE = {fault(), no_op};
 static const StorageFailureSimulator::ParamActionSequence RAISE_ON_2ND_CALL = {no_op, fault(), no_op};
 
-namespace aa = arcticdb::async;
-namespace as = arcticdb::storage;
-
 /* === Tests overview ===
  * Test each below for both the symbol list source and the version map source:
  * 1. load_internal_with_retry (SymbolListWithReadFailures suite)

@@ -7,8 +7,6 @@
  */
 #pragma once
 
-#include <arcticdb/util/reliable_storage_lock.hpp>
-
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/util/constants.hpp>

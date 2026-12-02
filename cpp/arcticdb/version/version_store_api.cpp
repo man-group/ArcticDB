@@ -28,7 +28,6 @@
 namespace arcticdb::version_store {
 
 using namespace arcticdb::entity;
-namespace as = arcticdb::stream;
 using namespace arcticdb::storage;
 
 namespace {
