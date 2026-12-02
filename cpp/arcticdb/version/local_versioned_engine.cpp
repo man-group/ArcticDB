@@ -2638,10 +2638,9 @@ static void extract_live_versions_from_snapshot_map(
  * @param stream_id
  * @param out
  */
-static void gather_all_live_versions(
+static std::vector<AtomKeyPacked> gather_all_live_versions(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
-        const MasterSnapshotMap& snap_map, const StreamId& stream_id,
-        std::back_insert_iterator<std::vector<AtomKeyPacked>> out
+        const MasterSnapshotMap& snap_map, const StreamId& stream_id
 ) {
     std::vector<AtomKeyPacked> keys_from_undeleted_versions = get_all_versions(store, version_map, stream_id);
     std::vector<AtomKeyPacked> keys_from_snapshots;
@@ -2652,14 +2651,17 @@ static void gather_all_live_versions(
     ranges::sort(keys_from_undeleted_versions, {}, &AtomKeyPacked::version_id);
     ranges::sort(keys_from_snapshots, {}, &AtomKeyPacked::version_id);
 
+    std::vector<AtomKeyPacked> result;
     ranges::set_union(
             keys_from_undeleted_versions,
             keys_from_snapshots,
-            out,
+            std::back_inserter(result),
             {},
             &AtomKeyPacked::version_id,
             &AtomKeyPacked::version_id
     );
+
+    return result;
 }
 
 struct DataKeyCellCount {
@@ -2712,13 +2714,7 @@ static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
 
                             return folly::collect(std::move(sub_counts))
                                     .via(&async::cpu_executor())
-                                    .thenValue([](std::vector<std::vector<DataKeyCellCount>>&& parts) {
-                                        std::vector<DataKeyCellCount> flat;
-                                        for (std::vector<DataKeyCellCount>& part : parts)
-                                            std::ranges::move(part, std::back_inserter(flat));
-
-                                        return flat;
-                                    });
+                                    .thenValue(util::flatten_vectors<DataKeyCellCount>);
 
                         } else {
                             return get_data_key_cell_counts(std::move(segment));
@@ -2750,8 +2746,8 @@ std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::b
             get_master_snapshots_map(store(), std::unordered_set<StreamId>{stream_ids.begin(), stream_ids.end()});
 
     auto per_symbol_scan = [this, &snap_map](const StreamId& stream_id) -> folly::Future<VersionDedupRatios> {
-        std::vector<AtomKeyPacked> all_version_keys;
-        gather_all_live_versions(store(), version_map(), snap_map, stream_id, std::back_inserter(all_version_keys));
+        std::vector<AtomKeyPacked> all_version_keys =
+                gather_all_live_versions(store(), version_map(), snap_map, stream_id);
 
         if (all_version_keys.empty())
             return VersionDedupRatios{};
