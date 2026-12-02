@@ -27,6 +27,7 @@ def gen_df(rows, columns: int) -> pd.DataFrame:
 
 
 def check_symbol_results(results, expected):
+    assert len(results) == len(expected)
     assert all(x == pytest.approx(y) for x, y in zip(results, expected))
 
 

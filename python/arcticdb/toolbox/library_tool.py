@@ -254,7 +254,7 @@ class LibraryTool(LibraryToolImpl):
     def write_segment_in_memory(self, symbol: str, segment: SegmentInMemory, slicing: Slicing):
         self._nvs.version_store._test_write_versioned_segment(symbol, segment, False, slicing)
 
-    def batch_dedup_ratios(self, symbols: Sequence[str]) -> List[List[Tuple[str, float]] | DataError]:
+    def batch_dedup_ratios(self, symbols: Sequence[str]) -> List[Union[List[Tuple[str, float]], DataError]]:
         """
         For each (symbol, version) pair, report amount of cells in the dataframe, which is shared with
         earlier versions. The amounts are floats in the range 0 to 1. 0 indicates no data segments are
@@ -284,7 +284,7 @@ class LibraryTool(LibraryToolImpl):
 
         Returns
         -------
-        List[List[Tuple[str, float]] | DataError]
+        list[list[tuple[str, float]] | DataError]
             Same length as `symbols` argument. Each element is either a propagated exception or a list
             of tuples (version_number, de-duplication measurement).
         """
