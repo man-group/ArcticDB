@@ -70,7 +70,6 @@ from arcticdb_ext.types import IndexKind
 from arcticdb.version_store.read_result import ReadResult
 from arcticdb_ext.version_store import IndexRange as _IndexRange
 from arcticdb_ext.version_store import RowRange as _RowRange
-from arcticdb_ext.version_store import SignedRowRange as _SignedRowRange
 from arcticdb_ext.version_store import PythonVersionStore as _PythonVersionStore
 from arcticdb_ext.version_store import PythonVersionStoreReadQuery as _PythonVersionStoreReadQuery
 from arcticdb_ext.version_store import PythonVersionStoreUpdateQuery as _PythonVersionStoreUpdateQuery
@@ -2277,10 +2276,10 @@ class NativeVersionStore:
             read_query.add_clauses(query_builder.clauses)
 
         if row_range is not None:
-            read_query.row_range = _SignedRowRange(row_range[0], row_range[1])
+            read_query.set_row_range(row_range[0], row_range[1])
 
         if date_range is not None:
-            read_query.row_filter = _normalize_dt_range(date_range)
+            read_query.set_row_filter(_normalize_dt_range(date_range))
 
         read_query.columns = columns
 
@@ -2810,15 +2809,17 @@ class NativeVersionStore:
                     row_range = (0, head)
                 elif tail:
                     row_range = (-tail, None)
-                elif isinstance(read_query.row_filter, _RowRange):
-                    # Compute n_rows from the filter, clamped to the total symbol row count.
-                    # This helps us to match _denormalize_single_index.
-                    total_rows = read_result.frame_data.row_count
-                    n_rows = max(0, min(read_query.row_filter.end, total_rows) - read_query.row_filter.start)
-                    row_range = (0, n_rows)
+                else:
+                    post_processing_filter = read_query.post_processing_filter()
+                    if isinstance(post_processing_filter, _RowRange):
+                        # Compute n_rows from the filter, clamped to the total symbol row count.
+                        # This helps us to match _denormalize_single_index.
+                        total_rows = read_result.frame_data.row_count
+                        n_rows = max(0, min(post_processing_filter.end, total_rows) - post_processing_filter.start)
+                        row_range = (0, n_rows)
                 return self._postprocess_df_with_only_rowcount_idx(read_result, row_range)
 
-            if read_query.row_filter is not None and read_query.needs_post_processing:
+            if read_query.post_processing_filter() is not None and read_query.needs_post_processing:
                 # post filter
                 start_idx, end_idx = self._compute_filter_start_end_row(read_result, read_query)
                 row_count = end_idx - start_idx
@@ -2859,16 +2860,17 @@ class NativeVersionStore:
 
     def _compute_filter_start_end_row(self, read_result, read_query):
         start_idx = end_idx = None
-        if isinstance(read_query.row_filter, _RowRange):
-            start_idx = read_query.row_filter.start - read_result.frame_data.offset
-            end_idx = read_query.row_filter.end - read_result.frame_data.offset
-        elif isinstance(read_query.row_filter, _IndexRange):
+        row_filter = read_query.post_processing_filter()
+        if isinstance(row_filter, _RowRange):
+            start_idx = row_filter.start - read_result.frame_data.offset
+            end_idx = row_filter.end - read_result.frame_data.offset
+        elif isinstance(row_filter, _IndexRange):
             index = read_result.frame_data.data[0]
             if len(index) != 0:
-                start_idx = index.searchsorted(datetime64(read_query.row_filter.start_ts, "ns"), side="left")
-                end_idx = index.searchsorted(datetime64(read_query.row_filter.end_ts, "ns"), side="right")
-        else:
-            raise ArcticNativeException("Unrecognised row_filter type: {}".format(type(read_query.row_filter)))
+                start_idx = index.searchsorted(datetime64(row_filter.start_ts, "ns"), side="left")
+                end_idx = index.searchsorted(datetime64(row_filter.end_ts, "ns"), side="right")
+        elif row_filter is not None:
+            raise ArcticNativeException(f"Unrecognised row_filter type: {type(row_filter)}")
         # Resolve start_idx/end_idx (may be negative or beyond row_count) into valid bounds within [0, row_count].
         start, stop, _ = slice(start_idx, end_idx).indices(read_result.frame_data.row_count)
         return (start, stop)
