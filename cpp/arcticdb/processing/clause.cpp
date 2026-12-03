@@ -640,7 +640,7 @@ std::vector<EntityId> SortClause::process(std::vector<EntityId>&& entity_ids) co
 }
 
 template<typename IndexType, typename DensityPolicy, typename QueueType, bool dynamic_schema>
-void merge_impl(
+static void merge_impl(
         std::shared_ptr<ComponentManager> component_manager, std::vector<std::vector<EntityId>>& ret,
         QueueType& input_streams, bool add_symbol_column, const RowRange& row_range, const ColRange& col_range,
         IndexType index, const StreamDescriptor& stream_descriptor
@@ -1013,10 +1013,10 @@ std::vector<EntityId> DateRangeClause::process(std::vector<EntityId>&& entity_id
         size_t start_row{0};
         size_t end_row{row_range->diff()};
         if (start_ > start_index && start_ <= end_index) {
-            start_row = lower_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0), start_);
+            start_row = lower_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0u), start_);
         }
         if (end_ >= start_index && end_ <= end_index) {
-            end_row = upper_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0), end_);
+            end_row = upper_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0u), end_);
         }
         proc.truncate(start_row, end_row);
     } // else all rows in the processing unit are required, do nothing

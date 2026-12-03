@@ -73,7 +73,7 @@ struct FailureAction {
     FailureAction(Description description, Func&& func) :
         FailureAction(std::move(description), FunctionWrapper{std::forward<Func>(func)}.asSharedProxy()) {}
 
-    inline void operator()(FailureType type) const { proxy_(type); }
+    void operator()(FailureType type) const { proxy_(type); }
 };
 
 inline std::ostream& operator<<(std::ostream& out, const FailureAction& action) {

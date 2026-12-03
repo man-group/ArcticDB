@@ -172,7 +172,7 @@ struct Buffer : public BaseBuffer<Buffer, true> {
         return const_cast<Buffer*>(this)->ptr_cast<T>(bytes_offset, required_bytes);
     }
 
-    inline void ensure(size_t bytes) {
+    void ensure(size_t bytes) {
         if (const size_t total_size = bytes + preamble_bytes_; total_size > capacity_) {
             resize(total_size);
         } else {
@@ -191,13 +191,13 @@ struct Buffer : public BaseBuffer<Buffer, true> {
         check_invariants();
     }
 
-    inline void set_bytes(size_t bytes) {
+    void set_bytes(size_t bytes) {
         util::check(bytes <= available(), "Can't set bytes to larger than the buffer: {} > {}", bytes, available());
         body_bytes_ = bytes;
         check_invariants();
     }
 
-    inline void assert_size(size_t bytes) const {
+    void assert_size(size_t bytes) const {
         util::check(
                 bytes <= body_bytes_,
                 "Expected allocation size {} smaller than actual allocation {}",
@@ -223,7 +223,7 @@ struct Buffer : public BaseBuffer<Buffer, true> {
     void clear() { deallocate(); }
 
   private:
-    inline void resize(size_t alloc_bytes) {
+    void resize(size_t alloc_bytes) {
         const size_t bytes = alloc_bytes - preamble_bytes_;
         util::check(
                 alloc_bytes >= preamble_bytes_, "The requested size of a resizes call is less than the preamble bytes"

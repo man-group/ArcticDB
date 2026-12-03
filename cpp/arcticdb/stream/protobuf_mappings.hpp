@@ -24,8 +24,6 @@ inline arcticdb::proto::descriptors::NormalizationMetadata make_rowcount_norm_me
 
 arcticdb::proto::descriptors::NormalizationMetadata make_timeseries_norm_meta(const StreamId& stream_id);
 
-arcticdb::proto::descriptors::NormalizationMetadata make_rowcount_norm_meta(const StreamId& stream_id);
-
 void ensure_timeseries_norm_meta(
         arcticdb::proto::descriptors::NormalizationMetadata& norm_meta, const StreamId& stream_id
 );

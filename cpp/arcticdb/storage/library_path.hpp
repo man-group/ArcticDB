@@ -71,7 +71,7 @@ namespace std {
 template<>
 struct hash<arcticdb::storage::DefaultStringViewable> {
 
-    inline arcticdb::HashedValue operator()(const arcticdb::storage::DefaultStringViewable& v) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::storage::DefaultStringViewable& v) const noexcept {
         return v.hash();
     }
 };
@@ -177,8 +177,7 @@ namespace std {
 
 template<class StringViewable>
 struct hash<arcticdb::storage::LibraryPathImpl<StringViewable>> {
-    inline arcticdb::HashedValue operator()(const arcticdb::storage::LibraryPathImpl<StringViewable>& v
-    ) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::storage::LibraryPathImpl<StringViewable>& v) const noexcept {
         return v.hash();
     }
 };

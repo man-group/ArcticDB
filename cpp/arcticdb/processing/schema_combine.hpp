@@ -43,6 +43,13 @@ enum class TypePromotionPolicy : uint8_t { STATIC, DYNAMIC, MOST_PERMISSIVE };
 //   RECONCILE_TO_UNNAMED - reconcile mismatched names to unnamed (concat).
 enum class RequiredNameMismatchPolicy : uint8_t { RAISE, RECONCILE_TO_UNNAMED };
 
+// How a mismatch in the timezone of a single-level DatetimeIndex is treated. Multi-index levels always raise or clear.
+//   RAISE_OR_CLEAR - raise under static schema, otherwise reconcile to timezone naive.
+//   KEEP_FIRST     - keep the timezone of the first schema, as before 7.0.0.
+// KEEP_FIRST was added as a temporary fix, so that reading staged tick streaming data whose compacted version has a
+// UTC index and whose staged segments have a naive one keeps working as it did before 7.0.0.
+enum class IndexTimezoneMismatchPolicy : uint8_t { RAISE_OR_CLEAR, KEEP_FIRST };
+
 enum NormalizationOperation : uint8_t {
     APPEND,
     UPDATE,
@@ -75,6 +82,7 @@ struct SchemaCombineOptions {
     // operation and stream_id only used for precise error messages
     NormalizationOperation operation;
     std::optional<StreamId> stream_id{};
+    IndexTimezoneMismatchPolicy index_timezone_mismatch{IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR};
 
     [[nodiscard]] std::string name() const;
 };
@@ -82,7 +90,8 @@ struct SchemaCombineOptions {
 // The options for combining schemas that all belong to one symbol: appending to it, updating it, or finalizing data
 // staged against it. Concatenation across symbols uses concat_options instead.
 SchemaCombineOptions within_symbol_combine_options(
-        bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id = std::nullopt
+        bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id = std::nullopt,
+        IndexTimezoneMismatchPolicy index_timezone_mismatch = IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR
 );
 
 // Only the symbol-less forms the tests need; every production caller knows its symbol and passes it.

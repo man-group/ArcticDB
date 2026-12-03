@@ -22,10 +22,8 @@
 
 namespace ac = arcticdb;
 namespace as = arcticdb::storage;
-namespace asl = arcticdb::storage::lmdb;
 
 TEST(TestStorageFactory, LmdbLookup) {
-    namespace pbs = arcticdb::proto::storage;
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("lmdb_local");
     as::LibraryPath library_path{"a", "b"};

@@ -12,8 +12,6 @@
 #include <arcticdb/storage/library_index.hpp>
 #include <arcticdb/storage/s3/s3_settings.hpp>
 
-namespace py = pybind11;
-
 namespace arcticdb::storage::apy {
 using namespace python_util;
 
