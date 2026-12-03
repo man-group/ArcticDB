@@ -698,10 +698,7 @@ class LazyDataFrameCollection(QueryBuilder):
         -------
         List[LazyDataFrame]
         """
-        return [
-            LazyDataFrame(self._lib, read_request)
-            for read_request in self._read_requests()
-        ]
+        return [LazyDataFrame(self._lib, read_request) for read_request in self._read_requests()]
 
     def collect(self) -> List[Union[VersionedItem, DataError]]:
         """
@@ -723,10 +720,7 @@ class LazyDataFrameCollection(QueryBuilder):
 
     def _read_requests(self) -> List[ReadRequest]:
         """Build requests with individual and collection-level (batch) processing."""
-        read_requests = [
-            lazy_dataframe._to_read_request()
-            for lazy_dataframe in self._lazy_dataframes
-        ]
+        read_requests = [lazy_dataframe._to_read_request() for lazy_dataframe in self._lazy_dataframes]
 
         if len(self.clauses):
             for read_request in read_requests:

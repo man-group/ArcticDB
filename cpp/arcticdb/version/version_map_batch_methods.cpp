@@ -220,8 +220,7 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
 
         // Preloaded indexes need no version-map lookup.
         // Do not include them in ordinary lookup strategies or counts
-        if (std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(
-                    version_query.content_)) {
+        if (std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(version_query.content_)) {
             continue;
         }
 
@@ -249,13 +248,8 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
     for (const auto& symbol : folly::enumerate(symbols)) {
         auto version_query = version_queries[symbol.index];
 
-        if (const auto* preloaded =
-                    std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
-            util::check(
-                    *preloaded != nullptr,
-                    "Missing preloaded index for symbol {}",
-                    *symbol
-            );
+        if (const auto* preloaded = std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+            util::check(*preloaded != nullptr, "Missing preloaded index for symbol {}", *symbol);
             util::check(
                     (*preloaded)->index_key_.id() == *symbol,
                     "Preloaded index belongs to a different symbol than {}",
@@ -263,11 +257,7 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
             );
 
             // The version is already known, return its actual key without IO
-            output.emplace_back(
-                    folly::makeFuture(
-                            std::optional<AtomKey>{(*preloaded)->index_key_}
-                    )
-            );
+            output.emplace_back(folly::makeFuture(std::optional<AtomKey>{(*preloaded)->index_key_}));
             continue;
         }
 

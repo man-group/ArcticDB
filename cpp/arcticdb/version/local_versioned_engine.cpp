@@ -476,8 +476,7 @@ namespace {
 // Build table information from an index already available in memory.
 // This function does not perform any storage reads
 DescriptorItem descriptor_from_index(
-        AtomKey key, SegmentInMemory segment, const std::shared_ptr<Segment>& column_stats,
-        bool include_index_segment
+        AtomKey key, SegmentInMemory segment, const std::shared_ptr<Segment>& column_stats, bool include_index_segment
 ) {
     // Copy the table's schema and normalization information, when present
     std::optional<TimeseriesDescriptor> timeseries_descriptor;
@@ -518,9 +517,7 @@ DescriptorItem descriptor_from_index(
     }
 
     // The key identifies the symbol and its exact version
-    DescriptorItem descriptor{
-            std::move(key), start_index, end_index, std::move(timeseries_descriptor)
-    };
+    DescriptorItem descriptor{std::move(key), start_index, end_index, std::move(timeseries_descriptor)};
 
     // Some callers need only the description; schema discovery also needs
     // the loaded index and any available column statistics
@@ -535,29 +532,21 @@ DescriptorItem descriptor_from_index(
 // Prepare an already-loaded index for one read.
 // Give each read its own working copy so the original index can be reused
 VersionIdentifier prepare_preloaded_index(
-    const std::shared_ptr<PreloadedIndexQuery>& preloaded_index,
-    const std::shared_ptr<ReadQuery>& read_query
+        const std::shared_ptr<PreloadedIndexQuery>& preloaded_index, const std::shared_ptr<ReadQuery>& read_query
 ) {
     std::optional<ColumnStatsSource> column_stats;
 
     // Keep any statistics that were loaded with the index
     if (preloaded_index->column_stats_seg_) {
         column_stats.emplace(
-                ColumnStatsSource{
-                        preloaded_index->column_stats_seg_,
-                        ColumnStatsQueryMetadata(read_query->clauses_)
-                }
+                ColumnStatsSource{preloaded_index->column_stats_seg_, ColumnStatsQueryMetadata(read_query->clauses_)}
         );
     }
 
     // Copy the index segment before processing it.
     // Do not consume or change the original preloaded index
     return std::make_shared<IndexInformation>(
-            std::pair{
-                    preloaded_index->index_key_,
-                    preloaded_index->index_seg_.clone()
-            },
-            std::move(column_stats)
+            std::pair{preloaded_index->index_key_, preloaded_index->index_seg_.clone()}, std::move(column_stats)
     );
 }
 
@@ -679,9 +668,7 @@ folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor(AtomKey&& k, 
                 }
 
                 // Share descriptor construction with the preloaded path
-                return descriptor_from_index(
-                        std::move(key), std::move(segment), column_stats, include_index_segment
-                );
+                return descriptor_from_index(std::move(key), std::move(segment), column_stats, include_index_segment);
             });
 }
 
@@ -691,23 +678,18 @@ folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor_async(
 ) {
     return std::move(opt_index_key_fut)
             .thenValue(
-                [this, &stream_id, &version_query](
-                    std::optional<AtomKey>&& opt_index_key
-                ) -> folly::Future<DescriptorItem> {
-                    missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
-                        opt_index_key.has_value(),
-                        "Unable to retrieve descriptor data. {}@{}: version not found",
-                        stream_id,
-                        version_query
-                    );
+                    [this, &stream_id, &version_query](std::optional<AtomKey>&& opt_index_key
+                    ) -> folly::Future<DescriptorItem> {
+                        missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
+                                opt_index_key.has_value(),
+                                "Unable to retrieve descriptor data. {}@{}: version not found",
+                                stream_id,
+                                version_query
+                        );
 
-                    if (const auto* preloaded =
+                        if (const auto* preloaded =
                                     std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
-                            util::check(
-                                    *preloaded != nullptr,
-                                    "Missing preloaded index for symbol {}",
-                                    stream_id
-                            );
+                            util::check(*preloaded != nullptr, "Missing preloaded index for symbol {}", stream_id);
                             util::check(
                                     (*preloaded)->index_key_.id() == stream_id,
                                     "Preloaded index belongs to a different symbol than {}",
@@ -716,14 +698,12 @@ folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor_async(
 
                             // Batch descriptors do not include the index segment.
                             // Their description can still be built from the loaded index
-                            return folly::makeFuture(
-                                    descriptor_from_index(
-                                            (*preloaded)->index_key_,
-                                            (*preloaded)->index_seg_.clone(),
-                                            (*preloaded)->column_stats_seg_,
-                                            false
-                                    )
-                            );
+                            return folly::makeFuture(descriptor_from_index(
+                                    (*preloaded)->index_key_,
+                                    (*preloaded)->index_seg_.clone(),
+                                    (*preloaded)->column_stats_seg_,
+                                    false
+                            ));
                         }
 
                         return get_descriptor(std::move(*opt_index_key));
@@ -738,13 +718,8 @@ DescriptorItem LocalVersionedEngine::read_descriptor_internal(
     ARCTICDB_SAMPLE(ReadDescriptor, 0)
 
     // A VersionQuery can contain an ordinary selector or an already-loaded index
-    if (const auto* preloaded =
-                std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
-        util::check(
-                *preloaded != nullptr,
-                "Missing preloaded index for symbol {}",
-                stream_id
-        );
+    if (const auto* preloaded = std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+        util::check(*preloaded != nullptr, "Missing preloaded index for symbol {}", stream_id);
         util::check(
                 (*preloaded)->index_key_.id() == stream_id,
                 "Preloaded index belongs to a different symbol than {}",

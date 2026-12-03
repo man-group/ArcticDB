@@ -590,9 +590,7 @@ def test_repeated_schema_discovery_keeps_resolved_version(mem_library, clear_que
         assert source._to_read_request().as_of is loaded_index
 
         for key_type in ("TABLE_INDEX", "VERSION_REF", "VERSION", "TABLE_DATA"):
-            assert query_stats_operation_count(
-                stats, "Memory_GetObject", key_type
-            ) == 0
+            assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
 
         # Collection stays on the version used for schema discovery
         result = source.collect()
@@ -601,9 +599,7 @@ def test_repeated_schema_discovery_keeps_resolved_version(mem_library, clear_que
 
         # A new source can discover and read version 1
         fresh = lib.read("data", lazy=True)
-        assert fresh._collect_schema() == pl.Schema(
-            {"a": pl.Int64, "extra": pl.Int64}
-        )
+        assert fresh._collect_schema() == pl.Schema({"a": pl.Int64, "extra": pl.Int64})
         fresh_result = fresh.collect()
         assert fresh_result.version == 1
         assert_frame_equal(fresh_result.data, newer)
@@ -770,9 +766,7 @@ def test_split_preserves_resolved_index(mem_library):
 
 
 @pytest.mark.parametrize("include_index_segment", [False, True])
-def test_get_info_reuses_preloaded_index(
-    mem_library, clear_query_stats, include_index_segment
-):
+def test_get_info_reuses_preloaded_index(mem_library, clear_query_stats, include_index_segment):
     """Build information from the loaded index without another storage read."""
     lib = mem_library
     original = pd.DataFrame({"a": np.arange(6, dtype=np.int64)})
@@ -803,9 +797,7 @@ def test_get_info_reuses_preloaded_index(
             stats = qs.get_query_stats()
 
     for key_type in ("TABLE_INDEX", "VERSION_REF", "VERSION", "TABLE_DATA"):
-        assert query_stats_operation_count(
-            stats, "Memory_GetObject", key_type
-        ) == 0
+        assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
 
     # The same loaded index remains usable for reading data
     result = source.collect()
