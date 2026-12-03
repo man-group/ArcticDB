@@ -1,3 +1,11 @@
+/* Copyright 2026 Man Group Operations Limited
+ *
+ * Use of this software is governed by the Business Source License 1.1 included in the file licenses/BSL.txt.
+ *
+ * As of the Change Date specified in that file, in accordance with the Business Source License, use of this software
+ * will be governed by the Apache License, version 2.0.
+ */
+
 #pragma once
 
 #include <arcticdb/entity/index_range.hpp>
@@ -8,7 +16,6 @@
 #include <variant>
 
 namespace arcticdb::pipelines {
-using FilterRange = std::variant<std::monostate, entity::IndexRange, pipelines::RowRange>;
 
 struct SignedRowRange {
     std::optional<int64_t> start_;
@@ -19,8 +26,10 @@ struct ReadQuery {
     // std::nullopt -> all columns
     // empty vector -> only the index
     mutable std::optional<std::vector<std::string>> columns;
-    std::optional<SignedRowRange> row_range;
-    FilterRange row_filter; // no filter by default
+    // row_range and row_filter are mutually exclusive
+    std::variant<std::monostate, SignedRowRange, RowRange> row_range;
+    // row_range now handled by the above, so in practice this is always a date_range
+    std::optional<IndexRange> row_filter; // no filter by default
     std::vector<std::shared_ptr<Clause>> clauses_;
     bool needs_post_processing{true};
 
@@ -30,7 +39,15 @@ struct ReadQuery {
 
     void add_clauses(std::vector<std::shared_ptr<Clause>>&& clauses);
 
+    void set_row_range(std::optional<int64_t> start, std::optional<int64_t> end);
+
+    void set_row_filter(const IndexRange& index_range);
+
     void convert_to_positive_row_filter(int64_t total_rows);
+
+    bool has_row_filtering() const;
+
+    std::variant<std::monostate, RowRange, IndexRange> post_processing_filter() const;
 };
 
 } // namespace arcticdb::pipelines
