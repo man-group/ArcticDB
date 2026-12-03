@@ -974,6 +974,23 @@ std::vector<SliceAndMergeInfo> gather_slices_and_infos_for_merge_update_index_co
     return total_slices_and_infos;
 }
 
+void add_index_columns_to_query(const ReadQuery& read_query, const FrameSchema& schema) {
+    if (read_query.columns.has_value()) {
+        auto index_columns = stream::get_index_columns_from_descriptor(schema);
+        if (index_columns.empty())
+            return;
+
+        std::vector<std::string> index_columns_to_add;
+        for (const auto& index_column : index_columns) {
+            if (ranges::find(*read_query.columns, index_column) == std::end(*read_query.columns))
+                index_columns_to_add.emplace_back(index_column);
+        }
+        read_query.columns->insert(
+                std::begin(*read_query.columns), std::begin(index_columns_to_add), std::end(index_columns_to_add)
+        );
+    }
+}
+
 } // namespace
 
 VersionedItem delete_range_impl(
@@ -1592,23 +1609,6 @@ folly::Future<std::vector<SliceAndKey>> read_process_and_collect(
                         std::shared_ptr<ColRange>>(*component_manager, processed_entity_ids);
                 return collect_segments(std::move(proc));
             });
-}
-
-static void add_index_columns_to_query(const ReadQuery& read_query, const FrameSchema& schema) {
-    if (read_query.columns.has_value()) {
-        auto index_columns = stream::get_index_columns_from_descriptor(schema);
-        if (index_columns.empty())
-            return;
-
-        std::vector<std::string> index_columns_to_add;
-        for (const auto& index_column : index_columns) {
-            if (ranges::find(*read_query.columns, index_column) == std::end(*read_query.columns))
-                index_columns_to_add.emplace_back(index_column);
-        }
-        read_query.columns->insert(
-                std::begin(*read_query.columns), std::begin(index_columns_to_add), std::end(index_columns_to_add)
-        );
-    }
 }
 
 void add_index_columns_to_query(const ReadQuery& read_query, const TimeseriesDescriptor& desc) {
@@ -3005,7 +3005,7 @@ VersionedItem defragment_symbol_data_impl(
     );
 }
 
-static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
+folly::Future<std::shared_ptr<IndexInformation>> fetch_index_and_column_stats(
         const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadQuery& read_query
 ) {
     auto index_future = store->read(versioned_item.key_);
@@ -3027,7 +3027,7 @@ static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
 
     return folly::collectAll(std::move(index_future), std::move(column_stats_future))
             .via(&async::io_executor())
-            .thenValue([vi = versioned_item](auto&& results) -> VersionIdentifier {
+            .thenValue([vi = versioned_item](auto&& results) -> std::shared_ptr<IndexInformation> {
                 auto& [index_try, column_stats_try] = results;
 
                 if (index_try.hasException()) {
