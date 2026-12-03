@@ -472,80 +472,92 @@ VersionIdentifier get_version_identifier(
 
 namespace {
 
+// Build table information from an index already available in memory.
+// This function does not perform any storage reads
+DescriptorItem descriptor_from_index(
+        AtomKey key, SegmentInMemory segment, const std::shared_ptr<Segment>& column_stats,
+        bool include_index_segment
+) {
+    // Copy the table's schema and normalization information, when present
+    std::optional<TimeseriesDescriptor> timeseries_descriptor;
+    if (segment.has_index_descriptor()) {
+        timeseries_descriptor.emplace(segment.index_descriptor());
+    }
+
+    // These remain empty for indexes that do not contain timestamps
+    std::optional<timestamp> start_index;
+    std::optional<timestamp> end_index;
+
+    if (segment.row_count() > 0) {
+        // Read the first stored slice's start timestamp
+        const auto& start_index_column = segment.column(position_t(index::Fields::start_index));
+        entity::details::visit_type(
+                start_index_column.type().data_type(),
+                [&start_index_column, &start_index](auto column_desc_tag) {
+                    using type_info = ScalarTypeInfo<decltype(column_desc_tag)>;
+                    if constexpr (is_time_type(type_info::data_type)) {
+                        start_index = start_index_column.template scalar_at<timestamp>(0);
+                    }
+                }
+        );
+
+        // Read the last stored slice's end timestamp
+        const auto& end_index_column = segment.column(position_t(index::Fields::end_index));
+        entity::details::visit_type(
+                end_index_column.type().data_type(),
+                [&end_index_column, &end_index, row_count = segment.row_count()](auto column_desc_tag) {
+                    using type_info = ScalarTypeInfo<decltype(column_desc_tag)>;
+                    if constexpr (is_time_type(type_info::data_type)) {
+                        // Stored end timestamps are exclusive.
+                        // The descriptor reports the inclusive end instead
+                        end_index = *end_index_column.template scalar_at<timestamp>(row_count - 1) - 1;
+                    }
+                }
+        );
+    }
+
+    // The key identifies the symbol and its exact version
+    DescriptorItem descriptor{
+            std::move(key), start_index, end_index, std::move(timeseries_descriptor)
+    };
+
+    // Some callers need only the description; schema discovery also needs
+    // the loaded index and any available column statistics
+    if (include_index_segment) {
+        descriptor.index_segment_ = std::move(segment);
+        descriptor.column_stats_segment_ = column_stats;
+    }
+
+    return descriptor;
+}
+
 // Prepare an already-loaded index for one read.
 // Give each read its own working copy so the original index can be reused
 VersionIdentifier prepare_preloaded_index(
-        const std::shared_ptr<PreloadedIndexQuery>& preloaded_index, const std::shared_ptr<ReadQuery>& read_query
+    const std::shared_ptr<PreloadedIndexQuery>& preloaded_index,
+    const std::shared_ptr<ReadQuery>& read_query
 ) {
     std::optional<ColumnStatsSource> column_stats;
 
     // Keep any statistics that were loaded with the index
     if (preloaded_index->column_stats_seg_) {
         column_stats.emplace(
-                ColumnStatsSource{preloaded_index->column_stats_seg_, ColumnStatsQueryMetadata(read_query->clauses_)}
+                ColumnStatsSource{
+                        preloaded_index->column_stats_seg_,
+                        ColumnStatsQueryMetadata(read_query->clauses_)
+                }
         );
     }
 
     // Copy the index segment before processing it.
     // Do not consume or change the original preloaded index
     return std::make_shared<IndexInformation>(
-            std::pair{preloaded_index->index_key_, preloaded_index->index_seg_.clone()}, std::move(column_stats)
+            std::pair{
+                    preloaded_index->index_key_,
+                    preloaded_index->index_seg_.clone()
+            },
+            std::move(column_stats)
     );
-}
-
-// Prepare one lookup future per request.
-// Preloaded requests skip storage lookup but keep their position in the list
-std::vector<folly::Future<std::optional<AtomKey>>> prepare_batch_index_key_futures(
-        const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
-        const std::vector<StreamId>& stream_ids, const std::vector<VersionQuery>& version_queries
-) {
-    // Each symbol must have a matching version selector
-    util::check(
-            stream_ids.size() == version_queries.size(),
-            "Symbol and version query list mismatch: {} != {}",
-            stream_ids.size(),
-            version_queries.size()
-    );
-
-    std::vector<StreamId> lookup_stream_ids;
-    std::vector<VersionQuery> lookup_version_queries;
-
-    lookup_stream_ids.reserve(stream_ids.size());
-    lookup_version_queries.reserve(version_queries.size());
-
-    for (size_t idx = 0; idx < version_queries.size(); ++idx) {
-        const bool has_preloaded_index =
-                std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(version_queries[idx].content_);
-
-        if (!has_preloaded_index) {
-            // Only these requests need the existing version resolver
-            lookup_stream_ids.push_back(stream_ids[idx]);
-            lookup_version_queries.push_back(version_queries[idx]);
-        }
-    }
-
-    auto lookup_key_futs = batch_get_versions_async(store, version_map, lookup_stream_ids, lookup_version_queries);
-
-    std::vector<folly::Future<std::optional<AtomKey>>> index_key_futs;
-    index_key_futs.reserve(stream_ids.size());
-
-    size_t lookup_idx = 0;
-
-    for (size_t idx = 0; idx < version_queries.size(); ++idx) {
-        const bool has_preloaded_index =
-                std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(version_queries[idx].content_);
-
-        if (has_preloaded_index) {
-            // The read callback will use the supplied index.
-            // This completed future keeps the existing asynchronous pipeline
-            index_key_futs.emplace_back(folly::makeFuture(std::optional<AtomKey>{}));
-        } else {
-            // Put the ordinary lookup result in its original position
-            index_key_futs.emplace_back(std::move(lookup_key_futs[lookup_idx++]));
-        }
-    }
-
-    return index_key_futs;
 }
 
 } // namespace
@@ -635,8 +647,11 @@ VersionedItem LocalVersionedEngine::read_modify_write_internal(
 
 folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor(AtomKey&& k, bool include_index_segment) {
     const auto key = std::move(k);
+
+    // Ordinary queries still fetch the index from storage
     auto index_future = store()->read(key);
 
+    // Column statistics are optional
     auto column_stats_future = folly::makeFuture<std::shared_ptr<Segment>>(std::shared_ptr<Segment>{});
     if (include_index_segment && is_column_stats_enabled()) {
         auto column_stats_key = index_key_to_column_stats_key(key);
@@ -654,48 +669,19 @@ folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor(AtomKey&& k, 
                 auto& [index_try, column_stats_try] = results;
                 auto key_seg_pair = std::move(index_try).value();
                 auto key = to_atom(std::move(key_seg_pair.first));
-                auto seg = std::move(key_seg_pair.second);
-                std::optional<TimeseriesDescriptor> timeseries_descriptor;
-                if (seg.has_index_descriptor())
-                    timeseries_descriptor.emplace(seg.index_descriptor());
+                auto segment = std::move(key_seg_pair.second);
 
-                std::optional<timestamp> start_index;
-                std::optional<timestamp> end_index;
-                if (seg.row_count() > 0) {
-                    const auto& start_index_column = seg.column(position_t(index::Fields::start_index));
-                    entity::details::visit_type(
-                            start_index_column.type().data_type(),
-                            [&start_index_column, &start_index](auto column_desc_tag) {
-                                using type_info = ScalarTypeInfo<decltype(column_desc_tag)>;
-                                if constexpr (is_time_type(type_info::data_type)) {
-                                    start_index = start_index_column.template scalar_at<timestamp>(0);
-                                }
-                            }
-                    );
+                // Keep the existing behaviour: unavailable statistics do not
+                // prevent the index descriptor from being returned
+                std::shared_ptr<Segment> column_stats;
+                if (include_index_segment && !column_stats_try.hasException()) {
+                    column_stats = std::move(column_stats_try).value();
+                }
 
-                    const auto& end_index_column = seg.column(position_t(index::Fields::end_index));
-                    entity::details::visit_type(
-                            end_index_column.type().data_type(),
-                            [&end_index_column, &end_index, row_count = seg.row_count()](auto column_desc_tag) {
-                                using type_info = ScalarTypeInfo<decltype(column_desc_tag)>;
-                                if constexpr (is_time_type(type_info::data_type)) {
-                                    // -1 as the end timestamp in the data keys is one nanosecond greater than the last
-                                    // value in the index column
-                                    end_index = *end_index_column.template scalar_at<timestamp>(row_count - 1) - 1;
-                                }
-                            }
-                    );
-                }
-                DescriptorItem descriptor_item{
-                        std::move(key), start_index, end_index, std::move(timeseries_descriptor)
-                };
-                if (include_index_segment) {
-                    descriptor_item.index_segment_ = std::move(seg);
-                    if (!column_stats_try.hasException()) {
-                        descriptor_item.column_stats_segment_ = std::move(column_stats_try).value();
-                    }
-                }
-                return descriptor_item;
+                // Descriptor construction is shared with the preloaded path
+                return descriptor_from_index(
+                        std::move(key), std::move(segment), column_stats, include_index_segment
+                );
             });
 }
 
@@ -704,15 +690,45 @@ folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor_async(
         const VersionQuery& version_query
 ) {
     return std::move(opt_index_key_fut)
-            .thenValue([this, &stream_id, &version_query](std::optional<AtomKey>&& opt_index_key) {
-                missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
+            .thenValue(
+                [this, &stream_id, &version_query](
+                    std::optional<AtomKey>&& opt_index_key
+                ) -> folly::Future<DescriptorItem> {
+                    missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
                         opt_index_key.has_value(),
                         "Unable to retrieve descriptor data. {}@{}: version not found",
                         stream_id,
                         version_query
-                );
-                return get_descriptor(std::move(*opt_index_key));
-            })
+                    );
+
+                    if (const auto* preloaded =
+                                    std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+                            util::check(
+                                    *preloaded != nullptr,
+                                    "Missing preloaded index for symbol {}",
+                                    stream_id
+                            );
+                            util::check(
+                                    (*preloaded)->index_key_.id() == stream_id,
+                                    "Preloaded index belongs to a different symbol than {}",
+                                    stream_id
+                            );
+
+                            // Batch descriptors do not include the index segment.
+                            // Their description can still be built from the loaded index
+                            return folly::makeFuture(
+                                    descriptor_from_index(
+                                            (*preloaded)->index_key_,
+                                            (*preloaded)->index_seg_.clone(),
+                                            (*preloaded)->column_stats_seg_,
+                                            false
+                                    )
+                            );
+                        }
+
+                        return get_descriptor(std::move(*opt_index_key));
+                    }
+            )
             .via(&async::cpu_executor());
 }
 
@@ -720,6 +736,33 @@ DescriptorItem LocalVersionedEngine::read_descriptor_internal(
         const StreamId& stream_id, const VersionQuery& version_query, bool include_index_segment
 ) {
     ARCTICDB_SAMPLE(ReadDescriptor, 0)
+
+    // A VersionQuery can contain an ordinary selector or an already-loaded index
+    if (const auto* preloaded =
+                std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+        util::check(
+                *preloaded != nullptr,
+                "Missing preloaded index for symbol {}",
+                stream_id
+        );
+        util::check(
+                (*preloaded)->index_key_.id() == stream_id,
+                "Preloaded index belongs to a different symbol than {}",
+                stream_id
+        );
+
+        // Reuse the loaded version without another version or index lookup.
+        // Clone the segment so the returned descriptor does not expose the
+        // cached segment as a mutable working copy
+        return descriptor_from_index(
+                (*preloaded)->index_key_,
+                (*preloaded)->index_seg_.clone(),
+                (*preloaded)->column_stats_seg_,
+                include_index_segment
+        );
+    }
+
+    // Ordinary selectors keep the existing version-resolution path
     auto version = get_version_to_read(stream_id, version_query);
     missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
             version.has_value(),
@@ -1483,7 +1526,7 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
     }
 
     // Look up versions only for requests without a loaded index
-    auto opt_index_key_futs = prepare_batch_index_key_futures(store(), version_map(), stream_ids, version_queries);
+    auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
 
     std::vector<folly::Future<ReadVersionWithNodesOutput>> read_versions_futs;
 
@@ -1626,7 +1669,7 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
     util::check(!clauses.empty(), "Cannot join with no joining clause provided");
     clauses = plan_query(std::move(clauses));
     // Reuse loaded indexes and resolve only the remaining requests
-    auto opt_index_key_futs = prepare_batch_index_key_futures(store(), version_map(), *stream_ids, *version_queries);
+    auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), *stream_ids, *version_queries);
     std::vector<folly::Future<SymbolProcessingResult>> symbol_processing_result_futs;
     symbol_processing_result_futs.reserve(opt_index_key_futs.size());
     auto component_manager = std::make_shared<ComponentManager>();

@@ -540,14 +540,13 @@ class LazyDataFrame(QueryBuilder):
             self._optimisation = read_request.query_builder._optimisation
         self.lib = lib
         self.read_request = read_request._replace(query_builder=None)
-        self._preloaded_index = None
 
     def _to_read_request(self) -> ReadRequest:
         """
         Convert this object into a ReadRequest, including any queries applied to this object since the read call.
 
-        If schema discovery has loaded an index, reuse that index in the request.
-        Otherwise, preserve the original as_of selector.
+        Schema discovery stores its resolved index in read_request.as_of,
+        so subsequent requests reuse the same version.
 
         Returns
         -------
@@ -557,14 +556,9 @@ class LazyDataFrame(QueryBuilder):
         q = QueryBuilder().prepend(self)
         q._optimisation = self._optimisation
 
-        # Use the loaded index, or keep the original version selector
-        as_of = self.read_request.as_of
-        if self._preloaded_index is not None:
-            as_of = self._preloaded_index
-
         return ReadRequest(
             symbol=self.read_request.symbol,
-            as_of=as_of,
+            as_of=self.read_request.as_of,
             date_range=self.read_request.date_range,
             row_range=self.read_request.row_range,
             columns=self.read_request.columns,
@@ -589,20 +583,30 @@ class LazyDataFrame(QueryBuilder):
     # Polars is an optional dependency, using pl.Schema here without the quotation marks results in failed imports when
     # Polars is not installed
     def _collect_schema(self) -> "pl.Schema":
-        # Considered wrapping this in an if self._preloaded_index is None statement, but this could then give
-        # non-intuitive results when using as_of snapshots that are changing or negative integers when new versions
-        # are being created, so to be on the safe side we will always return to storage, even though the result will
-        # probably be the same when collect_schema is called multiple times
+        """Resolve the source once and derive its schema from the loaded index."""
+        # _get_info also accepts an already-loaded index.
+        # Repeated schema calls therefore keep the same version
         dit = self.lib._nvs._get_info(
             self.read_request.symbol,
             self.read_request.as_of,
             iterate_snapshots_if_tombstoned=False,
             include_index_segment=True,
         )
-        self._preloaded_index = _PreloadedIndexQuery(dit.key, dit.index_segment, dit.column_stats_segment)
+
+        if not isinstance(self.read_request.as_of, _PreloadedIndexQuery):
+            # Replace the original selector with the resolved index.
+            # ReadRequest is immutable, so create a replacement request
+            self.read_request = self.read_request._replace(
+                as_of=_PreloadedIndexQuery(
+                    dit.key,
+                    dit.index_segment,
+                    dit.column_stats_segment,
+                ),
+            )
+
         read_request = self._to_read_request()
         return self.lib._nvs._modify_schema(
-            self._preloaded_index,
+            read_request.as_of,
             columns=read_request.columns,
             query_builder=read_request.query_builder,
             arrow_string_format_default=read_request.arrow_string_format_default,
@@ -694,23 +698,10 @@ class LazyDataFrameCollection(QueryBuilder):
         -------
         List[LazyDataFrame]
         """
-        # Keep the original as_of and include the collection's processing
-        read_requests = self._read_requests(use_preloaded_indexes=False)
-        split_sources = []
-
-        for original_source, read_request in zip(
-            self._lazy_dataframes,
-            read_requests,
-        ):
-            # Create a new source with the combined query
-            split_source = LazyDataFrame(self._lib, read_request)
-
-            # Reuse the loaded index for reads.
-            # Keep it separate from as_of so schema discovery can run again
-            split_source._preloaded_index = original_source._preloaded_index
-            split_sources.append(split_source)
-
-        return split_sources
+        return [
+            LazyDataFrame(self._lib, read_request)
+            for read_request in self._read_requests()
+        ]
 
     def collect(self) -> List[Union[VersionedItem, DataError]]:
         """
@@ -730,26 +721,12 @@ class LazyDataFrameCollection(QueryBuilder):
             arrow_string_format_per_column=self._arrow_string_format_per_column,
         )
 
-    def _read_requests(
-        self,
-        *,
-        use_preloaded_indexes: bool = True,
-    ) -> List[ReadRequest]:
+    def _read_requests(self) -> List[ReadRequest]:
         """Build requests with individual and collection-level (batch) processing."""
-        read_requests = []
-
-        for lazy_dataframe in self._lazy_dataframes:
-            # Build a fresh request with the source's existing processing
-            read_request = lazy_dataframe._to_read_request()
-
-            if not use_preloaded_indexes:
-                # split() needs the original as_of setting on each new source.
-                # The loaded index is copied separately.
-                read_request = read_request._replace(
-                    as_of=lazy_dataframe.read_request.as_of,
-                )
-
-            read_requests.append(read_request)
+        read_requests = [
+            lazy_dataframe._to_read_request()
+            for lazy_dataframe in self._lazy_dataframes
+        ]
 
         if len(self.clauses):
             for read_request in read_requests:

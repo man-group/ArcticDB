@@ -15,6 +15,7 @@ import pytest
 from arcticdb.exceptions import SchemaException, KeyNotFoundException
 from arcticdb.options import ArrowOutputStringFormat, OutputFormat
 import arcticdb.toolbox.query_stats as qs
+from arcticdb_ext.version_store import PreloadedIndexQuery as _PreloadedIndexQuery
 from arcticdb.util.test import assert_frame_equal_with_arrow, config_context, query_stats_operation_count
 from arcticdb import LazyDataFrameCollection, concat
 from tests.util.arrow import create_1d_arrow_structure
@@ -355,12 +356,9 @@ def test_collect_schema_and_collect_multiple_times(mem_library, create_column_st
             lazy_df._collect_schema()
             stats = qs.get_query_stats()
         qs.reset_stats()
-        # Read the same keys again, see comment in _collect_schema() impl for explanation of why
-        assert query_stats_operation_count(stats, "Memory_GetObject", "VERSION_REF") == 1
-        assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_INDEX") == 1
-        assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_DATA") == 0
-        if create_column_stats:
-            assert query_stats_operation_count(stats, "Memory_GetObject", "COLUMN_STATS") == 1
+        # Repeated schema discovery reuses the loaded index and statistics
+        for key_type in ("VERSION_REF", "VERSION", "TABLE_INDEX", "TABLE_DATA", "COLUMN_STATS"):
+            assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
         with qs.query_stats():
             received_df = lazy_df.collect().data
             stats = qs.get_query_stats()
@@ -384,12 +382,10 @@ def test_collect_schema_and_collect_multiple_times(mem_library, create_column_st
             lazy_df._collect_schema()
             stats = qs.get_query_stats()
         qs.reset_stats()
-        # Read the same keys again, see comment in _collect_schema() impl for explanation of why
-        assert query_stats_operation_count(stats, "Memory_GetObject", "VERSION_REF") == 1
-        assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_INDEX") == 1
-        if create_column_stats:
-            assert query_stats_operation_count(stats, "Memory_GetObject", "COLUMN_STATS") == 1
-        assert "TABLE_DATA" not in stats["storage_operations"]["Memory_GetObject"]
+        # Recalculate the query's output schema from the same loaded index.
+        # Adding a calculated column does not require another storage read
+        for key_type in ("VERSION_REF", "VERSION", "TABLE_INDEX", "TABLE_DATA", "COLUMN_STATS"):
+            assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
         with qs.query_stats():
             received_df = lazy_df.collect().data
             stats = qs.get_query_stats()
@@ -491,8 +487,8 @@ def test_read_request_without_preloaded_index(mem_library, as_of):
     source = lib.read("data", as_of=as_of, lazy=True)
     request = source._to_read_request()
 
-    # No index has been loaded yet
-    assert source._preloaded_index is None
+    # Before schema discovery, as_of is still the original selector
+    assert not isinstance(source.read_request.as_of, _PreloadedIndexQuery)
 
     # Building the request must not change the selected version
     assert request.as_of == as_of
@@ -521,8 +517,8 @@ def test_read_request_reuses_preloaded_index(mem_library, clear_query_stats, as_
     with config_context("VersionMap.ReloadInterval", 0):
         # Load version 0's index while discovering its schema
         source._collect_schema()
-        loaded_index = source._preloaded_index
-        assert loaded_index is not None
+        loaded_index = source.read_request.as_of
+        assert isinstance(loaded_index, _PreloadedIndexQuery)
 
         # Publish a newer version with different values
         lib.write("data", original.assign(a=original["a"] + 100))
@@ -532,8 +528,8 @@ def test_read_request_reuses_preloaded_index(mem_library, clear_query_stats, as_
         # The request must use the index already loaded for the schema
         assert request.as_of is loaded_index
 
-        # Keep the original selector available for later schema discovery
-        assert source.read_request.as_of == as_of
+        # Schema discovery replaced the selector with its resolved index.
+        assert source.read_request.as_of is loaded_index
 
         qs.reset_stats()
         with qs.query_stats():
@@ -561,8 +557,8 @@ def test_read_request_reuses_preloaded_index(mem_library, clear_query_stats, as_
         assert source._to_read_request().as_of is loaded_index
 
 
-def test_read_request_uses_latest_schema_index(mem_library):
-    """Use the newly loaded index after discovering the schema again."""
+def test_repeated_schema_discovery_keeps_resolved_version(mem_library, clear_query_stats):
+    """Reuse the resolved version when discovering the schema again."""
     lib = mem_library
     original = pd.DataFrame({"a": np.arange(6, dtype=np.int64)})
     lib.write("data", original)
@@ -570,33 +566,47 @@ def test_read_request_uses_latest_schema_index(mem_library):
     source = lib.read("data", lazy=True)
 
     with config_context("VersionMap.ReloadInterval", 0):
-        # The first schema call resolves version 0
-        source._collect_schema()
-        first_index = source._preloaded_index
-        assert source._to_read_request().as_of is first_index
+        first_schema = source._collect_schema()
+        loaded_index = source.read_request.as_of
 
-        # Publish version 1, then deliberately discover the schema again
-        newer = original.assign(a=original["a"] + 100)
+        assert isinstance(loaded_index, _PreloadedIndexQuery)
+        assert source._to_read_request().as_of is loaded_index
+
+        # Change both values and schema in version 1
+        newer = original.assign(
+            a=original["a"] + 100,
+            extra=np.arange(6, dtype=np.int64),
+        )
         lib.write("data", newer)
-        source._collect_schema()
 
-        # New requests must use the index from the second schema call
-        second_index = source._preloaded_index
-        assert second_index is not first_index
+        # Repeated schema discovery must reuse the loaded index without IO
+        qs.reset_stats()
+        with qs.query_stats():
+            second_schema = source._collect_schema()
+            stats = qs.get_query_stats()
 
-        # Build a new request using the index loaded by the second schema call
-        request = source._to_read_request()
-        assert request.as_of is second_index
+        assert second_schema == first_schema
+        assert source.read_request.as_of is loaded_index
+        assert source._to_read_request().as_of is loaded_index
 
-        # Schema discovery must not overwrite the original "latest" instruction.
-        # A future schema call should still be able to choose a newer version
-        assert source.read_request.as_of is None
+        for key_type in ("TABLE_INDEX", "VERSION_REF", "VERSION", "TABLE_DATA"):
+            assert query_stats_operation_count(
+                stats, "Memory_GetObject", key_type
+            ) == 0
 
-        # Execute the request directly and check that it reads version 1
-        result = lib.read(**request._asdict())
-        assert result.version == 1
+        # Collection stays on the version used for schema discovery
+        result = source.collect()
+        assert result.version == 0
+        assert_frame_equal(result.data, original)
 
-        assert_frame_equal(result.data, newer)
+        # A new source can discover and read version 1
+        fresh = lib.read("data", lazy=True)
+        assert fresh._collect_schema() == pl.Schema(
+            {"a": pl.Int64, "extra": pl.Int64}
+        )
+        fresh_result = fresh.collect()
+        assert fresh_result.version == 1
+        assert_frame_equal(fresh_result.data, newer)
 
 
 @pytest.mark.parametrize("operation", ["batch", "concat"])
@@ -648,8 +658,11 @@ def test_multiple_reads_reuse_preloaded_indexes(
     if preload_second:
         second._collect_schema()
 
-    first_index = first._preloaded_index
-    second_index = second._preloaded_index
+    first_as_of = first.read_request.as_of
+    second_as_of = second.read_request.as_of
+
+    assert isinstance(first_as_of, _PreloadedIndexQuery) == preload_first
+    assert isinstance(second_as_of, _PreloadedIndexQuery) == preload_second
 
     # Publish newer values after optional index loading
     newer_first = first_data.assign(a=first_data["a"] + 100)
@@ -709,63 +722,92 @@ def test_multiple_reads_reuse_preloaded_indexes(
             expected_index_reads = int(not preload_first) + int(not preload_second)
             assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_INDEX") == expected_index_reads
 
-    # Collection must not replace the sources' saved indexes
-    assert first._preloaded_index is first_index
-    assert second._preloaded_index is second_index
-
-    # Keep the original latest instructions for future schema discovery
-    assert first.read_request.as_of is None
-    assert second.read_request.as_of is None
+    # Collection leaves each source's selector or resolved index unchanged
+    assert first.read_request.as_of is first_as_of
+    assert second.read_request.as_of is second_as_of
 
 
-def test_split_preserves_selector_and_preloaded_index(mem_library):
-    """Keep the original version setting, loaded index and combined query."""
+def test_split_preserves_resolved_index(mem_library):
+    """Keep the resolved version and collection filter after splitting."""
     lib = mem_library
-
-    # Write version 0
     original = pd.DataFrame({"a": np.arange(6, dtype=np.int64)})
     lib.write("data", original)
 
-    # Schema discovery now resolves latest to version 0 and loads its index
     source = lib.read("data", lazy=True)
-    source._collect_schema()
-    loaded_index = source._preloaded_index
-    assert loaded_index is not None
+    original_schema = source._collect_schema()
+    loaded_index = source.read_request.as_of
 
-    # Put the source in a collection and add a shared filter
+    assert isinstance(loaded_index, _PreloadedIndexQuery)
+
     collection = LazyDataFrameCollection([source])
     collection = collection[collection["a"] > 1]
-
-    # split() creates a new lazy source containing that filter
     split_source = collection.split()[0]
 
-    # Keep "latest" as its original instruction.
-    # Do not store the preloaded-index object in read_request.as_of
-    assert split_source.read_request.as_of is None
+    # The split source directly carries the resolved index in as_of
+    assert split_source.read_request.as_of is loaded_index
+    assert split_source._to_read_request().as_of is loaded_index
 
-    # Carry the loaded index separately so data reads can reuse it
-    assert split_source._preloaded_index is loaded_index
-
-    # Publish version 1
     newer = original.assign(a=original["a"] + 100)
     lib.write("data", newer)
 
+    expected = original[original["a"] > 1].reset_index(drop=True)
+
     with config_context("VersionMap.ReloadInterval", 0):
-        # The split source must still read version 0 using its saved index
         result = split_source.collect()
         assert result.version == 0
-
-        # The collection's filter must also survive split()
-        expected = original[original["a"] > 1].reset_index(drop=True)
         assert_frame_equal(result.data, expected)
 
-        # A new schema call must still be able to resolve latest normally
-        split_source._collect_schema()
+        # Schema discovery must not refresh the split source to version 1
+        assert split_source._collect_schema() == original_schema
+        assert split_source.read_request.as_of is loaded_index
+
         result = split_source.collect()
+        assert result.version == 0
+        assert_frame_equal(result.data, expected)
 
-        assert result.version == 1
-        assert_frame_equal(result.data, newer)
+    # The original source retains its resolved index too
+    assert source.read_request.as_of is loaded_index
 
-    # Refreshing the split source must not replace the original source's index
-    assert source._preloaded_index is loaded_index
-    assert source.read_request.as_of is None
+
+@pytest.mark.parametrize("include_index_segment", [False, True])
+def test_get_info_reuses_preloaded_index(
+    mem_library, clear_query_stats, include_index_segment
+):
+    """Build information from the loaded index without another storage read."""
+    lib = mem_library
+    original = pd.DataFrame({"a": np.arange(6, dtype=np.int64)})
+    lib.write("data", original)
+
+    source = lib.read("data", lazy=True)
+    source._collect_schema()
+    loaded_index = source.read_request.as_of
+
+    assert isinstance(loaded_index, _PreloadedIndexQuery)
+
+    # Latest is now version 1, but the loaded index identifies version 0
+    lib.write("data", original.assign(a=original["a"] + 100))
+
+    with config_context("VersionMap.ReloadInterval", 0):
+        qs.reset_stats()
+        with qs.query_stats():
+            # Repetition checks that descriptor creation does not consume the cached index
+            for _ in range(2):
+                info = lib._nvs._get_info(
+                    "data",
+                    loaded_index,
+                    include_index_segment=include_index_segment,
+                )
+                assert info.key.version_id == 0
+                assert (info.index_segment is not None) == include_index_segment
+
+            stats = qs.get_query_stats()
+
+    for key_type in ("TABLE_INDEX", "VERSION_REF", "VERSION", "TABLE_DATA"):
+        assert query_stats_operation_count(
+            stats, "Memory_GetObject", key_type
+        ) == 0
+
+    # The same loaded index remains usable for reading data
+    result = source.collect()
+    assert result.version == 0
+    assert_frame_equal(result.data, original)

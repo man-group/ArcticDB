@@ -216,7 +216,17 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
 
     ankerl::unordered_dense::map<StreamId, StreamVersionData> version_data;
     for (const auto& symbol : folly::enumerate(symbols)) {
+        const auto& version_query = version_queries[symbol.index];
+
+        // Preloaded indexes need no version-map lookup.
+        // Do not include them in ordinary lookup strategies or counts
+        if (std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(
+                    version_query.content_)) {
+            continue;
+        }
+
         auto it = version_data.find(*symbol);
+
         if (it == version_data.end()) {
             version_data.insert(std::make_pair<StreamId, StreamVersionData>(
                     std::forward<StreamId>(StreamId{*symbol}),
@@ -238,6 +248,29 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
     output.reserve(symbols.size());
     for (const auto& symbol : folly::enumerate(symbols)) {
         auto version_query = version_queries[symbol.index];
+
+        if (const auto* preloaded =
+                    std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+            util::check(
+                    *preloaded != nullptr,
+                    "Missing preloaded index for symbol {}",
+                    *symbol
+            );
+            util::check(
+                    (*preloaded)->index_key_.id() == *symbol,
+                    "Preloaded index belongs to a different symbol than {}",
+                    *symbol
+            );
+
+            // The version is already known, return its actual key without IO
+            output.emplace_back(
+                    folly::makeFuture(
+                            std::optional<AtomKey>{(*preloaded)->index_key_}
+                    )
+            );
+            continue;
+        }
+
         auto version_entry_fut = folly::Future<VersionEntryOrSnapshot>::makeEmpty();
         util::variant_match(
                 version_query.content_,
