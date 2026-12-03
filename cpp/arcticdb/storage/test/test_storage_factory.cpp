@@ -16,9 +16,7 @@
 #include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/util/test/config_common.hpp>
 
-#include <unordered_map>
 #include <vector>
-#include <type_traits>
 
 namespace ac = arcticdb;
 namespace as = arcticdb::storage;
