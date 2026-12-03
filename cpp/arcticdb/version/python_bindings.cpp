@@ -980,10 +980,6 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  &PythonVersionStore::read_metadata,
                  py::call_guard<SingleThreadMutexHolder>(),
                  "Get back the metadata and version info for a symbol.")
-            .def("fix_symbol_trees",
-                 &PythonVersionStore::fix_symbol_trees,
-                 py::call_guard<SingleThreadMutexHolder>(),
-                 "Regenerate symbol tree by adding indexes from snapshots")
             .def("flush_version_map",
                  &PythonVersionStore::flush_version_map,
                  py::call_guard<SingleThreadMutexHolder>(),

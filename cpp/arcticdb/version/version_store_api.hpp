@@ -280,8 +280,6 @@ class PythonVersionStore : public LocalVersionedEngine {
     void _compact_version_map(const StreamId& id);
     void compact_library(size_t batch_size);
 
-    void fix_symbol_trees(const std::vector<StreamId>& symbols);
-
     std::unordered_map<VersionId, bool> get_all_tombstoned_versions(const StreamId& stream_id);
 
     std::vector<SliceAndKey> list_incompletes(const StreamId& stream_id);

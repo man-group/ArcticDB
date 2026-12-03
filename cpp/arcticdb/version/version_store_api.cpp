@@ -1278,28 +1278,6 @@ std::vector<std::optional<DataError>> PythonVersionStore::batch_delete(
     return return_results;
 }
 
-void PythonVersionStore::fix_symbol_trees(const std::vector<StreamId>& symbols) {
-    auto snaps = get_master_snapshots_map(store());
-    for (const auto& sym : symbols) {
-        auto index_keys_from_symbol_tree = get_all_versions(store(), version_map(), sym);
-        for (const auto& [key, map] : snaps[sym]) {
-            index_keys_from_symbol_tree.push_back(key);
-        }
-        std::sort(
-                std::begin(index_keys_from_symbol_tree),
-                std::end(index_keys_from_symbol_tree),
-                [&](const auto& k1, const auto& k2) { return k1.version_id() > k2.version_id(); }
-        );
-        auto last = std::unique(
-                std::begin(index_keys_from_symbol_tree),
-                std::end(index_keys_from_symbol_tree),
-                [&](const auto& k1, const auto& k2) { return k1.version_id() == k2.version_id(); }
-        );
-        index_keys_from_symbol_tree.erase(last, index_keys_from_symbol_tree.end());
-        version_map()->overwrite_symbol_tree(store(), sym, index_keys_from_symbol_tree);
-    }
-}
-
 void PythonVersionStore::prune_previous_versions(const StreamId& stream_id) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: prune_previous_versions stream_id={}", stream_id);
     const std::shared_ptr<VersionMapEntry>& entry = version_map()->check_reload(
