@@ -26,7 +26,7 @@ struct ReadQuery {
     // std::nullopt -> all columns
     // empty vector -> only the index
     mutable std::optional<std::vector<std::string>> columns;
-    // row_range and row_filter are mutually exclusive
+    // row_range and row_filter are only both set by read_streaming, otherwise they are mutually exclusive
     std::variant<std::monostate, SignedRowRange, RowRange> row_range;
     // row_range now handled by the above, so in practice this is always a date_range
     std::optional<IndexRange> row_filter; // no filter by default
@@ -34,6 +34,8 @@ struct ReadQuery {
     bool needs_post_processing{true};
 
     ReadQuery() = default;
+
+    ReadQuery clone() const;
 
     explicit ReadQuery(std::vector<std::shared_ptr<Clause>>&& clauses);
 
