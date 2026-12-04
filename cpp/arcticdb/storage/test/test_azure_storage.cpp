@@ -97,7 +97,7 @@ TEST_F(AzureMockStorageFixture, test_key_path) {
 
     store.iterate_type(KeyType::TABLE_DATA, [&](VariantKey&& found_key) { res.emplace_back(found_key); }, "");
 
-    for (auto vk : res) {
+    for (const auto& vk : res) {
         auto key_path = store.key_path(vk);
         ASSERT_TRUE(key_path.size() > 0);
         ASSERT_TRUE(key_path.starts_with(store.library_path().to_delim_path('/')));

@@ -358,7 +358,7 @@ TEST(Clause, Split) {
         desc.add_field(field->ref());
     }
     SegmentSinkWrapper seg_wrapper(symbol, TimeseriesIndex::default_index(), std::move(desc));
-    for (auto segment : res.segments_.value()) {
+    for (const auto& segment : res.segments_.value()) {
         pipelines::FrameSlice slice(*segment);
         seg_wrapper.aggregator_.add_segment(std::move(*segment), slice, false);
     }
