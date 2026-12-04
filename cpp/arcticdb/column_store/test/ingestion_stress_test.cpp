@@ -18,6 +18,7 @@
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/util/native_handler.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 using namespace arcticdb;
 namespace as = arcticdb::stream;
@@ -34,7 +35,7 @@ TEST(IngestionStress, ScalarInt) {
     const int64_t NumRows = 10000;
     const uint64_t SegmentPolicyRows = 1000;
 
-    std::vector<FieldRef> columns;
+    auto columns = util::reserve_vector<FieldRef>(NumColumns);
     for (auto i = 0; i < NumColumns; ++i)
         columns.emplace_back(scalar_field(DataType::UINT64, "uint64"));
 

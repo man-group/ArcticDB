@@ -10,6 +10,7 @@
 #include <gmock/gmock-matchers.h>
 #include <arcticdb/processing/clause.hpp>
 #include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <folly/futures/Future.h>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/grouper.hpp>
@@ -380,7 +381,7 @@ TEST(Clause, Merge) {
     MergeClause merge_clause{TimeseriesIndex{"time"}, SparseColumnPolicy{}, stream_id, seg.descriptor(), false};
     merge_clause.set_component_manager(component_manager);
 
-    std::vector<SegmentInMemory> segs;
+    auto segs = util::reserve_vector<SegmentInMemory>(num_segs);
     for (auto x = 0u; x < num_segs; ++x) {
         segs.emplace_back(SegmentInMemory{seg.descriptor().clone(), num_rows / num_segs, AllocationType::DYNAMIC});
     }

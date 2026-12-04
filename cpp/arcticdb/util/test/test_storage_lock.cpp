@@ -8,6 +8,7 @@
 
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/util/storage_lock.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <gtest/gtest.h>
 #include <folly/executors/FutureExecutor.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
@@ -444,7 +445,7 @@ TEST(StorageLock, ConcurrentWritesWithRetrying) {
     auto lock_data = std::make_shared<LockData>(1);
     lock_data->store_ = std::make_shared<InMemoryStore>();
     FutureExecutor<CPUThreadPoolExecutor> exec{num_writers};
-    std::vector<Future<Unit>> futures;
+    auto futures = util::reserve_vector<Future<Unit>>(num_writers);
     for (size_t i = 0; i < num_writers; ++i) {
         futures.emplace_back(exec.addFuture(LockTaskWithRetry(lock_data, 3000)));
     }
