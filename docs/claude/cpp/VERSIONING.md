@@ -234,6 +234,25 @@ VERSION_REF → v5
               ...
 ```
 
+### De-duplication Measurement
+
+`batch_dedup_ratios_internal` (`local_versioned_engine.cpp`) walks every live version of a symbol and
+reports, per version, the fraction of its cells that come from TABLE_DATA keys already seen in the previous
+live version. "Live" means undeleted or tombstoned-with-a-snapshot-holding-it: `gather_all_live_versions`
+takes the union of `get_all_versions` and the versions referenced by snapshots, keyed by version ID.
+
+Versions are processed in ascending version ID order, so the answer does not depend on the order the
+version list arrives in. Cell counts come from the `rows * columns` extent of each slice in the version's
+TABLE_INDEX; `MULTI_KEY` indexes (recursive normalizers) are followed through to their sub-indexes, so a
+data key shared across streams is still attributed to the same key. The first live version always scores 0.0.
+Compressed size is not measured, so the ratio ignores how well individual segments compress.
+
+Per-symbol work runs on the I/O executor; the per-version index reads and decodes run on the CPU executor,
+bounded by the I/O thread count. Batches use `transform_batch_items_or_throw`, so a failing symbol yields a
+`DataError` in its result slot and the rest of the batch proceeds. Exposed to Python by
+`PythonVersionStore::batch_dedup_ratios` and `LibraryTool.batch_dedup_ratios`
+(see [../python/TOOLBOX.md](../python/TOOLBOX.md#measuring-de-duplication)).
+
 ### Key Files
 
 | File | Purpose |
