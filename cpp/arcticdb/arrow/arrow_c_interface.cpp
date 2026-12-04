@@ -17,7 +17,9 @@ namespace arcticdb {
 
 RecordBatchData::RecordBatchData(ArrowArray array, ArrowSchema schema) : array_(array), schema_(schema) {}
 
-ArrowOutputFrame::ArrowOutputFrame(std::vector<sparrow::record_batch>&& data) : data_(std::move(data)) {}
+ArrowOutputFrame::ArrowOutputFrame(std::vector<sparrow::record_batch>&& data, ArrowOutputFormat output_format) :
+    data_(std::move(data)),
+    output_format_(output_format) {}
 
 ArrowOutputFrame::~ArrowOutputFrame() = default;
 

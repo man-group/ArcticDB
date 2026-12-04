@@ -107,14 +107,14 @@ def test_roundtrip_1d_arrow_structures(in_memory_version_store_tiny_segment_arro
     polars_assert_series_equal(received_pl, expected_pl)
 
 
-def test_write_chunked_series(in_memory_version_store_arrow):
-    lib = in_memory_version_store_arrow
+def test_write_chunked_series(in_memory_version_store):
+    lib = in_memory_version_store
     sym = "test_write_chunked_series"
     series = pl.concat([pl.Series(values=[0]), pl.Series(values=[1])], rechunk=False)
     assert series.n_chunks() == 2
     lib.write(sym, series)
     assert not lib.is_symbol_pickled(sym)
-    received = lib.read(sym, output_format="polars").data
+    received = lib.read(sym).data
     assert received.n_chunks() == 1
     polars_assert_series_equal(received, series)
 
@@ -417,13 +417,13 @@ def test_write_zero_row_table_view(in_memory_version_store_arrow):
 
 # Arrow stores bools as packed bitsets so worth testing separately even in scenarios as basic as this
 @pytest.mark.parametrize("type", [pa.int64(), pa.bool_()])
-def test_basic_write(in_memory_version_store_arrow, type, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_basic_write(in_memory_version_store, type, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_basic_write"
     table = pa.table({"col": pa.array([0, 1] if type == pa.int64() else [True, False], type)})
     metadata = {"hello", "there"}
     lib.write(sym, to_format(table, arrow_output_format), metadata=metadata)
-    received = lib.read(sym, output_format=arrow_output_format)
+    received = lib.read(sym)
     assert_arrow_equal(table, received.data)
     assert received.metadata == metadata
 
@@ -495,8 +495,8 @@ def test_write_multiple_record_batches(in_memory_version_store_arrow, type):
     assert table.equals(received)
 
 
-def test_write_with_index(in_memory_version_store_arrow, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_write_with_index(in_memory_version_store, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_write_with_index"
     table = pa.table(
         {
@@ -506,12 +506,12 @@ def test_write_with_index(in_memory_version_store_arrow, arrow_output_format):
         }
     )
     lib.write(sym, to_format(table, arrow_output_format), index_column=True)
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(table, received)
 
 
-def test_write_with_only_index(in_memory_version_store_arrow, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_write_with_only_index(in_memory_version_store, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_write_with_only_index"
     table = pa.table(
         {
@@ -519,7 +519,7 @@ def test_write_with_only_index(in_memory_version_store_arrow, arrow_output_forma
         }
     )
     lib.write(sym, to_format(table, arrow_output_format), index_column=True)
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(table, received)
 
 
@@ -558,8 +558,8 @@ def test_write_multiple_record_batches_indexed(in_memory_version_store_arrow):
 
 @pytest.mark.parametrize("num_rows", [1, 2, 3, 4, 5])
 @pytest.mark.parametrize("num_cols", [1, 2, 3, 4, 5])
-def test_write_sliced(in_memory_version_store_tiny_segment_arrow, num_rows, num_cols, arrow_output_format):
-    lib = in_memory_version_store_tiny_segment_arrow
+def test_write_sliced(in_memory_version_store_tiny_segment, num_rows, num_cols, arrow_output_format):
+    lib = in_memory_version_store_tiny_segment
     sym = "test_write_sliced"
     table = pa.table(
         {
@@ -572,7 +572,7 @@ def test_write_sliced(in_memory_version_store_tiny_segment_arrow, num_rows, num_
         }
     )
     lib.write(sym, to_format(table, arrow_output_format))
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(table, received)
 
 
@@ -639,7 +639,6 @@ def test_write_sliced_with_index(in_memory_version_store_tiny_segment_arrow, num
 def test_many_record_batches_many_slices(in_memory_store_factory, rows_per_slice):
     rng = np.random.default_rng()
     lib = in_memory_store_factory(segment_row_size=rows_per_slice)
-    lib.set_output_format("pyarrow")
     sym = "test_many_record_batches_many_slices"
     record_batch_sizes = [1, 2, 1, 15, 13, 2, 1, 10]
     tables = []
@@ -671,7 +670,6 @@ def test_many_record_batches_many_slices(in_memory_store_factory, rows_per_slice
 def test_many_record_batches_edge_cases(in_memory_store_factory, rows_per_slice, rows_per_record_batch):
     rng = np.random.default_rng()
     lib = in_memory_store_factory(segment_row_size=rows_per_slice)
-    lib.set_output_format("pyarrow")
     sym = "test_many_record_batches_same_size"
     num_batches = 10
     tables = []
@@ -1101,8 +1099,8 @@ def test_write_mixed_categorical_and_variable_length_columns(in_memory_version_s
 
 
 @pytest.mark.parametrize("existing_data", [True, False])
-def test_append(in_memory_version_store_arrow, existing_data, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_append(in_memory_version_store, existing_data, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_append"
     if existing_data:
         write_table = pa.table({"col0": pa.array([0, 1], pa.int64()), "col1": pa.array(["a", "bb"], pa.string())})
@@ -1110,7 +1108,7 @@ def test_append(in_memory_version_store_arrow, existing_data, arrow_output_forma
     append_table = pa.table({"col0": pa.array([2, 3], pa.int64()), "col1": pa.array(["ccc", "dddd"], pa.string())})
     lib.append(sym, to_format(append_table, arrow_output_format))
 
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     expected = pa.concat_tables([write_table, append_table]) if existing_data else append_table
     assert_arrow_equal(expected, received)
 
@@ -1178,8 +1176,8 @@ def test_wrong_index_name(in_memory_version_store_arrow, method, arrow_output_fo
 
 
 @pytest.mark.parametrize("existing_data", [True, False])
-def test_update(in_memory_version_store_arrow, existing_data, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_update(in_memory_version_store, existing_data, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_update"
     if existing_data:
         write_table = pa.table(
@@ -1199,7 +1197,7 @@ def test_update(in_memory_version_store_arrow, existing_data, arrow_output_forma
     )
     lib.update(sym, to_format(update_table, arrow_output_format), upsert=not existing_data)
 
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     if existing_data:
         expected = pa.table(
             {
@@ -1427,7 +1425,6 @@ def test_update_with_date_range_narrower_than_data_1d(in_memory_version_store_ar
 def test_staging_without_sorting(in_memory_store_factory, method):
     lib = in_memory_store_factory(segment_row_size=2, dynamic_schema=True)
     lib_tool = lib.library_tool()
-    lib.set_output_format("pyarrow")
     sym = "test_staging_without_sorting"
     table_0 = pa.table(
         {
@@ -1470,7 +1467,6 @@ def test_staging_without_sorting(in_memory_store_factory, method):
 def test_staging_with_sorting(in_memory_store_factory, arrow_output_format):
     lib = in_memory_store_factory(segment_row_size=2, dynamic_schema=True)
     lib_tool = lib.library_tool()
-    lib.set_output_format("pyarrow")
     sym = "test_staging_with_sorting"
     table_0 = pa.table(
         {
@@ -1499,13 +1495,12 @@ def test_staging_with_sorting(in_memory_store_factory, arrow_output_format):
     assert len(lib_tool.find_keys_for_symbol(KeyType.APPEND_DATA, sym)) == 4
     lib.compact_incomplete(sym, False, False)
     expected = pa.concat_tables([table_0, table_1]).sort_by("ts")
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(expected, received)
 
 
 def test_staging_with_sorting_secondary_column(in_memory_store_factory, arrow_output_format):
     lib = in_memory_store_factory(segment_row_size=2, dynamic_schema=True)
-    lib.set_output_format("pyarrow")
     sym = "test_staging_with_sorting_secondary_column"
     # ts has duplicate values so the non-index sort column col0 breaks ties.
     table = pa.table(
@@ -1520,19 +1515,18 @@ def test_staging_with_sorting_secondary_column(in_memory_store_factory, arrow_ou
         lib.stage(sym, input_table, sort_on_index=True, sort_columns=["col0"], index_column=True)
     lib.compact_incomplete(sym, False, False)
     expected = table.sort_by([("ts", "ascending"), ("col0", "ascending")])
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(expected, received)
 
 
 def test_staging_with_sorting_empty(in_memory_store_factory, arrow_output_format):
     lib = in_memory_store_factory(segment_row_size=2, dynamic_schema=True)
-    lib.set_output_format("pyarrow")
     sym = "test_staging_with_sorting_empty"
     table = pa.table({"ts": pa.array([], pa.timestamp("ns")), "col0": pa.array([], pa.uint16())})
     input_table = to_format(table, arrow_output_format)
     lib.stage(sym, input_table, sort_on_index=True, index_column=True)
     lib.compact_incomplete(sym, False, False)
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert received.shape[0] == 0
 
 
@@ -1605,8 +1599,8 @@ def test_recursive_normalizers_mixed_polars_pyarrow(
     assert_frame_equal_with_arrow(df, received["b"]["d"])
 
 
-def test_batch_write(in_memory_version_store_arrow, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_batch_write(in_memory_version_store, arrow_output_format):
+    lib = in_memory_version_store
     table_0 = pa.table({"col0": pa.array([0, 1], pa.int16())})
     df_1 = pd.DataFrame({"col1": np.arange(2, 5, dtype=np.int32)})
     table_2 = pa.table(
@@ -1620,16 +1614,16 @@ def test_batch_write(in_memory_version_store_arrow, arrow_output_format):
         [to_format(table_0, arrow_output_format), df_1, to_format(table_2, arrow_output_format)],
         index_column_vector=[False, False, True],
     )
-    received_0 = lib.read("sym0", output_format=arrow_output_format).data
+    received_0 = lib.read("sym0").data
     assert_arrow_equal(table_0, received_0)
-    received_1 = lib.read("sym1", output_format="pandas").data
+    received_1 = lib.read("sym1").data
     assert_frame_equal(df_1, received_1)
-    received_2 = lib.read("sym2", output_format=arrow_output_format).data
+    received_2 = lib.read("sym2").data
     assert_arrow_equal(table_2, received_2)
 
 
-def test_batch_append(in_memory_version_store_arrow):
-    lib = in_memory_version_store_arrow
+def test_batch_append(in_memory_version_store):
+    lib = in_memory_version_store
     table_0 = pa.table({"col0": pa.array([0, 1], pa.int16())})
     df_1 = pd.DataFrame({"col1": np.arange(2, 5, dtype=np.int32)})
     table_2 = pa.table(
@@ -1648,7 +1642,7 @@ def test_batch_append(in_memory_version_store_arrow):
     lib.batch_append(["sym0", "sym1", "sym2"], [table_0, df_1, table_2], index_column_vector=[False, False, True])
     received_0 = lib.read("sym0").data
     assert pa.concat_tables([table_0, table_0]).equals(received_0)
-    received_1 = lib.read("sym1", output_format="pandas").data
+    received_1 = lib.read("sym1").data
     expected_1 = pd.concat([df_1, df_1])
     expected_1.index = pd.RangeIndex(len(expected_1))
     assert_frame_equal(expected_1, received_1)
@@ -1707,7 +1701,6 @@ def test_arrow_writes_hypothesis(
     cols_per_slice = num_supported_types // max_col_slices
     lib.lib_cfg().lib_desc.version.write_options.segment_row_size = rows_per_slice
     lib.lib_cfg().lib_desc.version.write_options.column_group_size = cols_per_slice
-    lib.set_output_format("pyarrow")
     naughty_strings = read_big_list_of_naughty_strings()
     null_fraction = null_percentage / 100.0
     data = {}
@@ -1761,12 +1754,12 @@ def test_write_arrow_read_arrow_convert_to_pandas(in_memory_version_store_arrow)
     assert_frame_equal_with_arrow(arrow_received, pandas_received)
 
 
-def test_basic_sparse_write(in_memory_version_store_arrow, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_basic_sparse_write(in_memory_version_store, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_basic_sparse_write"
     table = pa.table({"col": pa.array([1, None, 3, None, 5], pa.int64())})
     lib.write(sym, to_format(table, arrow_output_format))
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     assert_arrow_equal(table, received)
     pandas_received = lib.read(sym, output_format="PANDAS").data
     assert_frame_equal_with_arrow_for_sparse(table, pandas_received)
@@ -1814,7 +1807,6 @@ def test_sparse_write_different_types(in_memory_version_store_arrow, data, arrow
 @pytest.mark.parametrize("cols_per_slice", [1, 2, 3, 5])
 def test_sparse_write_multiple_columns_different_types(in_memory_store_factory, rows_per_slice, cols_per_slice):
     lib = in_memory_store_factory(segment_row_size=rows_per_slice, column_group_size=cols_per_slice)
-    lib.set_output_format("pyarrow")
     sym = "test_sparse_write_multiple_columns"
     table = pa.table(
         {
@@ -1846,7 +1838,6 @@ def test_sparse_write_multiple_columns_different_types(in_memory_store_factory, 
 )
 def test_sparse_many_different_size_batches(in_memory_store_factory, rows_per_slice, value, arrow_type):
     lib = in_memory_store_factory(segment_row_size=rows_per_slice)
-    lib.set_output_format("pyarrow")
     sym = "test_sparse_many_different_size_batches"
 
     tables = [
@@ -1870,7 +1861,6 @@ def test_sparse_many_different_size_batches(in_memory_store_factory, rows_per_sl
 def test_sparse_write_many_batches_many_slices(in_memory_store_factory, rows_per_slice, rows_per_record_batch):
     rng = np.random.default_rng(42)
     lib = in_memory_store_factory(segment_row_size=rows_per_slice)
-    lib.set_output_format("pyarrow")
     sym = "test_sparse_write_many_batches_many_slices"
 
     num_batches = 10
@@ -1990,23 +1980,23 @@ def test_sparse_write_with_index(in_memory_version_store_arrow):
     assert_frame_equal_with_arrow_for_sparse(table, pandas_received)
 
 
-def test_sparse_append(in_memory_version_store_arrow, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_sparse_append(in_memory_version_store, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_sparse_append"
     write_table = pa.table({"col": pa.array([1, None, 3], pa.int64())})
     lib.write(sym, to_format(write_table, arrow_output_format))
     append_table = pa.table({"col": pa.array([None, 5, None], pa.int64())})
     lib.append(sym, to_format(append_table, arrow_output_format))
 
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     expected = pa.concat_tables([write_table, append_table])
     assert_arrow_equal(expected, received)
     pandas_received = lib.read(sym, output_format="PANDAS").data
     assert_frame_equal_with_arrow_for_sparse(expected, pandas_received)
 
 
-def test_sparse_update(in_memory_version_store_arrow, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_sparse_update(in_memory_version_store, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_sparse_update"
     write_table = pa.table(
         {
@@ -2023,7 +2013,7 @@ def test_sparse_update(in_memory_version_store_arrow, arrow_output_format):
     )
     lib.update(sym, to_format(update_table, arrow_output_format))
 
-    received = lib.read(sym, output_format=arrow_output_format).data
+    received = lib.read(sym).data
     expected = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
@@ -2716,3 +2706,18 @@ def test_symbol_concat_arrow_string_types(in_memory_version_store_arrow):
     assert received.schema.field(12).type == pa.string()
     assert received.schema.field(13).type == pa.large_string()
     assert received.schema.field(14).type == pa.dictionary(pa.int32(), pa.large_string())
+
+
+@pytest.mark.parametrize("grouped_by_timestamp", [False, True])
+def test_groupby_keeps_arrow_column_metadata(in_memory_version_store_arrow, grouped_by_timestamp):
+    lib = in_memory_version_store_arrow
+    timestamp_type = pa.timestamp("ns", "America/New_York")
+    times = pa.array(pd.date_range("2025-01-01", periods=3, tz="America/New_York"), timestamp_type)
+    table = pa.table({"group": pa.array(["a", "b", "a"]), "time": times, "value": pa.array([1, 2, 3], pa.int64())})
+    lib.write("sym", table)
+    if grouped_by_timestamp:
+        q = QueryBuilder().groupby("time").agg({"value": "sum"})
+    else:
+        q = QueryBuilder().groupby("group").agg({"time": "max"})
+    received = lib.read("sym", query_builder=q).data
+    assert received.schema.field("time").type == timestamp_type

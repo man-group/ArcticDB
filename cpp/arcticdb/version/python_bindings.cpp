@@ -39,6 +39,12 @@ namespace arcticdb::version_store {
 
 static consteval timestamp one_day_in_nanoseconds() { return timestamp(24) * 60 * 60 * 1'000'000'000; }
 
+// Arrow handlers do not use handler data, so pandas handler data serves every output format, including batches and
+// OutputFormat.AUTO reads whose frames differ in format
+static std::shared_ptr<std::any> make_handler_data() {
+    return std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::PANDAS));
+}
+
 template<typename T>
 requires std::integral<T>
 [[nodiscard]] static T python_mod(T a, T b) {
@@ -262,6 +268,13 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  py::arg("default_string_format") = ArrowOutputStringFormat::UNSPECIFIED,
                  py::arg("per_column_string_format") = std::unordered_map<std::string, ArrowOutputStringFormat>{});
 
+    py::class_<AutoOutputConfig>(version, "AutoOutputConfig")
+            .def(py::init([](PandasOutputConfig pandas, ArrowOutputConfig arrow) {
+                     return AutoOutputConfig{pandas, std::move(arrow)};
+                 }),
+                 py::arg("pandas"),
+                 py::arg("arrow"));
+
     py::class_<ReadOptions>(version, "PythonVersionStoreReadOptions")
             .def(py::init())
             .def("set_force_strings_to_object", &ReadOptions::set_force_strings_to_object)
@@ -270,13 +283,11 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def("set_incompletes", &ReadOptions::set_incompletes)
             .def("set_set_tz", &ReadOptions::set_set_tz)
             .def("set_output_config", &ReadOptions::set_output_config)
-            .def_property_readonly("incompletes", &ReadOptions::get_incompletes)
-            .def_property_readonly("output_format", &ReadOptions::output_format_for_frame);
+            .def_property_readonly("incompletes", &ReadOptions::get_incompletes);
 
     py::class_<BatchReadOptions>(version, "PythonVersionStoreBatchReadOptions")
             .def(py::init([](bool batch_throw_on_error) { return BatchReadOptions(batch_throw_on_error); }))
             .def("set_read_options", &BatchReadOptions::set_read_options)
-            .def("set_output_format", &BatchReadOptions::set_output_format)
             .def("set_batch_throw_on_error", &BatchReadOptions::set_batch_throw_on_error)
             .def("at", &BatchReadOptions::at);
 
@@ -285,9 +296,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             "read_dataframe_from_file",
             [](StreamId sid, std::string path, std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options
             ) {
-                auto handler_data = std::make_shared<std::any>(
-                        TypeHandlerRegistry::instance()->get_handler_data(read_options.output_format_for_frame())
-                );
+                auto handler_data = make_handler_data();
                 return adapt_read_df(
                         read_dataframe_from_file(sid, path, read_query, read_options, handler_data), handler_data.get()
                 );
@@ -918,10 +927,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         const VersionQuery& version_query,
                         const std::shared_ptr<ReadQuery>& read_query,
                         const ReadOptions& read_options) {
-                        auto handler_data =
-                                std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(
-                                        read_options.output_format_for_frame()
-                                ));
+                        auto handler_data = make_handler_data();
                         return adapt_read_df(
                                 v.read_dataframe_version(sid, version_query, read_query, read_options, handler_data),
                                 handler_data.get()
@@ -1001,16 +1007,13 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Get back the descriptor of a list of symbols.")
             .def(
                     "restore_version",
-                    [&](PythonVersionStore& v,
-                        StreamId sid,
-                        const VersionQuery& version_query,
-                        const ReadOptions& read_options) {
+                    [&](PythonVersionStore& v, StreamId sid, const VersionQuery& version_query, const ReadOptions&) {
                         auto [vit, tsd] = v.restore_version(sid, version_query);
                         const auto& tsd_proto = tsd.proto();
                         ReadResult res{
                                 vit,
                                 PandasOutputFrame{SegmentInMemory{tsd.as_stream_descriptor()}},
-                                read_options.output_format_for_frame(),
+                                OutputFormat::PANDAS,
                                 tsd_proto.normalization(),
                                 tsd_proto.user_meta(),
                                 tsd_proto.multi_key_meta(),
@@ -1066,9 +1069,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         const std::vector<VersionQuery>& version_queries,
                         std::vector<std::shared_ptr<ReadQuery>>& read_queries,
                         const BatchReadOptions& batch_read_options) {
-                        auto handler_data = std::make_shared<std::any>(
-                                TypeHandlerRegistry::instance()->get_handler_data(batch_read_options.output_format())
-                        );
+                        auto handler_data = make_handler_data();
                         return python_util::adapt_read_dfs(
                                 v.batch_read(
                                         stream_ids, version_queries, read_queries, batch_read_options, handler_data
@@ -1113,10 +1114,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                                 );
                             });
                         }
-                        const OutputFormat output_format = read_options.output_format_for_frame();
-                        auto handler_data = std::make_shared<std::any>(
-                                TypeHandlerRegistry::instance()->get_handler_data(output_format)
-                        );
+                        auto handler_data = make_handler_data();
                         return adapt_read_df(
                                 v.batch_read_and_join(
                                         std::make_shared<std::vector<StreamId>>(std::move(stream_ids)),
@@ -1157,7 +1155,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                     [&](PythonVersionStore& v,
                         const std::vector<StreamId>& ids,
                         const std::vector<VersionQuery>& version_queries,
-                        const ReadOptions& read_options) {
+                        const ReadOptions&) {
                         auto results = v.batch_restore_version(ids, version_queries);
                         std::vector<std::variant<ReadResult, DataError>> output;
                         output.reserve(results.size());
@@ -1166,7 +1164,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                             ReadResult res{
                                     vit,
                                     PandasOutputFrame{SegmentInMemory{tsd.as_stream_descriptor()}},
-                                    read_options.output_format_for_frame(),
+                                    OutputFormat::PANDAS,
                                     tsd_proto.normalization(),
                                     tsd_proto.user_meta(),
                                     tsd_proto.multi_key_meta(),
