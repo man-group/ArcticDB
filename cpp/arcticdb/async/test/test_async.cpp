@@ -245,7 +245,7 @@ TEST(Async, QueryStatsDemo) {
 using IndexSegmentReader = int;
 
 static int get_index_segment_reader_impl(arcticdb::StreamId id) {
-    std::cout << "Getting " << fmt::format("{}", id) << std::endl;
+    std::cout << "Getting " << fmt::format("{}", id) << '\n';
     return 5;
 }
 
@@ -269,7 +269,7 @@ TEST(Async, SemiFuturePassing) {
     auto f3 = do_read(std::move(f2));
     p.setValue("symbol");
     auto thing = std::move(f3).get();
-    std::cout << thing << std::endl;
+    std::cout << thing << '\n';
 }
 
 static folly::Future<int> num_slices(folly::Future<int>&& f) {

@@ -408,8 +408,8 @@ TEST(StorageLock, OptimisticForceReleaseLock) {
     std::string stderr_str = testing::internal::GetCapturedStderr();
     std::string expected = "more than TTL";
 
-    std::cout << stdout_str << std::endl;
-    std::cout << stderr_str << std::endl;
+    std::cout << stdout_str << '\n';
+    std::cout << stderr_str << '\n';
 
     ASSERT_EQ(count_occurrences("abab", "ab"), 2u);
     // If a lock is preempted, then it will still print the warning about having overridden the

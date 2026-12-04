@@ -1587,7 +1587,7 @@ TEST_F(VersionMapStore, StressTestWrite) {
         previous_key = key;
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << timer.display_all() << std::endl;
+    GTEST_COUT << timer.display_all() << '\n';
 }
 
 } // namespace arcticdb

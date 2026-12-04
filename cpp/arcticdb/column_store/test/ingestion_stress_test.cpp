@@ -60,7 +60,7 @@ TEST(IngestionStress, ScalarInt) {
         });
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << x << " " << timer.display_all() << std::endl;
+    GTEST_COUT << x << " " << timer.display_all() << '\n';
 }
 
 TEST_F(IngestionStressStore, ScalarIntAppend) {
@@ -98,7 +98,7 @@ TEST_F(IngestionStressStore, ScalarIntAppend) {
         });
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << x << " " << timer.display_all() << std::endl;
+    GTEST_COUT << x << " " << timer.display_all() << '\n';
 
     FieldCollection columns_second;
     for (auto i = 0; i < 2; ++i) {
