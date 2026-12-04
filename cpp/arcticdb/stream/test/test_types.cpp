@@ -17,7 +17,7 @@
 
 #define GTEST_COUT std::cerr << "[          ] [ INFO ]"
 #define PRINT_TYPE(TYPE)                                                                                               \
-    GTEST_COUT << fmt::format("{}: {}", datatype_to_str(DataType::TYPE), static_cast<int>(DataType::TYPE)) << std::endl;
+    GTEST_COUT << fmt::format("{}: {}", datatype_to_str(DataType::TYPE), static_cast<int>(DataType::TYPE)) << '\n';
 
 TEST(Types, Print) {
     using namespace arcticdb;

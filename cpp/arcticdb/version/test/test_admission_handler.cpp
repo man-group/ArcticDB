@@ -31,6 +31,7 @@
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <folly/executors/QueuedImmediateExecutor.h>
 
 namespace arcticdb {
@@ -240,7 +241,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, FiresAtMostKUnitsThenAdvancesOnCompleti
 // A segment referenced by two units is loaded once, even though both units are admitted.
 TEST(ProcessingUnitAdmissionHandlerTest, SharedSegmentFiredOnce) {
     using namespace arcticdb::pipelines;
-    std::vector<RangesAndKey> ranges;
+    auto ranges = util::reserve_vector<RangesAndKey>(3);
     for (size_t i = 0; i < 3; ++i) {
         ranges.emplace_back(RowRange{i, i + 1}, ColRange{0, 1}, entity::AtomKey{});
     }
@@ -327,7 +328,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, OverlappingUnitsAdvanceWithCeilingOne) 
     const std::vector<std::vector<size_t>> units{{0, 1}, {1, 2}}; // segment 1 shared between the two units
     const size_t num_segments = 3;
 
-    std::vector<RangesAndKey> ranges;
+    auto ranges = util::reserve_vector<RangesAndKey>(num_segments);
     for (size_t i = 0; i < num_segments; ++i) {
         ranges.emplace_back(RowRange{i, i + 1}, ColRange{0, 1}, entity::AtomKey{});
     }
@@ -430,7 +431,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, AdvancesWithReadWindowOfOne) {
     auto segment_futures = admission->futures();
     std::vector<folly::Future<folly::Unit>> unit_futures;
     for (const auto& unit : units) {
-        std::vector<folly::Future<SegmentAndSlice>> local;
+        auto local = util::reserve_vector<folly::Future<SegmentAndSlice>>(unit.size());
         for (auto i : unit) {
             local.emplace_back(std::move(segment_futures.at(i)));
         }
@@ -458,7 +459,7 @@ std::vector<folly::Try<folly::Unit>> run_synchronous_read_throw_case(size_t thro
     const std::vector<std::vector<size_t>> units{{0, 1}, {2, 3}};
     const size_t num_segments = 4;
 
-    std::vector<RangesAndKey> ranges;
+    auto ranges = util::reserve_vector<RangesAndKey>(num_segments);
     for (size_t i = 0; i < num_segments; ++i) {
         ranges.emplace_back(RowRange{i, i + 1}, ColRange{0, 1}, entity::AtomKey{});
     }
@@ -483,7 +484,7 @@ std::vector<folly::Try<folly::Unit>> run_synchronous_read_throw_case(size_t thro
     auto segment_futures = admission->futures();
     std::vector<folly::Future<folly::Unit>> unit_futures;
     for (const auto& unit : units) {
-        std::vector<folly::Future<SegmentAndSlice>> local;
+        auto local = util::reserve_vector<folly::Future<SegmentAndSlice>>(unit.size());
         for (auto i : unit) {
             local.emplace_back(std::move(segment_futures.at(i)));
         }
@@ -520,7 +521,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, SynchronousReadThrowOnFirstSegmentOfUni
 TEST(ProcessingUnitAdmissionHandlerTest, SynchronousReadThrowStillDrainsRestOfUnit) {
     using namespace arcticdb::pipelines;
     const std::vector<std::vector<size_t>> units{{0, 1}, {2, 3}};
-    std::vector<RangesAndKey> ranges;
+    auto ranges = util::reserve_vector<RangesAndKey>(4);
     for (size_t i = 0; i < 4; ++i) {
         ranges.emplace_back(RowRange{i, i + 1}, ColRange{0, 1}, entity::AtomKey{});
     }
@@ -547,7 +548,7 @@ TEST(ProcessingUnitAdmissionHandlerTest, SynchronousReadThrowStillDrainsRestOfUn
     auto segment_futures = admission->futures();
     std::vector<folly::Future<folly::Unit>> unit_futures;
     for (const auto& unit : units) {
-        std::vector<folly::Future<SegmentAndSlice>> local;
+        auto local = util::reserve_vector<folly::Future<SegmentAndSlice>>(unit.size());
         for (auto i : unit) {
             local.emplace_back(std::move(segment_futures.at(i)));
         }

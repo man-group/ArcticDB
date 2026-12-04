@@ -10,6 +10,7 @@
 
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <fmt/format.h>
 
 #include <pybind11/numpy.h>
@@ -67,7 +68,7 @@ class TickReader {
                         res.append(py::array(from_string_array(str_arr)));
                     } else if (T::DataTypeTag::data_type == DataType::ASCII_DYNAMIC64) {
                         auto string_refs = segment_.tensor_at<entity::position_t>(row, col).value();
-                        std::vector<std::string_view> output;
+                        auto output = util::reserve_vector<std::string_view>(string_refs.size());
                         for (ssize_t i = 0; i < string_refs.size(); ++i)
                             output.emplace_back(view_at(string_refs.at(i)));
 

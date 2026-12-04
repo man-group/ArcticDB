@@ -16,6 +16,7 @@
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb {
 
@@ -719,7 +720,7 @@ static std::shared_ptr<VersionMapEntry> write_versions(
         std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, StreamId id,
         int number_of_versions
 ) {
-    std::vector<VersionChainOperation> version_chain;
+    auto version_chain = util::reserve_vector<VersionChainOperation>(number_of_versions);
     for (int i = 0; i < number_of_versions; i++) {
         version_chain.emplace_back(VersionChainOperation::Type::WRITE, i);
     }
@@ -1565,9 +1566,9 @@ TEST(VersionMap, DowntoCacheHitAfterFromTimeWithTombstoneAll) {
 
 TEST_F(VersionMapStore, StressTestWrite) {
     using namespace arcticdb;
-    std::vector<AtomKey> keys;
     const size_t num_tests = 999;
     StreamId id{"test"};
+    auto keys = util::reserve_vector<AtomKey>(num_tests);
     for (auto i = 0ULL; i < num_tests; ++i) {
         keys.emplace_back(atom_key_builder()
                                   .version_id(i)
@@ -1587,7 +1588,7 @@ TEST_F(VersionMapStore, StressTestWrite) {
         previous_key = key;
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << timer.display_all() << std::endl;
+    GTEST_COUT << timer.display_all() << '\n';
 }
 
 } // namespace arcticdb

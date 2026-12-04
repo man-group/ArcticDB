@@ -652,7 +652,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     version_store.append_internal(symbol, std::move(test_frame_1.frame_), append_options);
 
     // Snapshot and delete
-    std::cout << "Snap" << std::endl;
+    std::cout << "Snap" << '\n';
     std::map<StreamId, VersionId> vers;
     py::object user_meta;
     std::vector<StreamId> syms;

@@ -26,6 +26,7 @@
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <pipeline/column_stats_filter.hpp>
 
 namespace {
@@ -2252,7 +2253,7 @@ SpecificAndLatestVersionKeys LocalVersionedEngine::get_stream_index_map(
         specific_versions = std::make_shared<std::unordered_map<StreamId, AtomKey>>(std::move(result.found));
 
         if (!result.rejected.empty()) {
-            std::vector<std::string> rejected_strs;
+            auto rejected_strs = util::reserve_vector<std::string>(result.rejected.size());
             for (const auto& [symbol, version] : result.rejected) {
                 rejected_strs.push_back(fmt::format("{}:{}", symbol, version));
             }
@@ -2492,14 +2493,16 @@ static constexpr std::array<KeyType, 6> TYPES_FOR_SIZE_BY_STREAM_CALCULATION = {
 
 std::vector<storage::ObjectSizes> LocalVersionedEngine::scan_object_sizes_for_stream(const StreamId& stream_id) {
     using ObjectSizes = storage::ObjectSizes;
-    std::vector<folly::Future<std::shared_ptr<ObjectSizes>>> sizes_futs;
+    auto sizes_futs = util::reserve_vector<folly::Future<std::shared_ptr<ObjectSizes>>>(
+            TYPES_FOR_SIZE_BY_STREAM_CALCULATION.size()
+    );
 
     for (const auto& key_type : TYPES_FOR_SIZE_BY_STREAM_CALCULATION) {
         sizes_futs.push_back(store()->get_object_sizes(key_type, stream_id));
     }
 
     auto ptrs = folly::collect(sizes_futs).via(&async::cpu_executor()).get();
-    std::vector<storage::ObjectSizes> res;
+    auto res = util::reserve_vector<storage::ObjectSizes>(ptrs.size());
     for (const auto& p : ptrs) {
         res.emplace_back(p->key_type_, p->count_, p->compressed_size_, p->scan_duration_ns_);
     }
@@ -2511,7 +2514,7 @@ std::unordered_map<StreamId, std::unordered_map<KeyType, KeySizesInfo>> LocalVer
     std::mutex mutex;
     std::unordered_map<StreamId, std::unordered_map<KeyType, KeySizesInfo>> sizes;
 
-    std::vector<folly::Future<folly::Unit>> futs;
+    auto futs = util::reserve_vector<folly::Future<folly::Unit>>(TYPES_FOR_SIZE_BY_STREAM_CALCULATION.size());
     for (const auto& key_type : TYPES_FOR_SIZE_BY_STREAM_CALCULATION) {
         futs.push_back(store()->visit_object_sizes(
                 key_type,

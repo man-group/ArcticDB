@@ -61,9 +61,9 @@ TEST(StringPool, StressTest) {
         OffsetString str = pool.get(std::string_view(s));
         temp += str.offset();
     }
-    std::cout << temp << std::endl;
+    std::cout << temp << '\n';
     timer.stop_timer(timer_name);
-    GTEST_COUT << " " << timer.display_all() << std::endl;
+    GTEST_COUT << " " << timer.display_all() << '\n';
 }
 //
 // TEST(StringPool, BitMagicTest) {
