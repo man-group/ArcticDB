@@ -1127,9 +1127,11 @@ if(${TEST})
             column_store/test/test_memory_segment.cpp
             column_store/test/test_statistics.cpp
             entity/test/test_atom_key.cpp
+            entity/test/test_field_collection.cpp
             entity/test/test_key_serialization.cpp
             entity/test/test_metrics.cpp
             entity/test/test_ref_key.cpp
+            entity/test/test_stream_descriptor.cpp
             entity/test/test_variant_key.cpp
             entity/test/test_tensor.cpp
             log/test/test_log.cpp
@@ -1182,6 +1184,7 @@ if(${TEST})
             storage/test/common.hpp
             storage/test/test_storage_exceptions.cpp
             storage/test/test_azure_storage.cpp
+            storage/test/test_azure_transport.cpp
             storage/test/test_path_validation.cpp
             storage/test/common.hpp
             storage/test/test_storage_operations.cpp
@@ -1202,6 +1205,7 @@ if(${TEST})
             util/test/test_composite.cpp
             util/test/test_cursor.cpp
             util/test/test_decimal.cpp
+            util/test/test_error_code.cpp
             util/test/test_exponential_backoff.cpp
             util/test/test_folly.cpp
             util/test/test_format_date.cpp
@@ -1339,6 +1343,7 @@ if(${TEST})
             processing/test/benchmark_binary.cpp
             processing/test/benchmark_clause.cpp
             processing/test/benchmark_common.cpp
+            processing/test/benchmark_projection.cpp
             processing/test/benchmark_resample.cpp
             processing/test/benchmark_ternary.cpp
             util/test/benchmark_bitset.cpp
