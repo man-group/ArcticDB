@@ -10,6 +10,8 @@
 
 #include <fmt/format.h>
 
+#include <concepts>
+
 namespace arcticdb {
 static char bytes_format[] = {' ', 'K', 'M', 'G', 'T', 'P', 'E', 'Z'};
 
@@ -21,5 +23,10 @@ inline std::string format_bytes(double num, char suffix = 'B') {
         num /= 1000.0;
     }
     return fmt::format("{:.2f}{}{}", num, "Y", suffix);
+}
+
+template<std::integral T>
+std::string format_bytes(T num, char suffix = 'B') {
+    return format_bytes(static_cast<double>(num), suffix);
 }
 } // namespace arcticdb

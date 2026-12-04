@@ -40,8 +40,9 @@ namespace arcticdb {
         };
     }
 
-    for (unsigned char c : name) {
-        if (check_symbol_out_of_range && (c < 32 || c > 126)) {
+    for (const char c : name) {
+        const unsigned char code = c;
+        if (check_symbol_out_of_range && (code < 32 || code > 126)) {
             return Error{
                     throw_error<ErrorCode::E_INVALID_CHAR_IN_NAME>,
                     fmt::format(
@@ -50,7 +51,7 @@ namespace arcticdb {
                             name_type_for_error,
                             name_type_for_error,
                             name,
-                            c
+                            code
                     )
             };
         }
@@ -63,7 +64,7 @@ namespace arcticdb {
                             name_type_for_error,
                             name_type_for_error,
                             name,
-                            c
+                            code
                     )
             };
         }

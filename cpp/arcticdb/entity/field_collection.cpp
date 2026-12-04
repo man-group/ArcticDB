@@ -35,7 +35,7 @@ void FieldCollection::regenerate_offsets() {
     auto shape_ptr = reinterpret_cast<shape_t*>(shapes_.data());
     auto offset_ptr = reinterpret_cast<shape_t*>(offsets_.data());
     auto end = shape_ptr + shapes_.bytes() / sizeof(shape_t);
-    auto offset = 0;
+    shape_t offset = 0;
     while (shape_ptr != end) {
         offset += *shape_ptr;
         *offset_ptr = offset;

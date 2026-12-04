@@ -220,7 +220,7 @@ inline long get_default_cpu_count() {
 }
 
 inline long get_default_io_count(long cpu_count = get_default_cpu_count()) {
-    return ConfigsMap::instance()->get_int("VersionStore.NumIOThreads", static_cast<int>(cpu_count * 1.5));
+    return ConfigsMap::instance()->get_int("VersionStore.NumIOThreads", cpu_count * 3 / 2);
 }
 
 /*

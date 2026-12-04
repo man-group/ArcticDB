@@ -17,6 +17,7 @@
 #include <folly/Function.h>
 #include <fmt/format.h>
 
+#include <chrono>
 #include <string>
 #include <map>
 #include <ctime>
@@ -40,6 +41,8 @@ struct interval_results {
     double total;
     int64_t count;
     double mean;
+
+    [[nodiscard]] double per_second(uint64_t amount) const { return static_cast<double>(amount) / total; }
 };
 
 struct interval {
@@ -100,9 +103,9 @@ struct interval {
 
 #define BILLION 1000000000LL
     static double time_diff(timespec& start, timespec& stop) {
-        double secs = stop.tv_sec - start.tv_sec;
-        double nsecs = double(stop.tv_nsec - start.tv_nsec) / BILLION;
-        return secs + nsecs;
+        const auto elapsed = std::chrono::seconds{stop.tv_sec - start.tv_sec} +
+                             std::chrono::nanoseconds{stop.tv_nsec - start.tv_nsec};
+        return std::chrono::duration<double>(elapsed).count();
     }
 };
 

@@ -19,6 +19,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 #include <vector>
 // read_file_bytes below reads the data file through its handle: ReadFile/OVERLAPPED on Windows, pread elsewhere.
@@ -66,13 +67,13 @@ constexpr size_t META_TXNID = META_LAST_PG + 8;
 constexpr size_t META_BYTES = META_TXNID + 8;
 
 template<typename T>
-T read_le(const std::vector<uint8_t>& buf, size_t offset) {
+T read_le(std::span<const uint8_t> buf, size_t offset) {
     T out{};
     std::memcpy(&out, buf.data() + offset, sizeof(T));
     return out;
 }
 
-LmdbEnvDiagnostics::Meta parse_meta(const std::vector<uint8_t>& page) {
+LmdbEnvDiagnostics::Meta parse_meta(std::span<const uint8_t> page) {
     LmdbEnvDiagnostics::Meta meta;
     if (page.size() < META_BYTES)
         return meta;
@@ -131,8 +132,7 @@ LmdbEnvDiagnostics lmdb_env_diagnostics(::lmdb::env& env) {
         for (size_t i = 0; i < 2; ++i) {
             const auto begin = i * stat.ms_psize;
             if (bytes.size() >= begin + META_BYTES) {
-                out.file_metas[i] =
-                        parse_meta(std::vector<uint8_t>(bytes.begin() + begin, bytes.begin() + begin + META_BYTES));
+                out.file_metas[i] = parse_meta(std::span{bytes}.subspan(begin, META_BYTES));
             } else {
                 out.file_read_error = fmt::format("short read: {} bytes", bytes.size());
             }

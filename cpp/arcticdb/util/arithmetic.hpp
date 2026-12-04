@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#pragma once
+
 #include <concepts>
 #include <type_traits>
 

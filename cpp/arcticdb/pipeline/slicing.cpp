@@ -10,6 +10,7 @@
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/util/simple_string_hash.hpp>
+#include <arcticdb/util/arithmetic.hpp>
 
 namespace arcticdb::pipelines {
 
@@ -21,9 +22,8 @@ SlicingPolicy get_slicing_policy(const WriteOptions& options, const arcticdb::pi
     if (frame.bucketize_dynamic) {
         const auto [index_count, field_count] = get_index_and_field_count(frame);
         const auto col_count = field_count - index_count;
-        const auto num_buckets = std::min(
-                static_cast<size_t>(std::ceil(double(col_count) / options.column_group_size)), options.max_num_buckets
-        );
+        const auto num_buckets =
+                std::min(util::ceil_div(col_count, options.column_group_size), options.max_num_buckets);
         return HashedSlicer(num_buckets, options.segment_row_size);
     }
 

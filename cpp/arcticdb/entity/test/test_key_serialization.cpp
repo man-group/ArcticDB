@@ -32,13 +32,14 @@ TEST(KeySerialize, RoundtripStringidNumericIndex) {
     auto stream_id = StreamId("happy");
     auto key_type = KeyType::TABLE_INDEX;
     auto version_id = VersionId(26);
+    auto creation_ts = timestamp(26);
     auto content_hash = 0xBADF00D;
     auto start_index = IndexValue(NumericIndex{1234});
     auto end_index = IndexValue(NumericIndex{4321});
 
     auto key = atom_key_builder()
                        .version_id(version_id)
-                       .creation_ts(version_id)
+                       .creation_ts(creation_ts)
                        .content_hash(content_hash)
                        .start_index(start_index)
                        .end_index(end_index)
@@ -68,13 +69,14 @@ TEST(KeySerialize, RoundtripNumericIdNumericIndex) {
     auto stream_id = StreamId(NumericId{753});
     auto key_type = KeyType::TABLE_DATA;
     auto version_id = VersionId(26);
+    auto creation_ts = timestamp(26);
     auto content_hash = 0xBADF00D;
     auto start_index = IndexValue(NumericIndex{1234});
     auto end_index = IndexValue(NumericIndex{4321});
 
     auto key = atom_key_builder()
                        .version_id(version_id)
-                       .creation_ts(version_id)
+                       .creation_ts(creation_ts)
                        .content_hash(content_hash)
                        .start_index(start_index)
                        .end_index(end_index)
@@ -104,13 +106,14 @@ TEST(KeySerialize, RoundtripStringidStringIndex) {
     auto stream_id = StreamId("happy");
     auto key_type = KeyType::TABLE_DATA;
     auto version_id = VersionId(26);
+    auto creation_ts = timestamp(26);
     auto content_hash = 0xBADF00D;
     auto start_index = IndexValue("aaaaa");
     auto end_index = IndexValue("zzzzzz");
 
     auto key = atom_key_builder()
                        .version_id(version_id)
-                       .creation_ts(version_id)
+                       .creation_ts(creation_ts)
                        .content_hash(content_hash)
                        .start_index(start_index)
                        .end_index(end_index)
@@ -157,13 +160,14 @@ TEST(SerializeNumber, SignedNumbers) {
     auto stream_id = StreamId("happy");
     auto key_type = KeyType::TABLE_DATA;
     auto version_id = VersionId(26);
+    auto creation_ts = timestamp(26);
     auto content_hash = 0xBADF00D;
     auto start_index = IndexValue(NumericIndex{-123456789});
     auto end_index = IndexValue(NumericIndex{-987654321});
 
     auto key = atom_key_builder()
                        .version_id(version_id)
-                       .creation_ts(version_id)
+                       .creation_ts(creation_ts)
                        .content_hash(content_hash)
                        .start_index(start_index)
                        .end_index(end_index)
@@ -185,13 +189,14 @@ TEST(KeySerialize, RoundtripStringidSpecialCharacter) {
     auto stream_id = StreamId("happy*.uk");
     auto key_type = KeyType::TABLE_INDEX;
     auto version_id = VersionId(26);
+    auto creation_ts = timestamp(26);
     auto content_hash = 0xBADF00D;
     auto start_index = IndexValue(NumericIndex{234});
     auto end_index = IndexValue(NumericIndex{4321});
 
     auto key = atom_key_builder()
                        .version_id(version_id)
-                       .creation_ts(version_id)
+                       .creation_ts(creation_ts)
                        .content_hash(content_hash)
                        .start_index(start_index)
                        .end_index(end_index)

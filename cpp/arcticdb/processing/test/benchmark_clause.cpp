@@ -138,7 +138,7 @@ static void BM_hash_grouping_string(benchmark::State& state) {
     const std::string character_set{
             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`¬!\"£$%^&*()_+-=[]{};:'@#~,<.>/? "
     };
-    std::uniform_int_distribution<> dis(0, character_set.size() - 1);
+    std::uniform_int_distribution<size_t> dis(0, character_set.size() - 1);
     std::vector<std::string> unique_values;
     unique_values.reserve(num_unique_values);
     for (auto idx = 0; idx < num_unique_values; ++idx) {

@@ -19,7 +19,7 @@ using namespace arcticdb;
 
 static std::vector<bool> get_sparse_bits(size_t num_rows, size_t num_set, std::mt19937 g) {
     auto sparse_bits = std::vector<bool>(num_rows, false);
-    std::fill(sparse_bits.begin(), sparse_bits.begin() + num_set, true);
+    std::fill_n(sparse_bits.begin(), num_set, true);
     std::shuffle(sparse_bits.begin(), sparse_bits.end(), g);
     return sparse_bits;
 }

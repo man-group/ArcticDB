@@ -71,9 +71,9 @@ static inline void trim_leading_zeroes(std::string_view& str) {
 [[nodiscard]] static inline uint64_t to_uint64_t(std::string_view str) {
     assert(str.size() < powers_of_10.size());
     uint64_t result = 0;
-    for (int i = str.size() - 1; i >= 0; --i) {
+    for (size_t i = 0; i < str.size(); ++i) {
         assert(is_digit(str[i]));
-        const int power = str.length() - i - 1;
+        const size_t power = str.size() - i - 1;
         result += (str[i] - '0') * powers_of_10[power];
     }
     return result;

@@ -38,11 +38,11 @@ enum class StatType : size_t { TOTAL_TIME_MS = 0, COUNT = 1, SIZE_BYTES = 2, END
 using TimePoint = std::chrono::time_point<std::chrono::steady_clock>;
 class RAIIAddTime {
   public:
-    RAIIAddTime(folly::ThreadCachedInt<timestamp>& time_var, TimePoint start);
+    RAIIAddTime(folly::ThreadCachedInt<uint64_t>& time_var, TimePoint start);
     ~RAIIAddTime();
 
   private:
-    folly::ThreadCachedInt<timestamp>& time_var_;
+    folly::ThreadCachedInt<uint64_t>& time_var_;
     TimePoint start_;
 };
 
@@ -68,7 +68,7 @@ Example output:
 class QueryStats {
   public:
     struct OperationStats {
-        folly::ThreadCachedInt<timestamp> total_time_ns_;
+        folly::ThreadCachedInt<uint64_t> total_time_ns_;
         folly::ThreadCachedInt<uint64_t> count_;
         folly::ThreadCachedInt<uint64_t> size_bytes_;
         void reset_stats() {

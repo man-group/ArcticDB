@@ -32,7 +32,7 @@ class SysClock {
 #if defined(__linux__)
         timespec ts;
         clock_gettime(CLOCK_REALTIME_COARSE, &ts);
-        return static_cast<uint64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+        return entity::timestamp{ts.tv_sec} * 1'000'000'000 + ts.tv_nsec;
 #elif defined(_WIN32)
         return nanos_since_epoch();
 #elif defined(__APPLE__)

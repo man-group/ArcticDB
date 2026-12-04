@@ -64,7 +64,7 @@ void S3StorageTool::set_object(const std::string& key, const std::string& data) 
     ARCTICDB_TRACE(log::storage(), "Set s3 key {}", object_request.GetKey().c_str());
 
     auto body = std::make_shared<Aws::StringStream>();
-    body->write(data.data(), data.size());
+    body->write(data.data(), std::ssize(data));
     object_request.SetBody(body);
 
     auto put_object_outcome = s3_client_.PutObject(object_request);

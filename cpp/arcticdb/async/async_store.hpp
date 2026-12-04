@@ -16,6 +16,8 @@
 #include <arcticdb/async/tasks.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 
+#include <span>
+
 namespace arcticdb::toolbox::apy {
 class LibraryTool;
 }
@@ -550,9 +552,10 @@ class AsyncStore : public Store {
     ) {
         std::vector<std::vector<entity::VariantKey>> chunks;
         chunks.reserve((keys.size() + batch_size - 1) / batch_size);
+        const std::span all_keys{keys};
         for (size_t i = 0; i < keys.size(); i += batch_size) {
-            const size_t end = std::min(i + batch_size, keys.size());
-            chunks.emplace_back(std::make_move_iterator(keys.begin() + i), std::make_move_iterator(keys.begin() + end));
+            const auto chunk = all_keys.subspan(i, std::min(batch_size, keys.size() - i));
+            chunks.emplace_back(std::make_move_iterator(chunk.begin()), std::make_move_iterator(chunk.end()));
         }
         return chunks;
     }

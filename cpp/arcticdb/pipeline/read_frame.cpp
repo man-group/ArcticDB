@@ -570,7 +570,7 @@ static void advance_skipped_cols(
         const uint8_t*& data, const StaticColumnMappingIterator& it, const EncodedFieldCollection& fields,
         const SegmentHeader& hdr
 ) {
-    const auto next_col = it.prev_col_offset() + 1;
+    const auto next_col = it.next_col_offset();
     auto skipped_cols = it.source_col() - next_col;
     if (skipped_cols) {
         const auto bytes_to_skip = get_field_range_compressed_size(
@@ -584,7 +584,7 @@ static void advance_to_end(
         const uint8_t*& data, const StaticColumnMappingIterator& it, const EncodedFieldCollection& fields,
         const SegmentHeader& hdr
 ) {
-    const auto next_col = it.prev_col_offset() + 1;
+    const auto next_col = it.next_col_offset();
     auto skipped_cols = it.last_slice_col_offset() - next_col;
     if (skipped_cols) {
         const auto bytes_to_skip = get_field_range_compressed_size(

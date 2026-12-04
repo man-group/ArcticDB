@@ -34,15 +34,14 @@ struct UnicodeFromUnicodeCreator {
 
 struct UnicodeFromStringAndSizeCreator {
     static PyObject* create(std::string_view sv, bool) {
-        const auto actual_length = sv.size();
-        return PyUnicode_FromStringAndSize(sv.data(), actual_length);
+        return PyUnicode_FromStringAndSize(sv.data(), std::ssize(sv));
     }
 };
 
 struct BytesFromStringAndSizeCreator {
     static PyObject* create(std::string_view sv, bool has_type_conversion) {
-        const auto actual_length = has_type_conversion ? std::min(sv.size(), strlen(sv.data())) : sv.size();
-        return PYBIND11_BYTES_FROM_STRING_AND_SIZE(sv.data(), actual_length);
+        const auto bytes = has_type_conversion ? sv.substr(0, strlen(sv.data())) : sv;
+        return PYBIND11_BYTES_FROM_STRING_AND_SIZE(bytes.data(), std::ssize(bytes));
     }
 };
 

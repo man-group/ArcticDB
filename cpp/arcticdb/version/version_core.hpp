@@ -304,8 +304,8 @@ template<
     // Percentage of segments after which to log progress. Default 10% means logs at 10%, 20%, ... 100%.
     // Override via env var: ARCTICDB_Compact_LogProgressPercentage_INT=<value>
     // Or in Python: set_config_int("Compact.LogProgressPercentage", <value>)
-    int log_every_percent = ConfigsMap::instance()->get_int("Compact.LogProgressPercentage", 10);
-    int next_log_pct = log_every_percent;
+    int64_t log_every_percent = ConfigsMap::instance()->get_int("Compact.LogProgressPercentage", 10);
+    int64_t next_log_pct = log_every_percent;
 
     for (auto it = to_compact_start; it != to_compact_end; ++it) {
         auto sk = [&it]() {

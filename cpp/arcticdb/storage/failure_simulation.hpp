@@ -116,12 +116,14 @@ static FailureAction fault(double probability = 1.0) {
             })};
 }
 
-static FailureAction slow_action(double probability, int slow_down_ms_min, int slow_down_ms_max) {
+static FailureAction slow_action(double probability, uint32_t slow_down_ms_min, uint32_t slow_down_ms_max) {
     return {fmt::format("slow_down({})", probability),
             maybe_execute(probability, [slow_down_ms_min, slow_down_ms_max](FailureType) {
-                thread_local std::uniform_int_distribution<size_t> dist(slow_down_ms_min, slow_down_ms_max);
+                thread_local std::uniform_int_distribution<std::chrono::milliseconds::rep> dist(
+                        slow_down_ms_min, slow_down_ms_max
+                );
                 thread_local std::mt19937 gen(std::random_device{}());
-                int sleep_ms = dist(gen);
+                const auto sleep_ms = dist(gen);
                 ARCTICDB_INFO(log::storage(), "Testing: Sleeping for {} ms", sleep_ms);
                 std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
             })};

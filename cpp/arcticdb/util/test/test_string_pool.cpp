@@ -54,7 +54,7 @@ TEST(StringPool, StressTest) {
     init_random(42);
     auto strings = random_string_vector(VectorSize);
 
-    auto temp = 0;
+    int64_t temp = 0;
     std::string timer_name("ingestion_stress");
     interval_timer timer(timer_name);
     for (auto& s : strings) {

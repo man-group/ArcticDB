@@ -105,7 +105,7 @@ QueryStats::QueryStatsOutput QueryStats::get_stats() const {
                 uint64_t value = 0;
                 switch (stat_type) {
                 case StatType::TOTAL_TIME_MS:
-                    value = op_stats.total_time_ns_.readFull() / 1e6;
+                    value = op_stats.total_time_ns_.readFull() / 1'000'000;
                     break;
                 case StatType::COUNT:
                     value = op_stats.count_.readFull();
@@ -162,7 +162,7 @@ void QueryStats::add(TaskType task_type, entity::KeyType key_type, StatType stat
     return std::nullopt;
 }
 
-RAIIAddTime::RAIIAddTime(folly::ThreadCachedInt<timestamp>& time_var, TimePoint start) :
+RAIIAddTime::RAIIAddTime(folly::ThreadCachedInt<uint64_t>& time_var, TimePoint start) :
     time_var_(time_var),
     start_(start) {}
 

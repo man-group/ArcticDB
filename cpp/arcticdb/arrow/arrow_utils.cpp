@@ -556,12 +556,11 @@ std::pair<std::vector<Column>, entity::StreamDescriptor> record_batches_to_colum
             !norm_meta.has_index() || first_batch.nb_columns() > 0,
             "Cannot use index_column=True on a table with no columns"
     );
-    auto column_names = first_batch.names();
     std::vector<Column> columns;
     columns.reserve(first_batch.nb_columns());
     StreamDescriptor desc;
     for (size_t idx = 0; idx < first_batch.nb_columns(); ++idx) {
-        const auto& column_name = column_names[idx];
+        const auto& column_name = first_batch.get_column_name(idx);
         const auto& array = first_batch.get_column(idx);
         auto data_type = arcticdb_type_from_arrow_array(array);
         auto opt_column_meta = generate_column_metadata(array, data_type);
@@ -630,7 +629,7 @@ std::pair<std::vector<Column>, entity::StreamDescriptor> record_batches_to_colum
                 schema::check<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(
                         !(norm_meta.has_index() && idx == 0),
                         "Index column '{}' cannot contain null values, but {} nulls were found",
-                        column_names[idx],
+                        first_batch.get_column_name(idx),
                         array.null_count()
                 );
                 ChunkedBuffer bitmap_buffer;

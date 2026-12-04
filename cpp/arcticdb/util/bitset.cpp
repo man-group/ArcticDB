@@ -79,16 +79,14 @@ void bools_to_packed_bits(const bool* src, size_t num_bools, uint8_t* dest) {
 }
 
 bool get_bit_at(const uint8_t* packed_bits, size_t bit_pos) {
-    auto dv = std::div(bit_pos, 8);
-    size_t byte_idx = dv.quot;
-    size_t bit_idx = dv.rem;
+    const size_t byte_idx = bit_pos / 8;
+    const size_t bit_idx = bit_pos % 8;
     return (packed_bits[byte_idx] >> bit_idx) & 1;
 }
 
 void set_bit_at(uint8_t* packed_bits, size_t bit_pos, bool value) {
-    auto dv = std::div(bit_pos, 8);
-    size_t byte_idx = dv.quot;
-    size_t bit_idx = dv.rem;
+    const size_t byte_idx = bit_pos / 8;
+    const size_t bit_idx = bit_pos % 8;
     packed_bits[byte_idx] &= ~(1 << bit_idx);                        // Unset bit
     packed_bits[byte_idx] |= static_cast<uint8_t>(value) << bit_idx; // Set bit
 }

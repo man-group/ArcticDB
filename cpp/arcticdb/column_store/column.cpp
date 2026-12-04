@@ -885,7 +885,7 @@ std::vector<std::shared_ptr<Column>> Column::split(const std::shared_ptr<Column>
     std::vector<std::shared_ptr<Column>> output;
     output.reserve(new_buffers.size());
 
-    auto row = 0;
+    size_t row = 0;
     for (auto& buffer : new_buffers) {
         output.push_back(std::make_shared<Column>(column->type(), column->allow_sparse_, std::move(buffer)));
 

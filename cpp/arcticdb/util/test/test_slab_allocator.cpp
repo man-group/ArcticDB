@@ -129,7 +129,7 @@ TEST(SlabAlloc, PageSizeMem) {
 
 TEST(SlabAlloc, Integer) {
     SlabAllocator<int, 128> mc128{1};
-    for (size_t i = 0; i < 100; i++) {
+    for (int i = 0; i < 100; i++) {
         auto p = mc128.allocate();
         ASSERT_NE(p, nullptr);
         *p = i;

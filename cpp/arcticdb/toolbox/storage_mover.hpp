@@ -75,10 +75,10 @@ struct BatchCopier {
 
             if (++count_ % 10 == 0) {
                 timers_.stop_timer();
-                auto bps = bytes_moved_ / timers_.get_timer().get_results().total;
+                auto bps = timers_.get_timer().get_results().per_second(bytes_moved_);
                 log::storage().info(
                         "Moved {}, {} objects ({} skipped), {} per second",
-                        format_bytes(bytes_moved_),
+                        format_bytes(bytes_moved_.load()),
                         objects_moved_,
                         skipped_,
                         format_bytes(bps)
@@ -159,7 +159,7 @@ struct BatchCopier {
                         ++count_;
                         if (count_.compare_exchange_strong(logging_frequency, 0)) {
                             timers_.stop_timer();
-                            auto bps = bytes_moved_.load() / timers_.get_timer().get_results().total;
+                            auto bps = timers_.get_timer().get_results().per_second(bytes_moved_);
                             log::storage().info(
                                     "Moved {}, {} objects ({} skipped), {} per second",
                                     format_bytes(bytes_moved_.load()),
@@ -181,7 +181,7 @@ struct BatchCopier {
         });
         collect(futures).get();
         timers_.stop_timer();
-        auto bps = bytes_moved_.load() / timers_.get_timer().get_results().total;
+        auto bps = timers_.get_timer().get_results().per_second(bytes_moved_);
         log::storage().info(
                 "Moved {}, {} objects ({} skipped), {} per second",
                 format_bytes(bytes_moved_.load()),
@@ -229,13 +229,13 @@ struct BatchCopier {
             copy_keys();
         }
         timers_.stop_timer();
-        auto total = timers_.get_timer().get_results().total;
-        auto bps = bytes_moved_ / total;
+        const auto results = timers_.get_timer().get_results();
+        auto bps = results.per_second(bytes_moved_);
         log::storage().info(
                 "Moved {} {} objects  in {} - {} bps ",
-                format_bytes(bytes_moved_),
+                format_bytes(bytes_moved_.load()),
                 objects_moved_,
-                total,
+                results.total,
                 format_bytes(bps)
         );
     }
@@ -276,7 +276,7 @@ struct BatchDeleter {
 
             if (++count % 10 == 0) {
                 timers.stop_timer();
-                auto bps = objects_moved / timers.get_timer().get_results().total;
+                auto bps = timers.get_timer().get_results().per_second(objects_moved);
                 log::storage().info("Moved {} objects ({} skipped), {} per second", objects_moved, skipped, bps);
                 timers.start_timer();
             }
@@ -288,9 +288,9 @@ struct BatchDeleter {
             delete_keys();
         }
         timers.stop_timer();
-        auto total = timers.get_timer().get_results().total;
-        auto bps = objects_moved / timers.get_timer().get_results().total;
-        log::storage().info("Moved {} objects  in {} - {} per second ", objects_moved, total, bps);
+        const auto results = timers.get_timer().get_results();
+        auto bps = results.per_second(objects_moved);
+        log::storage().info("Moved {} objects  in {} - {} per second ", objects_moved, results.total, bps);
     }
 };
 
@@ -388,7 +388,7 @@ class ARCTICDB_VISIBILITY_HIDDEN StorageMover {
         void report() {
             std::lock_guard lock{mutex_};
             timer_.stop_timer();
-            auto keys_per_sec = scanned_keys_ / timer_.get_timer().get_results().total;
+            auto keys_per_sec = timer_.get_timer().get_results().per_second(scanned_keys_);
             log::version().info(
                     "Scanned {} keys of all types and found {} missing : {} keys/sec",
                     scanned_keys_.load(),
@@ -451,7 +451,7 @@ class ARCTICDB_VISIBILITY_HIDDEN StorageMover {
                 }
                 if (keys_of_type_ % 10000 == 0) {
                     timers.stop_timer();
-                    auto keys_per_sec = keys_of_type_ / timers.get_timer().get_results().total;
+                    auto keys_per_sec = timers.get_timer().get_results().per_second(keys_of_type_);
                     log::version().info(
                             "Scanned {} {} keys and found {} missing : {} keys/sec",
                             keys_of_type_,

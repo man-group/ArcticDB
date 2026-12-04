@@ -88,8 +88,8 @@ void swap(SegmentInMemoryImpl::Row& left, SegmentInMemoryImpl::Row& right) noexc
     }
 }
 
-SegmentInMemoryImpl::Location SegmentInMemoryImpl::Row::operator[](int pos) const {
-    return Location{parent_, row_id_, size_t(pos)};
+SegmentInMemoryImpl::Location SegmentInMemoryImpl::Row::operator[](size_t pos) const {
+    return Location{parent_, row_id_, pos};
 }
 
 SegmentInMemoryImpl::Row::iterator SegmentInMemoryImpl::Row::begin() { return {parent_, row_id_}; }

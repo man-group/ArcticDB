@@ -91,9 +91,9 @@ class SegmentHeader {
 
     [[nodiscard]] static constexpr size_t as_pos(FieldOffset field_offset) { return static_cast<size_t>(field_offset); }
 
-    int32_t get_pos(FieldOffset field_offset) const { return header_fields_.get_offset(get_offset(field_offset)); }
+    uint64_t get_pos(FieldOffset field_offset) const { return header_fields_.get_offset(get_offset(field_offset)); }
 
-    [[nodiscard]] int32_t get_offset(FieldOffset field_offset) const { return offset_[as_pos(field_offset)]; }
+    [[nodiscard]] uint32_t get_offset(FieldOffset field_offset) const { return offset_[as_pos(field_offset)]; }
 
     [[nodiscard]] static constexpr std::string_view offset_name(FieldOffset field_offset) {
         return offset_names_[as_pos(field_offset)];

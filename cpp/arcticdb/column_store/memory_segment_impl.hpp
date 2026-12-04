@@ -164,7 +164,7 @@ class SegmentInMemoryImpl {
 
         Row& operator=(const Row& other) = default;
 
-        Location operator[](int pos) const;
+        Location operator[](size_t pos) const;
 
         iterator begin();
 

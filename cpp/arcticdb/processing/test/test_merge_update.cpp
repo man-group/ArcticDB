@@ -2104,7 +2104,7 @@ TEST_P(MergeUpdateClauseUpdateOffByOne, UpdateOffByOne) {
     constexpr static int num_row_slices = (num_rows + rows_per_segment - 1) / rows_per_segment;
     ASSERT_EQ(num_row_slices, 6);
     const int row_within_segment = (rows_per_segment + row_in_segment_to_update()) % rows_per_segment;
-    const int row_to_update =
+    const unsigned row_to_update =
             segment_to_update() * rows_per_segment + (rows_per_segment + row_in_segment_to_update()) % rows_per_segment;
     if (row_to_update >= num_rows) {
         GTEST_SKIP();

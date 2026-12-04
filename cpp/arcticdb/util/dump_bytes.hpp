@@ -24,8 +24,8 @@ inline std::ostream& hex_dump(
     constexpr std::size_t max_line{8};
 
     // create a place to store text version of string
-    char render_string[max_line + 1];
-    char* rsptr{render_string};
+    unsigned char render_string[max_line + 1];
+    unsigned char* rsptr{render_string};
 
     // convenience cast
     const unsigned char* buf{reinterpret_cast<const unsigned char*>(buffer)};

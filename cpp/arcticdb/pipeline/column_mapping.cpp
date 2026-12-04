@@ -47,10 +47,7 @@ StaticColumnMappingIterator::StaticColumnMappingIterator(
     first_slice_col_offset_(context.slice_and_key().slice_.col_range.first),
     last_slice_col_offset_(context.slice_and_key().slice_.col_range.second),
     bit_set_(context.get_selected_columns()) {
-    ARCTICDB_DEBUG_CHECK(
-            ErrorCode::E_ASSERTION_FAILURE, first_slice_col_offset_ > 0, "Invalid first column slice offset"
-    );
-    prev_col_offset_ = first_slice_col_offset_ - 1;
+    next_col_offset_ = first_slice_col_offset_;
     if (bit_set_) {
         source_col_ = (*bit_set_)[bv_size(first_slice_col_offset_)]
                               ? first_slice_col_offset_
@@ -90,7 +87,7 @@ std::optional<size_t> StaticColumnMappingIterator::get_next_source_col() const {
 
 void StaticColumnMappingIterator::advance() {
     ++dst_col_;
-    prev_col_offset_ = source_col_;
+    next_col_offset_ = source_col_ + 1;
     auto new_source_col = get_next_source_col();
     if (new_source_col) {
         source_col_ = *new_source_col;
@@ -111,7 +108,7 @@ bool StaticColumnMappingIterator::at_end_of_selected() const {
 
 size_t StaticColumnMappingIterator::remaining_fields() const { return field_count_ - source_field_pos_; }
 
-size_t StaticColumnMappingIterator::prev_col_offset() const { return prev_col_offset_; }
+size_t StaticColumnMappingIterator::next_col_offset() const { return next_col_offset_; }
 
 size_t StaticColumnMappingIterator::source_field_pos() const { return source_field_pos_; }
 

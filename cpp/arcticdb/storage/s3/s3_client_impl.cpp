@@ -88,7 +88,13 @@ struct S3StreamBuffer : public std::streambuf {
         return n;
     }
 
-    int_type overflow(int_type ch) override { return xsputn(reinterpret_cast<char*>(&ch), 1); }
+    int_type overflow(int_type ch) override {
+        if (traits_type::eq_int_type(ch, traits_type::eof()))
+            return traits_type::not_eof(ch);
+        const char_type c = traits_type::to_char_type(ch);
+        xsputn(&c, 1);
+        return ch;
+    }
 };
 
 struct S3IOStream : public std::iostream {

@@ -99,7 +99,7 @@ static std::shared_ptr<std::vector<std::shared_ptr<Clause>>> generate_random_cla
         std::mt19937_64 eng{device()};
         std::uniform_int_distribution dist{size_t{0}, sizeof...(ClauseTypes) - 1};
         for (int i = 0; i < clause_count; ++i) {
-            const int clause_to_generate = dist(eng);
+            const auto clause_to_generate = dist(eng);
             result.emplace_back(create_clause<ClauseTypes...>(clause_to_generate));
         }
         return std::make_shared<std::vector<std::shared_ptr<Clause>>>(std::move(result));

@@ -22,7 +22,7 @@ TEST(KeyBlock, BasicRoundtrip) {
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
 
     std::vector<StreamId> streams{"symbol_1", "symbol_2"};
-    for (size_t i = 0; i < streams.size(); i++) {
+    for (timestamp i = 0; i < std::ssize(streams); i++) {
         AtomKey k = AtomKeyBuilder()
                             .start_index(10 + i)
                             .end_index(100 + i)
@@ -39,7 +39,7 @@ TEST(KeyBlock, BasicRoundtrip) {
 
     ASSERT_EQ(KeyType::BLOCK_VERSION_REF, key_block.key_type());
     ASSERT_EQ(block_id, key_block.id());
-    for (int64_t i = 0; i < static_cast<int64_t>(streams.size()); i++) {
+    for (int64_t i = 0; i < std::ssize(streams); i++) {
         std::optional<AtomKey> version_key = key_block.read(streams[i]);
         ASSERT_TRUE(version_key.has_value());
         ASSERT_EQ(version_key->start_index(), IndexValue{10 + i});
@@ -58,7 +58,7 @@ TEST(KeyBlock, RemoveKey) {
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
 
     std::vector<StreamId> streams{"symbol_1", "symbol_2"};
-    for (size_t i = 0; i < streams.size(); i++) {
+    for (timestamp i = 0; i < std::ssize(streams); i++) {
         AtomKey k = AtomKeyBuilder()
                             .start_index(10 + i)
                             .end_index(100 + i)
@@ -85,7 +85,7 @@ TEST(KeyBlock, ErrorIfReleasedTwice) {
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
 
     std::vector<StreamId> streams{"symbol_1", "symbol_2"};
-    for (size_t i = 0; i < streams.size(); i++) {
+    for (timestamp i = 0; i < std::ssize(streams); i++) {
         AtomKey k = AtomKeyBuilder()
                             .start_index(10 + i)
                             .end_index(100 + i)
@@ -108,7 +108,7 @@ TEST(KeyBlock, CopySegmentToNewBlock) {
     KeyBlock key_block = KeyBlock{KeyType::BLOCK_VERSION_REF, block_id};
 
     std::vector<StreamId> streams{"symbol_1", "symbol_2"};
-    for (size_t i = 0; i < streams.size(); i++) {
+    for (timestamp i = 0; i < std::ssize(streams); i++) {
         AtomKey k = AtomKeyBuilder()
                             .start_index(10 + i)
                             .end_index(100 + i)

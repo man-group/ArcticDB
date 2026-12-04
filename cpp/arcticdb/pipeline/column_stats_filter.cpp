@@ -561,11 +561,11 @@ pipelines::RowRange row_window_of_interest(
         const IndexRange date_filter{date_range->first, date_range->second};
         auto start_index_it = isr.column(index::Fields::start_index).begin<TsTDT>();
         auto end_index_it = isr.column(index::Fields::end_index).begin<TsTDT>();
-        for (size_t row = 0; row < isr.size(); ++row) {
+        for (size_t row = 0; row < isr.size(); ++row, ++start_index_it, ++end_index_it) {
             if (!surviving.get_bit(row)) {
                 continue;
             }
-            const IndexRange slice_index_range{*(start_index_it + row), *(end_index_it + row)};
+            const IndexRange slice_index_range{*start_index_it, *end_index_it};
             if (is_slice_in_index_range(slice_index_range, date_filter, true)) {
                 extend_to(row);
             }
