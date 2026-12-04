@@ -17,16 +17,18 @@ def gen_series(size: int) -> pd.Series:
     return pd.Series(np.arange(size), index=pd.date_range("2020-01-01", periods=size, name="date"), name="data")
 
 
-def gen_df(rows, columns: int) -> pd.DataFrame:
+def gen_df(rows, columns: int, date_index: bool = True) -> pd.DataFrame:
+    index = pd.date_range("2020-01-01", periods=rows, name="date") if date_index else None
     return pd.DataFrame(
         {f"column_{i}": np.arange(rows) for i in range(columns)},
-        index=pd.date_range("2020-01-01", periods=rows, name="date"),
+        index=index,
     )
 
 
 def check_symbol_results(results, expected):
     assert len(results) == len(expected)
-    assert all(x == pytest.approx(y) for x, y in zip(results, expected))
+    for i, (x, y) in enumerate(zip(results, expected)):
+        assert x == pytest.approx(y), f"Position {i} differs"
 
 
 def test_basic(in_memory_store_factory):
@@ -84,9 +86,7 @@ def test_deleted_versions_in_snapshots(in_memory_store_factory):
 
 
 def test_snapshot_deduplication(in_memory_store_factory):
-    lib = in_memory_store_factory(
-        segment_row_size=SEGMENT_SIZE, de_duplication=True, use_tombstones=True, snapshot_dedup=True
-    )
+    lib = in_memory_store_factory(segment_row_size=SEGMENT_SIZE, de_duplication=True, snapshot_dedup=True)
     df1 = gen_series(SEGMENT_SIZE)
     df2 = gen_series(2 * SEGMENT_SIZE)
     df3 = gen_series(3 * SEGMENT_SIZE)
@@ -117,15 +117,25 @@ def test_irregular_size(in_memory_store_factory):
     check_symbol_results(result[0], expected)
 
 
-def test_column_sliced_dedupe(in_memory_store_factory):
+@pytest.mark.parametrize("date_index,expected_ratio", [[True, 10 / 20 * 8 / 11], [False, 10 / 20 * 5 / 7]])
+def test_column_sliced_dedupe(in_memory_store_factory, date_index: bool, expected_ratio):
+    """
+    For date_index=True, the index is stored in every column slice. Each column slice has width 3.
+    Expected ratio is: 1 / 2 row-wise * (3 + 3 + 2) / (3 + 3 + 3 + 2) column-wise
+                       1 / 2 * 8 / 11
+
+    For date_index=False, each column slice has width 2.
+    Expected ratio is: 1 / 2 row-wise * (2 + 2 + 1) / (2 + 2 + 2 + 1) column-wise
+                       1 / 2 * 5 / 7
+    """
     lib = in_memory_store_factory(segment_row_size=SEGMENT_SIZE, column_group_size=2, de_duplication=True)
-    df_with_5_columns = gen_df(20, 5)
-    df_with_third_col_different = df_with_5_columns.assign(column_2=np.zeros(len(df_with_5_columns)))
-    lib.write("sym", df_with_5_columns.iloc[:10])
-    lib.write("sym", df_with_third_col_different.iloc[:20])  # Expect ratio `10/20 * 3/5`
+    df_with_7_columns = gen_df(20, 7, date_index)
+    df_with_third_col_different = df_with_7_columns.assign(column_2=np.zeros(len(df_with_7_columns)))
+    lib.write("sym", df_with_7_columns.iloc[:10])
+    lib.write("sym", df_with_third_col_different.iloc[:20])
 
     result = lib.library_tool().batch_dedup_ratios(["sym"])
-    expected = [(0, 0.0), (1, 10 / 20 * 3 / 5)]
+    expected = [(0, 0.0), (1, expected_ratio)]
     check_symbol_results(result[0], expected)
 
 

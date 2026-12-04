@@ -442,7 +442,8 @@ class LocalVersionedEngine : public VersionedEngine {
      *
      * @param stream_ids
      *
-     * @return Mapping from symbol version number to measure of de-duplicated data.
+     * @return Same length as `stream_ids` argument. Each element is either a propagated exception or a
+     *      vector of tuples (version_number, de-duplication measurement).
      */
     std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> batch_dedup_ratios_internal(
             const std::vector<StreamId>& stream_ids
