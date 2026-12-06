@@ -11,6 +11,7 @@
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/variant.hpp>
+#include <concepts>
 #include <memory>
 #include <variant>
 #include <optional>
@@ -302,6 +303,7 @@ class VariantBuffer {
     VariantBuffer() = default;
 
     template<typename BufferType>
+    requires(!std::same_as<std::remove_cvref_t<BufferType>, VariantBuffer>)
     VariantBuffer(BufferType&& buf) : buffer_(std::forward<decltype(buf)>(buf)) {}
 
     [[nodiscard]] VariantBuffer clone() const {
