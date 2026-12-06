@@ -78,7 +78,7 @@ TEST(StringUtils, StripAsciiPaddingRemovesTrailingNulls) {
     using namespace arcticdb;
     ASSERT_EQ(util::strip_ascii_padding(std::string_view("ab\0\0", 4)), "ab");
     ASSERT_EQ(util::strip_ascii_padding(std::string_view("ab", 2)), "ab");
-    ASSERT_EQ(util::strip_ascii_padding(std::string_view("", 0)), "");
+    ASSERT_EQ(util::strip_ascii_padding(std::string_view("")), "");
 }
 
 TEST(StringUtils, StripAsciiPaddingKeepsInteriorAndLeadingNulls) {
