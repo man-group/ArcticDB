@@ -134,8 +134,8 @@ inline void delete_all(const std::shared_ptr<Store>& store, bool continue_on_err
     });
 }
 
-template<
-        typename KeyContainer, typename = std::enable_if<std::is_base_of_v<AtomKey, typename KeyContainer::value_type>>>
+template<typename KeyContainer>
+requires std::is_base_of_v<AtomKey, typename KeyContainer::value_type>
 inline std::vector<AtomKey> get_data_keys(
         const std::shared_ptr<stream::StreamSource>& store, const KeyContainer& keys, storage::ReadKeyOpts opts
 ) {
