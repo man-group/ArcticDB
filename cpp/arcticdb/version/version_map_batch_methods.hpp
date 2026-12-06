@@ -122,7 +122,7 @@ inline std::shared_ptr<std::unordered_map<StreamId, MaybeDeletedAtomKey>> batch_
             [store, version_map, &load_strategy](auto& stream_id) {
                 return async::submit_io_task(CheckReloadTask{store, version_map, stream_id, load_strategy});
             },
-            [output, include_deleted, mutex](const auto& id, auto entry) {
+            [output, include_deleted, mutex](const auto& id, const auto& entry) {
                 auto [index_key, deleted] = entry->get_first_index(include_deleted);
                 if (index_key) {
                     std::lock_guard lock{*mutex};
@@ -150,7 +150,7 @@ inline std::shared_ptr<std::unordered_map<StreamId, AtomKey>> batch_get_latest_v
             [store, version_map, &load_strategy](auto& stream_id) {
                 return async::submit_io_task(CheckReloadTask{store, version_map, stream_id, load_strategy});
             },
-            [output, include_deleted, mutex](const auto& id, auto entry) {
+            [output, include_deleted, mutex](const auto& id, const auto& entry) {
                 auto [index_key, deleted] = entry->get_first_index(include_deleted);
                 if (index_key) {
                     std::lock_guard lock{*mutex};
@@ -202,7 +202,7 @@ batch_get_next_version_id_and_optionally_latest_undeleted_version_async(
                 get_latest_undeleted_version ? LoadObjective::UNDELETED_ONLY : LoadObjective::INCLUDE_DELETED
         };
         vector_fut.push_back(async::submit_io_task(CheckReloadTask{store, version_map, stream_id, load_strategy})
-                                     .thenValue([](auto entry) { return populate_update_info(*entry); }));
+                                     .thenValue([](const auto& entry) { return populate_update_info(*entry); }));
     }
     return vector_fut;
 }

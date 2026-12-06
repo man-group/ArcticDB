@@ -25,7 +25,7 @@ void BufferPool::destroy_instance() {
 void BufferPool::init() { instance_ = std::make_shared<BufferPool>(); }
 
 BufferPool::BufferPool() :
-    pool_([]() { return std::make_shared<Buffer>(); }, [](std::shared_ptr<Buffer> buf) { buf->reset(); }) {}
+    pool_([]() { return std::make_shared<Buffer>(); }, [](const std::shared_ptr<Buffer>& buf) { buf->reset(); }) {}
 
 std::shared_ptr<BufferPool> BufferPool::instance_;
 std::once_flag BufferPool::init_flag_;

@@ -180,8 +180,7 @@ TEST(SlabAlloc, AddrInSlab) {
 
 using SlabAllocType = SlabAllocator<std::byte[4096], 64>;
 static std::vector<SlabAllocType::pointer> perform_allocations_with_latches(
-        SlabAllocType& mc, size_t num, std::shared_ptr<std::latch> decrease_available_blocks_done,
-        std::shared_ptr<std::latch> start_callbacks
+        SlabAllocType& mc, size_t num, std::latch* decrease_available_blocks_done, std::latch* start_callbacks
 ) {
     auto res = util::reserve_vector<SlabAllocType::pointer>(num);
     for (size_t i = 0; i < num; i++) {
@@ -271,8 +270,8 @@ TEST(SlabAlloc, CallbacksRace) {
             perform_allocations_with_latches,
             std::ref(mc),
             1,
-            decrease_available_blocks_done,
-            start_callbacks
+            decrease_available_blocks_done.get(),
+            start_callbacks.get()
     );
     decrease_available_blocks_done->wait();
 

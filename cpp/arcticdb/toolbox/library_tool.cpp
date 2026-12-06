@@ -28,7 +28,7 @@ namespace arcticdb::toolbox::apy {
 
 using namespace arcticdb::entity;
 
-LibraryTool::LibraryTool(std::shared_ptr<storage::Library> lib) : engine_(lib, util::SysClock()) {}
+LibraryTool::LibraryTool(const std::shared_ptr<storage::Library>& lib) : engine_(lib, util::SysClock()) {}
 
 std::shared_ptr<Store> LibraryTool::store() { return engine_._test_get_store(); }
 

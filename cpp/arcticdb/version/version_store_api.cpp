@@ -1053,17 +1053,13 @@ std::vector<std::variant<VersionedItem, DataError>> PythonVersionStore::batch_up
 }
 
 ReadResult PythonVersionStore::batch_read_and_join(
-        std::shared_ptr<std::vector<StreamId>> stream_ids, std::shared_ptr<std::vector<VersionQuery>> version_queries,
+        const std::shared_ptr<std::vector<StreamId>>& stream_ids,
+        const std::shared_ptr<std::vector<VersionQuery>>& version_queries,
         std::vector<std::shared_ptr<ReadQuery>>& read_queries, const ReadOptions& read_options,
         std::vector<std::shared_ptr<Clause>>&& clauses, std::shared_ptr<std::any> handler_data
 ) {
     auto versions_and_frame = batch_read_and_join_internal(
-            std::move(stream_ids),
-            std::move(version_queries),
-            read_queries,
-            read_options,
-            std::move(clauses),
-            std::move(handler_data)
+            stream_ids, version_queries, read_queries, read_options, std::move(clauses), std::move(handler_data)
     );
     return create_python_read_result(
             versions_and_frame.versioned_items_,

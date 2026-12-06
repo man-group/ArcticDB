@@ -1090,7 +1090,7 @@ struct ReduceColumnTask : async::BaseTask {
 
 void reduce_and_fix_columns_sync(
         std::shared_ptr<PipelineContext>& context, SegmentInMemory& frame, const ReadOptions& read_options,
-        std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<std::any>& handler_data
 ) {
     ARCTICDB_SAMPLE_DEFAULT(ReduceAndFixStringCol)
     ARCTICDB_DEBUG(log::version(), "Reduce and fix columns (sync)");
@@ -1135,8 +1135,12 @@ folly::Future<folly::Unit> reduce_and_fix_columns(
     static const auto batch_size = ConfigsMap::instance()->get_int("ReduceColumns.BatchSize", 100);
     return folly::collect(folly::window(
                                   std::move(fields_to_reduce),
-                                  [context, frame, slice_map, shared_data, read_options, handler_data](size_t field
-                                  ) mutable {
+                                  [context,
+                                   frame,
+                                   slice_map,
+                                   shared_data,
+                                   read_options,
+                                   handler_data = std::move(handler_data)](size_t field) mutable {
                                       return async::submit_cpu_task(ReduceColumnTask(
                                               frame, field, slice_map, context, shared_data, handler_data, read_options
                                       ));
@@ -1150,7 +1154,7 @@ folly::Future<folly::Unit> reduce_and_fix_columns(
 folly::Future<SegmentInMemory> fetch_data(
         SegmentInMemory&& frame, const std::shared_ptr<PipelineContext>& context,
         const std::shared_ptr<stream::StreamSource>& ssource, const ReadQuery& read_query,
-        const ReadOptions& read_options, DecodePathData shared_data, std::shared_ptr<std::any> handler_data
+        const ReadOptions& read_options, DecodePathData shared_data, const std::shared_ptr<std::any>& handler_data
 ) {
     ARCTICDB_SAMPLE_DEFAULT(FetchSlices)
     if (frame.empty())

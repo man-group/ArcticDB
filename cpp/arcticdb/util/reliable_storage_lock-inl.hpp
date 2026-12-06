@@ -35,10 +35,10 @@ inline SegmentInMemory lock_segment(const StreamId& name, timestamp expiration) 
 
 template<class ClockType>
 ReliableStorageLock<ClockType>::ReliableStorageLock(
-        const std::string& base_name, const std::shared_ptr<Store> store, timestamp timeout
+        const std::string& base_name, std::shared_ptr<Store> store, timestamp timeout
 ) :
     base_name_(base_name),
-    store_(store),
+    store_(std::move(store)),
     timeout_(timeout) {
     storage::check<ErrorCode::E_UNSUPPORTED_ATOMIC_OPERATION>(
             store_->supports_atomic_writes(), "Storage does not support atomic writes, so we can't create a lock"

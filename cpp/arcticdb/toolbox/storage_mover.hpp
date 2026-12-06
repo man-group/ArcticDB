@@ -311,7 +311,10 @@ inline MetricsConfig::Model get_model_from_proto_config(const proto::utils::Prom
 
 class ARCTICDB_VISIBILITY_HIDDEN StorageMover {
   public:
-    StorageMover(std::shared_ptr<storage::Library> source_library, std::shared_ptr<storage::Library> target_library) :
+    StorageMover(
+            const std::shared_ptr<storage::Library>& source_library,
+            const std::shared_ptr<storage::Library>& target_library
+    ) :
         source_store_(std::make_shared<async::AsyncStore<util::SysClock>>(
                 source_library, codec::default_lz4_codec(), encoding_version(source_library->config())
         )),

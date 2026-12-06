@@ -59,7 +59,7 @@ struct DeleteTreesStats {
 
 // The stats are used by the enterprise repo for logging
 folly::Future<DeleteTreesStats> delete_trees_responsibly(
-        std::shared_ptr<Store> store, std::shared_ptr<VersionMap>& version_map,
+        const std::shared_ptr<Store>& store, std::shared_ptr<VersionMap>& version_map,
         const std::vector<IndexTypeKey>& orig_keys_to_delete, const arcticdb::MasterSnapshotMap& snapshot_map,
         const std::optional<SnapshotId>& snapshot_being_deleted = std::nullopt,
         const PreDeleteChecks& check = default_pre_delete_checks, const bool dry_run = false
@@ -300,8 +300,8 @@ class LocalVersionedEngine : public VersionedEngine {
     );
 
     MultiSymbolReadOutput batch_read_and_join_internal(
-            std::shared_ptr<std::vector<StreamId>> stream_ids,
-            std::shared_ptr<std::vector<VersionQuery>> version_queries,
+            const std::shared_ptr<std::vector<StreamId>>& stream_ids,
+            const std::shared_ptr<std::vector<VersionQuery>>& version_queries,
             std::vector<std::shared_ptr<ReadQuery>>& read_queries, const ReadOptions& read_options,
             std::vector<std::shared_ptr<Clause>>&& clauses, std::shared_ptr<std::any> handler_data
     );

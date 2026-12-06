@@ -133,9 +133,9 @@ TEST(PythonVersionStore, IterationVsRefWrite) {
     auto iter_entry = std::make_shared<VersionMapEntry>(stream_id);
     auto ref_entry = std::make_shared<VersionMapEntry>(stream_id);
 
-    version_map->load_via_iteration(mock_store, stream_id, iter_entry);
+    version_map->load_via_iteration(*mock_store, stream_id, iter_entry);
     version_map->load_via_ref_key(
-            mock_store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, ref_entry
+            *mock_store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, ref_entry
     );
 
     EXPECT_EQ(iter_entry->head_.value(), ref_entry->head_.value());
@@ -150,9 +150,9 @@ TEST(PythonVersionStore, IterationVsRefWrite) {
     auto iter_entry_compact = std::make_shared<VersionMapEntry>(stream_id);
     auto ref_entry_compact = std::make_shared<VersionMapEntry>(stream_id);
 
-    version_map->load_via_iteration(mock_store, stream_id, iter_entry_compact);
+    version_map->load_via_iteration(*mock_store, stream_id, iter_entry_compact);
     version_map->load_via_ref_key(
-            mock_store,
+            *mock_store,
             stream_id,
             LoadStrategy{LoadType::ALL, arcticdb::LoadObjective::INCLUDE_DELETED},
             ref_entry_compact
@@ -668,7 +668,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     // Test that v1 is visible when deleted versions are included
     auto entry_deleted = std::make_shared<VersionMapEntry>(symbol);
     version_map->load_via_ref_key(
-            store,
+            *store,
             symbol,
             LoadStrategy{LoadType::DOWNTO, LoadObjective::INCLUDE_DELETED, static_cast<SignedVersionId>(version_id)},
             entry_deleted
@@ -683,7 +683,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     // Test that v1 is not visible when only undeleted versions are queried
     auto entry_undeleted = std::make_shared<VersionMapEntry>(symbol);
     version_map->load_via_ref_key(
-            store,
+            *store,
             symbol,
             LoadStrategy{LoadType::DOWNTO, LoadObjective::UNDELETED_ONLY, static_cast<SignedVersionId>(version_id)},
             entry_undeleted

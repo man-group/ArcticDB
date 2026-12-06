@@ -72,7 +72,7 @@ struct VersionQuery {
     }
 
     void set_preloaded_index(std::shared_ptr<PreloadedIndexQuery> preloaded_index_query) {
-        content_ = preloaded_index_query;
+        content_ = std::move(preloaded_index_query);
     }
 };
 

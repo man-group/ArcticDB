@@ -324,11 +324,10 @@ inline AtomKey in_memory_key(KeyType key_type, const StreamId& stream_id, Versio
 
 template<class Predicate, class Function>
 inline void iterate_keys_of_type_if(
-        const std::shared_ptr<Store>& store, Predicate&& predicate, KeyType key_type, const std::string& prefix,
-        Function&& function
+        Store& store, Predicate&& predicate, KeyType key_type, const std::string& prefix, Function&& function
 ) {
     std::vector<folly::Future<entity::VariantKey>> fut_vec;
-    store->iterate_type(
+    store.iterate_type(
             key_type,
             [predicate = std::forward<Predicate>(predicate),
              function = std::forward<Function>(function)](const VariantKey&& key) {
@@ -342,7 +341,7 @@ inline void iterate_keys_of_type_if(
 
 template<class Function>
 inline void iterate_keys_of_type_for_stream(
-        std::shared_ptr<Store> store, KeyType key_type, const StreamId& stream_id, Function&& function
+        Store& store, KeyType key_type, const StreamId& stream_id, Function&& function
 ) {
     auto prefix = std::holds_alternative<StringId>(stream_id) ? std::get<StringId>(stream_id) : std::string();
     auto match_stream_id = [&stream_id](const VariantKey& k) { return variant_key_id(k) == stream_id; };

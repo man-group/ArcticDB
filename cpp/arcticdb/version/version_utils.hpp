@@ -92,7 +92,7 @@ inline std::optional<AtomKey> read_segment_with_keys(
 
 template<class Predicate>
 std::shared_ptr<VersionMapEntry> build_version_map_entry_with_predicate_iteration(
-        const std::shared_ptr<StreamSource>& store, const Predicate& predicate, const StreamId& stream_id,
+        StreamSource& store, const Predicate& predicate, const StreamId& stream_id,
         const std::vector<KeyType>& key_types, bool perform_read_segment_with_keys = true
 ) {
 
@@ -100,7 +100,7 @@ std::shared_ptr<VersionMapEntry> build_version_map_entry_with_predicate_iteratio
     auto output = std::make_shared<VersionMapEntry>(stream_id);
     std::vector<AtomKey> read_keys;
     for (auto key_type : key_types) {
-        store->iterate_type(
+        store.iterate_type(
                 key_type,
                 [&stream_id, &predicate, &read_keys, &store, &output, &perform_read_segment_with_keys](VariantKey&& vk
                 ) {
@@ -116,7 +116,7 @@ std::shared_ptr<VersionMapEntry> build_version_map_entry_with_predicate_iteratio
                     read_keys.push_back(key);
                     ARCTICDB_DEBUG(log::storage(), "Version map iterating key {}", key);
                     if (perform_read_segment_with_keys) {
-                        auto [kv, seg] = store->read_sync(key);
+                        auto [kv, seg] = store.read_sync(key);
                         LoadProgress load_progress;
                         (void)read_segment_with_keys(seg, output, load_progress);
                     }
@@ -150,9 +150,7 @@ inline void check_is_version(const AtomKey& key) {
     util::check(key.type() == KeyType::VERSION, "Expected version key type but got {}", key);
 }
 
-inline void read_symbol_ref(
-        const std::shared_ptr<StreamSource>& store, const StreamId& stream_id, VersionMapEntry& entry
-) {
+inline void read_symbol_ref(StreamSource& store, const StreamId& stream_id, VersionMapEntry& entry) {
     std::pair<entity::VariantKey, SegmentInMemory> key_seg_pair;
     // Trying to read a missing ref key is expected e.g. when writing a previously missing symbol.
     // If the ref key is missing we keep the entry empty and should not raise warnings.
@@ -160,10 +158,10 @@ inline void read_symbol_ref(
     read_opts.dont_warn_about_missing_key = true;
 
     try {
-        key_seg_pair = store->read_sync(RefKey{stream_id, KeyType::VERSION_REF}, read_opts);
+        key_seg_pair = store.read_sync(RefKey{stream_id, KeyType::VERSION_REF}, read_opts);
     } catch (const storage::KeyNotFoundException&) {
         try {
-            key_seg_pair = store->read_sync(RefKey{stream_id, KeyType::VERSION, true}, read_opts);
+            key_seg_pair = store.read_sync(RefKey{stream_id, KeyType::VERSION, true}, read_opts);
         } catch (const storage::KeyNotFoundException&) {
             return;
         }

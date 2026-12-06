@@ -61,8 +61,7 @@ class SlabAllocator {
     ~SlabAllocator() { delete[] main_memory_; };
 
     pointer allocate(
-            std::shared_ptr<std::latch> test_decrease_available_blocks_done = nullptr,
-            std::shared_ptr<std::latch> test_start_callbacks = nullptr
+            std::latch* test_decrease_available_blocks_done = nullptr, std::latch* test_start_callbacks = nullptr
     ) noexcept {
         manage_slab_capacity(test_decrease_available_blocks_done, test_start_callbacks);
         pointer p_block = nullptr;
@@ -148,10 +147,7 @@ class SlabAllocator {
         return n;
     }
 
-    void manage_slab_capacity(
-            const std::shared_ptr<std::latch>& test_decrease_available_blocks_done,
-            const std::shared_ptr<std::latch>& test_start_callbacks
-    ) {
+    void manage_slab_capacity(std::latch* test_decrease_available_blocks_done, std::latch* test_start_callbacks) {
         size_type n = try_decrease_available_blocks();
         if (!n) {
             util::raise_rte("Out of memory in slab allocator, callbacks not freeing memory?");

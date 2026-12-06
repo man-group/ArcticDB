@@ -238,10 +238,10 @@ TEST(VersionMap, TestLoadsRefAndIteration) {
     ASSERT_EQ(result, expected);
 
     auto entry_iteration = std::make_shared<VersionMapEntry>(id);
-    version_map->load_via_iteration(store, id, entry_iteration);
+    version_map->load_via_iteration(*store, id, entry_iteration);
 
     auto entry_ref = std::make_shared<VersionMapEntry>(id);
-    version_map->load_via_ref_key(store, id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, entry_ref);
+    version_map->load_via_ref_key(*store, id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, entry_ref);
 
     ASSERT_EQ(entry_iteration->head_, entry_ref->head_);
     ASSERT_EQ(entry_iteration->keys_.size(), entry_ref->keys_.size());
@@ -420,7 +420,7 @@ TEST(VersionMap, ForceRewriteVersion) {
                         .end_index(7)
                         .build(id, KeyType::TABLE_INDEX);
     version_map->write_version(store, key3, key2);
-    ASSERT_TRUE(version_map->check_ref_key(store, id));
+    ASSERT_TRUE(version_map->check_ref_key(*store, id));
 
     auto key3_new = atom_key_builder()
                             .version_id(3)
@@ -438,7 +438,7 @@ TEST(VersionMap, ForceRewriteVersion) {
     ASSERT_EQ(result, expected);
 
     auto entry_ref = std::make_shared<VersionMapEntry>(id);
-    version_map->load_via_ref_key(store, id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, entry_ref);
+    version_map->load_via_ref_key(*store, id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, entry_ref);
     ASSERT_EQ(get_prev_version_in_entry(entry_ref, 3).value(), 2);
 }
 
@@ -473,7 +473,7 @@ TEST(VersionMap, FixRefKey) {
                         .end_index(7)
                         .build(id, KeyType::TABLE_INDEX);
     version_map->write_version(store, key3, key2);
-    ASSERT_TRUE(version_map->check_ref_key(store, id));
+    ASSERT_TRUE(version_map->check_ref_key(*store, id));
 
     auto key4 = key3;
     ASSERT_THROW(
@@ -485,10 +485,10 @@ TEST(VersionMap, FixRefKey) {
     );
 
     store->remove_key_sync(RefKey{id, KeyType::VERSION_REF}, storage::RemoveOpts{});
-    ASSERT_FALSE(version_map->check_ref_key(store, id));
+    ASSERT_FALSE(version_map->check_ref_key(*store, id));
 
     version_map->fix_ref_key(store, id);
-    ASSERT_TRUE(version_map->check_ref_key(store, id));
+    ASSERT_TRUE(version_map->check_ref_key(*store, id));
 
     std::vector<AtomKeyPacked> expected{key3, key2, key1};
     auto result = get_all_versions(store, version_map, id);
@@ -527,7 +527,7 @@ TEST(VersionMap, FixRefKeyTombstones) {
     );
     version_map->journal_key(store, key5.version_id(), key5.id(), std::span{&key5, 1}, entry->head_.value());
 
-    auto valid = version_map->check_ref_key(store, id);
+    auto valid = version_map->check_ref_key(*store, id);
     ASSERT_EQ(valid, false);
 }
 
@@ -569,7 +569,7 @@ TEST(VersionMap, RewriteVersionKeys) {
     store->update(key1, SegmentInMemory(), update_opts);
     store->update(key2, SegmentInMemory(), update_opts);
     store->update(key3, SegmentInMemory(), update_opts);
-    ASSERT_TRUE(version_map->check_ref_key(store, id));
+    ASSERT_TRUE(version_map->check_ref_key(*store, id));
 
     // This will just write tombstone key
     arcticdb::tombstone_versions(store, version_map, id, {2});
@@ -609,12 +609,12 @@ TEST(VersionMap, RecoverDeleted) {
     version_map->write_version(store, key1, std::nullopt);
     version_map->write_version(store, key2, key1);
     version_map->write_version(store, key3, key2);
-    auto deleted = version_map->find_deleted_version_keys(store, id);
+    auto deleted = version_map->find_deleted_version_keys(*store, id);
     ASSERT_TRUE(deleted.empty());
 
     delete_all_keys_of_type(KeyType::VERSION, store, false);
 
-    deleted = version_map->find_deleted_version_keys(store, id);
+    deleted = version_map->find_deleted_version_keys(*store, id);
     ASSERT_EQ(deleted.size(), 3);
     ASSERT_THROW({ get_all_versions(store, version_map, id); }, std::runtime_error);
     version_map->recover_deleted(store, id);
@@ -669,10 +669,10 @@ struct VersionChainOperation {
  * @param operations write operations with their specified version_id in this order.
  */
 static std::shared_ptr<VersionMapEntry> write_versions(
-        const std::shared_ptr<InMemoryStore>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& id,
+        const std::shared_ptr<InMemoryStore>& store, VersionMap& version_map, const StreamId& id,
         const std::vector<VersionChainOperation>& operations
 ) {
-    auto entry = version_map->check_reload(
+    auto entry = version_map.check_reload(
             store, id, LoadStrategy{LoadType::NOT_LOADED, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
     );
 
@@ -680,13 +680,13 @@ static std::shared_ptr<VersionMapEntry> write_versions(
         switch (type) {
         case VersionChainOperation::Type::WRITE: {
             auto key = atom_key_with_version(id, *version_id_opt, *version_id_opt);
-            version_map->do_write(store, key, entry);
+            version_map.do_write(store, key, entry);
             write_symbol_ref(store, key, std::nullopt, entry->head_.value());
             break;
         }
         case VersionChainOperation::Type::TOMBSTONE: {
             auto key = atom_key_with_version(id, *version_id_opt, *version_id_opt);
-            version_map->write_tombstones(store, {key}, id, entry);
+            version_map.write_tombstones(store, {key}, id, entry);
             break;
         }
         case VersionChainOperation::Type::TOMBSTONE_ALL: {
@@ -694,7 +694,7 @@ static std::shared_ptr<VersionMapEntry> write_versions(
             if (version_id_opt.has_value()) {
                 key = atom_key_builder().version_id(*version_id_opt).build(id, KeyType::VERSION);
             }
-            version_map->tombstone_from_key_or_all(store, id, key);
+            version_map.tombstone_from_key_or_all(store, id, key);
             break;
         }
         }
@@ -705,7 +705,7 @@ static std::shared_ptr<VersionMapEntry> write_versions(
 
 // Produces the following version chain: v0 <- tombstone_all <- v1 <- v2 <- tombstone
 static void write_alternating_deleted_undeleted(
-        std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, const StreamId& id
+        const std::shared_ptr<InMemoryStore>& store, VersionMap& version_map, const StreamId& id
 ) {
     using Type = VersionChainOperation::Type;
     write_versions(
@@ -717,8 +717,7 @@ static void write_alternating_deleted_undeleted(
 }
 
 static std::shared_ptr<VersionMapEntry> write_versions(
-        std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, const StreamId& id,
-        int number_of_versions
+        const std::shared_ptr<InMemoryStore>& store, VersionMap& version_map, const StreamId& id, int number_of_versions
 ) {
     auto version_chain = util::reserve_vector<VersionChainOperation>(number_of_versions);
     for (int i = 0; i < number_of_versions; i++) {
@@ -732,14 +731,14 @@ TEST(VersionMap, FollowingVersionChain) {
     auto store = std::make_shared<InMemoryStore>();
     auto version_map = std::make_shared<VersionMap>();
     StreamId id{"test"};
-    write_alternating_deleted_undeleted(store, version_map, id);
+    write_alternating_deleted_undeleted(store, *version_map, id);
 
     auto check_strategy_loads_to = [&](LoadStrategy load_strategy, VersionId should_load_to) {
         auto ref_entry = VersionMapEntry{id};
-        read_symbol_ref(store, id, ref_entry);
+        read_symbol_ref(*store, id, ref_entry);
         auto follow_result = std::make_shared<VersionMapEntry>(id);
 
-        version_map->follow_version_chain(store, ref_entry, follow_result, load_strategy);
+        version_map->follow_version_chain(*store, ref_entry, follow_result, load_strategy);
         ASSERT_EQ(follow_result->load_progress_.oldest_loaded_index_version_, VersionId{should_load_to});
     };
 
@@ -785,7 +784,7 @@ TEST(VersionMap, FollowingVersionChainWithCaching) {
     auto store = std::make_shared<InMemoryStore>();
     auto version_map = std::make_shared<VersionMap>();
     StreamId id{"test"};
-    write_alternating_deleted_undeleted(store, version_map, id);
+    write_alternating_deleted_undeleted(store, *version_map, id);
     // We create an empty version map after populating the versions
     version_map = std::make_shared<VersionMap>();
 
@@ -861,12 +860,12 @@ TEST(VersionMap, FollowingVersionChainEndEarlyOnTombstoneAll) {
     auto version_map = std::make_shared<VersionMap>();
     StreamId id{"test"};
 
-    write_versions(store, version_map, id, 2);
+    write_versions(store, *version_map, id, 2);
     // Deleting should add a TOMBSTONE_ALL which should end searching for undeleted versions early.
     version_map->delete_all_versions(store, id);
 
     auto ref_entry = VersionMapEntry{id};
-    read_symbol_ref(store, id, ref_entry);
+    read_symbol_ref(*store, id, ref_entry);
     auto follow_result = std::make_shared<VersionMapEntry>(id);
 
     for (auto load_strategy :
@@ -875,7 +874,7 @@ TEST(VersionMap, FollowingVersionChainEndEarlyOnTombstoneAll) {
           LoadStrategy{LoadType::ALL, LoadObjective::UNDELETED_ONLY},
           LoadStrategy{LoadType::LATEST, LoadObjective::UNDELETED_ONLY}}) {
         follow_result->clear();
-        version_map->follow_version_chain(store, ref_entry, follow_result, load_strategy);
+        version_map->follow_version_chain(*store, ref_entry, follow_result, load_strategy);
         // When loading with any of the specified load strategies with include_deleted=false we should end following the
         // version chain early at version 1 because that's when we encounter the TOMBSTONE_ALL.
         ASSERT_EQ(follow_result->load_progress_.oldest_loaded_index_version_, VersionId{1});
@@ -886,7 +885,7 @@ TEST(VersionMap, FollowingVersionChainEndEarlyOnTombstoneAll) {
           LoadStrategy{LoadType::FROM_TIME, LoadObjective::INCLUDE_DELETED, static_cast<timestamp>(0)},
           LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}}) {
         follow_result->clear();
-        version_map->follow_version_chain(store, ref_entry, follow_result, load_strategy);
+        version_map->follow_version_chain(*store, ref_entry, follow_result, load_strategy);
         // When loading with any of the specified load strategies with include_deleted=true we should continue to the
         // beginning at version 0 even though it was deleted.
         ASSERT_EQ(follow_result->load_progress_.oldest_loaded_index_version_, VersionId{0});
@@ -899,7 +898,7 @@ TEST(VersionMap, FollowingVersionChainWithWriteAndPrunePrevious) {
     StreamId id{"test"};
 
     // write 2 versions
-    auto entry = write_versions(store, version_map, id, 2);
+    auto entry = write_versions(store, *version_map, id, 2);
 
     // write another version to get a previous_key for write_and_prune_previous
     auto key = atom_key_with_version(id, 2, 2);
@@ -911,7 +910,7 @@ TEST(VersionMap, FollowingVersionChainWithWriteAndPrunePrevious) {
     version_map->write_and_prune_previous(store, key2, key);
 
     auto ref_entry = VersionMapEntry{id};
-    read_symbol_ref(store, id, ref_entry);
+    read_symbol_ref(*store, id, ref_entry);
     auto follow_result = std::make_shared<VersionMapEntry>(id);
 
     // LATEST should load only the latest version
@@ -919,7 +918,7 @@ TEST(VersionMap, FollowingVersionChainWithWriteAndPrunePrevious) {
          {LoadStrategy{LoadType::LATEST, LoadObjective::UNDELETED_ONLY},
           LoadStrategy{LoadType::LATEST, LoadObjective::INCLUDE_DELETED}}) {
         follow_result->clear();
-        version_map->follow_version_chain(store, ref_entry, follow_result, load_strategy);
+        version_map->follow_version_chain(*store, ref_entry, follow_result, load_strategy);
         ASSERT_EQ(follow_result->load_progress_.oldest_loaded_index_version_, VersionId{3});
     }
 
@@ -929,7 +928,7 @@ TEST(VersionMap, FollowingVersionChainWithWriteAndPrunePrevious) {
                  LoadStrategy{LoadType::ALL, LoadObjective::UNDELETED_ONLY},
          }) {
         follow_result->clear();
-        version_map->follow_version_chain(store, ref_entry, follow_result, load_strategy);
+        version_map->follow_version_chain(*store, ref_entry, follow_result, load_strategy);
         // When loading with any of the specified load strategies with include_deleted=false we should end following the
         // version chain early at version 2 because that's when we encounter the TOMBSTONE_ALL.
         ASSERT_EQ(follow_result->load_progress_.oldest_loaded_index_version_, VersionId{2});
@@ -940,7 +939,7 @@ TEST(VersionMap, FollowingVersionChainWithWriteAndPrunePrevious) {
           LoadStrategy{LoadType::FROM_TIME, LoadObjective::INCLUDE_DELETED, static_cast<timestamp>(0)},
           LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}}) {
         follow_result->clear();
-        version_map->follow_version_chain(store, ref_entry, follow_result, load_strategy);
+        version_map->follow_version_chain(*store, ref_entry, follow_result, load_strategy);
         // When loading with any of the specified load strategies with include_deleted=true we should continue to the
         // beginning at version 0 even though it was deleted.
         ASSERT_EQ(follow_result->load_progress_.oldest_loaded_index_version_, VersionId{0});
@@ -962,7 +961,7 @@ TEST(VersionMap, HasCachedEntry) {
             {Type::WRITE, 3},
             {Type::TOMBSTONE, 3}
     };
-    write_versions(store, version_map, id, version_chain);
+    write_versions(store, *version_map, id, version_chain);
 
     const auto* caller_name = __FUNCTION__;
     auto check_caching = [&](LoadStrategy to_load, LoadStrategy to_check_if_cached, bool expected_outcome) {
@@ -1038,7 +1037,7 @@ TEST(VersionMap, CacheInvalidationWithTombstoneAfterLoad) {
 
     auto version_map = std::make_shared<VersionMap>();
     StreamId id{"test"};
-    write_versions(store, version_map, id, 2);
+    write_versions(store, *version_map, id, 2);
 
     // Use a clean version_map
     version_map = std::make_shared<VersionMap>();
@@ -1122,7 +1121,7 @@ TEST(VersionMap, CacheInvalidationWithTombstoneAllAfterLoad) {
         version_map = std::make_shared<VersionMap>();
 
         // Version chain is v0 <- v1 <- v2
-        write_versions(store, version_map, id, 3);
+        write_versions(store, *version_map, id, 3);
 
         // Use a clean version_map
         version_map = std::make_shared<VersionMap>();
@@ -1246,7 +1245,7 @@ TEST(VersionMap, CacheInvalidationWithTombstoneAllAfterLoad) {
     version_map = std::make_shared<VersionMap>();
     using Type = VersionChainOperation::Type;
     write_versions(
-            store, version_map, id, {{Type::WRITE, 0}, {Type::WRITE, 1}, {Type::WRITE, 2}, {Type::TOMBSTONE, 1}}
+            store, *version_map, id, {{Type::WRITE, 0}, {Type::WRITE, 1}, {Type::WRITE, 2}, {Type::TOMBSTONE, 1}}
     );
 
     version_map = std::make_shared<VersionMap>();
@@ -1292,15 +1291,15 @@ TEST(VersionMap, CompactionUpdateCache) {
     }
 
     auto assert_keys_in_entry_and_store = [&store](
-                                                  std::shared_ptr<VersionMapEntry> entry,
+                                                  const VersionMapEntry& entry,
                                                   int expected_version_keys,
                                                   int expected_index_keys,
                                                   int expected_tombstone_keys
                                           ) {
         int present_version_keys = 0, present_index_keys = 0, present_tombstone_keys = 0;
-        auto all_entry_keys = entry->keys_;
-        if (entry->head_)
-            all_entry_keys.push_back(entry->head_.value());
+        auto all_entry_keys = entry.keys_;
+        if (entry.head_)
+            all_entry_keys.push_back(entry.head_.value());
         for (const auto& key : all_entry_keys) {
             if (key.type() == KeyType::VERSION)
                 ++present_version_keys;
@@ -1318,9 +1317,9 @@ TEST(VersionMap, CompactionUpdateCache) {
         ASSERT_EQ(version_keys_in_store, expected_version_keys);
     };
 
-    assert_keys_in_entry_and_store(entry, 10, 10, 0);
+    assert_keys_in_entry_and_store(*entry, 10, 10, 0);
     version_map->compact(store, id);
-    assert_keys_in_entry_and_store(entry, 2, 10, 0);
+    assert_keys_in_entry_and_store(*entry, 2, 10, 0);
 
     // Write 10 more versions but delete some
     for (auto i = 10; i < 20; ++i) {
@@ -1331,19 +1330,19 @@ TEST(VersionMap, CompactionUpdateCache) {
             version_map->write_tombstones(store, {key}, id, entry);
         }
     }
-    assert_keys_in_entry_and_store(entry, 15, 20, 3);
+    assert_keys_in_entry_and_store(*entry, 15, 20, 3);
     version_map->compact(store, id);
-    assert_keys_in_entry_and_store(entry, 2, 20, 3);
+    assert_keys_in_entry_and_store(*entry, 2, 20, 3);
     // TODO: If we ever use compact_and_remove_deleted_indexes fix the below assertions (method is currently unused with
-    // TODOs to fix): version_map->compact_and_remove_deleted_indexes(store, id); assert_keys_in_entry_and_store(entry,
-    // 2, 17, 3);
+    // TODOs to fix): version_map->compact_and_remove_deleted_indexes(store, id);
+    // assert_keys_in_entry_and_store(*entry, 2, 17, 3);
 
     // Flush and reload to see that what we have in storage also matches what we have in the cache.
     version_map->flush();
     entry = version_map->check_reload(
             store, id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
     );
-    assert_keys_in_entry_and_store(entry, 2, 20, 3);
+    assert_keys_in_entry_and_store(*entry, 2, 20, 3);
 }
 
 TEST(VersionMap, TombstoneAllFromEntry) {
@@ -1391,7 +1390,7 @@ TEST(VersionMap, HasCachedEntryDowntoReloadsWhenVersionNotLoaded) {
 
     // Client a writes versions v0, v1
     auto version_map_a = std::make_shared<VersionMap>();
-    write_versions(store, version_map_a, id, 2);
+    write_versions(store, *version_map_a, id, 2);
 
     // Client b creates a new version map and loads all versions
     auto version_map_b = std::make_shared<VersionMap>();
@@ -1471,7 +1470,7 @@ TEST(VersionMap, PartialLoadCacheEarliestVersionNotLoaded) {
     StreamId id{"test"};
 
     auto version_map_a = std::make_shared<VersionMap>();
-    write_versions(store, version_map_a, id, 2);
+    write_versions(store, *version_map_a, id, 2);
 
     auto entry_a = version_map_a->check_reload(
             store,
@@ -1522,7 +1521,7 @@ TEST(VersionMap, DowntoCacheHitAfterFromTimeWithTombstoneAll) {
     using Type = VersionChainOperation::Type;
     write_versions(
             store,
-            version_map,
+            *version_map,
             id,
             {
                     {Type::WRITE, 0},

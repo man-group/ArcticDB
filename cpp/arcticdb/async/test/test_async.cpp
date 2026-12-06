@@ -780,7 +780,8 @@ class RecordingStorage final : public as::Storage {
 };
 
 inline static std::shared_ptr<aa::AsyncStore<>> build_async_store(std::shared_ptr<RecordingStorage> storage) {
-    auto storages = std::make_shared<as::Storages>(as::Storages::StorageVector{storage}, as::OpenMode::DELETE);
+    auto storages =
+            std::make_shared<as::Storages>(as::Storages::StorageVector{std::move(storage)}, as::OpenMode::DELETE);
     auto library = std::make_shared<as::Library>(as::LibraryPath{"a", "b"}, std::move(storages));
     return std::make_shared<aa::AsyncStore<>>(std::move(library), proto::encoding::VariantCodec{}, EncodingVersion::V1);
 }

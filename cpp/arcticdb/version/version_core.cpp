@@ -264,8 +264,8 @@ bool is_after(const IndexRange& a, const IndexRange& b) { return a.end_ > b.end_
 using IntersectingSegments = std::tuple<std::vector<SliceAndKey>, std::vector<SliceAndKey>>;
 
 [[nodiscard]] folly::Future<IntersectingSegments> async_intersecting_segments(
-        std::shared_ptr<std::vector<SliceAndKey>> affected_keys, const IndexRange& front_range,
-        const IndexRange& back_range, VersionId version_id, const std::shared_ptr<Store>& store
+        const std::vector<SliceAndKey>& affected_keys, const IndexRange& front_range, const IndexRange& back_range,
+        VersionId version_id, const std::shared_ptr<Store>& store
 ) {
     if (!front_range.specified_ && !back_range.specified_) {
         return folly::makeFuture<IntersectingSegments>(IntersectingSegments{});
@@ -278,7 +278,7 @@ using IntersectingSegments = std::tuple<std::vector<SliceAndKey>, std::vector<Sl
     std::vector<folly::Future<SliceAndKey>> maybe_intersect_before_fut;
     std::vector<folly::Future<SliceAndKey>> maybe_intersect_after_fut;
 
-    for (const auto& affected_slice_and_key : *affected_keys) {
+    for (const auto& affected_slice_and_key : affected_keys) {
         const auto& affected_range = affected_slice_and_key.key().index_range();
         if (intersects(affected_range, front_range) && !overlaps(affected_range, front_range) &&
             is_before(affected_range, front_range)) {
@@ -1014,14 +1014,9 @@ VersionedItem delete_range_impl(
             std::back_inserter(unaffected_keys)
     );
 
-    auto [intersect_before, intersect_after] = async_intersecting_segments(
-                                                       std::make_shared<std::vector<SliceAndKey>>(affected_keys),
-                                                       index_range,
-                                                       index_range,
-                                                       update_info.next_version_id_,
-                                                       store
-    )
-                                                       .get();
+    auto [intersect_before, intersect_after] =
+            async_intersecting_segments(affected_keys, index_range, index_range, update_info.next_version_id_, store)
+                    .get();
 
     auto orig_filter_range = std::holds_alternative<std::monostate>(query.row_filter)
                                      ? get_query_index_range(index, index_range)
@@ -1194,7 +1189,7 @@ folly::Future<AtomKey> async_update_impl(
                             auto new_slice_and_keys_ptr =
                                     std::make_shared<std::vector<SliceAndKey>>(std::move(new_slice_and_keys));
                             return async_intersecting_segments(
-                                           affected_keys,
+                                           *affected_keys,
                                            update_ranges.front,
                                            update_ranges.back,
                                            update_info.next_version_id_,
@@ -1399,13 +1394,13 @@ get_entity_ids_and_position_map(
 }
 
 static std::shared_ptr<std::vector<folly::Future<std::vector<EntityId>>>> schedule_first_iteration(
-        std::shared_ptr<ComponentManager> component_manager, size_t num_segments,
+        const std::shared_ptr<ComponentManager>& component_manager, size_t num_segments,
         std::vector<std::vector<EntityId>>&& entities_by_work_unit,
         std::shared_ptr<std::vector<EntityFetchCount>>&& segment_fetch_counts,
         std::vector<FutureOrSplitter>&& segment_and_slice_future_splitters,
         std::shared_ptr<ankerl::unordered_dense::map<EntityId, size_t>>&& id_to_pos,
         std::shared_ptr<std::vector<std::shared_ptr<Clause>>>& clauses,
-        std::shared_ptr<ProcessingUnitAdmissionHandler> admission
+        const std::shared_ptr<ProcessingUnitAdmissionHandler>& admission
 ) {
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
             static_cast<bool>(admission), "schedule_first_iteration requires an admission handler"
@@ -1529,7 +1524,8 @@ folly::Future<std::vector<EntityId>> schedule_remaining_iterations(
 }
 
 folly::Future<std::vector<EntityId>> schedule_clause_processing(
-        std::shared_ptr<ComponentManager> component_manager, std::shared_ptr<ProcessingUnitAdmissionHandler> admission,
+        std::shared_ptr<ComponentManager> component_manager,
+        const std::shared_ptr<ProcessingUnitAdmissionHandler>& admission,
         std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses, const bool fail_fast
 ) {
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
@@ -2208,7 +2204,7 @@ struct CopyToBufferTask : async::BaseTask {
 
 static folly::Future<folly::Unit> copy_segments_to_frame(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const SegmentInMemory& frame, std::shared_ptr<std::any> handler_data, const ReadOptions& read_options
+        const SegmentInMemory& frame, const std::shared_ptr<std::any>& handler_data, const ReadOptions& read_options
 ) {
     const auto required_fields_count =
             pipelines::index::required_fields_info(
@@ -2236,7 +2232,8 @@ static folly::Future<folly::Unit> copy_segments_to_frame(
 
 folly::Future<SegmentInMemory> prepare_output_frame(
         std::vector<SliceAndKey>&& items, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<Store>& store, const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<Store>& store, const ReadOptions& read_options,
+        const std::shared_ptr<std::any>& handler_data
 ) {
     pipeline_context->clear_vectors();
     pipeline_context->slice_and_keys_ = std::move(items);
@@ -2471,7 +2468,9 @@ static folly::Future<SegmentInMemory> do_direct_read_or_process(
     if (!direct_read) {
         ARCTICDB_SAMPLE(RunPipelineAndOutput, 0)
         return read_process_and_collect(store, pipeline_context, read_query, read_options)
-                .thenValue([store, pipeline_context, read_options, handler_data](std::vector<SliceAndKey>&& segs) {
+                .thenValue([store, pipeline_context, read_options, handler_data = std::move(handler_data)](
+                                   std::vector<SliceAndKey>&& segs
+                           ) {
                     return prepare_output_frame(std::move(segs), pipeline_context, store, read_options, handler_data);
                 });
     } else {
@@ -3421,7 +3420,7 @@ folly::Future<AtomKey> merge_update_impl(
                         source_segment = std::move(source_segment),
                         target_partial_index_key,
                         strategy,
-                        de_dup_map](std::vector<EntityId>&& processed_entities) {
+                        de_dup_map = std::move(de_dup_map)](std::vector<EntityId>&& processed_entities) {
                 const StreamDescriptor& target_descriptor = pipeline_context->output_descriptor();
                 folly::SemiFuture<std::vector<SliceAndKey>> inserted_row_slices_fut =
                         (target_descriptor.index().type() == IndexDescriptor::Type::ROWCOUNT && strategy.insert())
@@ -3587,7 +3586,8 @@ static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
     SpecificSlicer slicer{std::move(row_ranges), std::move(col_ranges)};
     return folly::via(
             &async::io_executor(),
-            [store, frame, slicer = std::move(slicer), key = std::move(target_partial_index_key)]() mutable {
+            [store, frame = std::move(frame), slicer = std::move(slicer), key = std::move(target_partial_index_key)](
+            ) mutable {
                 // These rows are being appended, so dedup isn't possible
                 auto de_dup_map = std::make_shared<DeDupMap>();
                 return slice_and_write(frame, slicer, std::move(key), store, de_dup_map, false);

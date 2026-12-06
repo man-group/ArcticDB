@@ -1016,7 +1016,7 @@ static std::unordered_map<StreamId, VersionId> min_versions_for_each_stream(cons
 }
 
 folly::Future<DeleteTreesStats> delete_trees_responsibly(
-        std::shared_ptr<Store> store, std::shared_ptr<VersionMap>& version_map,
+        const std::shared_ptr<Store>& store, std::shared_ptr<VersionMap>& version_map,
         const std::vector<IndexTypeKey>& orig_keys_to_delete, const arcticdb::MasterSnapshotMap& snapshot_map,
         const std::optional<SnapshotId>& snapshot_being_deleted, const PreDeleteChecks& check, const bool dry_run
 ) {
@@ -1526,7 +1526,8 @@ static std::shared_ptr<PipelineContext> setup_join_pipeline_context(
 }
 
 MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
-        std::shared_ptr<std::vector<StreamId>> stream_ids, std::shared_ptr<std::vector<VersionQuery>> version_queries,
+        const std::shared_ptr<std::vector<StreamId>>& stream_ids,
+        const std::shared_ptr<std::vector<VersionQuery>>& version_queries,
         std::vector<std::shared_ptr<ReadQuery>>& read_queries, const ReadOptions& read_options,
         std::vector<std::shared_ptr<Clause>>&& clauses, std::shared_ptr<std::any> handler_data
 ) {
@@ -1568,9 +1569,11 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
     auto clauses_ptr = std::make_shared<std::vector<std::shared_ptr<Clause>>>(std::move(clauses));
     return folly::collect(symbol_processing_result_futs)
             .via(&async::io_executor())
-            .thenValueInline([this, handler_data, clauses_ptr, component_manager, read_options](
-                                     std::vector<SymbolProcessingResult>&& symbol_processing_results
-                             ) {
+            .thenValueInline([this,
+                              handler_data = std::move(handler_data),
+                              clauses_ptr,
+                              component_manager,
+                              read_options](std::vector<SymbolProcessingResult>&& symbol_processing_results) {
                 auto [input_schemas, entity_ids, res_versioned_items, res_metadatas] =
                         unpack_symbol_processing_results(std::move(symbol_processing_results));
                 auto pipeline_context = setup_join_pipeline_context(std::move(input_schemas), *clauses_ptr);

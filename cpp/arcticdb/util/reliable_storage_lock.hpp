@@ -49,7 +49,7 @@ struct ActiveLock {
 template<class ClockType = util::SysClock>
 class ReliableStorageLock {
   public:
-    ReliableStorageLock(const std::string& base_name, const std::shared_ptr<Store> store, timestamp timeout);
+    ReliableStorageLock(const std::string& base_name, std::shared_ptr<Store> store, timestamp timeout);
     ReliableStorageLock(const ReliableStorageLock<ClockType>& other) = default;
 
     AcquiredLockId retry_until_take_lock() const;

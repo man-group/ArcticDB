@@ -364,7 +364,7 @@ class VariantBuffer {
                     util::raise_rte("Underlying buffer in view() is unexpectedly monostate");
                 },
                 [](const BufferView& b) { return b; },
-                [](const std::shared_ptr<Buffer> b) { return b->view(); }
+                [](const std::shared_ptr<Buffer>& b) { return b->view(); }
         );
     }
 

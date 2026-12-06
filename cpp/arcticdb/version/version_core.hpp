@@ -96,7 +96,8 @@ folly::Future<std::vector<EntityId>> schedule_remaining_iterations(
 );
 
 folly::Future<std::vector<EntityId>> schedule_clause_processing(
-        std::shared_ptr<ComponentManager> component_manager, std::shared_ptr<ProcessingUnitAdmissionHandler> admission,
+        std::shared_ptr<ComponentManager> component_manager,
+        const std::shared_ptr<ProcessingUnitAdmissionHandler>& admission,
         std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses, bool fail_fast = true
 );
 
@@ -185,7 +186,8 @@ std::optional<DeleteIncompleteKeysOnExit> get_delete_keys_on_failure(
 
 folly::Future<SegmentInMemory> prepare_output_frame(
         std::vector<SliceAndKey>&& items, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<Store>& store, const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
+        const std::shared_ptr<Store>& store, const ReadOptions& read_options,
+        const std::shared_ptr<std::any>& handler_data
 );
 
 folly::Future<VersionedItem> read_modify_write_impl(

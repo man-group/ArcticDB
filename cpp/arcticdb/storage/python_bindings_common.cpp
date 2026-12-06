@@ -196,7 +196,7 @@ void register_common_storage_bindings(py::module& storage, BindingScope scope) {
             }))
             .def_static(
                     "create_from_resolver",
-                    [](const std::string& environment_name, std::shared_ptr<ConfigResolver> resolver) {
+                    [](const std::string& environment_name, const std::shared_ptr<ConfigResolver>& resolver) {
                         return std::make_shared<LibraryIndex>(EnvironmentName{environment_name}, resolver);
                     }
             )

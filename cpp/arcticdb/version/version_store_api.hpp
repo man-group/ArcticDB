@@ -175,7 +175,7 @@ class PythonVersionStore : public LocalVersionedEngine {
         version_map()->remove_and_rewrite_version_keys(store(), stream_id);
     }
 
-    bool check_ref_key(const StreamId& stream_id) { return version_map()->check_ref_key(store(), stream_id); }
+    bool check_ref_key(const StreamId& stream_id) { return version_map()->check_ref_key(*store(), stream_id); }
 
     bool indexes_sorted(const StreamId& stream_id) { return version_map()->indexes_sorted(store(), stream_id); }
 
@@ -238,8 +238,8 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     ReadResult batch_read_and_join(
-            std::shared_ptr<std::vector<StreamId>> stream_ids,
-            std::shared_ptr<std::vector<VersionQuery>> version_queries,
+            const std::shared_ptr<std::vector<StreamId>>& stream_ids,
+            const std::shared_ptr<std::vector<VersionQuery>>& version_queries,
             std::vector<std::shared_ptr<ReadQuery>>& read_queries, const ReadOptions& read_options,
             std::vector<std::shared_ptr<Clause>>&& clauses, std::shared_ptr<std::any> handler_data
     );

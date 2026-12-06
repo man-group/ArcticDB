@@ -34,7 +34,7 @@ void register_bindings(py::module& m, py::exception<arcticdb::ArcticException>& 
 #endif
 
     py::class_<LibraryTool, std::shared_ptr<LibraryTool>>(tools, "LibraryTool")
-            .def(py::init<>([](std::shared_ptr<Library> lib) { return std::make_shared<LibraryTool>(lib); }))
+            .def(py::init<>([](const std::shared_ptr<Library>& lib) { return std::make_shared<LibraryTool>(lib); }))
             .def("read_to_segment", &LibraryTool::read_to_segment)
             .def("read_metadata", &LibraryTool::read_metadata)
             .def("key_exists", &LibraryTool::key_exists)
@@ -84,7 +84,7 @@ void register_bindings(py::module& m, py::exception<arcticdb::ArcticException>& 
     py::register_local_exception<LostReliableLock>(tools, "LostReliableLock", base_exception.ptr());
 
     py::class_<ReliableStorageLock<>>(tools, "ReliableStorageLock")
-            .def(py::init<>([](const std::string& base_name, std::shared_ptr<Library> lib, timestamp timeout) {
+            .def(py::init<>([](const std::string& base_name, const std::shared_ptr<Library>& lib, timestamp timeout) {
                 auto store = version_store::LocalVersionedEngine(lib)._test_get_store();
                 return ReliableStorageLock<>(base_name, store, timeout);
             }));

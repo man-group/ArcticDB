@@ -133,8 +133,8 @@ class VersionMapImpl {
     bool validate() const { return validate_; }
 
     void follow_version_chain(
-            const std::shared_ptr<Store>& store, const VersionMapEntry& ref_entry,
-            const std::shared_ptr<VersionMapEntry>& entry, const LoadStrategy& load_strategy
+            Store& store, const VersionMapEntry& ref_entry, const std::shared_ptr<VersionMapEntry>& entry,
+            const LoadStrategy& load_strategy
     ) const {
         util::check(
                 ref_entry.stream_id_ == entry->stream_id_,
@@ -165,7 +165,7 @@ class VersionMapImpl {
         } else {
             do {
                 ARCTICDB_DEBUG(log::version(), "Loading version key {}", next_key.value());
-                auto [key, seg] = store->read_sync(next_key.value());
+                auto [key, seg] = store.read_sync(next_key.value());
                 next_key = read_segment_with_keys(seg, entry, load_progress);
                 set_latest_version(entry, latest_version);
             } while (next_key && continue_when_loading_version(load_strategy, load_progress, latest_version) &&
@@ -177,7 +177,7 @@ class VersionMapImpl {
     }
 
     void load_via_ref_key(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const LoadStrategy& load_strategy,
+            Store& store, const StreamId& stream_id, const LoadStrategy& load_strategy,
             const std::shared_ptr<VersionMapEntry>& entry
     ) {
         load_strategy.validate();
@@ -217,7 +217,7 @@ class VersionMapImpl {
     }
 
     void load_via_iteration(
-            std::shared_ptr<Store> store, const StreamId& stream_id, std::shared_ptr<VersionMapEntry>& entry,
+            Store& store, const StreamId& stream_id, std::shared_ptr<VersionMapEntry>& entry,
             bool use_index_keys_for_iteration = false
     ) const {
         ARCTICDB_DEBUG(log::version(), "Attempting to iterate version keys");
@@ -239,7 +239,7 @@ class VersionMapImpl {
     // - testing purposes i.e. setting up a library with a broken version chain
     // - in a background job in cases where we want to explicitly do this e.g. to replicate a divergent version chain
     void write_version(
-            std::shared_ptr<Store> store, const AtomKey& key, const std::optional<AtomKey>& previous_key,
+            const std::shared_ptr<Store>& store, const AtomKey& key, const std::optional<AtomKey>& previous_key,
             const bool prevent_non_increasing_version_id = true
     ) {
         LoadStrategy load_param{LoadType::LATEST, LoadObjective::INCLUDE_DELETED};
@@ -259,7 +259,7 @@ class VersionMapImpl {
      * then the first index key onwards is tombstoned, so the whole chain is tombstoned.
      */
     std::pair<VersionId, std::vector<AtomKey>> tombstone_from_key_or_all(
-            std::shared_ptr<Store> store, const StreamId& stream_id,
+            const std::shared_ptr<Store>& store, const StreamId& stream_id,
             std::optional<AtomKey> first_key_to_tombstone = std::nullopt,
             std::optional<std::shared_ptr<VersionMapEntry>> cached_entry = std::nullopt
     ) {
@@ -292,7 +292,7 @@ class VersionMapImpl {
     }
 
     std::vector<AtomKey> write_and_prune_previous(
-            std::shared_ptr<Store> store, const AtomKey& key, const std::optional<AtomKey>& previous_key
+            const std::shared_ptr<Store>& store, const AtomKey& key, const std::optional<AtomKey>& previous_key
     ) {
         ARCTICDB_DEBUG(log::version(), "Version map pruning previous versions for stream {}", key.id());
         auto entry =
@@ -325,7 +325,7 @@ class VersionMapImpl {
     }
 
     std::pair<VersionId, std::deque<AtomKey>> delete_all_versions(
-            std::shared_ptr<Store> store, const StreamId& stream_id
+            const std::shared_ptr<Store>& store, const StreamId& stream_id
     ) {
         ARCTICDB_DEBUG(log::version(), "Version map deleting all versions for stream {}", stream_id);
         std::deque<AtomKey> output;
@@ -444,13 +444,13 @@ class VersionMapImpl {
     }
 
     AtomKey update_version_key(
-            std::shared_ptr<Store> store, const VariantKey& version_key, const std::vector<AtomKey>& index_keys,
+            Store& store, const VariantKey& version_key, const std::vector<AtomKey>& index_keys,
             const StreamId& stream_id
     ) const {
         folly::Future<VariantKey> journal_key_fut = folly::Future<VariantKey>::makeEmpty();
 
         IndexAggregator<RowCountIndex> version_agg(stream_id, [&journal_key_fut, &store, &version_key](auto&& segment) {
-            journal_key_fut = store->update(version_key, std::forward<decltype(segment)>(segment)).wait();
+            journal_key_fut = store.update(version_key, std::forward<decltype(segment)>(segment)).wait();
         });
 
         for (auto& key : index_keys) {
@@ -487,7 +487,7 @@ class VersionMapImpl {
         );
     }
 
-    void compact(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    void compact(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
         ARCTICDB_DEBUG(log::version(), "Version map compacting versions for stream {}", stream_id);
         auto entry = check_reload(
                 store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
@@ -503,7 +503,7 @@ class VersionMapImpl {
         if (!requires_compaction(entry))
             return;
 
-        auto new_entry = compact_entry(store, stream_id, entry);
+        auto new_entry = compact_entry(*store, stream_id, entry);
 
         if (validate_)
             new_entry->validate();
@@ -516,7 +516,7 @@ class VersionMapImpl {
      * @param iterate_on_failure Use `iterate_type` (slow!) if the linked-list-based load logic throws
      */
     std::shared_ptr<VersionMapEntry> check_reload(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const LoadStrategy& load_strategy,
+            const std::shared_ptr<Store>& store, const StreamId& stream_id, const LoadStrategy& load_strategy,
             const char* function ARCTICDB_UNUSED
     ) {
         ARCTICDB_DEBUG(log::version(), "Check reload in function {} for id {}", function, stream_id);
@@ -525,7 +525,7 @@ class VersionMapImpl {
             return get_entry(stream_id);
         }
 
-        return storage_reload(store, stream_id, load_strategy);
+        return storage_reload(*store, stream_id, load_strategy);
     }
 
     /**
@@ -606,7 +606,7 @@ class VersionMapImpl {
     }
 
     AtomKey write_tombstones(
-            std::shared_ptr<Store> store, const std::vector<AtomKey>& keys, const StreamId& stream_id,
+            const std::shared_ptr<Store>& store, const std::vector<AtomKey>& keys, const StreamId& stream_id,
             const std::shared_ptr<VersionMapEntry>& entry, const std::optional<timestamp>& creation_ts = std::nullopt
     ) {
         static const bool should_log_individual_tombstones =
@@ -651,7 +651,7 @@ class VersionMapImpl {
         // It IS important that we log with the same version id as the tombstone key
         // for backwards compatibility with older replication logic
         auto tombstone_version_id = tombstones.front().version_id();
-        do_write(store, tombstone_version_id, stream_id, std::span{tombstones}, entry);
+        do_write(std::move(store), tombstone_version_id, stream_id, std::span{tombstones}, entry);
         for (const auto& key : tombstones) {
             entry->try_set_tombstone(key);
         }
@@ -759,7 +759,7 @@ class VersionMapImpl {
 
   private:
     std::shared_ptr<VersionMapEntry> compact_entry(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
+            Store& store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
     ) {
         // For compacting an entry, we compact from the second version key in the chain
         // This makes it concurrent safe (when use_tombstones is enabled)
@@ -790,7 +790,7 @@ class VersionMapImpl {
         }
 
         update_version_key(store, parent->to_atom_key(stream_id), index_keys_compacted, stream_id);
-        store->remove_keys(version_keys_compacted).get();
+        store.remove_keys(version_keys_compacted).get();
 
         new_entry->keys_.erase(
                 std::remove_if(
@@ -907,7 +907,7 @@ class VersionMapImpl {
     }
 
     std::shared_ptr<VersionMapEntry> storage_reload(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const LoadStrategy& load_strategy
+            Store& store, const StreamId& stream_id, const LoadStrategy& load_strategy
     ) {
         /*
          * Goes to the storage for a given symbol, and recreates the VersionMapEntry from preferably the ref key
@@ -935,7 +935,8 @@ class VersionMapImpl {
     timestamp now() const { return Clock::nanos_since_epoch(); }
 
     std::shared_ptr<VersionMapEntry> rewrite_entry(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
+            const std::shared_ptr<Store>& store, const StreamId& stream_id,
+            const std::shared_ptr<VersionMapEntry>& entry
     ) {
         auto new_entry = std::make_shared<VersionMapEntry>(stream_id);
         std::copy_if(
@@ -957,7 +958,7 @@ class VersionMapImpl {
     }
 
   public:
-    bool check_ref_key(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    bool check_ref_key(Store& store, const StreamId& stream_id) {
         auto entry_iteration = std::make_shared<VersionMapEntry>(stream_id);
         load_via_iteration(store, stream_id, entry_iteration);
         auto maybe_latest_pair = get_latest_key_pair(entry_iteration);
@@ -1005,7 +1006,7 @@ class VersionMapImpl {
 
     bool indexes_sorted(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
         auto entry_ref = std::make_shared<VersionMapEntry>(stream_id);
-        load_via_ref_key(store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, entry_ref);
+        load_via_ref_key(*store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, entry_ref);
         auto indexes = entry_ref->get_indexes(true);
         return std::is_sorted(std::cbegin(indexes), std::cend(indexes), [](const auto& l, const auto& r) {
             return l > r;
@@ -1016,24 +1017,24 @@ class VersionMapImpl {
         log::version().warn("Version map scanning and rewriting  versions for stream {}", stream_id);
         auto entry = get_entry(stream_id);
         entry->clear();
-        load_via_iteration(store, stream_id, entry, false);
+        load_via_iteration(*store, stream_id, entry, false);
         remove_duplicate_index_keys(entry);
         rewrite_entry(store, stream_id, entry);
     }
 
-    void remove_and_rewrite_version_keys(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    void remove_and_rewrite_version_keys(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
         log::version().warn("Rewriting all index keys for {}", stream_id);
         auto entry = get_entry(stream_id);
         auto old_entry = entry;
         entry->clear();
-        load_via_iteration(store, stream_id, entry, true);
+        load_via_iteration(*store, stream_id, entry, true);
         remove_duplicate_index_keys(entry);
         rewrite_entry(store, stream_id, entry);
         remove_entry_version_keys(store, old_entry, stream_id);
     }
 
-    void fix_ref_key(std::shared_ptr<Store> store, const StreamId& stream_id) {
-        if (check_ref_key(store, stream_id)) {
+    void fix_ref_key(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
+        if (check_ref_key(*store, stream_id)) {
             log::version().warn("Key {} is fine, not fixing", stream_id);
             return;
         }
@@ -1043,7 +1044,7 @@ class VersionMapImpl {
     }
 
     std::vector<AtomKey> find_deleted_version_keys_for_entry(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
+            Store& store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
     ) {
         std::vector<AtomKey> missing_versions;
 
@@ -1074,18 +1075,18 @@ class VersionMapImpl {
         return missing_versions;
     }
 
-    std::vector<AtomKey> find_deleted_version_keys(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    std::vector<AtomKey> find_deleted_version_keys(Store& store, const StreamId& stream_id) {
         auto entry = std::make_shared<VersionMapEntry>(stream_id);
         load_via_iteration(store, stream_id, entry);
         return find_deleted_version_keys_for_entry(store, stream_id, entry);
     }
 
-    void recover_deleted(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    void recover_deleted(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
         auto& entry = get_entry(stream_id);
         entry->clear();
-        load_via_iteration(store, stream_id, entry);
+        load_via_iteration(*store, stream_id, entry);
 
-        auto missing_versions = find_deleted_version_keys_for_entry(store, stream_id, entry);
+        auto missing_versions = find_deleted_version_keys_for_entry(*store, stream_id, entry);
 
         entry->keys_.insert(std::begin(entry->keys_), std::begin(missing_versions), std::end(missing_versions));
         entry->sort();
@@ -1099,7 +1100,7 @@ class VersionMapImpl {
   private:
     FRIEND_TEST(VersionMap, CacheInvalidationWithTombstoneAllAfterLoad);
     std::pair<VersionId, std::vector<AtomKey>> tombstone_from_key_or_all_internal(
-            std::shared_ptr<Store> store, const StreamId& stream_id,
+            const std::shared_ptr<Store>& store, const StreamId& stream_id,
             std::optional<AtomKey> first_key_to_tombstone = std::nullopt,
             std::shared_ptr<VersionMapEntry> entry = nullptr, bool should_write_to_storage = true
     ) {

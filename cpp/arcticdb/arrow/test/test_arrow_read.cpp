@@ -91,7 +91,8 @@ void convert_string_segment(
 // Populates a column with strings as if using OutputFormat::ARROW. Assumes column is already allocated.
 static void fill_chunked_string_column(
         Column& column, std::string_view col_name, size_t num_rows, size_t chunk_size,
-        std::shared_ptr<StringPool> string_pool, const std::vector<std::string>& values, const ReadOptions& read_options
+        const std::shared_ptr<StringPool>& string_pool, const std::vector<std::string>& values,
+        const ReadOptions& read_options
 ) {
     for (size_t first_row = 0; first_row < num_rows; first_row += chunk_size) {
         auto source = Column(kDynamicStringType, 0, AllocationType::DYNAMIC, Sparsity::NOT_PERMITTED);

@@ -32,7 +32,7 @@ struct StorageLockInfo {
 class LibraryTool {
 
   public:
-    explicit LibraryTool(std::shared_ptr<storage::Library> lib);
+    explicit LibraryTool(const std::shared_ptr<storage::Library>& lib);
 
     ReadResult read(const VariantKey& key, std::any& handler_data, OutputFormat output_format);
 
