@@ -139,7 +139,7 @@ struct RowSliceClause {
         }
         auto proc =
                 gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-                        *component_manager_, std::move(entity_ids)
+                        *component_manager_, entity_ids
                 );
         for (const auto& segment : proc.segments_.value()) {
             auto id = std::get<int64_t>(segment->descriptor().id());
@@ -194,7 +194,7 @@ struct RestructuringClause {
         }
         auto proc =
                 gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-                        *component_manager_, std::move(entity_ids)
+                        *component_manager_, entity_ids
                 );
         for (const auto& segment : proc.segments_.value()) {
             auto id = std::get<int64_t>(segment->descriptor().id());
@@ -239,7 +239,7 @@ TEST(Clause, ScheduleClauseProcessingStress) {
     auto processed_entity_ids = std::move(processed_entity_ids_fut).get();
     const auto proc =
             gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-                    *component_manager, std::move(processed_entity_ids)
+                    *component_manager, processed_entity_ids
             );
     ASSERT_EQ(proc.segments_.value().size(), num_segments);
     NumericId start_id{0};

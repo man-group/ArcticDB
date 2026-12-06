@@ -104,8 +104,8 @@ size_t SegmentInMemory::add_column(const Field& field, const std::shared_ptr<Col
     return impl_->add_column(field, column);
 }
 
-size_t SegmentInMemory::add_column(FieldRef field_ref, const std::shared_ptr<Column>& column) {
-    return impl_->add_column(field_ref, column);
+size_t SegmentInMemory::add_column(FieldRef field_ref, std::shared_ptr<Column> column) {
+    return impl_->add_column(field_ref, std::move(column));
 }
 
 size_t SegmentInMemory::add_column(std::string_view name, const std::shared_ptr<Column>& column) {
@@ -138,9 +138,9 @@ std::optional<Column::StringArrayData> SegmentInMemory::string_array_at(position
     return impl_->string_array_at(row, col);
 }
 
-void SegmentInMemory::set_timeseries_descriptor(const TimeseriesDescriptor& tsd) {
+void SegmentInMemory::set_timeseries_descriptor(TimeseriesDescriptor tsd) {
     util::check(!tsd.proto_is_null(), "Got null timeseries descriptor in set_timeseries_descriptor");
-    impl_->set_timeseries_descriptor(tsd);
+    impl_->set_timeseries_descriptor(std::move(tsd));
 }
 
 void SegmentInMemory::reset_timeseries_descriptor() { impl_->reset_timeseries_descriptor(); }

@@ -269,7 +269,7 @@ Segment Segment::from_bytes(const std::uint8_t* src, std::size_t readable_size, 
             readable_size};
 }
 
-Segment Segment::from_buffer(const std::shared_ptr<Buffer>& buffer) {
+Segment Segment::from_buffer(std::shared_ptr<Buffer> buffer) {
     ARCTICDB_SAMPLE(SegmentFromBuffer, 0)
     auto* fixed_hdr = reinterpret_cast<FixedHeader*>(buffer->data());
     auto readable_size = buffer->bytes();
@@ -290,7 +290,7 @@ Segment Segment::from_buffer(const std::shared_ptr<Buffer>& buffer) {
     set_body_fields(seg_hdr, src);
     buffer->set_preamble(FIXED_HEADER_SIZE + fixed_hdr->header_bytes);
     ARCTICDB_SUBSAMPLE(CreateSegment, 0)
-    return {std::move(seg_hdr), buffer, std::move(desc_data), std::move(fields), stream_id, readable_size};
+    return {std::move(seg_hdr), std::move(buffer), std::move(desc_data), std::move(fields), stream_id, readable_size};
 }
 
 size_t Segment::write_proto_header(uint8_t* dst, size_t header_size) {

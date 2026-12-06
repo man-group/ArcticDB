@@ -235,8 +235,7 @@ inline SegmentInMemory generate_groupby_testing_sparse_segment(size_t num_rows, 
     auto int_repeated_values_col =
             std::make_shared<Column>(generate_int_column_repeated_values(num_rows, unique_values));
     seg.add_column(
-            scalar_field(int_repeated_values_col->type().data_type(), "int_repeated_values"),
-            std::move(int_repeated_values_col)
+            scalar_field(int_repeated_values_col->type().data_type(), "int_repeated_values"), int_repeated_values_col
     );
     const std::array<std::string, 5> col_names = {"sum_int", "min_int", "max_int", "mean_int", "count_int"};
     for (const auto& name : col_names) {
@@ -254,7 +253,7 @@ inline SegmentInMemory generate_sparse_groupby_testing_segment(size_t num_rows, 
     int_sparse_repeated_values_col->mark_absent_rows(num_rows - 1);
     seg.add_column(
             scalar_field(int_sparse_repeated_values_col->type().data_type(), "int_sparse_repeated_values"),
-            std::move(int_sparse_repeated_values_col)
+            int_sparse_repeated_values_col
     );
     const std::array<std::string_view, 5> col_names = {"sum_int", "min_int", "max_int", "mean_int", "count_int"};
     for (const auto& name : col_names) {

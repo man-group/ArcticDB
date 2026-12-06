@@ -1162,9 +1162,10 @@ folly::Future<DeleteTreesStats> delete_trees_responsibly(
     log::version().debug("Number of Index keys to be deleted: {}", vks_to_delete.size());
 
     std::vector<entity::VariantKey> vks_data_to_delete;
+    auto candidate_data_keys = std::move(data_keys_to_be_deleted).extract();
     std::copy_if(
-            std::make_move_iterator(data_keys_to_be_deleted.begin()),
-            std::make_move_iterator(data_keys_to_be_deleted.end()),
+            std::make_move_iterator(candidate_data_keys.begin()),
+            std::make_move_iterator(candidate_data_keys.end()),
             std::back_inserter(vks_data_to_delete),
             [&](const auto& k) { return !data_keys_not_to_be_deleted.count(k); }
     );
@@ -1580,7 +1581,7 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
                             auto proc = gather_entities<
                                     std::shared_ptr<SegmentInMemory>,
                                     std::shared_ptr<RowRange>,
-                                    std::shared_ptr<ColRange>>(*component_manager, std::move(processed_entity_ids));
+                                    std::shared_ptr<ColRange>>(*component_manager, processed_entity_ids);
                             return collect_segments(std::move(proc));
                         })
                         .thenValueInline([store = store(), handler_data, pipeline_context, modified_read_options](

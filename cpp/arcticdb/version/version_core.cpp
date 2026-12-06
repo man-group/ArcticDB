@@ -1118,7 +1118,7 @@ static std::vector<SliceAndKey> get_keys_not_affected_by_update(
 
 static std::pair<std::vector<SliceAndKey>, size_t> get_slice_and_keys_for_update(
         const UpdateRanges& update_ranges, std::span<const SliceAndKey> unaffected_keys,
-        std::span<const SliceAndKey> affected_keys, const IntersectingSegments& segments_intersecting_with_update_range,
+        std::span<const SliceAndKey> affected_keys, IntersectingSegments segments_intersecting_with_update_range,
         std::vector<SliceAndKey>&& new_slice_and_keys
 ) {
     const size_t new_keys_size = new_slice_and_keys.size();
@@ -2255,7 +2255,7 @@ folly::Future<SegmentInMemory> prepare_output_frame(
 folly::Future<IndexInformation> read_index_key_without_column_stats(
         const std::shared_ptr<Store>& store, const AtomKey& key
 ) {
-    return store->read(key).thenTryInline([key = std::move(key)](auto&& key_seg_pair_try) {
+    return store->read(key).thenTryInline([key = key](auto&& key_seg_pair_try) {
         if (key_seg_pair_try.hasValue()) {
             auto column_stats = std::nullopt;
             return IndexInformation{std::move(key_seg_pair_try.value()), column_stats};
@@ -3575,7 +3575,7 @@ static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
             col_ranges.emplace_back(col_range);
         }
     }
-    const SpecificSlicer slicer{std::move(row_ranges), std::move(col_ranges)};
+    SpecificSlicer slicer{std::move(row_ranges), std::move(col_ranges)};
     return folly::via(
             &async::io_executor(),
             [store, frame, slicer = std::move(slicer), key = std::move(target_partial_index_key)]() mutable {

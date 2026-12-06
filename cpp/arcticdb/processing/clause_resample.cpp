@@ -296,7 +296,7 @@ std::vector<EntityId> ResampleClause<closed_boundary>::process(std::vector<Entit
             std::shared_ptr<SegmentInMemory>,
             std::shared_ptr<RowRange>,
             std::shared_ptr<ColRange>,
-            EntityFetchCount>(*component_manager_, std::move(entity_ids));
+            EntityFetchCount>(*component_manager_, entity_ids);
     ARCTICDB_RUNTIME_DEBUG(log::memory(), "ResampleClause: processing entities {}", entity_ids);
     auto row_slices = split_by_row_slice(std::move(proc));
     // If the entity fetch counts for the entities in the first row slice are 2, the first bucket overlapping this

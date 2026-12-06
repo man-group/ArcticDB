@@ -417,7 +417,7 @@ class SegmentInMemoryImpl {
 
     size_t add_column(std::string_view name, const std::shared_ptr<Column>& column);
 
-    size_t add_column(FieldRef field_ref, const std::shared_ptr<Column>& column);
+    size_t add_column(FieldRef field_ref, std::shared_ptr<Column> column);
 
     void change_schema(StreamDescriptor descriptor);
 
@@ -536,7 +536,7 @@ class SegmentInMemoryImpl {
 
     bool has_index_descriptor() const;
 
-    void set_timeseries_descriptor(const TimeseriesDescriptor& tsd);
+    void set_timeseries_descriptor(TimeseriesDescriptor tsd);
 
     void reset_timeseries_descriptor();
 

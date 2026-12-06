@@ -941,11 +941,11 @@ size_t SegmentInMemoryImpl::add_column(const Field& field, size_t num_rows, Allo
     return add_column(FieldRef{field.type(), field.name()}, num_rows, presize);
 }
 
-size_t SegmentInMemoryImpl::add_column(FieldRef field_ref, const std::shared_ptr<Column>& column) {
+size_t SegmentInMemoryImpl::add_column(FieldRef field_ref, std::shared_ptr<Column> column) {
     if (!column_map_)
         init_column_map();
 
-    columns_.emplace_back(column);
+    columns_.emplace_back(std::move(column));
     auto new_field_name = descriptor_->add_field(field_ref);
 
     std::lock_guard<std::mutex> lock{*column_map_mutex_};
@@ -1099,7 +1099,7 @@ void SegmentInMemoryImpl::sort(size_t idx) {
     }
 }
 
-void SegmentInMemoryImpl::set_timeseries_descriptor(const TimeseriesDescriptor& tsd) { tsd_ = tsd; }
+void SegmentInMemoryImpl::set_timeseries_descriptor(TimeseriesDescriptor tsd) { tsd_ = std::move(tsd); }
 
 void SegmentInMemoryImpl::reset_timeseries_descriptor() { tsd_.reset(); }
 

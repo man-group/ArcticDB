@@ -115,7 +115,7 @@ std::vector<EntityId> FilterClause::process(std::vector<EntityId>&& entity_ids) 
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     proc.set_expression_context(expression_context_);
     ARCTICDB_RUNTIME_DEBUG(
@@ -159,7 +159,7 @@ std::vector<EntityId> ProjectClause::process(std::vector<EntityId>&& entity_ids)
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     proc.set_expression_context(expression_context_);
     auto variant_data = expression_context_->root_->compute(proc);
@@ -333,7 +333,7 @@ std::vector<EntityId> AggregationClause::process(std::vector<EntityId>&& entity_
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     auto row_slices = split_by_row_slice(std::move(proc));
 
@@ -564,7 +564,7 @@ FrameSchema AggregationClause::modify_schema(FrameSchema&& schema) const {
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     size_t min_start_row = std::numeric_limits<size_t>::max();
     size_t max_end_row = 0;
@@ -602,7 +602,7 @@ std::vector<EntityId> SplitClause::process(std::vector<EntityId>&& entity_ids) c
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     std::vector<EntityId> ret;
     for (auto&& [idx, seg] : folly::enumerate(proc.segments_.value())) {
@@ -629,7 +629,7 @@ std::vector<EntityId> SortClause::process(std::vector<EntityId>&& entity_ids) co
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     for (auto& seg : proc.segments_.value()) {
         // This modifies the segment in place, which goes against the ECS principle of all entities being immutable
@@ -708,7 +708,7 @@ std::vector<std::vector<EntityId>> MergeClause::structure_for_processing(
     // merging should be parallel like resampling
     auto entity_ids = util::flatten_vectors(std::move(entity_ids_vec));
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
 
     auto compare = [](const std::unique_ptr<SegmentWrapper>& left, const std::unique_ptr<SegmentWrapper>& right) {
@@ -789,7 +789,7 @@ std::vector<EntityId> ColumnStatsGenerationClause::process(std::vector<EntityId>
             !entity_ids.empty(), "ColumnStatsGenerationClause::process does not make sense with no processing units"
     );
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     std::vector<ColumnStatsAggregatorData> aggregators_data;
     internal::check<ErrorCode::E_INVALID_ARGUMENT>(
@@ -898,7 +898,7 @@ std::vector<EntityId> RowRangeClause::process(std::vector<EntityId>&& entity_ids
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     std::vector<EntityId> output;
     // The processing unit represents one row slice by construction, so just look at the first
@@ -998,7 +998,7 @@ std::vector<EntityId> DateRangeClause::process(std::vector<EntityId>&& entity_id
         return {};
     }
     auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, std::move(entity_ids)
+            *component_manager_, entity_ids
     );
     std::vector<EntityId> output;
     // We are only interested in the index, which is in every SegmentInMemory in proc.segments_, so just use the

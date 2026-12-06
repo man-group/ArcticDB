@@ -127,7 +127,7 @@ class SegmentInMemory {
 
     size_t add_column(const Field& field, const std::shared_ptr<Column>& column);
 
-    size_t add_column(FieldRef field_ref, const std::shared_ptr<Column>& column);
+    size_t add_column(FieldRef field_ref, std::shared_ptr<Column> column);
 
     size_t add_column(std::string_view name, const std::shared_ptr<Column>& column);
 
@@ -157,7 +157,7 @@ class SegmentInMemory {
 
     std::optional<Column::StringArrayData> string_array_at(position_t row, size_t col);
 
-    void set_timeseries_descriptor(const TimeseriesDescriptor& tsd);
+    void set_timeseries_descriptor(TimeseriesDescriptor tsd);
 
     void reset_timeseries_descriptor();
 

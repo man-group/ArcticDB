@@ -40,9 +40,7 @@ TEST(IngestionStress, ScalarInt) {
         columns.emplace_back(scalar_field(DataType::UINT64, "uint64"));
 
     const auto index = as::TimeseriesIndex::default_index();
-    as::FixedSchema schema{
-            index.create_stream_descriptor(NumericId{123}, fields_from_range(std::move(columns))), index
-    };
+    as::FixedSchema schema{index.create_stream_descriptor(NumericId{123}, fields_from_range(columns)), index};
 
     SegmentsSink sink;
     as::FixedTimestampAggregator agg(

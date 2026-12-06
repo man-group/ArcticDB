@@ -78,7 +78,7 @@ static void BM_ternary_string_dense_col_dense_col(benchmark::State& state) {
     const bool same_string_col = state.range(2);
     const auto condition = generate_bitset(num_rows);
     const auto left = generate_string_dense_column(num_rows, num_unique_strings);
-    const auto tmp = generate_string_dense_column(num_rows, num_unique_strings);
+    auto tmp = generate_string_dense_column(num_rows, num_unique_strings);
     std::optional<ColumnWithStrings> right;
     if (same_string_col) {
         right.emplace(tmp.column_, left.string_pool_, "");
@@ -96,7 +96,7 @@ static void BM_ternary_string_sparse_col_sparse_col(benchmark::State& state) {
     const bool same_string_col = state.range(2);
     const auto condition = generate_bitset(num_rows);
     const auto left = generate_string_sparse_column(num_rows, num_unique_strings);
-    const auto tmp = generate_string_sparse_column(num_rows, num_unique_strings);
+    auto tmp = generate_string_sparse_column(num_rows, num_unique_strings);
     std::optional<ColumnWithStrings> right;
     if (same_string_col) {
         right.emplace(tmp.column_, left.string_pool_, "");
@@ -114,7 +114,7 @@ static void BM_ternary_string_dense_col_sparse_col(benchmark::State& state) {
     const bool same_string_col = state.range(2);
     const auto condition = generate_bitset(num_rows);
     const auto left = generate_string_dense_column(num_rows, num_unique_strings);
-    const auto tmp = generate_string_sparse_column(num_rows, num_unique_strings);
+    auto tmp = generate_string_sparse_column(num_rows, num_unique_strings);
     std::optional<ColumnWithStrings> right;
     if (same_string_col) {
         right.emplace(tmp.column_, left.string_pool_, "");

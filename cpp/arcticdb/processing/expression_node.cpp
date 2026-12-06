@@ -35,10 +35,10 @@ ColumnWithStrings::ColumnWithStrings(Column&& col, std::shared_ptr<StringPool> s
     column_name_(col_name) {}
 
 ColumnWithStrings::ColumnWithStrings(
-        std::shared_ptr<Column> column, const std::shared_ptr<StringPool>& string_pool, std::string_view col_name
+        std::shared_ptr<Column> column, std::shared_ptr<StringPool> string_pool, std::string_view col_name
 ) :
     column_(std::move(column)),
-    string_pool_(string_pool),
+    string_pool_(std::move(string_pool)),
     column_name_(col_name) {}
 
 [[nodiscard]] std::optional<std::string_view> ColumnWithStrings::string_at_offset(

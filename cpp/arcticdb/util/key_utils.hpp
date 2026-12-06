@@ -186,8 +186,8 @@ inline ankerl::unordered_dense::set<AtomKey> recurse_segment(
                 break;
             case KeyType::TABLE_INDEX:
             case KeyType::MULTI_KEY: {
-                auto sub_keys = recurse_index_key(store, key, version_id);
-                for (auto&& sub_key : sub_keys) {
+                auto sub_keys = recurse_index_key(store, key, version_id).extract();
+                for (auto& sub_key : sub_keys) {
                     res.emplace(std::move(sub_key));
                 }
                 break;
@@ -237,8 +237,8 @@ inline ankerl::unordered_dense::set<AtomKey> recurse_index_keys(
                                 PerKeyResult result;
                                 auto segment = std::move(key_seg.second);
                                 if (index_key.type() == KeyType::MULTI_KEY) {
-                                    auto sub_keys = recurse_segment(store, std::move(segment), std::nullopt);
-                                    for (auto&& key : sub_keys) {
+                                    auto sub_keys = recurse_segment(store, std::move(segment), std::nullopt).extract();
+                                    for (auto& key : sub_keys) {
                                         result.atom_keys.emplace(std::move(key));
                                     }
                                 } else {
@@ -280,7 +280,8 @@ inline ankerl::unordered_dense::set<AtomKey> recurse_index_keys(
     for (auto& try_result : results) {
         try {
             auto per_key = std::move(try_result).value();
-            for (auto&& key : per_key.atom_keys) {
+            auto atom_keys = std::move(per_key.atom_keys).extract();
+            for (auto& key : atom_keys) {
                 res.emplace(std::move(key));
             }
             for (auto&& key : per_key.packed_keys) {

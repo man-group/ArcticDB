@@ -337,7 +337,7 @@ void AzureStorage::do_remove(VariantKey&& variant_key, RemoveOpts) {
 }
 
 void AzureStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts) {
-    detail::do_remove_impl(std::move(variant_keys), root_folder_, *azure_client_, FlatBucketizer{}, request_timeout_);
+    detail::do_remove_impl(variant_keys, root_folder_, *azure_client_, FlatBucketizer{}, request_timeout_);
 }
 
 std::optional<size_t> AzureStorage::max_delete_batch_size() const {

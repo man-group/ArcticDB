@@ -296,8 +296,10 @@ void prepare_for_arrow_output(StreamDescriptor& desc, proto::descriptors::Normal
     const auto index_info = pipelines::index::required_fields_info(desc, norm);
     const auto index_count = index_info.num_physical_indices;
     auto original_column_names = generate_original_column_names(fields, *common, index_count, unnamed_series);
-    auto original_index_names = generate_original_index_names(fields, *common, index_info);
-    original_column_names.insert(original_index_names.begin(), original_index_names.end());
+    auto original_index_names = generate_original_index_names(fields, *common, index_info).extract();
+    original_column_names.insert(
+            std::make_move_iterator(original_index_names.begin()), std::make_move_iterator(original_index_names.end())
+    );
     const auto output_names =
             generate_output_names(fields, *common, std::nullopt, index_count, unnamed_series, original_column_names);
     auto output_fields = std::make_shared<FieldCollection>(fields.size(), fields.buffer().bytes());
@@ -371,9 +373,9 @@ std::optional<ArrowTransformedSchema> make_schema_arrow_compatible(
             );
         }
     } else {
+        auto index_names = std::move(original_index_names).extract();
         original_column_names.insert(
-                std::make_move_iterator(original_index_names.begin()),
-                std::make_move_iterator(original_index_names.end())
+                std::make_move_iterator(index_names.begin()), std::make_move_iterator(index_names.end())
         );
     }
     const auto output_names = generate_output_names(

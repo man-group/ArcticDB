@@ -103,7 +103,7 @@ TEST_P(ValueDataType, ValueConstruct) {
                 ASSERT_EQ(runtime_value.descriptor(), arcticdb::TypeDescriptor(GetParam(), Dimension::Dim0));
 
                 // Move construction
-                const Value moved_in{std::move(runtime_value)};
+                Value moved_in{std::move(runtime_value)};
                 ASSERT_EQ(moved_in.data_type(), GetParam());
                 ASSERT_EQ(moved_in.len(), strlen(str));
                 ASSERT_EQ(std::strcmp(*moved_in.str_data(), str), 0);

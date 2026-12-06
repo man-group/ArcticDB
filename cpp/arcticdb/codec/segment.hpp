@@ -108,7 +108,7 @@ class Segment {
 
     ~Segment() = default;
 
-    static Segment from_buffer(const std::shared_ptr<Buffer>& buf);
+    static Segment from_buffer(std::shared_ptr<Buffer> buf);
 
     void set_buffer(VariantBuffer&& buffer) { buffer_ = std::move(buffer); }
 

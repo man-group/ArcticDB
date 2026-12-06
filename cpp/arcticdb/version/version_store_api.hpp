@@ -169,13 +169,13 @@ class PythonVersionStore : public LocalVersionedEngine {
 
     timestamp get_update_time(const StreamId& stream_id, const VersionQuery& version_query);
 
-    void fix_ref_key(StreamId stream_id) { version_map()->fix_ref_key(store(), std::move(stream_id)); }
+    void fix_ref_key(StreamId stream_id) { version_map()->fix_ref_key(store(), stream_id); }
 
     void remove_and_rewrite_version_keys(StreamId stream_id) {
-        version_map()->remove_and_rewrite_version_keys(store(), std::move(stream_id));
+        version_map()->remove_and_rewrite_version_keys(store(), stream_id);
     }
 
-    bool check_ref_key(StreamId stream_id) { return version_map()->check_ref_key(store(), std::move(stream_id)); }
+    bool check_ref_key(StreamId stream_id) { return version_map()->check_ref_key(store(), stream_id); }
 
     bool indexes_sorted(const StreamId& stream_id) { return version_map()->indexes_sorted(store(), stream_id); }
 

@@ -287,7 +287,7 @@ struct PartitionClause {
         }
         auto proc =
                 gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-                        *component_manager_, std::move(entity_ids)
+                        *component_manager_, entity_ids
                 );
         std::vector<ProcessingUnit> partitioned_procs = partition_processing_segment<GrouperType, BucketizerType>(
                 proc, ColumnName(grouping_column_), processing_config_.dynamic_schema_

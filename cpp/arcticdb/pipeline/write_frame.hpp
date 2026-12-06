@@ -28,7 +28,7 @@ using namespace arcticdb::stream;
 struct WriteToSegmentTask : public async::BaseTask {
   public:
     std::shared_ptr<InputFrame> frame_;
-    const FrameSlice slice_;
+    FrameSlice slice_;
     std::optional<TypedStreamVersion> typed_stream_version_;
     folly::Function<PartialKey(const FrameSlice&)> partial_key_gen_;
     bool sparsify_floats_;

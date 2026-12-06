@@ -357,7 +357,7 @@ TEST(Clause, Split) {
     for (auto field = beg; field != std::end(fields); ++field) {
         desc.add_field(field->ref());
     }
-    SegmentSinkWrapper seg_wrapper(symbol, TimeseriesIndex::default_index(), std::move(desc));
+    SegmentSinkWrapper seg_wrapper(symbol, TimeseriesIndex::default_index(), desc);
     for (const auto& segment : res.segments_.value()) {
         pipelines::FrameSlice slice(*segment);
         seg_wrapper.aggregator_.add_segment(std::move(*segment), slice, false);
@@ -414,7 +414,7 @@ TEST(Clause, Merge) {
     vec.emplace_back(std::move(processed_ids));
     auto repartitioned = merge_clause.structure_for_processing(std::move(vec));
     auto res = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager, std::move(repartitioned.at(0))
+            *component_manager, repartitioned.at(0)
     );
     ASSERT_TRUE(res.segments_.has_value());
     ASSERT_EQ(res.segments_->size(), 1u);

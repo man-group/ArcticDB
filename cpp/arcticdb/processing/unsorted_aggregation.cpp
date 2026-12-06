@@ -402,7 +402,7 @@ SegmentInMemory finalize_impl(
                 row.value() = group_values[row.idx()];
             });
         });
-        res.add_column(scalar_field(col->type().data_type(), output_column_name.value), std::move(col));
+        res.add_column(scalar_field(col->type().data_type(), output_column_name.value), col);
     }
     return res;
 }

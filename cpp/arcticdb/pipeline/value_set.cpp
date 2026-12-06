@@ -19,7 +19,7 @@ namespace arcticdb {
 ValueSet::ValueSet(std::vector<std::string>&& value_list) {
     base_type_ = make_scalar_type(entity::DataType::UTF_DYNAMIC64);
     typed_set_string_ = std::make_shared<std::unordered_set<std::string>>();
-    for (const auto& value : value_list) {
+    for (auto& value : value_list) {
         typed_set_string_->emplace(std::move(value));
     }
     empty_ = value_list.empty();

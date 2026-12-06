@@ -773,8 +773,7 @@ VersionedItem PythonVersionStore::write_versioned_composite_data(
     // Need to hold the GIL up to this point as we will call pb_from_python
     auto release_gil = std::make_unique<py::gil_scoped_release>();
     auto index_keys =
-            batch_write_internal(std::move(version_ids), sub_keys, std::move(frames), std::move(de_dup_maps), false)
-                    .get();
+            batch_write_internal(std::move(version_ids), sub_keys, std::move(frames), de_dup_maps, false).get();
     release_gil.reset();
     auto multi_key = write_multi_index_entry(
             store(), index_keys, stream_id, metastruct, user_meta, update_info.next_version_id_
@@ -1255,9 +1254,7 @@ std::vector<std::optional<DataError>> PythonVersionStore::batch_delete(
                         symbols_to_delete.emplace_back(tombstone_result.symbol, tombstone_result.latest_version_);
                     }
                 },
-                [&](const DataError& data_error) {
-                    return_results.emplace_back(std::make_optional(std::move(data_error)));
-                }
+                [&](const DataError& data_error) { return_results.emplace_back(std::make_optional(data_error)); }
         );
     }
 
