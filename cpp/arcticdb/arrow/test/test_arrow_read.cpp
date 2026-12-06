@@ -543,7 +543,7 @@ static void assert_arrow_string_array_as_expected(const sparrow::array& arr, con
 
 TEST(ArrowRead, ConvertSegmentMultipleStringColumns) {
     const auto num_rows = 100u;
-    const auto chunk_size = 19u;
+    const size_t chunk_size = 19u;
     const auto num_chunks = num_rows / chunk_size + (num_rows % chunk_size != 0);
     const auto fields = std::array{
             scalar_field(DataType::FLOAT64, "floats"),
