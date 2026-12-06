@@ -705,7 +705,7 @@ static std::shared_ptr<VersionMapEntry> write_versions(
 
 // Produces the following version chain: v0 <- tombstone_all <- v1 <- v2 <- tombstone
 static void write_alternating_deleted_undeleted(
-        std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, StreamId id
+        std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, const StreamId& id
 ) {
     using Type = VersionChainOperation::Type;
     write_versions(
@@ -717,7 +717,7 @@ static void write_alternating_deleted_undeleted(
 }
 
 static std::shared_ptr<VersionMapEntry> write_versions(
-        std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, StreamId id,
+        std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, const StreamId& id,
         int number_of_versions
 ) {
     auto version_chain = util::reserve_vector<VersionChainOperation>(number_of_versions);

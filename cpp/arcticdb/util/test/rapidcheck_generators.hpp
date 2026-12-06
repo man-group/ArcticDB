@@ -73,7 +73,7 @@ struct Arbitrary<arcticdb::entity::StreamDescriptor> {
             field_descriptors.add_field(arcticdb::entity::scalar_field(*gen_numeric_datatype(), field_name));
         }
         auto desc = stream_descriptor_from_range(
-                arcticdb::StreamId{id}, arcticdb::stream::RowCountIndex{}, std::move(field_descriptors)
+                arcticdb::StreamId{id}, arcticdb::stream::RowCountIndex{}, field_descriptors
         );
         return gen::build<StreamDescriptor>(
                 gen::set(&StreamDescriptor::segment_desc_, gen::just(desc.segment_desc_)),
@@ -121,13 +121,13 @@ struct Arbitrary<TestDataFrame> {
 namespace ac = arcticdb;
 namespace as = arcticdb::stream;
 
-inline as::FixedSchema schema_from_test_frame(const TestDataFrame& data_frame, ac::StreamId stream_id) {
+inline as::FixedSchema schema_from_test_frame(const TestDataFrame& data_frame, const ac::StreamId& stream_id) {
     arcticdb::FieldCollection fields;
     for (size_t i = 0; i < data_frame.num_columns_; ++i)
         fields.add_field(arcticdb::entity::scalar_field(data_frame.types_[i].data_type(), data_frame.column_names_[i]));
 
     const auto index = as::TimeseriesIndex::default_index();
-    return as::FixedSchema{index.create_stream_descriptor(std::move(stream_id), fields), index};
+    return as::FixedSchema{index.create_stream_descriptor(stream_id, fields), index};
 }
 
 inline ac::IndexRange test_frame_range(const TestDataFrame& data_frame) {
@@ -164,11 +164,11 @@ folly::Future<arcticdb::entity::VariantKey> write_frame_data(const TestDataFrame
 }
 
 inline folly::Future<arcticdb::entity::VariantKey> write_test_frame(
-        ac::StreamId stream_id,
+        const ac::StreamId& stream_id,
 
         const TestDataFrame& data_frame, std::shared_ptr<ac::StreamSink> store
 ) {
-    auto schema = schema_from_test_frame(data_frame, std::move(stream_id));
+    auto schema = schema_from_test_frame(data_frame, stream_id);
     auto start_end = test_frame_range(data_frame);
     auto gen_id = arcticdb::VersionId(0);
 

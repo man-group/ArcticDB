@@ -28,12 +28,13 @@ template<typename Derived>
 class BaseIndex {
   public:
     template<class RangeType>
-    StreamDescriptor create_stream_descriptor(StreamId stream_id, RangeType&& fields) const {
-        return stream_descriptor_from_range(stream_id, *derived(), std::move(fields));
+    StreamDescriptor create_stream_descriptor(const StreamId& stream_id, const RangeType& fields) const {
+        return stream_descriptor_from_range(stream_id, *derived(), fields);
     }
 
-    [[nodiscard]] StreamDescriptor create_stream_descriptor(StreamId stream_id, std::initializer_list<FieldRef> fields)
-            const;
+    [[nodiscard]] StreamDescriptor create_stream_descriptor(
+            const StreamId& stream_id, std::initializer_list<FieldRef> fields
+    ) const;
     [[nodiscard]] const Derived* derived() const;
     explicit operator IndexDescriptorImpl() const;
     [[nodiscard]] FieldRef field(size_t) const;

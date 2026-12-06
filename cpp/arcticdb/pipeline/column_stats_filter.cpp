@@ -124,7 +124,7 @@ StatsVariantData dispatch_unary_stats(const StatsVariantData& left, OperationTyp
 namespace {
 std::vector<StatsMetadataForColumn> calculate_stats_metadata(
         const SegmentInMemory& segment, const TimeseriesDescriptor& tsd,
-        arcticc::pb2::column_stats_pb2::ColumnStatsHeader header, const FieldCollection& fields
+        const arcticc::pb2::column_stats_pb2::ColumnStatsHeader& header, const FieldCollection& fields
 ) {
     // Gather metadata about the statistics we're interested in
     std::vector<StatsMetadataForColumn> stats_metadata;

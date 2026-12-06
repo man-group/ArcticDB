@@ -29,12 +29,12 @@ struct SegmentsSink {
 };
 
 template<typename CommitFunc>
-auto get_test_aggregator(CommitFunc&& func, StreamId stream_id, std::vector<FieldRef>&& fields) {
+auto get_test_aggregator(CommitFunc&& func, const StreamId& stream_id, std::vector<FieldRef>&& fields) {
     using namespace arcticdb::stream;
     using TestAggregator = Aggregator<TimeseriesIndex, FixedSchema, stream::NeverSegmentPolicy>;
     auto index = TimeseriesIndex::default_index();
 
-    FixedSchema schema{index.create_stream_descriptor(std::move(stream_id), fields_from_range(fields)), index};
+    FixedSchema schema{index.create_stream_descriptor(stream_id, fields_from_range(fields)), index};
 
     return TestAggregator(std::move(schema), std::forward<CommitFunc>(func), stream::NeverSegmentPolicy{});
 }
@@ -44,11 +44,11 @@ struct SinkWrapperImpl {
     using SchemaPolicy = typename AggregatorType::SchemaPolicy;
     using IndexType = typename AggregatorType::IndexType;
 
-    SinkWrapperImpl(StreamId stream_id, std::initializer_list<FieldRef> fields) :
+    SinkWrapperImpl(const StreamId& stream_id, std::initializer_list<FieldRef> fields) :
         index_(IndexType::default_index()),
         sink_(std::make_shared<SegmentsSink>()),
         aggregator_(
-                SchemaPolicy{index_.create_stream_descriptor(std::move(stream_id), fields), index_},
+                SchemaPolicy{index_.create_stream_descriptor(stream_id, fields), index_},
                 [this](SegmentInMemory&& mem) { sink_->segments_.push_back(std::move(mem)); },
                 typename AggregatorType::SegmentingPolicyType{}
         ) {}
@@ -385,7 +385,7 @@ inline SegmentInMemory get_sparse_timeseries_segment_floats(const std::string& n
  *
  * To use LMDB storage, try the factories in stream_test_common.hpp.
  */
-inline auto get_test_config_data(std::string name = "test") {
+inline auto get_test_config_data(const std::string& name = "test") {
     using namespace arcticdb::storage;
     LibraryPath path{name.c_str(), "store"};
     auto storages = create_storages(path, OpenMode::DELETE, {memory::pack_config()});
@@ -393,7 +393,7 @@ inline auto get_test_config_data(std::string name = "test") {
 }
 
 inline std::shared_ptr<arcticdb::storage::Library> get_test_library(
-        storage::LibraryDescriptor::VariantStoreConfig cfg = {}, std::string name = "test"
+        storage::LibraryDescriptor::VariantStoreConfig cfg = {}, const std::string& name = "test"
 ) {
     auto [path, storages] = get_test_config_data(name);
     auto library = std::make_shared<arcticdb::storage::Library>(path, std::move(storages), std::move(cfg));
@@ -407,7 +407,7 @@ inline std::shared_ptr<arcticdb::storage::Library> get_test_library(
  */
 template<typename VersionStoreType = version_store::LocalVersionedEngine>
 inline VersionStoreType get_test_engine(
-        storage::LibraryDescriptor::VariantStoreConfig cfg = {}, std::string name = "test"
+        storage::LibraryDescriptor::VariantStoreConfig cfg = {}, const std::string& name = "test"
 ) {
     return VersionStoreType(get_test_library(cfg, name));
 }
@@ -479,12 +479,12 @@ struct SegmentSinkWrapperImpl {
     using SchemaPolicy = typename AggregatorType::SchemaPolicy;
     using IndexType = typename AggregatorType::IndexType;
 
-    SegmentSinkWrapperImpl(StreamId stream_id, const IndexType& index, const FieldCollection& fields) :
+    SegmentSinkWrapperImpl(const StreamId& stream_id, const IndexType& index, const FieldCollection& fields) :
         aggregator_(
                 [](pipelines::FrameSlice&&) {
                     // Do nothing
                 },
-                SchemaPolicy{index.create_stream_descriptor(std::move(stream_id), fields_from_range(fields)), index},
+                SchemaPolicy{index.create_stream_descriptor(stream_id, fields_from_range(fields)), index},
                 [this](SegmentInMemory&& mem) { sink_->segments_.push_back(std::move(mem)); },
                 typename AggregatorType::SegmentingPolicyType{}
         ) {}
@@ -507,8 +507,8 @@ inline ResampleClause<ResampleBoundary::LEFT> generate_resample_clause(
     ResampleClause<ResampleBoundary::LEFT> res{
             "dummy_rule",
             ResampleBoundary::LEFT,
-            [](timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, ResampleOrigin
-            ) -> std::vector<timestamp> { return {}; },
+            [](timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, const ResampleOrigin&)
+                    -> std::vector<timestamp> { return {}; },
             0,
             "dummy_origin"
     };

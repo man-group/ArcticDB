@@ -24,9 +24,9 @@ enum class MultiSegmentFields : uint32_t {
     size
 };
 
-inline StreamDescriptor multi_segment_descriptor(StreamId stream_id) {
+inline StreamDescriptor multi_segment_descriptor(const StreamId& stream_id) {
     return stream_descriptor(
-            std::move(stream_id),
+            stream_id,
             stream::RowCountIndex(),
             {scalar_field(DataType::INT64, "time_symbol"),
              scalar_field(DataType::UINT64, "stream_id"),
@@ -66,7 +66,7 @@ class MultiSegmentHeader {
   public:
     using TimeSymbolTag = ScalarTagType<DataTypeTag<DataType::INT64>>;
 
-    explicit MultiSegmentHeader(StreamId id) : segment_(multi_segment_descriptor(std::move(id))) {}
+    explicit MultiSegmentHeader(const StreamId& id) : segment_(multi_segment_descriptor(id)) {}
 
     explicit MultiSegmentHeader(SegmentInMemory segment) : segment_(std::move(segment)) {}
 
@@ -74,8 +74,8 @@ class MultiSegmentHeader {
 
     void set_segment(SegmentInMemory&& segment) { segment_ = std::move(segment); }
 
-    void initalize(StreamId id, size_t num_rows) {
-        segment_ = SegmentInMemory{multi_segment_descriptor(std::move(id)), num_rows, AllocationType::DYNAMIC};
+    void initalize(const StreamId& id, size_t num_rows) {
+        segment_ = SegmentInMemory{multi_segment_descriptor(id), num_rows, AllocationType::DYNAMIC};
     }
 
     void add_key_and_offset(const AtomKey& key, uint64_t offset, uint64_t size) {

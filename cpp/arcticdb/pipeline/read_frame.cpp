@@ -883,7 +883,7 @@ class NullValueReducer {
 
   public:
     NullValueReducer(
-            Column& column, std::shared_ptr<PipelineContext>& context, SegmentInMemory frame,
+            Column& column, std::shared_ptr<PipelineContext>& context, const SegmentInMemory& frame,
             DecodePathData shared_data, std::shared_ptr<std::any> handler_data, OutputFormat output_format,
             std::optional<Value> default_value = {}, const ReadOptions& read_options = {}
     ) :

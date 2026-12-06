@@ -154,7 +154,7 @@ inline std::vector<AtomKey> get_data_keys(
 }
 
 ankerl::unordered_dense::set<AtomKey> recurse_segment(
-        const std::shared_ptr<stream::StreamSource>& store, SegmentInMemory segment,
+        const std::shared_ptr<stream::StreamSource>& store, const SegmentInMemory& segment,
         const std::optional<VersionId>& version_id
 );
 
@@ -173,7 +173,7 @@ inline ankerl::unordered_dense::set<AtomKey> recurse_index_key(
 }
 
 inline ankerl::unordered_dense::set<AtomKey> recurse_segment(
-        const std::shared_ptr<stream::StreamSource>& store, SegmentInMemory segment,
+        const std::shared_ptr<stream::StreamSource>& store, const SegmentInMemory& segment,
         const std::optional<VersionId>& version_id
 ) {
     ankerl::unordered_dense::set<AtomKey> res;

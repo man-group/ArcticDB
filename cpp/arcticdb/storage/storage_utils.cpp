@@ -48,8 +48,8 @@ static AtomKey write_table_index_tree_from_source_to_target(
     auto [_, index_seg] = source_store->read_sync(index_key);
     index::IndexSegmentReader index_segment_reader{std::move(index_seg)};
     auto index = stream::index_type_from_descriptor(index_segment_reader.tsd().as_stream_descriptor());
-    return util::variant_match(index, [&](auto index_type) {
-        using IndexType = decltype(index_type);
+    return util::variant_match(index, [&](const auto& index_type) {
+        using IndexType = std::remove_cvref_t<decltype(index_type)>;
         // Out
         index::IndexWriter<IndexType> writer(
                 target_store,

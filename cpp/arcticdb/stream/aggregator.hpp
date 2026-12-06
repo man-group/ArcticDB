@@ -188,7 +188,7 @@ class Aggregator {
     RowBuilderType& row_builder() { return row_builder_; }
 
     template<class... Args>
-    RowBuilderType& start_row(Args... args) {
+    RowBuilderType& start_row(const Args&... args) {
         SCOPE_FAIL { row_builder_.rollback_row(); };
         row_builder_.start_row(args...);
         return row_builder_;

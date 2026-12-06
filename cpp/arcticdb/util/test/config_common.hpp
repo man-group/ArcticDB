@@ -25,7 +25,8 @@ inline auto get_test_lmdb_config() {
 template<typename T = arcticdb::proto::lmdb_storage::Config>
 inline auto get_test_environment_config(
         const arcticdb::storage::LibraryPath& path, const arcticdb::storage::StorageName& storage_name,
-        const arcticdb::storage::EnvironmentName& environment_name, const std::optional<T> storage_config = std::nullopt
+        const arcticdb::storage::EnvironmentName& environment_name,
+        const std::optional<T>& storage_config = std::nullopt
 ) {
 
     using namespace arcticdb::storage;

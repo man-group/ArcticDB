@@ -109,7 +109,7 @@ void register_common_storage_bindings(py::module& storage, BindingScope scope) {
                  py::arg("use_internal_client_wrapper_for_testing"))
             .def(py::pickle(
                     [](const s3::S3Settings& settings) { return to_tuple(settings); },
-                    [](py::tuple t) { return s3_settings(t); }
+                    [](const py::tuple& t) { return s3_settings(t); }
             ))
             .def_property_readonly("aws_profile", [](const s3::S3Settings& settings) { return settings.aws_profile(); })
             .def_property_readonly("aws_auth", [](const s3::S3Settings& settings) { return settings.aws_auth(); })
@@ -121,7 +121,7 @@ void register_common_storage_bindings(py::module& storage, BindingScope scope) {
             .def(py::init<>())
             .def(py::pickle(
                     [](const s3::GCPXMLSettings& settings) { return to_tuple(settings); },
-                    [](py::tuple t) { return gcp_settings(t); }
+                    [](const py::tuple& t) { return gcp_settings(t); }
             ))
             .def_property("bucket", &s3::GCPXMLSettings::bucket, &s3::GCPXMLSettings::set_bucket)
             .def_property("endpoint", &s3::GCPXMLSettings::endpoint, &s3::GCPXMLSettings::set_endpoint)
@@ -146,7 +146,7 @@ void register_common_storage_bindings(py::module& storage, BindingScope scope) {
                                 [](const auto&) -> py::tuple { util::raise_rte("Invalid native storage setting type"); }
                         );
                     },
-                    [](py::tuple t) {
+                    [](const py::tuple& t) {
                         util::check(t.size() >= 1, "Expected at least one attribute in Native Settings pickle");
                         auto type =
                                 t[static_cast<uint32_t>(S3SettingsPickleOrder::TYPE)].cast<s3::NativeSettingsType>();

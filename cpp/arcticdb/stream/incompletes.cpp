@@ -191,7 +191,7 @@ SegmentInMemory incomplete_segment_from_frame(
     return output;
 }
 
-static void do_sort(SegmentInMemory& mutable_seg, const std::vector<std::string> sort_columns) {
+static void do_sort(SegmentInMemory& mutable_seg, const std::vector<std::string>& sort_columns) {
     if (sort_columns.size() == 1)
         mutable_seg.sort(sort_columns.at(0));
     else

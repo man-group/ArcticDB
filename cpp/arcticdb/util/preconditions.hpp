@@ -69,7 +69,7 @@ struct Check {
     }
 
     template<Testable Cond, typename FormatString, typename... Args>
-    void operator()(Cond cond, FormatString format, Args&&... args) const {
+    void operator()(const Cond& cond, FormatString format, Args&&... args) const {
         if (ARCTICDB_UNLIKELY(!cond)) {
             raise(format, std::forward<Args>(args)...);
         }

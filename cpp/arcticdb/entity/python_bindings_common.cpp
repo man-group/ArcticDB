@@ -61,7 +61,7 @@ void register_common_entity_bindings(py::module& m, BindingScope scope) {
                                 key.type()
                         );
                     },
-                    [](py::tuple t) {
+                    [](const py::tuple& t) {
                         util::check(t.size() >= 7, "Invalid AtomKey pickle object!");
 
                         AtomKey key(

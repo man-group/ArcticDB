@@ -128,7 +128,7 @@ std::optional<size_t> row_id_for_stream_in_snapshot_segment(
 ) {
     if (using_ref_key) {
         // With ref keys we are sure the snapshot segment has the index atom keys sorted by stream_id.
-        auto lb = std::lower_bound(std::begin(seg), std::end(seg), stream_id, [&](auto& row, StreamId t) {
+        auto lb = std::lower_bound(std::begin(seg), std::end(seg), stream_id, [&](auto& row, const StreamId& t) {
             auto row_stream_id = stream_id_from_segment<pipelines::index::Fields>(seg, row.row_id_);
             return row_stream_id < t;
         });

@@ -34,7 +34,7 @@
 namespace arcticdb::stream {
 
 template<class IndexType>
-StreamDescriptor idx_stream_desc(StreamId stream_id, IndexType index) {
+StreamDescriptor idx_stream_desc(const StreamId& stream_id, const IndexType& index) {
     using DataTypeTag = typename IndexType::TypeDescTag::DataTypeTag;
     // All index segments are row-count indexed in the sense that the keys are
     // already ordered - they don't need an additional index
@@ -99,7 +99,7 @@ struct IndexSliceDescriptor : StreamDescriptor {
 using SliceTypeDescriptorTag = TypeDescriptorTag<DataTypeTag<DataType::UINT64>, DimensionTag<Dimension ::Dim0>>;
 
 template<class IndexType>
-stream::FixedSchema idx_schema(StreamId tsid, const IndexType& index) {
+stream::FixedSchema idx_schema(const StreamId& tsid, const IndexType& index) {
     return stream::FixedSchema{idx_stream_desc(tsid, index), index};
 }
 

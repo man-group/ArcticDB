@@ -17,9 +17,10 @@
 using namespace arcticdb;
 
 static auto generate_bucket_boundaries(std::vector<timestamp>&& bucket_boundaries) {
-    return [bucket_boundaries = std::move(bucket_boundaries)](
-                   timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, ResampleOrigin
-           ) { return bucket_boundaries; };
+    return [bucket_boundaries = std::move(bucket_boundaries
+            )](timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, const ResampleOrigin&) {
+        return bucket_boundaries;
+    };
 }
 
 template<ResampleBoundary resample_boundary>

@@ -103,7 +103,7 @@ struct AsyncRestoreVersionTask : async::BaseTask {
                     auto index = index_type_from_descriptor(tsd->as_stream_descriptor());
                     return index::index_and_version(index, store, *tsd, new_slice_and_keys, stream_id, version_id);
                 })
-                .thenValue([store = store_, version_map = version_map_, tsd = tsd](auto versioned_item) {
+                .thenValue([store = store_, version_map = version_map_, tsd = tsd](const auto& versioned_item) {
                     version_map->write_version(store, versioned_item.key_, std::nullopt);
                     return std::make_pair(versioned_item, *tsd);
                 });

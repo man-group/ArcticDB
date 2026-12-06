@@ -286,7 +286,7 @@ void set_index(StreamDescriptor& stream_desc) {
 }
 
 template<typename IndexType, typename RangeType>
-StreamDescriptor index_descriptor_from_range(const StreamId& stream_id, IndexType, const RangeType& fields) {
+StreamDescriptor index_descriptor_from_range(const StreamId& stream_id, const IndexType&, const RangeType& fields) {
     StreamDescriptor desc;
     desc.set_id(stream_id);
     set_index<IndexType>(desc);
@@ -299,12 +299,16 @@ StreamDescriptor index_descriptor_from_range(const StreamId& stream_id, IndexTyp
 }
 
 template<typename IndexType>
-StreamDescriptor index_descriptor(StreamId stream_id, IndexType index_type, std::initializer_list<FieldRef> fields) {
+StreamDescriptor index_descriptor(
+        const StreamId& stream_id, const IndexType& index_type, std::initializer_list<FieldRef> fields
+) {
     return index_descriptor_from_range(stream_id, index_type, fields);
 }
 
 template<typename IndexType, typename RangeType>
-StreamDescriptor stream_descriptor_from_range(const StreamId& stream_id, IndexType idx, RangeType fields) {
+StreamDescriptor stream_descriptor_from_range(
+        const StreamId& stream_id, const IndexType& idx, const RangeType& fields
+) {
     StreamDescriptor output;
     output.set_id(stream_id);
     set_index<IndexType>(output);
@@ -321,7 +325,9 @@ StreamDescriptor stream_descriptor_from_range(const StreamId& stream_id, IndexTy
 }
 
 template<typename IndexType>
-StreamDescriptor stream_descriptor(StreamId stream_id, IndexType index_type, std::initializer_list<FieldRef> fields) {
+StreamDescriptor stream_descriptor(
+        const StreamId& stream_id, const IndexType& index_type, std::initializer_list<FieldRef> fields
+) {
     return stream_descriptor_from_range(stream_id, index_type, fields);
 }
 

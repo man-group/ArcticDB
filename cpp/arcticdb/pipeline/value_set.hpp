@@ -38,7 +38,7 @@ using NumericSetType = std::variant<
 class ValueSet {
   public:
     explicit ValueSet(std::vector<std::string>&& value_list);
-    explicit ValueSet(py::array value_list);
+    explicit ValueSet(const py::array& value_list);
     explicit ValueSet(NumericSetType&& value_set);
 
     bool empty() const;
@@ -79,7 +79,7 @@ class ValueSet {
         std::shared_ptr<std::unordered_set<T>> set_;
         std::once_flag flag_;
 
-        std::shared_ptr<std::unordered_set<T>> create_internal(py::array value_list) {
+        std::shared_ptr<std::unordered_set<T>> create_internal(const py::array& value_list) {
             auto arr = value_list.unchecked<T, 1>();
             auto set = std::make_shared<std::unordered_set<T>>();
             for (py::ssize_t i = 0; i < arr.shape(0); i++) {

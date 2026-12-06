@@ -245,7 +245,7 @@ struct CompactionOptions {
 
 template<typename IndexType>
 folly::Future<entity::VariantKey> write_compacted_segment(
-        Store& store, const StreamId stream_id, VersionId version_id, SegmentInMemory&& segment,
+        Store& store, const StreamId& stream_id, VersionId version_id, SegmentInMemory&& segment,
         std::shared_ptr<folly::NativeSemaphore> semaphore
 ) {
     auto local_index_start = IndexType::start_value_for_segment(segment);
@@ -271,7 +271,7 @@ template<
         typename IndexType, typename SchemaType, typename SegmentationPolicy, typename DensityPolicy,
         typename IteratorType>
 [[nodiscard]] CompactionResult do_compact(
-        IteratorType to_compact_start, IteratorType to_compact_end,
+        const IteratorType& to_compact_start, const IteratorType& to_compact_end,
         const std::shared_ptr<pipelines::PipelineContext>& pipeline_context, std::vector<pipelines::FrameSlice>& slices,
         const std::shared_ptr<Store>& store, std::optional<size_t> segment_size, const CompactionOptions& options
 ) {

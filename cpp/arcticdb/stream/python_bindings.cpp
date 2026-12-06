@@ -95,7 +95,7 @@ void register_types(py::module& m) {
                     .def(py::init(
                             [](StreamId stream_id, IndexDescriptorImpl idx_desc, const std::vector<FieldRef>& fields) {
                                 auto index = stream::default_index_type_from_descriptor(idx_desc);
-                                return util::variant_match(index, [&stream_id, &fields](auto idx_type) {
+                                return util::variant_match(index, [&stream_id, &fields](const auto& idx_type) {
                                     return StreamDescriptor{
                                             index_descriptor_from_range(stream_id, idx_type, fields_from_range(fields))
                                     };
@@ -138,7 +138,7 @@ void register_types(py::module& m) {
             .def_property_readonly("start_nanos_utc", &PyTimestampRange::start_nanos_utc)
             .def_property_readonly("end_nanos_utc", &PyTimestampRange::end_nanos_utc);
 
-    m.def("create_timestamp_index_stream_descriptor", [](StreamId tsid, const std::vector<FieldRef>& fields) {
+    m.def("create_timestamp_index_stream_descriptor", [](const StreamId& tsid, const std::vector<FieldRef>& fields) {
         auto rg = std::views::all(fields);
         const auto index = stream::TimeseriesIndex::default_index();
         return index.create_stream_descriptor(tsid, fields_from_range(rg));

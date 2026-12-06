@@ -122,7 +122,7 @@ inline std::shared_ptr<std::unordered_map<StreamId, MaybeDeletedAtomKey>> batch_
             [store, version_map, &load_strategy](auto& stream_id) {
                 return async::submit_io_task(CheckReloadTask{store, version_map, stream_id, load_strategy});
             },
-            [output, include_deleted, mutex](auto id, auto entry) {
+            [output, include_deleted, mutex](const auto& id, auto entry) {
                 auto [index_key, deleted] = entry->get_first_index(include_deleted);
                 if (index_key) {
                     std::lock_guard lock{*mutex};
@@ -150,7 +150,7 @@ inline std::shared_ptr<std::unordered_map<StreamId, AtomKey>> batch_get_latest_v
             [store, version_map, &load_strategy](auto& stream_id) {
                 return async::submit_io_task(CheckReloadTask{store, version_map, stream_id, load_strategy});
             },
-            [output, include_deleted, mutex](auto id, auto entry) {
+            [output, include_deleted, mutex](const auto& id, auto entry) {
                 auto [index_key, deleted] = entry->get_first_index(include_deleted);
                 if (index_key) {
                     std::lock_guard lock{*mutex};
@@ -251,7 +251,7 @@ inline BatchGetVersionResult<SymbolVersion> batch_get_specific_versions(
             },
 
             [found, option, &sym_versions, found_mutex, tombstoned_vers, tombstoned_mutex](
-                    auto sym_version, const std::shared_ptr<VersionMapEntry>& entry
+                    const auto& sym_version, const std::shared_ptr<VersionMapEntry>& entry
             ) {
                 auto sym_it = sym_versions.find(sym_version.first);
                 util::check(sym_it != sym_versions.end(), "Failed to find versions for symbol {}", sym_version.first);

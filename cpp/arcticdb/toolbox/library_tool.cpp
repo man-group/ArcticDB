@@ -187,14 +187,16 @@ std::vector<StorageLockInfo> LibraryTool::list_storage_locks() {
 
 std::string LibraryTool::get_key_path(const VariantKey& key) { return async_store().key_path(key); }
 
-std::optional<std::string> LibraryTool::inspect_env_variable(std::string name) {
+std::optional<std::string> LibraryTool::inspect_env_variable(const std::string& name) {
     auto value = getenv(name.c_str());
     if (value == nullptr)
         return std::nullopt;
     return std::string(value);
 }
 
-py::object LibraryTool::read_unaltered_lib_cfg(const storage::LibraryManager& lib_manager, std::string lib_name) {
+py::object LibraryTool::read_unaltered_lib_cfg(
+        const storage::LibraryManager& lib_manager, const std::string& lib_name
+) {
     return lib_manager.get_unaltered_library_config(storage::LibraryPath{lib_name, '.'});
 }
 

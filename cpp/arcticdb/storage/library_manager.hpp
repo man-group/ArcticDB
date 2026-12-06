@@ -27,10 +27,10 @@ enum class ModifiableEnterpriseLibraryOption { REPLICATION = 1, BACKGROUND_DELET
 using LibraryOptionValue = std::variant<bool, int64_t>;
 
 struct UnknownLibraryOption : UserInputException {
-    UnknownLibraryOption(std::string msg) : UserInputException(msg) {}
+    UnknownLibraryOption(const std::string& msg) : UserInputException(msg) {}
 };
 struct UnsupportedLibraryOptionValue : UserInputException {
-    UnsupportedLibraryOptionValue(std::string msg) : UserInputException(msg) {}
+    UnsupportedLibraryOptionValue(const std::string& msg) : UserInputException(msg) {}
 };
 
 class LibraryManager {

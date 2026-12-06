@@ -42,9 +42,10 @@ constexpr DataType kValueDataType = DataType::INT64;
 const std::string kValuePrefix = "col_";
 
 ResampleClause<ResampleBoundary::LEFT>::BucketGeneratorT make_bucket_generator(std::vector<timestamp> boundaries) {
-    return [boundaries = std::move(boundaries)](
-                   timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, ResampleOrigin
-           ) { return boundaries; };
+    return [boundaries = std::move(boundaries
+            )](timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, const ResampleOrigin&) {
+        return boundaries;
+    };
 }
 
 StreamDescriptor make_descriptor(size_t num_value_cols) {
@@ -53,7 +54,7 @@ StreamDescriptor make_descriptor(size_t num_value_cols) {
     for (size_t c = 0; c < num_value_cols; ++c) {
         fields.emplace_back(TypeDescriptor(kValueDataType, Dimension::Dim0), kValuePrefix + std::to_string(c));
     }
-    return TimeseriesIndex::default_index().create_stream_descriptor("Resample", std::move(fields));
+    return TimeseriesIndex::default_index().create_stream_descriptor("Resample", fields);
 }
 
 std::shared_ptr<SegmentInMemory> make_segment(

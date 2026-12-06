@@ -542,7 +542,7 @@ inline void object_sizes_visit_if_prefix_matches(
 
 template<typename Predicate>
 struct Visitor {
-    Visitor(const Predicate& primary_visitor, const std::optional<Predicate> fallback_visitor = std::nullopt) :
+    Visitor(const Predicate& primary_visitor, const std::optional<Predicate>& fallback_visitor = std::nullopt) :
         primary_visitor_(primary_visitor),
         fallback_visitor_(fallback_visitor) {};
     Predicate primary_visitor_;

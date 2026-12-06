@@ -21,7 +21,7 @@
                                         ConfigsMap::instance()->get_int("Logging.ALL", 0) == 1;                        \
     arcticdb::ScopedTimer runtime_timer =                                                                              \
             !_scoped_timer_active_ ? arcticdb::ScopedTimer()                                                           \
-                                   : arcticdb::ScopedTimer(#name, [](auto msg) { log::timings().debug(msg); });
+                                   : arcticdb::ScopedTimer(#name, [](const auto& msg) { log::timings().debug(msg); });
 
 #define ARCTICDB_RUNTIME_SUBSAMPLE(name, flags)                                                                        \
     static bool _scoped_subtimer_##name_active_ = ConfigsMap::instance()->get_int("Logging.timer", 0) == 1;            \

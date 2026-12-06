@@ -56,7 +56,7 @@ class FlatIndexingPolicy {
 
   public:
     template<class C>
-    FlatIndexingPolicy(StreamId stream_id, C&& c) :
+    FlatIndexingPolicy(const StreamId& stream_id, C&& c) :
         callback_(std::forward<decltype(c)>(c)),
         schema_(idx_schema(stream_id, DataIndexType::default_index())),
         segment_(schema_.default_descriptor()) {}
@@ -92,7 +92,7 @@ template<class DataIndexType, class IndexingPolicy = FlatIndexingPolicy<DataInde
 class IndexAggregator {
   public:
     template<class C>
-    IndexAggregator(StreamId stream_id, C&& c) : indexing_policy_(stream_id, std::forward<decltype(c)>(c)) {}
+    IndexAggregator(const StreamId& stream_id, C&& c) : indexing_policy_(stream_id, std::forward<decltype(c)>(c)) {}
 
     void add_key(const AtomKey& key) { indexing_policy_.add_key(key); }
 

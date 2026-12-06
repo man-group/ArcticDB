@@ -46,7 +46,7 @@ class FilterProjectSparse : public testing::Test {
                 right_input,
                 [&](std::string_view right_column_name) { return col(right_column_name); },
                 [&](double value) { return val(std::make_shared<Value>(value, DataType::FLOAT64)); },
-                [&](std::unordered_set<double> value_set) {
+                [&](const std::unordered_set<double>& value_set) {
                     return vset(std::make_shared<ValueSet>(std::make_shared<std::unordered_set<double>>(value_set)));
                 }
         );

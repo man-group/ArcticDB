@@ -80,9 +80,9 @@ class LibraryTool {
 
     void clear_ref_keys();
 
-    std::optional<std::string> inspect_env_variable(std::string name);
+    std::optional<std::string> inspect_env_variable(const std::string& name);
 
-    static py::object read_unaltered_lib_cfg(const storage::LibraryManager& lib_manager, std::string lib_name);
+    static py::object read_unaltered_lib_cfg(const storage::LibraryManager& lib_manager, const std::string& lib_name);
 
   private:
     std::shared_ptr<Store> store();

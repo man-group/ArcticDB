@@ -12,7 +12,7 @@ namespace arcticdb::stream {
 FixedSchema::FixedSchema(StreamDescriptor desc, Index index) : desc_(std::move(desc)), index_(std::move(index)) {}
 
 FixedSchema FixedSchema::default_schema(const Index& index, const StreamId& stream_id) {
-    return util::variant_match(index, [&stream_id](auto idx) {
+    return util::variant_match(index, [&stream_id](const auto& idx) {
         using IndexType = std::remove_reference_t<decltype(idx)>;
         return FixedSchema(StreamDescriptor(stream_id), IndexType::default_index());
     });
@@ -39,7 +39,7 @@ const Index& FixedSchema::index() const { return index_; }
 Index& FixedSchema::index() { return index_; }
 
 StreamDescriptor default_dynamic_descriptor(const StreamDescriptor& desc, const Index& index) {
-    return util::variant_match(index, [&desc](auto idx) { return idx.create_stream_descriptor(desc.id(), {}); });
+    return util::variant_match(index, [&desc](const auto& idx) { return idx.create_stream_descriptor(desc.id(), {}); });
 }
 
 DynamicSchema::DynamicSchema(const StreamDescriptor& desc, const Index& index) :
@@ -47,7 +47,7 @@ DynamicSchema::DynamicSchema(const StreamDescriptor& desc, const Index& index) :
     index_(index) {}
 
 DynamicSchema DynamicSchema::default_schema(const Index& index, const StreamId& stream_id) {
-    return util::variant_match(index, [stream_id](auto idx) {
+    return util::variant_match(index, [stream_id](const auto& idx) {
         using IndexType = std::remove_reference_t<decltype(idx)>;
         return DynamicSchema(StreamDescriptor(stream_id), IndexType::default_index());
     });

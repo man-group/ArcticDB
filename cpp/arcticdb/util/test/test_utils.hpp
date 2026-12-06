@@ -62,7 +62,7 @@ consteval auto allowed_mean_input_types() {
 }
 
 template<typename DTT, Dimension DIM, NumericId def_tsid = 123, int def_field_count = 4>
-StreamDescriptor create_tsd(StreamId tsid = def_tsid, std::size_t field_count = def_field_count) {
+StreamDescriptor create_tsd(const StreamId& tsid = def_tsid, std::size_t field_count = def_field_count) {
 
     using TDT = TypeDescriptorTag<DTT, DimensionTag<DIM>>;
 

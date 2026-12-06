@@ -109,15 +109,17 @@ class StorageLock {
 
     ARCTICDB_NO_MOVE_OR_COPY(StorageLock)
 
-    void lock(const std::shared_ptr<Store>& store, std::optional<google::protobuf::Any> metadata = std::nullopt) {
-        do_lock(store, std::nullopt, std::move(metadata));
+    void lock(
+            const std::shared_ptr<Store>& store, const std::optional<google::protobuf::Any>& metadata = std::nullopt
+    ) {
+        do_lock(store, std::nullopt, metadata);
     }
 
     void lock_timeout(
             const std::shared_ptr<Store>& store, size_t timeout_ms,
-            std::optional<google::protobuf::Any> metadata = std::nullopt
+            const std::optional<google::protobuf::Any>& metadata = std::nullopt
     ) {
-        do_lock(store, timeout_ms, std::move(metadata));
+        do_lock(store, timeout_ms, metadata);
     }
 
     void unlock(const std::shared_ptr<Store>& store) {
@@ -130,7 +132,9 @@ class StorageLock {
         mutex_.unlock();
     }
 
-    bool try_lock(const std::shared_ptr<Store>& store, std::optional<google::protobuf::Any> metadata = std::nullopt) {
+    bool try_lock(
+            const std::shared_ptr<Store>& store, const std::optional<google::protobuf::Any>& metadata = std::nullopt
+    ) {
         ARCTICDB_DEBUG(log::lock(), "Storage lock: try lock");
         if (!mutex_.try_lock()) {
             ARCTICDB_DEBUG(log::lock(), "Storage lock: failed local lock");
@@ -165,7 +169,7 @@ class StorageLock {
   private:
     void do_lock(
             const std::shared_ptr<Store>& store, std::optional<size_t> timeout_ms,
-            std::optional<google::protobuf::Any> metadata
+            const std::optional<google::protobuf::Any>& metadata
     ) {
         mutex_.lock();
         size_t wait_ms = ConfigsMap::instance()->get_int("StorageLock.InitialWaitMs", DEFAULT_INITIAL_WAIT_MS);
@@ -279,18 +283,16 @@ class StorageLockWrapper {
         store_(std::move(store)),
         lock_(std::make_shared<StorageLock<>>(stream_id)) {}
 
-    void lock(std::optional<google::protobuf::Any> metadata = std::nullopt) {
-        lock_->lock(store_, std::move(metadata));
-    }
+    void lock(const std::optional<google::protobuf::Any>& metadata = std::nullopt) { lock_->lock(store_, metadata); }
 
-    void lock_timeout(size_t timeout_ms, std::optional<google::protobuf::Any> metadata = std::nullopt) {
-        lock_->lock_timeout(store_, timeout_ms, std::move(metadata));
+    void lock_timeout(size_t timeout_ms, const std::optional<google::protobuf::Any>& metadata = std::nullopt) {
+        lock_->lock_timeout(store_, timeout_ms, metadata);
     }
 
     void unlock() { lock_->unlock(store_); }
 
-    bool try_lock(std::optional<google::protobuf::Any> metadata = std::nullopt) {
-        return lock_->try_lock(store_, std::move(metadata));
+    bool try_lock(const std::optional<google::protobuf::Any>& metadata = std::nullopt) {
+        return lock_->try_lock(store_, metadata);
     }
 
     std::optional<google::protobuf::Any> read_metadata() const { return lock_->read_metadata(store_); }

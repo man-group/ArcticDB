@@ -79,7 +79,7 @@ inline storage::LibraryDescriptor decode_library_descriptor(
 using MemConfig = storage::details::InMemoryConfigResolver::MemoryConfig;
 
 inline std::vector<std::pair<std::string, MemConfig>> convert_environment_config(
-        arcticdb::proto::storage::EnvironmentConfigsMap envs
+        const arcticdb::proto::storage::EnvironmentConfigsMap& envs
 ) {
     std::vector<std::pair<std::string, MemConfig>> env_by_id;
     for (auto& [env_key, env_config] : envs.env_by_id()) {

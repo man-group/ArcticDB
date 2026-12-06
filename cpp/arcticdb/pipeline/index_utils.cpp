@@ -35,8 +35,8 @@ folly::Future<entity::AtomKey> write_index(
         const stream::Index& index, const TimeseriesDescriptor& metadata, std::vector<SliceAndKey>&& sk,
         const IndexPartialKey& partial_key, const std::shared_ptr<stream::StreamSink>& sink
 ) {
-    return util::variant_match(index, [&](auto idx) {
-        using IndexType = decltype(idx);
+    return util::variant_match(index, [&](const auto& idx) {
+        using IndexType = std::remove_cvref_t<decltype(idx)>;
         return write_index<IndexType>(metadata, std::move(sk), partial_key, sink);
     });
 }

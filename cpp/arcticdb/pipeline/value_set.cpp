@@ -27,7 +27,7 @@ ValueSet::ValueSet(std::vector<std::string>&& value_list) {
 
 // This currently assumes that the numpy array passed in is already of minimal type, and cannot be shrunk further
 // We could relax this assumption with additional checks involving numeric limits here
-ValueSet::ValueSet(py::array value_list) {
+ValueSet::ValueSet(const py::array& value_list) {
     if (py::isinstance<py::array_t<uint8_t>>(value_list)) {
         base_type_ = make_scalar_type(combine_data_type(entity::ValueType::UINT, entity::SizeBits::S8));
         numeric_base_set_ = typed_set_uint8_t_.create(value_list);

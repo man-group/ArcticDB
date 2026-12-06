@@ -155,7 +155,7 @@ class RowBuilder {
         aggregator_.set_string_array(pos, info.itemsize, info.shape[0], reinterpret_cast<char*>(info.ptr));
     }
 
-    void set_string_list(std::size_t pos, std::vector<std::string> input) {
+    void set_string_list(std::size_t pos, const std::vector<std::string>& input) {
         schema_.check(pos, TypeDescriptor(DataType::ASCII_DYNAMIC64, Dimension::Dim1));
         aggregator_.set_string_list(pos, input);
     }

@@ -205,7 +205,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(py::init([](std::vector<std::string>&& value_list) {
                 return std::make_shared<ValueSet>(std::move(value_list));
             }))
-            .def(py::init([](py::array value_list) { return std::make_shared<ValueSet>(value_list); }));
+            .def(py::init([](const py::array& value_list) { return std::make_shared<ValueSet>(value_list); }));
 
     py::class_<storage::KeySegmentPair>(version, "KeySegmentPair").def(py::init<>());
 
@@ -283,8 +283,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
     version.def("write_dataframe_to_file", &write_dataframe_to_file);
     version.def(
             "read_dataframe_from_file",
-            [](StreamId sid, std::string path, std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options
-            ) {
+            [](const StreamId& sid,
+               const std::string& path,
+               std::shared_ptr<ReadQuery>& read_query,
+               const ReadOptions& read_options) {
                 auto handler_data = std::make_shared<std::any>(
                         TypeHandlerRegistry::instance()->get_handler_data(read_options.output_format_for_frame())
                 );
@@ -453,7 +455,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         constexpr int serialization_version = 0;
                         return py::make_tuple(serialization_version, s.staged_segments);
                     },
-                    [](py::tuple t) {
+                    [](const py::tuple& t) {
                         util::check(t.size() >= 1, "Invalid StageResult pickle object!");
 
                         [[maybe_unused]] const int serialization_version = t[0].cast<int>();
@@ -670,7 +672,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .doc() = "Count of keys and their uncompressed sizes in bytes for a given key type";
 
     py::class_<PythonVersionStore>(version, "PythonVersionStore")
-            .def(py::init([](const std::shared_ptr<storage::Library>& library, std::optional<std::string>) {
+            .def(py::init([](const std::shared_ptr<storage::Library>& library, const std::optional<std::string>&) {
                      return PythonVersionStore(library);
                  }),
                  py::arg("library"),
@@ -746,7 +748,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Drop column stats")
             .def(
                     "read_column_stats_version",
-                    [&](PythonVersionStore& v, StreamId sid, const VersionQuery& version_query) {
+                    [&](PythonVersionStore& v, const StreamId& sid, const VersionQuery& version_query) {
                         auto handler_data = TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::PANDAS);
                         return adapt_read_df(
                                 v.read_column_stats_version(sid, version_query, handler_data), &handler_data
@@ -914,7 +916,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(
                     "read_dataframe_version",
                     [&](PythonVersionStore& v,
-                        StreamId sid,
+                        const StreamId& sid,
                         const VersionQuery& version_query,
                         const std::shared_ptr<ReadQuery>& read_query,
                         const ReadOptions& read_options) {
@@ -936,7 +938,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Read, modify and write the specified version for the dataframe (experimental)")
             .def(
                     "read_index",
-                    [&](PythonVersionStore& v, StreamId sid, const VersionQuery& version_query) {
+                    [&](PythonVersionStore& v, const StreamId& sid, const VersionQuery& version_query) {
                         constexpr OutputFormat output_format = OutputFormat::PANDAS;
                         auto handler_data = TypeHandlerRegistry::instance()->get_handler_data(output_format);
                         return adapt_read_df(
@@ -1002,7 +1004,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(
                     "restore_version",
                     [&](PythonVersionStore& v,
-                        StreamId sid,
+                        const StreamId& sid,
                         const VersionQuery& version_query,
                         const ReadOptions& read_options) {
                         auto [vit, tsd] = v.restore_version(sid, version_query);

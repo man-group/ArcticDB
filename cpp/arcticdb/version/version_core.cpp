@@ -1039,8 +1039,10 @@ VersionedItem delete_range_impl(
     std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
     auto version_key_fut = util::variant_match(
             index,
-            [&index_segment_reader, &flattened_slice_and_keys, &stream_id, &update_info, &store, &row_count](auto idx) {
-                using IndexType = decltype(idx);
+            [&index_segment_reader, &flattened_slice_and_keys, &stream_id, &update_info, &store, &row_count](
+                    const auto& idx
+            ) {
+                using IndexType = std::remove_cvref_t<decltype(idx)>;
                 auto tsd = std::make_shared<TimeseriesDescriptor>(index_segment_reader.tsd().clone());
                 tsd->set_total_rows(row_count);
                 return pipelines::index::write_index<IndexType>(
@@ -1952,8 +1954,8 @@ static void init_sparse_dst_column_before_copy(
 
 static void copy_frame_data_to_buffer(
         SegmentInMemory& destination, size_t target_index, SegmentInMemory& source, size_t source_index,
-        const RowRange& row_range, DecodePathData shared_data, std::any& handler_data, const ReadOptions& read_options,
-        const std::optional<Value>& default_value
+        const RowRange& row_range, const DecodePathData& shared_data, std::any& handler_data,
+        const ReadOptions& read_options, const std::optional<Value>& default_value
 ) {
     const auto num_rows = row_range.diff();
     if (num_rows == 0) {
@@ -2204,7 +2206,7 @@ struct CopyToBufferTask : async::BaseTask {
 
 static folly::Future<folly::Unit> copy_segments_to_frame(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        SegmentInMemory frame, std::shared_ptr<std::any> handler_data, const ReadOptions& read_options
+        const SegmentInMemory& frame, std::shared_ptr<std::any> handler_data, const ReadOptions& read_options
 ) {
     const auto required_fields_count =
             pipelines::index::required_fields_info(
@@ -2498,28 +2500,33 @@ static VersionedItem collate_and_write(
         tsd_proto.mutable_user_meta()->CopyFrom(*user_meta);
 
     auto index = stream::index_type_from_descriptor(pipeline_context->on_disk_descriptor());
-    return util::variant_match(index, [&store, &pipeline_context, &slices, &keys, &append_after, &tsd](auto idx) {
-        using IndexType = decltype(idx);
-        index::IndexWriter<IndexType> writer(
-                store, IndexPartialKey{pipeline_context->stream_id_, pipeline_context->version_id_}, std::move(tsd)
-        );
-        auto end = std::begin(pipeline_context->slice_and_keys_);
-        std::advance(end, append_after);
-        ARCTICDB_DEBUG(
-                log::version(),
-                "Adding {} existing keys and {} new keys: ",
-                std::distance(std::begin(pipeline_context->slice_and_keys_), end),
-                keys.size()
-        );
-        for (auto sk = std::begin(pipeline_context->slice_and_keys_); sk < end; ++sk)
-            writer.add(sk->key(), sk->slice());
+    return util::variant_match(
+            index,
+            [&store, &pipeline_context, &slices, &keys, &append_after, &tsd](const auto& idx) {
+                using IndexType = std::remove_cvref_t<decltype(idx)>;
+                index::IndexWriter<IndexType> writer(
+                        store,
+                        IndexPartialKey{pipeline_context->stream_id_, pipeline_context->version_id_},
+                        std::move(tsd)
+                );
+                auto end = std::begin(pipeline_context->slice_and_keys_);
+                std::advance(end, append_after);
+                ARCTICDB_DEBUG(
+                        log::version(),
+                        "Adding {} existing keys and {} new keys: ",
+                        std::distance(std::begin(pipeline_context->slice_and_keys_), end),
+                        keys.size()
+                );
+                for (auto sk = std::begin(pipeline_context->slice_and_keys_); sk < end; ++sk)
+                    writer.add(sk->key(), sk->slice());
 
-        for (const auto& key : folly::enumerate(keys)) {
-            writer.add(to_atom(*key), slices[key.index]);
-        }
-        auto index_key_fut = writer.commit();
-        return VersionedItem{std::move(index_key_fut).get()};
-    });
+                for (const auto& key : folly::enumerate(keys)) {
+                    writer.add(to_atom(*key), slices[key.index]);
+                }
+                auto index_key_fut = writer.commit();
+                return VersionedItem{std::move(index_key_fut).get()};
+            }
+    );
 }
 
 void delete_incomplete_keys(PipelineContext& pipeline_context, Store& store) {
