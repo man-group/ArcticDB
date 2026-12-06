@@ -297,14 +297,14 @@ using IntersectingSegments = std::tuple<std::vector<SliceAndKey>, std::vector<Sl
     return collectAll(
                    collectAll(maybe_intersect_before_fut)
                            .via(&async::io_executor())
-                           .thenValueInline([store](auto&& maybe_intersect_before) {
+                           .thenValueInline([store](std::vector<folly::Try<SliceAndKey>>&& maybe_intersect_before) {
                                return rollback_slices_on_quota_exceeded(
                                        std::move(maybe_intersect_before), std::static_pointer_cast<StreamSink>(store)
                                );
                            }),
                    collectAll(maybe_intersect_after_fut)
                            .via(&async::io_executor())
-                           .thenValueInline([store](auto&& maybe_intersect_after) {
+                           .thenValueInline([store](std::vector<folly::Try<SliceAndKey>>&& maybe_intersect_after) {
                                return rollback_slices_on_quota_exceeded(
                                        std::move(maybe_intersect_after), std::static_pointer_cast<StreamSink>(store)
                                );
@@ -3473,72 +3473,78 @@ folly::Future<CompactDataInfo> compact_data_explain_plan_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, uint64_t rows_per_segment
 ) {
     return read_index_key_without_column_stats(store, *update_info.previous_index_key_)
-            .thenValueInline([store, update_info, rows_per_segment](auto&& index_information) -> CompactDataInfo {
-                VersionIdentifier resolved_version = std::make_shared<IndexInformation>(std::move(index_information));
-                ReadQuery read_query;
-                auto pipeline_context = setup_pipeline_context(store, std::move(resolved_version), read_query, {});
-                auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
-                if (ranges_and_keys.empty()) {
-                    return {{},
-                            {},
-                            update_info.previous_index_key_->version_id(),
-                            update_info.previous_index_key_->version_id()};
-                }
-                // Extract the unique row ranges
-                std::set<RowRange> row_ranges;
-                std::vector<uint64_t> row_slices_before;
-                for (const auto& range_and_key : ranges_and_keys) {
-                    const auto& row_range = range_and_key.row_range();
-                    if (row_ranges.insert(row_range).second) {
-                        if (row_slices_before.empty()) {
-                            util::check(
-                                    row_range.first == 0,
-                                    "Unexpected non-zero first row-range entry {}",
-                                    row_range.first
-                            );
-                            row_slices_before.emplace_back(0);
+            .thenValueInline(
+                    [store, update_info, rows_per_segment](IndexInformation&& index_information) -> CompactDataInfo {
+                        VersionIdentifier resolved_version =
+                                std::make_shared<IndexInformation>(std::move(index_information));
+                        ReadQuery read_query;
+                        auto pipeline_context =
+                                setup_pipeline_context(store, std::move(resolved_version), read_query, {});
+                        auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
+                        if (ranges_and_keys.empty()) {
+                            return {{},
+                                    {},
+                                    update_info.previous_index_key_->version_id(),
+                                    update_info.previous_index_key_->version_id()};
+                        }
+                        // Extract the unique row ranges
+                        std::set<RowRange> row_ranges;
+                        std::vector<uint64_t> row_slices_before;
+                        for (const auto& range_and_key : ranges_and_keys) {
+                            const auto& row_range = range_and_key.row_range();
+                            if (row_ranges.insert(row_range).second) {
+                                if (row_slices_before.empty()) {
+                                    util::check(
+                                            row_range.first == 0,
+                                            "Unexpected non-zero first row-range entry {}",
+                                            row_range.first
+                                    );
+                                    row_slices_before.emplace_back(0);
+                                } else {
+                                    util::check(
+                                            row_range.first == row_slices_before.back(),
+                                            "Unexpected mismatch between row ranges {} != {}",
+                                            row_range.first,
+                                            row_slices_before.back()
+                                    );
+                                }
+                                row_slices_before.emplace_back(row_range.second);
+                            }
+                        }
+                        CompactDataClause clause{rows_per_segment};
+                        std::vector<uint64_t> row_slices_after;
+                        VersionId version_id_after;
+                        // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction
+                        // will be a no-op
+                        if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
+                            (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
+                            version_id_after = update_info.previous_index_key_->version_id();
+                            row_slices_after = row_slices_before;
                         } else {
-                            util::check(
-                                    row_range.first == row_slices_before.back(),
-                                    "Unexpected mismatch between row ranges {} != {}",
-                                    row_range.first,
-                                    row_slices_before.back()
-                            );
+                            version_id_after = update_info.next_version_id_;
+                            auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
+                            row_slices_after.emplace_back(0);
+                            for (const auto& row_range : processing_row_ranges) {
+                                ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
+                                for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
+                                    row_slices_after.emplace_back(
+                                            row_slices_after.back() + reslicing_info.rows_in_slice(idx)
+                                    );
+                                }
+                            }
                         }
-                        row_slices_before.emplace_back(row_range.second);
+                        util::check(
+                                row_slices_before.back() == row_slices_after.back(),
+                                "Mismatching row counts in compact_data_explain_plan {} != {}",
+                                row_slices_before.back(),
+                                row_slices_after.back()
+                        );
+                        return {std::move(row_slices_before),
+                                std::move(row_slices_after),
+                                update_info.previous_index_key_->version_id(),
+                                version_id_after};
                     }
-                }
-                CompactDataClause clause{rows_per_segment};
-                std::vector<uint64_t> row_slices_after;
-                VersionId version_id_after;
-                // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction will be a
-                // no-op
-                if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
-                    (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
-                    version_id_after = update_info.previous_index_key_->version_id();
-                    row_slices_after = row_slices_before;
-                } else {
-                    version_id_after = update_info.next_version_id_;
-                    auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
-                    row_slices_after.emplace_back(0);
-                    for (const auto& row_range : processing_row_ranges) {
-                        ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
-                        for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
-                            row_slices_after.emplace_back(row_slices_after.back() + reslicing_info.rows_in_slice(idx));
-                        }
-                    }
-                }
-                util::check(
-                        row_slices_before.back() == row_slices_after.back(),
-                        "Mismatching row counts in compact_data_explain_plan {} != {}",
-                        row_slices_before.back(),
-                        row_slices_after.back()
-                );
-                return {std::move(row_slices_before),
-                        std::move(row_slices_after),
-                        update_info.previous_index_key_->version_id(),
-                        version_id_after};
-            });
+            );
 }
 
 static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
@@ -3671,7 +3677,8 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                         update_info,
                         write_options,
                         rows_per_segment,
-                        compact_data_frame = std::move(compact_data_frame)](auto&& index_information) mutable {
+                        compact_data_frame =
+                                std::move(compact_data_frame)](IndexInformation&& index_information) mutable {
                 VersionIdentifier resolved = std::make_shared<IndexInformation>(std::move(index_information));
                 auto read_query = std::make_shared<ReadQuery>();
                 if (compact_data_frame.has_value()) {
@@ -3897,9 +3904,10 @@ folly::Future<SymbolProcessingResult> read_and_process(
 ) {
     folly::Future<VersionIdentifier> resolved{version_info};
     if (auto* vi = std::get_if<VersionedItem>(&version_info)) {
-        resolved = read_index_key_without_column_stats(store, vi->key_).thenValueInline([](auto&& index_information) {
-            return std::make_shared<IndexInformation>(std::move(index_information));
-        });
+        resolved = read_index_key_without_column_stats(store, vi->key_)
+                           .thenValueInline([](IndexInformation&& index_information) {
+                               return std::make_shared<IndexInformation>(std::move(index_information));
+                           });
     }
     return std::move(resolved)
             .via(&async::cpu_executor())
@@ -3931,7 +3939,8 @@ folly::Future<SymbolProcessingResult> read_and_process(
                         )
                                 .thenValueInline([res_versioned_item = std::move(res_versioned_item),
                                                   pipeline_context,
-                                                  output_schema = std::move(output_schema)](auto&& entity_ids) mutable {
+                                                  output_schema = std::move(output_schema
+                                                  )](std::vector<EntityId>&& entity_ids) mutable {
                                     // Pipeline context user metadata is not populated in the case that only incomplete
                                     // segments exist for a symbol, no indexed versions
                                     return SymbolProcessingResult{

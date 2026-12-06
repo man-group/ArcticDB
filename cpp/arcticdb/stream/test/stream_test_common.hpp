@@ -43,7 +43,7 @@ arcticdb::SegmentInMemory fill_test_data_segment(const StreamDescriptor& tsd, Se
     SegmentInMemory seg;
     auto index = index_type_from_descriptor(tsd);
 
-    MockAgg agg{FixedSchema{tsd, index}, [&](auto&& s) { seg = std::move(s); }};
+    MockAgg agg{FixedSchema{tsd, index}, [&](SegmentInMemory&& s) { seg = std::move(s); }};
 
     filler(agg);
     agg.commit();
@@ -53,7 +53,7 @@ arcticdb::SegmentInMemory fill_test_data_segment(const StreamDescriptor& tsd, Se
 template<class TsIndexKeyGen>
 SegmentInMemory fill_test_index_segment(const StreamId& tsid, TsIndexKeyGen&& ts_key_gen) {
     SegmentInMemory seg;
-    IndexAggregator<TimeseriesIndex> idx_agg{tsid, [&](auto&& s) { seg = std::move(s); }};
+    IndexAggregator<TimeseriesIndex> idx_agg{tsid, [&](SegmentInMemory&& s) { seg = std::move(s); }};
 
     ts_key_gen.foreach ([&](auto& key) { idx_agg.add_key(key); });
     idx_agg.commit();

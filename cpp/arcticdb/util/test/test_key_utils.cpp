@@ -43,12 +43,12 @@ TEST(KeyUtils, RecurseIndexKeyNothingMissing) {
     write_version_frame_with_three_segments(second_id, 0, version_store);
 
     std::vector<AtomKeyImpl> index_keys;
-    mock_store->iterate_type(KeyType::TABLE_INDEX, [&](auto&& vk) {
+    mock_store->iterate_type(KeyType::TABLE_INDEX, [&](VariantKey&& vk) {
         index_keys.emplace_back(std::get<AtomKeyImpl>(std::move(vk)));
     });
 
     std::vector<AtomKeyImpl> data_keys;
-    mock_store->iterate_type(KeyType::TABLE_DATA, [&](auto&& vk) {
+    mock_store->iterate_type(KeyType::TABLE_DATA, [&](VariantKey&& vk) {
         data_keys.emplace_back(std::get<AtomKeyImpl>(std::move(vk)));
     });
 
@@ -78,7 +78,7 @@ TEST(KeyUtils, RecurseIndexKeyDoNotIgnoreMissing) {
     write_version_frame_with_three_segments(second_id, 0, version_store);
 
     std::vector<AtomKeyImpl> index_keys;
-    mock_store->iterate_type(KeyType::TABLE_INDEX, [&](auto&& vk) {
+    mock_store->iterate_type(KeyType::TABLE_INDEX, [&](VariantKey&& vk) {
         index_keys.emplace_back(std::get<AtomKeyImpl>(std::move(vk)));
     });
 
@@ -86,7 +86,7 @@ TEST(KeyUtils, RecurseIndexKeyDoNotIgnoreMissing) {
     mock_store->remove_key(index_keys.at(1), remove_opts);
 
     std::vector<AtomKeyImpl> data_keys;
-    mock_store->iterate_type(KeyType::TABLE_DATA, [&](auto&& vk) {
+    mock_store->iterate_type(KeyType::TABLE_DATA, [&](VariantKey&& vk) {
         data_keys.emplace_back(std::get<AtomKeyImpl>(std::move(vk)));
     });
 

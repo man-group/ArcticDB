@@ -514,7 +514,7 @@ ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal
                 std::make_move_iterator(node_trys.begin()),
                 std::make_move_iterator(node_trys.end()),
                 std::back_inserter(node_results),
-                [](auto&& try_result) { return std::move(try_result).value(); }
+                [](folly::Try<ReadVersionOutput>&& try_result) { return std::move(try_result).value(); }
         );
         return {std::move(root_result), std::move(node_results)};
     }
@@ -902,7 +902,7 @@ VersionedItem LocalVersionedEngine::write_segment(
                             [sink = store(),
                              de_dup_map,
                              index_desc = segment.descriptor().index(),
-                             tsv = std::move(tsv)](auto&& slice) {
+                             tsv = std::move(tsv)](SegmentInMemory&& slice) {
                                 auto descriptor = std::make_shared<entity::StreamDescriptor>(slice.descriptor());
                                 ColRange column_slice = {
                                         arcticdb::pipelines::get_index_field_count(slice),
@@ -1653,7 +1653,7 @@ folly::Future<VersionedItem> LocalVersionedEngine::write_index_key_to_version_ma
                         }
                 )
                         .via(&async::cpu_executor())
-                        .thenValue([this, index_key](auto&& atom_key_vec) {
+                        .thenValue([this, index_key](std::vector<AtomKey>&& atom_key_vec) {
                             return delete_unreferenced_pruned_indexes(std::move(atom_key_vec), index_key);
                         });
     } else {
@@ -2180,13 +2180,15 @@ std::vector<std::pair<VersionedItem, TimeseriesDescriptor>> LocalVersionedEngine
             // If we're restoring from a snapshot then the symbol may actually be deleted, and we need to add a
             // symbol list entry for it
             auto overall_fut =
-                    std::move(restore_fut).via(&async::io_executor()).thenValue([this](auto&& restore_result) {
-                        WriteSymbolTask(store(),
+                    std::move(restore_fut)
+                            .via(&async::io_executor())
+                            .thenValue([this](std::pair<VersionedItem, TimeseriesDescriptor>&& restore_result) {
+                                WriteSymbolTask(store(),
                                 symbol_list_ptr(),
                                 restore_result.first.key_.id(),
                                 restore_result.first.key_.version_id())();
-                        return std::move(restore_result);
-                    });
+                                return std::move(restore_result);
+                            });
             fut_vec.push_back(std::move(overall_fut));
         } else {
             // Otherwise we cannot be restoring a deleted symbol so it must already have a symbol list entry

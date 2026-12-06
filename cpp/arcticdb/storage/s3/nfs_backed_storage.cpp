@@ -182,7 +182,7 @@ void NfsBackedStorage::do_update(KeySegmentPair& key_seg, UpdateOpts) {
 
 void NfsBackedStorage::do_read(VariantKey&& variant_key, const ReadVisitor& visitor, ReadKeyOpts opts) {
     auto encoded_key = encode_object_id(variant_key);
-    auto decoder = [](auto&& k) { return unencode_object_id(std::move(k)); };
+    auto decoder = [](VariantKey&& k) { return unencode_object_id(k); };
     s3::detail::do_read_impl(
             std::move(variant_key),
             visitor,
@@ -197,7 +197,7 @@ void NfsBackedStorage::do_read(VariantKey&& variant_key, const ReadVisitor& visi
 
 KeySegmentPair NfsBackedStorage::do_read(VariantKey&& variant_key, ReadKeyOpts opts) {
     auto encoded_key = encode_object_id(variant_key);
-    auto decoder = [](auto&& k) { return unencode_object_id(std::move(k)); };
+    auto decoder = [](VariantKey&& k) { return unencode_object_id(k); };
     return s3::detail::do_read_impl(
             std::move(encoded_key), root_folder_, bucket_name_, *s3_client_, NfsBucketizer{}, std::move(decoder), opts
     );

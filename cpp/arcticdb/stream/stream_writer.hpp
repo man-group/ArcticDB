@@ -52,7 +52,7 @@ folly::Future<VariantKey> collect_and_commit(
     }
 
     folly::Future<VariantKey> index_key = folly::Future<VariantKey>::makeEmpty();
-    IndexAggregator<IndexType> idx_agg(stream_id, [&](auto&& segment) {
+    IndexAggregator<IndexType> idx_agg(stream_id, [&](SegmentInMemory&& segment) {
         index_key = store->write(key_type, version_id, stream_id, start_index, end_index, std::move(segment));
     });
 
@@ -79,7 +79,7 @@ class StreamWriter : boost::noncopyable {
             SegmentingPolicyType&& segmenting_policy = SegmentingPolicyType()
     ) :
         data_agg_(
-                std::move(schema), [&](auto&& segment) { on_data_segment(std::move(segment)); },
+                std::move(schema), [&](SegmentInMemory&& segment) { on_data_segment(std::move(segment)); },
                 std::move(segmenting_policy)
         ),
         store_(store),

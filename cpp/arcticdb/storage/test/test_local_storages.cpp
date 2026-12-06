@@ -50,7 +50,7 @@ TEST_P(LocalStorageTestSuite, CoreFunctions) {
     as::KeySegmentPair res;
     storage->read(
             k,
-            [&](auto&& k, auto&& seg) {
+            [&](auto&& k, Segment&& seg) {
                 auto key_copy = k;
                 res = as::KeySegmentPair{std::move(key_copy), std::move(seg)};
                 res.segment_ptr()->force_own_buffer(); // necessary since the non-owning buffer won't survive the visit
@@ -77,7 +77,7 @@ TEST_P(LocalStorageTestSuite, CoreFunctions) {
     as::KeySegmentPair update_res;
     storage->read(
             k,
-            [&](auto&& k, auto&& seg) {
+            [&](auto&& k, Segment&& seg) {
                 auto key_copy = k;
                 update_res = as::KeySegmentPair{std::move(key_copy), std::move(seg)};
                 update_res.segment_ptr()->force_own_buffer(
@@ -138,7 +138,7 @@ TEST_P(LocalStorageTestSuite, Strings) {
     as::KeySegmentPair res;
     storage->read(
             save_k,
-            [&](auto&& k, auto&& seg) {
+            [&](auto&& k, Segment&& seg) {
                 auto key_copy = k;
                 res = as::KeySegmentPair{std::move(key_copy), std::move(seg)};
                 res.segment_ptr()->force_own_buffer(); // necessary since the non-owning buffer won't survive the visit

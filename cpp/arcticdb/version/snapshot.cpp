@@ -205,8 +205,8 @@ std::optional<AtomKey> find_index_key_in_snapshots(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, VersionId version_id
 ) {
     std::vector<VariantKey> snapshot_keys;
-    iterate_snapshots(store, [&snapshot_keys](auto&& snapshot_key) {
-        snapshot_keys.emplace_back(std::move(snapshot_key));
+    iterate_snapshots(store, [&snapshot_keys](const VariantKey& snapshot_key) {
+        snapshot_keys.emplace_back(snapshot_key);
     });
     std::optional<AtomKey> res;
     std::atomic<bool> found{false};
@@ -369,9 +369,9 @@ SnapshotMap get_versions_from_snapshots(const std::shared_ptr<Store>& store, con
     ARCTICDB_SAMPLE(GetVersionsFromSnapshot, 0)
     SnapshotMap snapshot_map;
     std::vector<VariantKey> snapshot_keys;
-    iterate_snapshots(store, [&snapshot_map, &snapshot_keys](auto&& snapshot_key) {
+    iterate_snapshots(store, [&snapshot_map, &snapshot_keys](const VariantKey& snapshot_key) {
         snapshot_map.emplace(variant_key_id(snapshot_key), std::vector<AtomKey>{});
-        snapshot_keys.emplace_back(std::move(snapshot_key));
+        snapshot_keys.emplace_back(snapshot_key);
     });
     const auto window_size = async::TaskScheduler::instance()->io_thread_count();
     auto futures = folly::window(
