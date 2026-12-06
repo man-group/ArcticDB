@@ -789,9 +789,10 @@ TEST(VersionMap, FollowingVersionChainWithCaching) {
     // We create an empty version map after populating the versions
     version_map = std::make_shared<VersionMap>();
 
+    const auto* caller_name = __FUNCTION__;
     auto check_loads_versions = [&](LoadStrategy load_strategy, uint32_t should_load_any, uint32_t should_load_undeleted
                                 ) {
-        auto loaded = version_map->check_reload(store, id, load_strategy, __FUNCTION__);
+        auto loaded = version_map->check_reload(store, id, load_strategy, caller_name);
         ASSERT_EQ(loaded->get_indexes(true).size(), should_load_any);
         ASSERT_EQ(loaded->get_indexes(false).size(), should_load_undeleted);
     };
@@ -963,10 +964,11 @@ TEST(VersionMap, HasCachedEntry) {
     };
     write_versions(store, version_map, id, version_chain);
 
+    const auto* caller_name = __FUNCTION__;
     auto check_caching = [&](LoadStrategy to_load, LoadStrategy to_check_if_cached, bool expected_outcome) {
         auto clean_version_map = std::make_shared<VersionMap>();
         // Load to_load inside the clean version map cache
-        clean_version_map->check_reload(store, id, to_load, __FUNCTION__);
+        clean_version_map->check_reload(store, id, to_load, caller_name);
         // Check whether to_check_if_cached is being cached by to_load
         ASSERT_EQ(clean_version_map->has_cached_entry(id, to_check_if_cached), expected_outcome);
     };
@@ -1096,11 +1098,12 @@ TEST(VersionMap, CacheInvalidationWithTombstoneAllAfterLoad) {
     std::shared_ptr<VersionMap> version_map;
     std::shared_ptr<InMemoryStore> store;
 
+    const auto* caller_name = __FUNCTION__;
     auto validate_load_strategy = [&](const LoadStrategy& load_strategy, bool should_be_cached, int expected_cached = -1
                                   ) {
         if (should_be_cached) {
             // Store is nullptr as we shouldn't go to storage
-            auto entry = version_map->check_reload(nullptr, id, load_strategy, __FUNCTION__);
+            auto entry = version_map->check_reload(nullptr, id, load_strategy, caller_name);
             ASSERT_EQ(
                     std::ranges::count_if(
                             entry->keys_, [](const auto& key) { return key.type() == KeyType::TABLE_INDEX; }
