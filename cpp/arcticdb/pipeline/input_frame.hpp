@@ -19,6 +19,8 @@
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/type_traits.hpp>
 
+#include <cstdint>
+
 namespace arcticdb::pipelines {
 
 using namespace arcticdb::entity;
@@ -30,7 +32,7 @@ concept ValidIndex = util::any_of<
 
 // Whether to determine the sort order of a timeseries index column by walking it (an O(n) scan).
 // Only applies to Arrow input for which sortedness is not known upfront. Pandas precomputes it on construction.
-enum class SortednessScan {
+enum class SortednessScan : uint8_t {
     SKIP,            // do not scan; for Arrow, leave the index sort order as UNKNOWN
     SCAN_IF_UNKNOWN, // for Arrow, walk the index column to determine its sort order
 };

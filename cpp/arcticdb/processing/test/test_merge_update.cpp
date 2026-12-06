@@ -2087,7 +2087,7 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 struct MergeUpdateClauseUpdateOffByOne : testing::TestWithParam<std::tuple<MergeStrategy, unsigned, int>> {
-    enum { UPDATE_SECOND_TO_LAST = -2, UPDATE_LAST = -1, UPDATE_FIRST = 0, UPDATE_SECOND = 1 };
+    enum : int8_t { UPDATE_SECOND_TO_LAST = -2, UPDATE_LAST = -1, UPDATE_FIRST = 0, UPDATE_SECOND = 1 };
     static MergeStrategy strategy() { return std::get<0>(GetParam()); }
     static unsigned segment_to_update() { return std::get<1>(GetParam()); }
     static int row_in_segment_to_update() { return std::get<2>(GetParam()); }

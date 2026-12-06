@@ -99,7 +99,7 @@ std::pair<std::shared_ptr<Column>, ResampleMapping> generate_output_index_column
         ResampleBoundary label_boundary
 );
 
-enum class AggregationOperator { SUM, MEAN, MIN, MAX, FIRST, LAST, COUNT };
+enum class AggregationOperator : uint8_t { SUM, MEAN, MIN, MAX, FIRST, LAST, COUNT };
 
 template<typename T>
 class SumAggregatorSorted {

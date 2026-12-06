@@ -15,7 +15,7 @@
 
 namespace arcticdb {
 
-enum class MemBlockType { DYNAMIC, EXTERNAL_WITH_EXTRA_BYTES, EXTERNAL_PACKED };
+enum class MemBlockType : uint8_t { DYNAMIC, EXTERNAL_WITH_EXTRA_BYTES, EXTERNAL_PACKED };
 
 bool is_external(MemBlockType type);
 
