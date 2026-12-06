@@ -28,6 +28,10 @@ struct BaseBuffer {
     }
 
     [[nodiscard]] const T& derived() const { return *(static_cast<const T*>(this)); }
+
+  private:
+    BaseBuffer() = default;
+    friend T;
 };
 
 struct BufferView : public BaseBuffer<BufferView, false> {
