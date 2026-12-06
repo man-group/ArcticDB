@@ -16,6 +16,8 @@
 
 #include <boost/iterator/iterator_facade.hpp>
 
+#include <cstdint>
+
 namespace arcticdb {
 using namespace arcticdb::entity;
 
@@ -115,9 +117,9 @@ struct TypedBlockData {
     const IMemBlock* block_; // pointer to the parent memblock from which this was created from.
 };
 
-enum class IteratorType { REGULAR, ENUMERATED };
+enum class IteratorType : uint8_t { REGULAR, ENUMERATED };
 
-enum class IteratorDensity { DENSE, SPARSE };
+enum class IteratorDensity : uint8_t { DENSE, SPARSE };
 
 struct ColumnData {
     /*

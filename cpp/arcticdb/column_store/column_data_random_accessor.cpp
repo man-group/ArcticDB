@@ -8,11 +8,13 @@
 
 #include <arcticdb/column_store/column_data_random_accessor.hpp>
 
+#include <cstdint>
+
 namespace arcticdb {
 
 // Not handling regular sized until case, only skips one if statement in block_and_offset, cannot avoid branching
 // completely
-enum class BlockStructure { SINGLE, REGULAR, IRREGULAR };
+enum class BlockStructure : uint8_t { SINGLE, REGULAR, IRREGULAR };
 
 template<typename TDT>
 struct IChunkedBufferRandomAccessor {

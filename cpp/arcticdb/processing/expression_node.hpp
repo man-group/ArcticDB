@@ -16,6 +16,7 @@
 #include <arcticdb/pipeline/value_set.hpp>
 #include <memory>
 #include <utility>
+#include <cstdint>
 
 namespace arcticdb {
 
@@ -116,7 +117,7 @@ struct ExpressionNode {
     ) const;
 
   private:
-    enum class ValueSetState { NOT_A_SET, EMPTY_SET, NON_EMPTY_SET };
+    enum class ValueSetState : uint8_t { NOT_A_SET, EMPTY_SET, NON_EMPTY_SET };
 
     static std::variant<BitSetTag, DataType> leaf_return_type(
             const Leaf& leaf, const ankerl::unordered_dense::map<std::string, DataType>& column_types,

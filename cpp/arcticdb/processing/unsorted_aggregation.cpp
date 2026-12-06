@@ -300,7 +300,7 @@ SegmentInMemory SumAggregatorData::finalize(const ColumnName& output_column_name
  ********************/
 
 namespace {
-enum class Extremum { MAX, MIN };
+enum class Extremum : uint8_t { MAX, MIN };
 
 std::shared_ptr<Column> create_output_column(TypeDescriptor td, util::BitMagic&& sparse_map, size_t unique_values) {
     const size_t num_set_rows = sparse_map.count();

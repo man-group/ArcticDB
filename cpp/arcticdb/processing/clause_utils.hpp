@@ -27,7 +27,7 @@ namespace arcticdb {
 using RangesAndKey = pipelines::RangesAndKey;
 using SliceAndKey = pipelines::SliceAndKey;
 
-enum class ProcessingStructure {
+enum class ProcessingStructure : uint8_t {
     ROW_SLICE,
     TIME_BUCKETED,
     HASH_BUCKETED,

@@ -101,7 +101,7 @@ class NumberComponents {
         int exponent_position = -1;
     };
 
-    enum NumberComponentsFlags { NEGATIVE = 1, DECIMAL = 1 << 1 };
+    enum NumberComponentsFlags : uint8_t { NEGATIVE = 1, DECIMAL = 1 << 1 };
 
     void handle_sign(std::string_view& input);
     void handle_exponent(std::string_view& input, int exponent_position);

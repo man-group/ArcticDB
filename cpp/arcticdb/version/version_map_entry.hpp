@@ -30,7 +30,7 @@ constexpr bool is_partial_load_type(LoadType load_type) {
 // Used to specify whether we want to load all or only undeleted versions
 enum class LoadObjective : uint32_t { INCLUDE_DELETED, UNDELETED_ONLY };
 
-enum class VersionStatus { LIVE, TOMBSTONED, NEVER_EXISTED };
+enum class VersionStatus : uint8_t { LIVE, TOMBSTONED, NEVER_EXISTED };
 
 struct VersionDetails {
     std::optional<AtomKey> key_;
