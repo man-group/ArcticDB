@@ -97,7 +97,7 @@ class StreamReader {
     ) :
         key_gen_(std::move(gen)),
         index_range_(index_range),
-        store_(store),
+        store_(std::move(store)),
         opts_(opts),
         read_timeout_(util::timeout::get_default()) {
         ARCTICDB_DEBUG(log::inmem(), "Creating stream reader");

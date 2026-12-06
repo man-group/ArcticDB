@@ -34,7 +34,7 @@ template<typename Callable>
 auto read_and_continue(
         const VariantKey& key, std::shared_ptr<storage::Library> library, const storage::ReadKeyOpts& opts, Callable&& c
 ) {
-    return async::submit_io_task(ReadCompressedTask{key, library, opts, std::forward<decltype(c)>(c)})
+    return async::submit_io_task(ReadCompressedTask{key, std::move(library), opts, std::forward<decltype(c)>(c)})
             .thenValueInline([](auto&& result) mutable {
                 auto&& [key_seg_fut, continuation] = std::forward<decltype(result)>(result);
                 return std::move(key_seg_fut)

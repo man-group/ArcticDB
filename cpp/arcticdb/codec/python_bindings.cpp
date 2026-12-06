@@ -86,7 +86,7 @@ struct FieldEncodingResult {
     FieldEncodingResult() = default;
     FieldEncodingResult(std::shared_ptr<Buffer> buffer, proto::encoding::EncodedField encoded_field) :
         buffer_(std::move(buffer)),
-        encoded_field_(encoded_field) {}
+        encoded_field_(std::move(encoded_field)) {}
     std::shared_ptr<Buffer> buffer_;
     proto::encoding::EncodedField encoded_field_;
 };

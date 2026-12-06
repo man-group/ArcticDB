@@ -182,7 +182,7 @@ void register_stream_bindings(py::module& m) {
             .def(py::init([](std::shared_ptr<SegmentHolder> holder, const StreamDescriptor& desc) {
                 return std::make_shared<Agg>(
                         Agg::SchemaPolicy{desc, TimeseriesIndex::default_index()},
-                        [hld = holder](SegmentInMemory&& segment) { hld->segment = std::move(segment); }
+                        [hld = std::move(holder)](SegmentInMemory&& segment) { hld->segment = std::move(segment); }
                 );
             }))
             .def_property_readonly("row_builder", &Agg::row_builder, py::return_value_policy::reference)

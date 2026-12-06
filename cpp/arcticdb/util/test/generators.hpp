@@ -409,7 +409,7 @@ template<typename VersionStoreType = version_store::LocalVersionedEngine>
 inline VersionStoreType get_test_engine(
         storage::LibraryDescriptor::VariantStoreConfig cfg = {}, const std::string& name = "test"
 ) {
-    return VersionStoreType(get_test_library(cfg, name));
+    return VersionStoreType(get_test_library(std::move(cfg), name));
 }
 
 /**

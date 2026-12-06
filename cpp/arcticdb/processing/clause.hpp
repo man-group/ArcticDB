@@ -181,7 +181,7 @@ struct FilterClause {
     }
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const;
@@ -241,7 +241,7 @@ struct ProjectClause {
     }
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const;
@@ -305,7 +305,7 @@ struct PartitionClause {
     void set_processing_config(const ProcessingConfig& processing_config) { processing_config_ = processing_config; }
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const {
@@ -363,7 +363,7 @@ struct AggregationClause {
     void set_processing_config(const ProcessingConfig& processing_config) { processing_config_ = processing_config; }
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const;
@@ -475,7 +475,7 @@ struct RemoveColumnPartitioningClause {
     void set_processing_config(ARCTICDB_UNUSED const ProcessingConfig& processing_config) {}
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
@@ -510,7 +510,7 @@ struct SplitClause {
     void set_processing_config(ARCTICDB_UNUSED const ProcessingConfig& processing_config) {}
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
@@ -549,7 +549,7 @@ struct SortClause {
     void set_processing_config(ARCTICDB_UNUSED const ProcessingConfig& processing_config) {}
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
@@ -633,7 +633,7 @@ struct ColumnStatsGenerationClause {
     void set_processing_config(const ProcessingConfig& processing_config) { processing_config_ = processing_config; }
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(ARCTICDB_UNUSED FrameSchema&& schema) const {
@@ -709,7 +709,7 @@ struct RowRangeClause {
     void set_processing_config(const ProcessingConfig& processing_config);
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
@@ -753,7 +753,7 @@ struct DateRangeClause {
     void set_processing_config(const ProcessingConfig& processing_config);
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const;
@@ -793,7 +793,7 @@ struct ConcatClause {
     void set_processing_config(const ProcessingConfig&) {}
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager) {
-        component_manager_ = component_manager;
+        component_manager_ = std::move(component_manager);
     }
 
     FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }

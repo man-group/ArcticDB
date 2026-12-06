@@ -264,7 +264,7 @@ folly::Future<entity::VariantKey> write_compacted_segment(
         // Ensure that sparse maps are set correctly on all columns
         col->set_row_data(segment.row_count() - 1);
     }
-    return store.write_maybe_blocking(pk, std::move(segment), semaphore);
+    return store.write_maybe_blocking(pk, std::move(segment), std::move(semaphore));
 }
 
 template<

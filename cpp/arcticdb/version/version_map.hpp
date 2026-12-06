@@ -271,7 +271,7 @@ class VersionMapImpl {
                     store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::UNDELETED_ONLY}, __FUNCTION__
             );
         }
-        auto output = tombstone_from_key_or_all_internal(store, stream_id, first_key_to_tombstone, entry);
+        auto output = tombstone_from_key_or_all_internal(store, stream_id, std::move(first_key_to_tombstone), entry);
 
         if (validate_)
             entry->validate();
@@ -536,7 +536,12 @@ class VersionMapImpl {
             const bool prevent_non_increasing_version_id = true
     ) {
         return do_write(
-                store, key.version_id(), key.id(), std::span{&key, 1}, entry, prevent_non_increasing_version_id
+                std::move(store),
+                key.version_id(),
+                key.id(),
+                std::span{&key, 1},
+                entry,
+                prevent_non_increasing_version_id
         );
     }
 
@@ -548,7 +553,7 @@ class VersionMapImpl {
         if (validate_)
             entry->validate();
 
-        auto atom_journal_key = to_atom(journal_key(store, version_id, stream_id, keys, entry->head_));
+        auto atom_journal_key = to_atom(journal_key(std::move(store), version_id, stream_id, keys, entry->head_));
 
         bool has_index_key = false;
         auto original_head = entry->head_;

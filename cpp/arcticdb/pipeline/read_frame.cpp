@@ -893,10 +893,10 @@ class NullValueReducer {
         frame_offset_(frame.offset()),
         column_block_idx_(0),
         shared_data_(std::move(shared_data)),
-        handler_data_(handler_data),
+        handler_data_(std::move(handler_data)),
         output_format_(output_format),
         read_options_(read_options),
-        default_value_(default_value) {
+        default_value_(std::move(default_value)) {
         if (column_.data().buffer().allocation_type() != AllocationType::DETACHABLE) {
             // Non-detachable buffers are never truncated, so we can just set the first and last positions to the frame
             // bounds. We can't rely on block_offsets in this case.
@@ -1001,7 +1001,7 @@ struct ReduceColumnTask : async::BaseTask {
         slice_map_(std::move(slice_map)),
         context_(context),
         shared_data_(std::move(shared_data)),
-        handler_data_(handler_data),
+        handler_data_(std::move(handler_data)),
         read_options_(read_options) {}
 
     folly::Unit operator()() {

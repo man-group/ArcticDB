@@ -1286,7 +1286,9 @@ static folly::Future<ReadVersionOutput> read_multi_key(
     VersionedItem versioned_item{std::move(dup)};
     TimeseriesDescriptor multi_key_desc{index_key_seg.index_descriptor()};
 
-    return read_frame_for_version(store, versioned_item, std::make_shared<ReadQuery>(), read_options, handler_data)
+    return read_frame_for_version(
+                   store, versioned_item, std::make_shared<ReadQuery>(), read_options, std::move(handler_data)
+    )
             .thenValue([multi_key_desc = std::move(multi_key_desc),
                         keys = std::move(keys),
                         key = std::move(key)](ReadVersionOutput&& read_version_output) mutable {
@@ -2145,7 +2147,7 @@ struct CopyToBufferTask : async::BaseTask {
         frame_slice_(std::move(frame_slice)),
         required_fields_count_(required_fields_count),
         shared_data_(std::move(shared_data)),
-        handler_data_(handler_data),
+        handler_data_(std::move(handler_data)),
         read_options_(read_options),
         pipeline_context_(std::move(pipeline_context)) {}
 

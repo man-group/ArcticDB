@@ -17,7 +17,7 @@ OpLog::OpLog(AtomKey&& key) :
     content_hash_(key.content_hash()) {}
 
 OpLog::OpLog(StringId id, VersionId version_id, const std::string& action, timestamp creation_ts) :
-    id_(id),
+    id_(std::move(id)),
     version_id_(version_id),
     action_(action),
     creation_ts_(creation_ts) {}

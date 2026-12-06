@@ -82,9 +82,9 @@ class StreamWriter : boost::noncopyable {
                 std::move(schema), [&](SegmentInMemory&& segment) { on_data_segment(std::move(segment)); },
                 std::move(segmenting_policy)
         ),
-        store_(store),
+        store_(std::move(store)),
         version_id_(version_id),
-        specified_range_(index_range),
+        specified_range_(std::move(index_range)),
         written_data_keys_() {}
 
     template<class... Args>

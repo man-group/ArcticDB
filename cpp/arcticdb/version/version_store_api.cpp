@@ -1015,7 +1015,7 @@ std::vector<std::variant<ReadResult, DataError>> PythonVersionStore::batch_read(
 ) {
 
     auto read_versions_or_errors =
-            batch_read_internal(stream_ids, version_queries, read_queries, batch_read_options, handler_data);
+            batch_read_internal(stream_ids, version_queries, read_queries, batch_read_options, std::move(handler_data));
     std::vector<std::variant<ReadResult, DataError>> res;
     for (auto&& [idx, read_version_or_error] : folly::enumerate(read_versions_or_errors)) {
         util::variant_match(
@@ -1063,7 +1063,7 @@ ReadResult PythonVersionStore::batch_read_and_join(
             read_queries,
             read_options,
             std::move(clauses),
-            handler_data
+            std::move(handler_data)
     );
     return create_python_read_result(
             versions_and_frame.versioned_items_,
@@ -1116,8 +1116,9 @@ ReadResult PythonVersionStore::read_dataframe_version(
         const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
 ) {
 
-    auto opt_version_and_frame =
-            read_dataframe_version_internal(stream_id, version_query, read_query, read_options, handler_data);
+    auto opt_version_and_frame = read_dataframe_version_internal(
+            stream_id, version_query, read_query, read_options, std::move(handler_data)
+    );
     return create_python_read_result(
             opt_version_and_frame.root_.versioned_item_,
             read_options.output_format_for_frame(),
@@ -1516,7 +1517,7 @@ ReadResult read_dataframe_from_file(
 
     auto release_gil = std::make_unique<py::gil_scoped_release>();
     auto opt_version_and_frame = read_dataframe_from_file_internal(
-            stream_id, path, read_query, read_options, codec::default_lz4_codec(), handler_data
+            stream_id, path, read_query, read_options, codec::default_lz4_codec(), std::move(handler_data)
     );
 
     return create_python_read_result(

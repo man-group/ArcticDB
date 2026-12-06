@@ -60,7 +60,7 @@ static const PreDeleteChecks default_pre_delete_checks;
 struct TombstoneVersionResult : PreDeleteChecks {
     explicit TombstoneVersionResult(bool entry_already_scanned, StreamId symbol = "") :
         PreDeleteChecks{true, entry_already_scanned, entry_already_scanned, entry_already_scanned, {}},
-        symbol(symbol) {}
+        symbol(std::move(symbol)) {}
 
     /**
      * The index key that just got tombstoned, if any.
