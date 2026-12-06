@@ -25,7 +25,7 @@ class S3StorageTool {
     S3StorageTool(const Config& conf);
 
     template<class Visitor>
-    void iterate_bucket(Visitor&& visitor, const std::string& prefix = std::string());
+    void iterate_bucket(const Visitor& visitor, const std::string& prefix = std::string());
 
     void delete_bucket(const std::string& prefix = std::string());
 

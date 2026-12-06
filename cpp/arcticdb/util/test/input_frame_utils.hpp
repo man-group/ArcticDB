@@ -20,12 +20,30 @@ NativeTensor one_dimensional_tensor(const T& data, const DataType data_type) {
     return NativeTensor{byte_size, 1, nullptr, &shapes, data_type, element_size, std::ranges::data(data), 1};
 }
 
+template<typename T>
+concept RvalueOrConstRef = !std::is_lvalue_reference_v<T> || std::is_const_v<std::remove_reference_t<T>>;
+
+template<typename R>
+auto materialize_column(R&& range) {
+    using Value = std::ranges::range_value_t<R>;
+    using Stored = std::conditional_t<std::same_as<Value, bool>, uint8_t, Value>;
+    if constexpr (std::is_lvalue_reference_v<R>) {
+        return std::vector<Stored>(std::begin(range), std::end(range));
+    } else if constexpr (std::same_as<std::remove_cvref_t<R>, std::vector<Stored>>) {
+        return std::vector<Stored>(std::forward<R>(range));
+    } else {
+        return std::vector<Stored>(
+                std::make_move_iterator(std::begin(range)), std::make_move_iterator(std::end(range))
+        );
+    }
+}
+
 /// Generate InputFrame from given descriptor and input data
 /// @returns pair of the InputFrame and tuple of std::vector elements. Each element of the tuple is the owner of the
 ///     corresponding column in the InputFrame.
 /// @note The InputFrame class does not own the data by design. The second element in the return value must be kept
 ///     alive as long as the InputFrame is used.
-template<ValidIndex Index, typename... T>
+template<ValidIndex Index, RvalueOrConstRef... T>
 requires(
         (Index::field_count() == 0 || Index::field_count() == 1) && (std::ranges::sized_range<T> && ...) &&
         // strings are not supported yet; to support them, we need to initialise python strings
@@ -33,13 +51,7 @@ requires(
 )
 auto input_frame_from_tensors(const StreamDescriptor& desc, T&&... input) {
     constexpr static size_t data_columns = sizeof...(T) - Index::field_count();
-    // TODO: If the range is a vector move the vector in the materialized output
-    std::tuple materialized_input{std::vector<std::conditional_t<
-            std::same_as<std::ranges::range_value_t<T>, bool>,
-            uint8_t,
-            std::ranges::range_value_t<T>>>(
-            std::make_move_iterator(std::begin(input)), std::make_move_iterator(std::end(input))
-    )...};
+    std::tuple materialized_input{materialize_column(std::forward<T>(input))...};
     [&]<size_t... Is>(std::index_sequence<Is...>) {
         const size_t first_row_count = std::get<0>(materialized_input).size();
         util::check(

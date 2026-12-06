@@ -48,7 +48,7 @@ struct ExponentialBackoff {
     }
 
     template<typename Callable, typename FailurePolicy>
-    auto go(Callable&& c, FailurePolicy&& failure_policy) {
+    auto go(Callable&& c, const FailurePolicy& failure_policy) {
         std::optional<HandledExceptionType> last_exception; // HandledExceptionType may have the default ctor deleted
         do {
             try {

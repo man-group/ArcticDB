@@ -28,7 +28,7 @@ class DefaultStringViewable : public std::shared_ptr<std::string> {
 
     template<class... Args>
     DefaultStringViewable(Args&&... args) :
-        std::shared_ptr<std::string>::shared_ptr(std::make_shared<std::string>(args...)),
+        std::shared_ptr<std::string>::shared_ptr(std::make_shared<std::string>(std::forward<Args>(args)...)),
         hash_(arcticdb::hash(std::string_view{*this})) {}
 
     operator std::string_view() const { return *this->get(); }

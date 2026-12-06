@@ -432,7 +432,7 @@ struct TypeDescriptor {
     ARCTICDB_MOVE_COPY_DEFAULT(TypeDescriptor)
 
     template<typename Callable>
-    constexpr auto visit_tag(Callable&& callable) const;
+    constexpr auto visit_tag(const Callable& callable) const;
 
     [[nodiscard]] constexpr bool operator==(const TypeDescriptor& o) const {
         return data_type_ == o.data_type_ && dimension_ == o.dimension_;

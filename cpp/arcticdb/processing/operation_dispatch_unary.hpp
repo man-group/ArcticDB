@@ -31,12 +31,12 @@ VariantData unary_boolean(FullResult, OperationType operation);
 VariantData visit_unary_boolean(const VariantData& left, OperationType operation);
 
 template<typename Func>
-std::string unary_operation_to_string(Func&& func, std::string_view operand_str) {
+std::string unary_operation_to_string(const Func& func, std::string_view operand_str) {
     return fmt::format("{}({})", func, operand_str);
 }
 
 template<typename Func>
-VariantData unary_operator(const Value& val, Func&& func) {
+VariantData unary_operator(const Value& val, const Func& func) {
     auto output = std::make_unique<Value>();
     details::visit_type(val.data_type(), [&](auto val_tag) {
         using type_info = ScalarTypeInfo<decltype(val_tag)>;
@@ -58,7 +58,7 @@ VariantData unary_operator(const Value& val, Func&& func) {
 }
 
 template<typename Func>
-VariantData unary_operator(const ColumnWithStrings& col, Func&& func) {
+VariantData unary_operator(const ColumnWithStrings& col, const Func& func) {
     schema::check<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(
             !is_empty_type(col.column_->type().data_type()),
             "Empty column provided to unary operation {} ({})",
@@ -115,7 +115,7 @@ VariantData visit_unary_operator(const VariantData& left, Func&& func) {
 
 template<typename Func>
 requires util::any_of<std::remove_cvref_t<Func>, IsNullOperator, NotNullOperator>
-VariantData unary_comparator(const ColumnWithStrings& col, Func&& func) {
+VariantData unary_comparator(const ColumnWithStrings& col, Func func) {
     constexpr static bool is_null_operator = std::same_as<std::remove_cvref_t<Func>, IsNullOperator>;
 
     if (is_empty_type(col.column_->type().data_type())) {

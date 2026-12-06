@@ -92,7 +92,7 @@ inline std::optional<AtomKey> read_segment_with_keys(
 
 template<class Predicate>
 std::shared_ptr<VersionMapEntry> build_version_map_entry_with_predicate_iteration(
-        const std::shared_ptr<StreamSource>& store, Predicate&& predicate, const StreamId& stream_id,
+        const std::shared_ptr<StreamSource>& store, const Predicate& predicate, const StreamId& stream_id,
         const std::vector<KeyType>& key_types, bool perform_read_segment_with_keys = true
 ) {
 

@@ -138,7 +138,7 @@ inline void raise_if_unexpected_error(const Aws::S3::S3Error& err, const std::st
 template<class KeyBucketizer>
 void do_write_impl(
         KeySegmentPair& key_seg, const std::string& root_folder, const std::string& bucket_name,
-        S3ClientInterface& s3_client, KeyBucketizer&& bucketizer
+        S3ClientInterface& s3_client, const KeyBucketizer& bucketizer
 ) {
     ARCTICDB_SAMPLE(S3StorageWrite, 0)
 
@@ -179,7 +179,8 @@ void do_update_impl(
 template<class KeyBucketizer, class KeyDecoder>
 KeySegmentPair do_read_impl(
         VariantKey&& variant_key, const std::string& root_folder, const std::string& bucket_name,
-        const S3ClientInterface& s3_client, KeyBucketizer&& bucketizer, KeyDecoder&& key_decoder, ReadKeyOpts opts
+        const S3ClientInterface& s3_client, const KeyBucketizer& bucketizer, const KeyDecoder& key_decoder,
+        ReadKeyOpts opts
 ) {
     ARCTICDB_SAMPLE(S3StorageRead, 0)
     auto key_type = variant_key_type(variant_key);
@@ -352,7 +353,7 @@ inline std::vector<s3::FailedDelete> delete_objects_with_retry(
 template<class KeyBucketizer>
 void do_remove_impl(
         std::span<VariantKey> ks, const std::string& root_folder, const std::string& bucket_name,
-        S3ClientInterface& s3_client, KeyBucketizer&& bucketizer
+        S3ClientInterface& s3_client, const KeyBucketizer& bucketizer
 ) {
     ARCTICDB_SUBSAMPLE(S3StorageDeleteBatch, 0)
     boost::container::small_vector<FailedDelete, 1> failed_deletes;
@@ -396,10 +397,9 @@ void do_remove_impl(
     do_remove_impl(std::span(arr), root_folder, bucket_name, s3_client, std::forward<KeyBucketizer>(bucketizer));
 }
 
-template<class KeyBucketizer>
-void do_remove_no_batching_impl(
+inline void do_remove_no_batching_impl(
         std::span<VariantKey> ks, const std::string& root_folder, const std::string& bucket_name,
-        S3ClientInterface& s3_client, KeyBucketizer&& bucketizer
+        S3ClientInterface& s3_client, const FlatBucketizer& bucketizer
 ) {
     ARCTICDB_SUBSAMPLE(S3StorageDeleteNoBatching, 0)
 
@@ -445,10 +445,9 @@ void do_remove_no_batching_impl(
     );
 }
 
-template<class KeyBucketizer>
-void do_write_if_none_impl(
+inline void do_write_if_none_impl(
         KeySegmentPair& kv, const std::string& root_folder, const std::string& bucket_name,
-        S3ClientInterface& s3_client, KeyBucketizer&& bucketizer
+        S3ClientInterface& s3_client, const FlatBucketizer& bucketizer
 ) {
     ARCTICDB_SAMPLE(S3StorageWriteIfNone, 0)
     auto key_type = kv.key_type();
@@ -686,7 +685,7 @@ inline void do_visit_object_sizes_for_type_impl(
 template<class KeyBucketizer>
 bool do_key_exists_impl(
         const VariantKey& key, const std::string& root_folder, const std::string& bucket_name,
-        const S3ClientInterface& s3_client, KeyBucketizer&& b
+        const S3ClientInterface& s3_client, const KeyBucketizer& b
 ) {
     auto key_type = variant_key_type(key);
     auto key_type_dir = key_type_folder(root_folder, key_type);

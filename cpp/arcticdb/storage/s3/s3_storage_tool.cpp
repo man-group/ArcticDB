@@ -24,7 +24,7 @@
 namespace arcticdb::storage::s3 {
 
 template<class Visitor>
-void S3StorageTool::iterate_bucket(Visitor&& visitor, const std::string& prefix) {
+void S3StorageTool::iterate_bucket(const Visitor& visitor, const std::string& prefix) {
     Aws::S3::Model::ListObjectsV2Request objects_request;
     objects_request.WithBucket(bucket_name_.c_str());
     if (!prefix.empty())

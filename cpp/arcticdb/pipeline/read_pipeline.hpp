@@ -36,7 +36,7 @@ std::optional<CombinedQuery<ContainerType>> combine_filter_functions(std::vector
 inline SliceAndKey get_row(const index::IndexSegmentReader& isr, size_t row) { return isr.row(row); }
 
 template<class C>
-void foreach_active_bit(const util::BitSet& bs, C&& visitor) {
+void foreach_active_bit(const util::BitSet& bs, const C& visitor) {
     for (auto r = bs.first(); r != bs.end(); ++r) {
         visitor(*r);
     }

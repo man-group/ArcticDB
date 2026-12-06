@@ -127,7 +127,7 @@ StatsComparison adjust_for_missing(StatsComparison result, uint64_t missing_coun
 }
 
 template<typename Func>
-StatsComparison stats_comparator(const ColumnStatsValues& stats_lhs, const Value& val_rhs, Func&& func) {
+StatsComparison stats_comparator(const ColumnStatsValues& stats_lhs, const Value& val_rhs, const Func& func) {
     if (stats_lhs.column_absent) {
         return StatsComparison::NONE_MATCH;
     }
@@ -183,7 +183,9 @@ StatsComparison stats_comparator(const ColumnStatsValues& stats_lhs, const Value
 }
 
 template<typename Func>
-StatsComparison stats_comparator(const ColumnStatsValues& stats_lhs, const ColumnStatsValues& stats_rhs, Func&& func) {
+StatsComparison stats_comparator(
+        const ColumnStatsValues& stats_lhs, const ColumnStatsValues& stats_rhs, const Func& func
+) {
     if (stats_lhs.column_absent || stats_rhs.column_absent) {
         return StatsComparison::NONE_MATCH;
     }

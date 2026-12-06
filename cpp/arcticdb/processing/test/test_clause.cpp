@@ -118,7 +118,7 @@ TEST(Clause, AggregationEmptyColumn) {
 
 namespace aggregation_test {
 template<class T, class F>
-static void check_column(arcticdb::SegmentInMemory segment, std::string_view column_name, std::size_t ugv, F&& f) {
+static void check_column(arcticdb::SegmentInMemory segment, std::string_view column_name, std::size_t ugv, const F& f) {
     const auto column_index = segment.column_index(column_name);
     ASSERT_TRUE(column_index.has_value());
     const auto& column = segment.column(*column_index);

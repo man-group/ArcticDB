@@ -44,14 +44,14 @@ VariantData visit_binary_boolean(const VariantData& left, const VariantData& rig
 
 template<typename Func>
 inline std::string binary_operation_column_name(
-        std::string_view left_column, Func&& func, std::string_view right_column
+        std::string_view left_column, const Func& func, std::string_view right_column
 ) {
     return fmt::format("({} {} {})", left_column, func, right_column);
 }
 
 template<typename Func>
 std::string binary_operation_with_types_to_string(
-        std::string_view left, const TypeDescriptor& type_left, Func&& func, std::string_view right,
+        std::string_view left, const TypeDescriptor& type_left, const Func& func, std::string_view right,
         const TypeDescriptor& type_right, bool arguments_reversed = false
 ) {
     if (arguments_reversed) {
@@ -75,7 +75,7 @@ std::string binary_operation_with_types_to_string(
 }
 
 template<typename Func>
-VariantData binary_membership(const ColumnWithStrings& column_with_strings, ValueSet& value_set, Func&& func) {
+VariantData binary_membership(const ColumnWithStrings& column_with_strings, ValueSet& value_set, const Func& func) {
     if (is_empty_type(column_with_strings.column_->type().data_type())) {
         if constexpr (std::is_same_v<std::remove_reference_t<Func>, IsInOperator>) {
             return EmptyResult{};

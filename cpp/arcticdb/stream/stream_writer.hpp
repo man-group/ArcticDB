@@ -32,7 +32,7 @@ namespace pb = arcticdb::proto::descriptors;
 template<class Verifier, class IndexType>
 folly::Future<VariantKey> collect_and_commit(
         std::vector<folly::Future<VariantKey>>&& fut_keys, StreamId stream_id, KeyType key_type, VersionId version_id,
-        std::optional<IndexRange> specified_range, std::shared_ptr<StreamSink> store, Verifier&& verifier
+        std::optional<IndexRange> specified_range, std::shared_ptr<StreamSink> store, const Verifier& verifier
 ) {
 
     // Shared ptr here is used to keep the futures alive until the collect future is ready

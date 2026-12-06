@@ -129,7 +129,7 @@ struct TypedBlockEncoderImpl {
     };
 
     template<typename FunctorT>
-    static auto visit_encoder(const arcticdb::proto::encoding::VariantCodec& codec_opts, FunctorT&& f) {
+    static auto visit_encoder(const arcticdb::proto::encoding::VariantCodec& codec_opts, const FunctorT& f) {
         switch (codec_opts.codec_case()) {
         case arcticdb::proto::encoding::VariantCodec::kZstd:
             return f(EncoderTag<ZstdEncoder>());

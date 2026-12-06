@@ -355,7 +355,7 @@ struct ternary_operation_promoted_type {
 
 struct AbsOperator {
     template<typename T, typename V = typename unary_operation_promoted_type<T, AbsOperator>::type>
-    V apply(T t) {
+    V apply(T t) const {
         if constexpr (std::is_unsigned_v<T>)
             return t;
         else
@@ -365,7 +365,7 @@ struct AbsOperator {
 
 struct NegOperator {
     template<typename T, typename V = typename unary_operation_promoted_type<T, NegOperator>::type>
-    V apply(T t) {
+    V apply(T t) const {
         return -static_cast<V>(t);
     }
 };

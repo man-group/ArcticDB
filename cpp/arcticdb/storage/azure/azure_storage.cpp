@@ -119,20 +119,18 @@ static void do_write_impl(
     }
 }
 
-template<class KeyBucketizer>
 static void do_update_impl(
         KeySegmentPair& key_seg, const std::string& root_folder, AzureClientWrapper& azure_client,
-        KeyBucketizer&& bucketizer, const Azure::Storage::Blobs::UploadBlockBlobFromOptions& upload_option,
+        const FlatBucketizer& bucketizer, const Azure::Storage::Blobs::UploadBlockBlobFromOptions& upload_option,
         unsigned int request_timeout
 ) {
     // azure updates the key if it already exists
     do_write_impl(key_seg, root_folder, azure_client, bucketizer, upload_option, request_timeout);
 }
 
-template<class KeyBucketizer>
 static void do_read_impl(
         VariantKey&& variant_key, const ReadVisitor& visitor, const std::string& root_folder,
-        AzureClientWrapper& azure_client, KeyBucketizer&& bucketizer, ReadKeyOpts opts,
+        AzureClientWrapper& azure_client, const FlatBucketizer& bucketizer, ReadKeyOpts opts,
         const Azure::Storage::Blobs::DownloadBlobToOptions& download_option, unsigned int request_timeout
 ) {
     ARCTICDB_SAMPLE(AzureStorageRead, 0)
@@ -161,10 +159,9 @@ static void do_read_impl(
         throw KeyNotFoundException(*failed_read);
 }
 
-template<class KeyBucketizer>
 static KeySegmentPair do_read_impl(
         VariantKey&& variant_key, const std::string& root_folder, AzureClientWrapper& azure_client,
-        KeyBucketizer&& bucketizer, ReadKeyOpts opts,
+        const FlatBucketizer& bucketizer, ReadKeyOpts opts,
         const Azure::Storage::Blobs::DownloadBlobToOptions& download_option, unsigned int request_timeout
 ) {
     ARCTICDB_SAMPLE(AzureStorageRead, 0)
@@ -202,10 +199,9 @@ static KeySegmentPair do_read_impl(
     return KeySegmentPair{};
 }
 
-template<class KeyBucketizer>
 static void do_remove_impl(
         std::span<VariantKey> variant_keys, const std::string& root_folder, AzureClientWrapper& azure_client,
-        KeyBucketizer&& bucketizer, unsigned int request_timeout
+        const FlatBucketizer& bucketizer, unsigned int request_timeout
 ) {
     ARCTICDB_SUBSAMPLE(AzureStorageDeleteBatch, 0)
 

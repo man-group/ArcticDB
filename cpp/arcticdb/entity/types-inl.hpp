@@ -18,7 +18,7 @@ namespace arcticdb::entity {
 namespace details {
 
 template<class DimType, class Callable>
-constexpr auto visit_dim(DataType dt, Callable&& c) {
+constexpr auto visit_dim(DataType dt, const Callable& c) {
     switch (dt) {
 #define DT_CASE(__T__)                                                                                                 \
     case DataType::__T__:                                                                                              \
@@ -54,7 +54,7 @@ constexpr auto visit_dim(DataType dt, Callable&& c) {
 }
 
 template<class Callable>
-auto visit_type(DataType dt, Callable&& c) {
+auto visit_type(DataType dt, const Callable& c) {
     switch (dt) {
 #define DT_CASE(__T__)                                                                                                 \
     case DataType::__T__:                                                                                              \
@@ -90,7 +90,7 @@ auto visit_type(DataType dt, Callable&& c) {
 }
 
 template<class Callable>
-constexpr auto visit_scalar(TypeDescriptor type_descriptor, Callable&& callable) {
+constexpr auto visit_scalar(TypeDescriptor type_descriptor, const Callable& callable) {
     switch (type_descriptor.dimension()) {
     case Dimension::Dim0:
         return details::visit_dim<DimensionTag<Dimension::Dim0>>(type_descriptor.data_type(), callable);
@@ -104,7 +104,7 @@ constexpr auto visit_scalar(TypeDescriptor type_descriptor, Callable&& callable)
 } // namespace details
 
 template<class Callable>
-constexpr auto TypeDescriptor::visit_tag(Callable&& callable) const {
+constexpr auto TypeDescriptor::visit_tag(const Callable& callable) const {
     switch (dimension_) {
     case Dimension::Dim0:
         return details::visit_dim<DimensionTag<Dimension::Dim0>>(data_type_, callable);

@@ -263,12 +263,12 @@ constexpr KeyType get_key_type_for_index_stream(const StreamId&) { return KeyTyp
 const char* get_key_description(KeyType type);
 
 template<typename Function>
-constexpr auto foreach_key_type_read_precedence(Function&& func) {
+constexpr auto foreach_key_type_read_precedence(const Function& func) {
     rng::for_each(key_types_read_precedence(), func);
 }
 
 template<typename Function>
-constexpr auto foreach_key_type_write_precedence(Function&& func) {
+constexpr auto foreach_key_type_write_precedence(const Function& func) {
     rng::for_each(key_types_write_precedence(), func);
 }
 
@@ -278,7 +278,7 @@ inline KeyType key_type_from_int(int type_num) {
 }
 
 template<typename Function>
-auto foreach_key_type(Function&& func) {
+auto foreach_key_type(const Function& func) {
     for (int k = 1; k < int(KeyType::UNDEFINED); ++k) {
         func(key_type_from_int(k));
     }

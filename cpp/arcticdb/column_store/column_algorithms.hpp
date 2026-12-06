@@ -365,7 +365,7 @@ requires(ID == IteratorDensity::DENSE) && (TDT::dimension() == Dimension::Dim0) 
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> bound_search(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value,
-        IsBeforeAnswer&& is_before, WithinBlockBisect&& bisect
+        const IsBeforeAnswer& is_before, const WithinBlockBisect& bisect
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     util::check(begin.parent() == end.parent(), "bound_search: begin and end have different parents");
@@ -424,7 +424,7 @@ requires(ID == IteratorDensity::DENSE) && (TDT::dimension() == Dimension::Dim0) 
 std::pair<ColumnData::ColumnDataIterator<TDT, IT, ID, true>, ColumnData::ColumnDataIterator<TDT, IT, ID, true>> gallop_bracket(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value,
-        IsBeforeAnswer&& is_before
+        const IsBeforeAnswer& is_before
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     if (begin == end) {

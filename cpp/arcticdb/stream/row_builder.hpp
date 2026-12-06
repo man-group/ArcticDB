@@ -69,7 +69,7 @@ class RowBuilder {
     }
 
     template<class RowBuilderSetter>
-    void operator()(RowBuilderSetter&& setter) {
+    void operator()(const RowBuilderSetter& setter) {
         SCOPE_FAIL { rollback_row(); };
         setter(*this);
         end_row();

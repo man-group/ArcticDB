@@ -148,7 +148,7 @@ class StreamReader {
     }
 
     template<class Visitor>
-    void foreach_row(Visitor&& visitor) {
+    void foreach_row(const Visitor& visitor) {
         auto it = iterator_rows();
         for (auto opt_val = it.next(); opt_val; opt_val = it.next()) {
             visitor(*opt_val);
