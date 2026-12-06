@@ -495,7 +495,7 @@ TEST_F(S3StorageFixture, test_list_directory_bucket_success) {
         write_in_store(store, symbol_matching_prefix);
         symbols.emplace(symbol_matching_prefix);
         auto symbol_not_matching_prefix = fmt::format("blah_{}_{}", prefix, i);
-        write_in_store(store, symbol_matching_prefix);
+        write_in_store(store, symbol_not_matching_prefix);
     }
     ASSERT_EQ(list_in_store(store, KeyType::TABLE_DATA, prefix), symbols);
     ASSERT_TRUE(store.directory_bucket());
@@ -514,7 +514,7 @@ TEST_F(S3StorageFixture, test_list_directory_bucket_failure) {
         write_in_store(store, symbol_matching_prefix);
         symbols.emplace(symbol_matching_prefix);
         auto symbol_not_matching_prefix = fmt::format("blah_{}_{}", prefix, i);
-        write_in_store(store, symbol_matching_prefix);
+        write_in_store(store, symbol_not_matching_prefix);
     }
     ASSERT_THROW(list_in_store(store, KeyType::TABLE_DATA, prefix), UnexpectedS3ErrorException);
     ASSERT_FALSE(store.directory_bucket());
