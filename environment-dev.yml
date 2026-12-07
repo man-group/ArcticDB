@@ -73,6 +73,8 @@ dependencies:
   - werkzeug <4
   # 5.2.6 returns 500 on HEAD /, breaking test_rate_limit
   - moto <5.2.6
+  # 1.0.6 rejects control chars, so moto returns 500 instead of NoSuchKey for such keys
+  - xmltodict <1.0.6
   - mock
   # msgpack 0.5.0 is required for strict_types argument, needed for correct pickling fallback
   - msgpack-python >=0.5.0
