@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.1.1/release_notes/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.2.0/release_notes/">
       
       
         <link rel="prev" href="../history/">
@@ -526,6 +526,17 @@
       Table of contents
     </label>
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#v7-2-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        v7.2.0
+      
+    </span>
+  </a>
+  
+</li>
       
         <li class="md-nav__item">
   <a href="#v7-1-1" class="md-nav__link">
@@ -3495,16 +3506,26 @@
 
 <h1 id="release-notes">Release Notes<a class="headerlink" href="#release-notes" title="Permanent link">&para;</a></h1>
 <p>Release notes for every stable ArcticDB release, from <a href="https://github.com/man-group/ArcticDB/releases">GitHub Releases</a>.</p>
+<h2 id="v7-2-0">v7.2.0<a class="headerlink" href="#v7-2-0" title="Permanent link">&para;</a></h2>
+<p><em>Released 2026-12-07</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v7.2.0">GitHub release</a></p>
+<h4 id="features">🚀 Features<a class="headerlink" href="#features" title="Permanent link">&para;</a></h4>
+<ul>
+<li>Implement pickle on failure as a kwarg override (<a href="https://github.com/man-group/ArcticDB/issues/3593">#3593</a>)</li>
+</ul>
+<h4 id="fixes">🐛 Fixes<a class="headerlink" href="#fixes" title="Permanent link">&para;</a></h4>
+<ul>
+<li>Allow disabling the all-null column log with VersionStore.LogAllNullColumns (<a href="https://github.com/man-group/ArcticDB/issues/3596">#3596</a>)</li>
+</ul>
 <h2 id="v7-1-1">v7.1.1<a class="headerlink" href="#v7-1-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-12-01</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v7.1.1">GitHub release</a></p>
 <p>Includes all changes since v7.0.0; v7.1.0 was not released.</p>
-<h4 id="features">🚀 Features<a class="headerlink" href="#features" title="Permanent link">&para;</a></h4>
+<h4 id="features_1">🚀 Features<a class="headerlink" href="#features_1" title="Permanent link">&para;</a></h4>
 <ul>
 <li>S3: retry GET requests on response checksum mismatch (<a href="https://github.com/man-group/ArcticDB/issues/3510">#3510</a>)</li>
 <li>Make merge updates work with sparse data. Both sparse targets and sparse source are implemented. (<a href="https://github.com/man-group/ArcticDB/issues/3492">#3492</a>)</li>
 <li>Create only one AwsEventLoop thread by default (<a href="https://github.com/man-group/ArcticDB/issues/3594">#3594</a>)</li>
 </ul>
-<h4 id="fixes">🐛 Fixes<a class="headerlink" href="#fixes" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_1">🐛 Fixes<a class="headerlink" href="#fixes_1" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Refactor merge updates to use SegmentInMemory for source data (<a href="https://github.com/man-group/ArcticDB/issues/3513">#3513</a>)</li>
 <li>Hash based matching for merge (<a href="https://github.com/man-group/ArcticDB/issues/3525">#3525</a>)</li>
@@ -3612,7 +3633,7 @@ combinations than before.</li>
     values breaks. <code>write_pickle</code> stores PyArrow and Polars input natively instead of pickling it.</p>
 </li>
 </ol>
-<h4 id="fixes_1">🐛 Fixes<a class="headerlink" href="#fixes_1" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_2">🐛 Fixes<a class="headerlink" href="#fixes_2" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Retry S3 batch deletes for objects rejected with a transient error (<a href="https://github.com/man-group/ArcticDB/issues/3500">#3500</a>)</li>
 <li><code>finalize_staged_data</code> could segfault when appending to an empty frame with <code>validate_index=True</code>.</li>
@@ -3623,20 +3644,20 @@ combinations than before.</li>
 </ul>
 <h2 id="v6-28-3">v6.28.3<a class="headerlink" href="#v6-28-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-11-02</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.28.3">GitHub release</a></p>
-<h4 id="fixes_2">🐛 Fixes<a class="headerlink" href="#fixes_2" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_3">🐛 Fixes<a class="headerlink" href="#fixes_3" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix use-after-free in AsyncStore::remove_keys when a delete chunk fails (<a href="https://github.com/man-group/ArcticDB/issues/3479">#3479</a>)</li>
 <li>Patch AWS SDK curl WriteData to avoid locale mutex contention on S3 GetObject (<a href="https://github.com/man-group/ArcticDB/issues/3488">#3488</a>)</li>
 </ul>
 <h2 id="v6-28-2">v6.28.2<a class="headerlink" href="#v6-28-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-10-26</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.28.2">GitHub release</a></p>
-<h4 id="fixes_3">🐛 Fixes<a class="headerlink" href="#fixes_3" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_4">🐛 Fixes<a class="headerlink" href="#fixes_4" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix columns stats for string columns (<a href="https://github.com/man-group/ArcticDB/issues/3424">#3424</a>)</li>
 </ul>
 <h2 id="v6-28-1">v6.28.1<a class="headerlink" href="#v6-28-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-10-20</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.28.1">GitHub release</a></p>
-<h4 id="fixes_4">🐛 Fixes<a class="headerlink" href="#fixes_4" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_5">🐛 Fixes<a class="headerlink" href="#fixes_5" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix LibraryOptions/EnterpriseLibraryOptions.<strong>eq</strong> crashing on non-matching types (<a href="https://github.com/man-group/ArcticDB/issues/3442">#3442</a>)</li>
 </ul>
@@ -3645,53 +3666,53 @@ combinations than before.</li>
 <p>There are no user facing changes in this version</p>
 <h2 id="v6-27-1">v6.27.1<a class="headerlink" href="#v6-27-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-10-06</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.27.1">GitHub release</a></p>
-<h4 id="features_1">🚀 Features<a class="headerlink" href="#features_1" title="Permanent link">&para;</a></h4>
+<h4 id="features_2">🚀 Features<a class="headerlink" href="#features_2" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Revert defaults for new S3 configurations (<a href="https://github.com/man-group/ArcticDB/issues/3443">#3443</a>)</li>
 </ul>
-<h4 id="fixes_5">🐛 Fixes<a class="headerlink" href="#fixes_5" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_6">🐛 Fixes<a class="headerlink" href="#fixes_6" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add deprecation warnings for the staged parameter of write and write_pickle methods of the Library class (<a href="https://github.com/man-group/ArcticDB/issues/3420">#3420</a>)</li>
 </ul>
 <h2 id="v6-26-0">v6.26.0<a class="headerlink" href="#v6-26-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-09-14</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.26.0">GitHub release</a></p>
-<h4 id="fixes_6">🐛 Fixes<a class="headerlink" href="#fixes_6" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_7">🐛 Fixes<a class="headerlink" href="#fixes_7" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Performance Improvement on VAST storage: Set CURLOPT_DNS_SHUFFLE_ADDRESSES in our S3 client (<a href="https://github.com/man-group/ArcticDB/issues/3345">#3345</a>)</li>
 </ul>
 <h2 id="v6-25-0">v6.25.0<a class="headerlink" href="#v6-25-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-09-09</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.25.0">GitHub release</a></p>
-<h4 id="features_2">🚀 Features<a class="headerlink" href="#features_2" title="Permanent link">&para;</a></h4>
+<h4 id="features_3">🚀 Features<a class="headerlink" href="#features_3" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Read and write support for arrow-backed string dtype (<a href="https://github.com/man-group/ArcticDB/issues/3242">#3242</a>)</li>
 <li>Make prune_previous a library option (<a href="https://github.com/man-group/ArcticDB/issues/3340">#3340</a>)</li>
 <li>Enhancement 18053144964: fix get description output with arrow written data (<a href="https://github.com/man-group/ArcticDB/issues/3337">#3337</a>)</li>
 <li>Enhancement 11864701485: arrow string formatting norm metadata (<a href="https://github.com/man-group/ArcticDB/issues/3333">#3333</a>)</li>
 </ul>
-<h4 id="fixes_7">🐛 Fixes<a class="headerlink" href="#fixes_7" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_8">🐛 Fixes<a class="headerlink" href="#fixes_8" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bound processing pipeline memory use (<a href="https://github.com/man-group/ArcticDB/issues/3191">#3191</a>)</li>
 </ul>
 <h2 id="v6-24-0">v6.24.0<a class="headerlink" href="#v6-24-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-09-02</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.24.0">GitHub release</a></p>
-<h4 id="fixes_8">🐛 Fixes<a class="headerlink" href="#fixes_8" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_9">🐛 Fixes<a class="headerlink" href="#fixes_9" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Log a warning in a process using arcticdb that forks, from Python 3.12+ on Linux (<a href="https://github.com/man-group/ArcticDB/issues/3295">#3295</a>)</li>
 </ul>
 <h2 id="v6-23-0">v6.23.0<a class="headerlink" href="#v6-23-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-08-17</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.23.0">GitHub release</a></p>
-<h4 id="features_3">🚀 Features<a class="headerlink" href="#features_3" title="Permanent link">&para;</a></h4>
+<h4 id="features_4">🚀 Features<a class="headerlink" href="#features_4" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add compact_data_batch method (<a href="https://github.com/man-group/ArcticDB/pull/3291">#3291</a>)<br />
 This is multi-symbol equivalent of compact_data for defragmenting data chunks on disk.</li>
 </ul>
-<h4 id="fixes_9">🐛 Fixes<a class="headerlink" href="#fixes_9" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_10">🐛 Fixes<a class="headerlink" href="#fixes_10" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add MD5 checksum variant of DeleteObjectsRequest for S3 storage (<a href="https://github.com/man-group/ArcticDB/issues/3259">#3259</a>)</li>
 </ul>
 <h2 id="v6-22-0">v6.22.0<a class="headerlink" href="#v6-22-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-08-10</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.22.0">GitHub release</a></p>
-<h4 id="features_4">🚀 Features<a class="headerlink" href="#features_4" title="Permanent link">&para;</a></h4>
+<h4 id="features_5">🚀 Features<a class="headerlink" href="#features_5" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Support compact_data arg in append_batch (<a href="https://github.com/man-group/ArcticDB/issues/3270">#3270</a>)</li>
 </ul>
@@ -3701,7 +3722,7 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-21-0">v6.21.0<a class="headerlink" href="#v6-21-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-08-04</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.21.0">GitHub release</a></p>
-<h4 id="fixes_10">🐛 Fixes<a class="headerlink" href="#fixes_10" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_11">🐛 Fixes<a class="headerlink" href="#fixes_11" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bug fix for query builder filtering with ISIN filters over sets with duplicate str representations (<a href="https://github.com/man-group/ArcticDB/issues/3201">#3201</a>)</li>
 <li>Fix macOS 15 <code>ImportError: Symbol not found: __hash_memory</code> on mac back-deployed wheels (<a href="https://github.com/man-group/ArcticDB/issues/3243">#3243</a>)</li>
@@ -3723,23 +3744,23 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </code></pre></div>
 <h2 id="v6-20-0">v6.20.0<a class="headerlink" href="#v6-20-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-07-29</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.20.0">GitHub release</a></p>
-<h4 id="features_5">🚀 Features<a class="headerlink" href="#features_5" title="Permanent link">&para;</a></h4>
+<h4 id="features_6">🚀 Features<a class="headerlink" href="#features_6" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Enhancement 9929831600: arrow timezone support (<a href="https://github.com/man-group/ArcticDB/issues/3225">#3225</a>)</li>
 <li>Enhancement 12036593840: append inline defrag post refactors (<a href="https://github.com/man-group/ArcticDB/issues/3208">#3208</a>)</li>
 </ul>
-<h4 id="fixes_11">🐛 Fixes<a class="headerlink" href="#fixes_11" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_12">🐛 Fixes<a class="headerlink" href="#fixes_12" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add NaN and NULL count to MIN/MAX stats (<a href="https://github.com/man-group/ArcticDB/issues/3139">#3139</a>)</li>
 <li>Performance 12498089633: Make more index key reading async (<a href="https://github.com/man-group/ArcticDB/issues/3237">#3237</a>)</li>
 </ul>
 <h2 id="v6-19-0">v6.19.0<a class="headerlink" href="#v6-19-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-07-21</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.19.0">GitHub release</a></p>
-<h4 id="features_6">🚀 Features<a class="headerlink" href="#features_6" title="Permanent link">&para;</a></h4>
+<h4 id="features_7">🚀 Features<a class="headerlink" href="#features_7" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Upgrade LMDB 0.9.22 → 0.9.35 and patch for CVE-2019-16224..16228 (<a href="https://github.com/man-group/ArcticDB/issues/3163">#3163</a>)</li>
 </ul>
-<h4 id="fixes_12">🐛 Fixes<a class="headerlink" href="#fixes_12" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_13">🐛 Fixes<a class="headerlink" href="#fixes_13" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Persist metadata when appending or updating empty frames, and skip writing unnecessary symbol list keys (<a href="https://github.com/man-group/ArcticDB/issues/3214">#3214</a>)<ul>
 <li>Note that this is a behaviour change. Previously, when an empty dataframe was provided to append or update (or batch variations thereof), a warning would be logged and no new version was created. In particular, this meant that the provided metadata was not persisted</li>
@@ -3757,18 +3778,18 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-18-6">v6.18.6<a class="headerlink" href="#v6-18-6" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-07-13</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.18.6">GitHub release</a></p>
-<h4 id="fixes_13">🐛 Fixes<a class="headerlink" href="#fixes_13" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_14">🐛 Fixes<a class="headerlink" href="#fixes_14" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Correct Raises docstring for missing versions in concat and extend test coverage (<a href="https://github.com/man-group/ArcticDB/pull/3211">https://github.com/man-group/ArcticDB/pull/3211</a>)</li>
 <li>Throw appropriate exceptions on mixed object column types (<a href="https://github.com/man-group/ArcticDB/pull/3212">https://github.com/man-group/ArcticDB/pull/3212</a>)</li>
 </ul>
 <h2 id="v6-18-5">v6.18.5<a class="headerlink" href="#v6-18-5" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-07-06</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.18.5">GitHub release</a></p>
-<h4 id="features_7">🚀 Features<a class="headerlink" href="#features_7" title="Permanent link">&para;</a></h4>
+<h4 id="features_8">🚀 Features<a class="headerlink" href="#features_8" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Propagate SortedValue to Polars set_sorted() on index column (<a href="https://github.com/man-group/ArcticDB/issues/3049">#3049</a>)</li>
 </ul>
-<h4 id="fixes_14">🐛 Fixes<a class="headerlink" href="#fixes_14" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_15">🐛 Fixes<a class="headerlink" href="#fixes_15" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bugfix 12337436632: do not orphan data keys in append/update when schemas mismatch (<a href="https://github.com/man-group/ArcticDB/issues/3187">#3187</a>)</li>
 <li>Allow compacting numpy arrays (<a href="https://github.com/man-group/ArcticDB/issues/3189">#3189</a>)</li>
@@ -3784,7 +3805,7 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-18-3">v6.18.3<a class="headerlink" href="#v6-18-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-06-22</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.18.3">GitHub release</a></p>
-<h4 id="fixes_15">🐛 Fixes<a class="headerlink" href="#fixes_15" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_16">🐛 Fixes<a class="headerlink" href="#fixes_16" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Banning backslash in azure storage (<a href="https://github.com/man-group/ArcticDB/issues/3160">#3160</a>)</li>
 </ul>
@@ -3796,24 +3817,24 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 <li>Resampling performance improvement and sparse aggregation columns support (<a href="https://github.com/man-group/ArcticDB/issues/3062">#3062</a>)</li>
 <li>Submit delete batches in parallel (<a href="https://github.com/man-group/ArcticDB/issues/3123">#3123</a>)</li>
 </ul>
-<h4 id="fixes_16">🐛 Fixes<a class="headerlink" href="#fixes_16" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_17">🐛 Fixes<a class="headerlink" href="#fixes_17" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Route AWS SDK S3 logs to stderr by default (<a href="https://github.com/man-group/ArcticDB/issues/3149">#3149</a>)</li>
 </ul>
 <h2 id="v6-18-1">v6.18.1<a class="headerlink" href="#v6-18-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-06-08</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.18.1">GitHub release</a></p>
-<h4 id="fixes_17">🐛 Fixes<a class="headerlink" href="#fixes_17" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_18">🐛 Fixes<a class="headerlink" href="#fixes_18" title="Permanent link">&para;</a></h4>
 <ul>
 <li>[Bugfix] Fix wrong column naming after append and update when the DataFrame has non-string column name (<a href="https://github.com/man-group/ArcticDB/issues/3090">#3090</a>)</li>
 </ul>
 <h2 id="v6-18-0">v6.18.0<a class="headerlink" href="#v6-18-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-06-01</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.18.0">GitHub release</a></p>
-<h4 id="features_8">🚀 Features<a class="headerlink" href="#features_8" title="Permanent link">&para;</a></h4>
+<h4 id="features_9">🚀 Features<a class="headerlink" href="#features_9" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fully support compact_data and deprecate old methods (<a href="https://github.com/man-group/ArcticDB/issues/3119">#3119</a>)</li>
 <li>Implement POW operator in the QueryBuilder(<a href="https://github.com/man-group/ArcticDB/issues/3045">#3045</a>)</li>
 </ul>
-<h4 id="fixes_18">🐛 Fixes<a class="headerlink" href="#fixes_18" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_19">🐛 Fixes<a class="headerlink" href="#fixes_19" title="Permanent link">&para;</a></h4>
 <ul>
 <li>add_to_snapshot does not work with negative version (<a href="https://github.com/man-group/ArcticDB/issues/3056">#3056</a>)</li>
 <li>Be consistent with NaN when filtering on NaT values (<a href="https://github.com/man-group/ArcticDB/issues/3085">#3085</a>)</li>
@@ -3828,12 +3849,12 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 <p><a href="https://github.com/man-group/ArcticDB/issues/3085">#3085</a> Changes the way query builder handles <code>NaT</code> in filtering. From now on it will use <code>NaN</code>-like semantics - <code>NaT</code> OP ANYTHING is false for any OP other than !=, for which <code>NaT</code> != ANYTHING is true. For code samples and detailed info see  <a href="https://github.com/man-group/ArcticDB/pull/3085">#3085</a>'s PR description.</p>
 <h2 id="v6-17-0">v6.17.0<a class="headerlink" href="#v6-17-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-05-18</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.17.0">GitHub release</a></p>
-<h4 id="features_9">🚀 Features<a class="headerlink" href="#features_9" title="Permanent link">&para;</a></h4>
+<h4 id="features_10">🚀 Features<a class="headerlink" href="#features_10" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Support sparse data in compact_data_experimental (<a href="https://github.com/man-group/ArcticDB/pull/3059">#3059</a>)</li>
 <li>Adds method to check what the effect of calling compact_data_experimental would be (<a href="https://github.com/man-group/ArcticDB/pull/3063">#3063</a>)</li>
 </ul>
-<h4 id="fixes_19">🐛 Fixes<a class="headerlink" href="#fixes_19" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_20">🐛 Fixes<a class="headerlink" href="#fixes_20" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add Arrow NaT handling (<a href="https://github.com/man-group/ArcticDB/pull/3032">#3032</a>)</li>
 <li>Add warning message to various v1 read and write APIs (<a href="https://github.com/man-group/ArcticDB/pull/3089">#3089</a>)</li>
@@ -3842,11 +3863,11 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-16-0">v6.16.0<a class="headerlink" href="#v6-16-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-05-11</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.16.0">GitHub release</a></p>
-<h4 id="features_10">🚀 Features<a class="headerlink" href="#features_10" title="Permanent link">&para;</a></h4>
+<h4 id="features_11">🚀 Features<a class="headerlink" href="#features_11" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Improve version map cache validation for as_of queries by version and timestamp (<a href="https://github.com/man-group/ArcticDB/issues/2894">#2894</a>)</li>
 </ul>
-<h4 id="fixes_20">🐛 Fixes<a class="headerlink" href="#fixes_20" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_21">🐛 Fixes<a class="headerlink" href="#fixes_21" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Improve batch reads performance on Windows (<a href="https://github.com/man-group/ArcticDB/issues/3048">#3048</a>)</li>
 <li>Fix small performance regression reading None / NaN columns after Folly upgrade (<a href="https://github.com/man-group/ArcticDB/issues/3055">#3055</a>)</li>
@@ -3855,17 +3876,17 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-15-0">v6.15.0<a class="headerlink" href="#v6-15-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-05-04</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.15.0">GitHub release</a></p>
-<h4 id="features_11">🚀 Features<a class="headerlink" href="#features_11" title="Permanent link">&para;</a></h4>
+<h4 id="features_12">🚀 Features<a class="headerlink" href="#features_12" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Enhancement 11460943163: defrag dynamic schema (<a href="https://github.com/man-group/ArcticDB/issues/3029">#3029</a>)</li>
 </ul>
 <h2 id="v6-14-0">v6.14.0<a class="headerlink" href="#v6-14-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-04-29</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.14.0">GitHub release</a></p>
-<h4 id="features_12"><img alt="🚀" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f680.svg" title=":rocket:" /> Features<a class="headerlink" href="#features_12" title="Permanent link">&para;</a></h4>
+<h4 id="features_13"><img alt="🚀" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f680.svg" title=":rocket:" /> Features<a class="headerlink" href="#features_13" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Validate kwargs provided to <code>NativeVersionStore</code> APIs and raise if invalid kwargs are provided (<a href="https://github.com/man-group/ArcticDB/issues/3035">#3035</a>). Permit <code>allow_secondary</code>. The exception can be flipped to a warning log by setting the env var <code>ARCTICDB_DISABLE_KWARG_VALIDATION=1</code>.</li>
 </ul>
-<h4 id="fixes_21"><img alt="🐛" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f41b.svg" title=":bug:" /> Fixes<a class="headerlink" href="#fixes_21" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_22"><img alt="🐛" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f41b.svg" title=":bug:" /> Fixes<a class="headerlink" href="#fixes_22" title="Permanent link">&para;</a></h4>
 <ul>
 <li><img alt="⚠" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/26a0.svg" title=":warning:" /> Minor API change - Use <code>UnsortedDataException</code> not <code>SortingException</code> in update (<a href="https://github.com/man-group/ArcticDB/issues/3043">#3043</a>). Note that <code>UnsortedDataException</code> is a sub-type of <code>SortingException</code> so we don't expect breaks from this. The only case affected would be if you have code that wanted to handle all sorting exceptions other than those from <code>update</code>, which seems very improbable. We now consistently use <code>UnsortedDataException</code> throughout our APIs.</li>
 <li>Document our symbol name validation rules in faq.md (<a href="https://github.com/man-group/ArcticDB/issues/3022">#3022</a>)</li>
@@ -3876,30 +3897,30 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 <ul>
 <li>Improve performance of delete_batch (<a href="https://github.com/man-group/ArcticDB/issues/2999">#2999</a>)</li>
 </ul>
-<h4 id="fixes_22">🐛 Fixes<a class="headerlink" href="#fixes_22" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_23">🐛 Fixes<a class="headerlink" href="#fixes_23" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix seg fault in <code>lib.read</code> due to race condition in exception handling after network error (<a href="https://github.com/man-group/ArcticDB/issues/3004">#3004</a>)</li>
 </ul>
 <h2 id="v6-12-1">v6.12.1<a class="headerlink" href="#v6-12-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-04-15</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.12.1">GitHub release</a></p>
-<h4 id="fixes_23">🐛 Fixes<a class="headerlink" href="#fixes_23" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_24">🐛 Fixes<a class="headerlink" href="#fixes_24" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Improve Windows timezone error message for Arrow output (<a href="https://github.com/man-group/ArcticDB/pull/3001">https://github.com/man-group/ArcticDB/pull/3001</a>)</li>
 <li>Preserve runtime configuration when multiprocessing with spawn/forkserver (<a href="https://github.com/man-group/ArcticDB/pull/2995">https://github.com/man-group/ArcticDB/pull/2995</a>)</li>
 </ul>
 <h2 id="v6-11-1">v6.11.1<a class="headerlink" href="#v6-11-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-03-30</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.11.1">GitHub release</a></p>
-<h4 id="fixes_24">🐛 Fixes<a class="headerlink" href="#fixes_24" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_25">🐛 Fixes<a class="headerlink" href="#fixes_25" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fixes for number of IO operations performed by index only reads (<a href="https://github.com/man-group/ArcticDB/issues/2942">#2942</a>)</li>
 </ul>
 <h2 id="v6-11-0">v6.11.0<a class="headerlink" href="#v6-11-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-03-23</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.11.0">GitHub release</a></p>
-<h4 id="features_13">🚀 Features<a class="headerlink" href="#features_13" title="Permanent link">&para;</a></h4>
+<h4 id="features_14">🚀 Features<a class="headerlink" href="#features_14" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Validate kwargs passed to NativeVersionStore methods (<a href="https://github.com/man-group/ArcticDB/issues/2936">#2936</a>)</li>
 </ul>
-<h4 id="fixes_25">🐛 Fixes<a class="headerlink" href="#fixes_25" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_26">🐛 Fixes<a class="headerlink" href="#fixes_26" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix reading of sparse string columns as Arrow (<a href="https://github.com/man-group/ArcticDB/issues/2932">#2932</a>)</li>
 <li>Match on multiple columns in merge updates (<a href="https://github.com/man-group/ArcticDB/issues/2926">#2926</a>)</li>
@@ -3907,7 +3928,7 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-10-2">v6.10.2<a class="headerlink" href="#v6-10-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-03-16</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.10.2">GitHub release</a></p>
-<h4 id="fixes_26">🐛 Fixes<a class="headerlink" href="#fixes_26" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_27">🐛 Fixes<a class="headerlink" href="#fixes_27" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Include <code>malloc.h</code> to have <code>malloc_trim</code>'s declaration (<a href="https://github.com/man-group/ArcticDB/issues/2946">#2946</a>)</li>
 <li>Remove redundant move in initialization (<a href="https://github.com/man-group/ArcticDB/issues/2885">#2885</a>)</li>
@@ -3916,13 +3937,13 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-10-1">v6.10.1<a class="headerlink" href="#v6-10-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-03-12</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.10.1">GitHub release</a></p>
-<h4 id="fixes_27">🐛 Fixes<a class="headerlink" href="#fixes_27" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_28">🐛 Fixes<a class="headerlink" href="#fixes_28" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Do not log a warning when reading a non-existent storage lock (<a href="https://github.com/man-group/ArcticDB/issues/2937">#2937</a>)</li>
 </ul>
 <h2 id="v6-10-0">v6.10.0<a class="headerlink" href="#v6-10-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-03-02</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.10.0">GitHub release</a></p>
-<h4 id="features_14">🚀 Features<a class="headerlink" href="#features_14" title="Permanent link">&para;</a></h4>
+<h4 id="features_15">🚀 Features<a class="headerlink" href="#features_15" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Experimental lazy dataframe collect schema (<a href="https://github.com/man-group/ArcticDB/issues/2906">#2906</a>)</li>
 </ul>
@@ -3930,13 +3951,13 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 <ul>
 <li>Improve <code>read(output_format="pyarrow")</code> performance for bool columns (<a href="https://github.com/man-group/ArcticDB/issues/2883">#2883</a>)</li>
 </ul>
-<h4 id="fixes_28">🐛 Fixes<a class="headerlink" href="#fixes_28" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_29">🐛 Fixes<a class="headerlink" href="#fixes_29" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix import alongside <code>matplotlib</code> (<a href="https://github.com/man-group/ArcticDB/issues/2918">#2918</a>)</li>
 </ul>
 <h2 id="v6-9-2">v6.9.2<a class="headerlink" href="#v6-9-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-02-23</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.9.2">GitHub release</a></p>
-<h4 id="features_15">🚀 Features<a class="headerlink" href="#features_15" title="Permanent link">&para;</a></h4>
+<h4 id="features_16">🚀 Features<a class="headerlink" href="#features_16" title="Permanent link">&para;</a></h4>
 <p><strong>- Implementation of experimental merge capability in ArcticDB (<a href="https://github.com/man-group/ArcticDB/issues/2890">#2890</a>)</strong><br />
 ⚠️ The API is under development. It is not subject to semver and can change even in minor or patch versions. The function is named <code>merge_experimental</code>, but will be renamed to <code>merge</code> when the API becomes stable.</p>
 <p>The merge API offers a straightforward way for users to modify or insert specific rows in their data.</p>
@@ -4045,7 +4066,7 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </tbody>
 </table>
 <p><a href="https://github.com/man-group/ArcticDB/blob/master/docs/mkdocs/docs/notebooks/ArcticDB_merge.ipynb"><strong>Demo notebook with more example usage and current limitations</strong></a></p>
-<h4 id="fixes_29">🐛 Fixes<a class="headerlink" href="#fixes_29" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_30">🐛 Fixes<a class="headerlink" href="#fixes_30" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix list_versions bug - include versions of symbols that have been deleted but are kept alive by a snapshot (<a href="https://github.com/man-group/ArcticDB/issues/2864">#2864</a>)</li>
 <li>Fix <code>read(output_format=Arrow)</code> when a column contains only empty strings (<a href="https://github.com/man-group/ArcticDB/issues/2871">#2871</a>)</li>
@@ -4063,7 +4084,7 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 <li>Pin to Pandas&lt;3 for now (<a href="https://github.com/man-group/ArcticDB/issues/2865">#2865</a>)</li>
 <li>Upgrade curl to &gt;=8.18 (<a href="https://github.com/man-group/ArcticDB/issues/2853">#2853</a>)</li>
 </ul>
-<h4 id="fixes_30">🐛 Fixes<a class="headerlink" href="#fixes_30" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_31">🐛 Fixes<a class="headerlink" href="#fixes_31" title="Permanent link">&para;</a></h4>
 <ul>
 <li>conda-build: Relax <code>libprotobuf</code>'s specification (<a href="https://github.com/man-group/ArcticDB/issues/2835">#2835</a>)</li>
 <li>docs: Update prebuilt binary availability (<a href="https://github.com/man-group/ArcticDB/issues/2813">#2813</a>)</li>
@@ -4074,18 +4095,18 @@ This is multi-symbol equivalent of compact_data for defragmenting data chunks on
 </ul>
 <h2 id="v6-8-0">v6.8.0<a class="headerlink" href="#v6-8-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-01-28</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.8.0">GitHub release</a></p>
-<h4 id="features_16">🚀 Features<a class="headerlink" href="#features_16" title="Permanent link">&para;</a></h4>
+<h4 id="features_17">🚀 Features<a class="headerlink" href="#features_17" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Python 3.14 build for pypi (<a href="https://github.com/man-group/ArcticDB/issues/2828">#2828</a>)</li>
 </ul>
-<h4 id="fixes_31">🐛 Fixes<a class="headerlink" href="#fixes_31" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_32">🐛 Fixes<a class="headerlink" href="#fixes_32" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bugfix/10722938876 fix listing operations on s3 express (<a href="https://github.com/man-group/ArcticDB/issues/2841">#2841</a>)</li>
 <li>Pin to Pandas&lt;3 (<a href="https://github.com/man-group/ArcticDB/issues/2880">#2880</a>)</li>
 </ul>
 <h2 id="v6-7-0">v6.7.0<a class="headerlink" href="#v6-7-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-01-12</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.7.0">GitHub release</a></p>
-<h4 id="features_17">🚀 Features<a class="headerlink" href="#features_17" title="Permanent link">&para;</a></h4>
+<h4 id="features_18">🚀 Features<a class="headerlink" href="#features_18" title="Permanent link">&para;</a></h4>
 <ul>
 <li>No pickle V2 meta structure normalization for recursive normalizer (<a href="https://github.com/man-group/ArcticDB/issues/2778">#2778</a>)<br />
 Introduce new normalization (V2) for recursive normalizer metastructure as the existing one requires pickle.<br />
@@ -4111,7 +4132,7 @@ Plan of introduction:</li>
 </tbody>
 </table>
 <p>Please consider enabling V2 as V1 will be deprecated in future v7.0.0 release. To enabld it, you need to set environment variable <strong>ARCTICDB_VersionStore_RecursiveNormalizerMetastructure_int</strong> to <strong>2</strong></p>
-<h4 id="fixes_32">🐛 Fixes<a class="headerlink" href="#fixes_32" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_33">🐛 Fixes<a class="headerlink" href="#fixes_33" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Testing improvments (<a href="https://github.com/man-group/ArcticDB/issues/2804">#2804</a>, <a href="https://github.com/man-group/ArcticDB/issues/2801">#2801</a>, <a href="https://github.com/man-group/ArcticDB/issues/2808">#2808</a>, <a href="https://github.com/man-group/ArcticDB/issues/2807">#2807</a>, <a href="https://github.com/man-group/ArcticDB/issues/2815">#2815</a>)</li>
 <li>Properly specify LMDB's include directory (<a href="https://github.com/man-group/ArcticDB/issues/2805">#2805</a>)</li>
@@ -4121,7 +4142,7 @@ Plan of introduction:</li>
 </ul>
 <h2 id="v6-6-0">v6.6.0<a class="headerlink" href="#v6-6-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-01-06</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.6.0">GitHub release</a></p>
-<h4 id="features_18">🚀 Features<a class="headerlink" href="#features_18" title="Permanent link">&para;</a></h4>
+<h4 id="features_19">🚀 Features<a class="headerlink" href="#features_19" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Log string pool decode timings in release builds (<a href="https://github.com/man-group/ArcticDB/issues/2802">#2802</a>)</li>
 <li>Upgrade sparrow to 1.4.0 (<a href="https://github.com/man-group/ArcticDB/issues/2789">#2789</a>)</li>
@@ -4130,14 +4151,14 @@ Plan of introduction:</li>
 For instance,<br />
 <code>np.array([[None, "string"], ["aaa", "bbb"], ["ccc", "ddd"]])</code> and <code>np.array([[np.nan, "string"], ["aaa", "bbb"], ["ccc", "ddd"]])</code> can now be written to ArcticDB libraries</li>
 </ul>
-<h4 id="fixes_33">🐛 Fixes<a class="headerlink" href="#fixes_33" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_34">🐛 Fixes<a class="headerlink" href="#fixes_34" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Suppress mongo endSession warning (<a href="https://github.com/man-group/ArcticDB/issues/2777">#2777</a>)</li>
 <li>Restrict custom CA certificate configurations for the Azure SDK to Linux only (<a href="https://github.com/man-group/ArcticDB/issues/2282">#2282</a>)</li>
 </ul>
 <h2 id="v6-5-0">v6.5.0<a class="headerlink" href="#v6-5-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-12-12</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.5.0">GitHub release</a></p>
-<h4 id="features_19">✨ Features<a class="headerlink" href="#features_19" title="Permanent link">&para;</a></h4>
+<h4 id="features_20">✨ Features<a class="headerlink" href="#features_20" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Arrow read support (read directly as <code>pyarrow.Table</code> or <code>polars.DataFrame</code>) (<a href="https://github.com/man-group/ArcticDB/issues/2776">#2776</a>)<ul>
 <li><a href="https://docs.arcticdb.io/6.5.0/notebooks/arcticdb_demo_read_as_arrow/">Demo notebook</a></li>
@@ -4151,7 +4172,7 @@ For instance,<br />
 <li>Improve hash grouping aggregation parallelism (<a href="https://github.com/man-group/ArcticDB/issues/2729">#2729</a>)</li>
 <li>Improve recursive normalized data read performance (<a href="https://github.com/man-group/ArcticDB/issues/2787">#2787</a>)</li>
 </ul>
-<h4 id="fixes_34">🐛 Fixes<a class="headerlink" href="#fixes_34" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_35">🐛 Fixes<a class="headerlink" href="#fixes_35" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Improve <code>StageResult</code> printout (<a href="https://github.com/man-group/ArcticDB/issues/2760">#2760</a>)</li>
 <li>Allow colon characters in Arctic URI query parameters (<a href="https://github.com/man-group/ArcticDB/issues/2783">#2783</a>)</li>
@@ -4164,14 +4185,14 @@ For instance,<br />
 <li>Improve list versions performance when there are lots of snapshots (<a href="https://github.com/man-group/ArcticDB/issues/2732">#2732</a>)</li>
 <li>Improve peak memory use when writing multi-index dataframes (<a href="https://github.com/man-group/ArcticDB/issues/2749">#2749</a>)</li>
 </ul>
-<h4 id="fixes_35">🐛 Fixes<a class="headerlink" href="#fixes_35" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_36">🐛 Fixes<a class="headerlink" href="#fixes_36" title="Permanent link">&para;</a></h4>
 <ul>
 <li>conda-build: Pin libcurl &lt;8.17 (<a href="https://github.com/man-group/ArcticDB/issues/2746">#2746</a>)</li>
 <li>Add rollback support for recursively normalized data (<a href="https://github.com/man-group/ArcticDB/issues/2738">#2738</a>)</li>
 </ul>
 <h2 id="v6-3-1">v6.3.1<a class="headerlink" href="#v6-3-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-11-03</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.3.1">GitHub release</a></p>
-<h4 id="fixes_36">🐛 Fixes<a class="headerlink" href="#fixes_36" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_37">🐛 Fixes<a class="headerlink" href="#fixes_37" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Reduce number of requests when getting a library (<a href="https://github.com/man-group/ArcticDB/issues/2722">#2722</a>)</li>
 <li>Delete written data keys when storage quota is reached. (<a href="https://github.com/man-group/ArcticDB/issues/2707">#2707</a>)</li>
@@ -4183,7 +4204,7 @@ For instance,<br />
 </ul>
 <h2 id="v6-2-6">v6.2.6<a class="headerlink" href="#v6-2-6" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-10-20</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.2.6">GitHub release</a></p>
-<h4 id="fixes_37">🐛 Fixes<a class="headerlink" href="#fixes_37" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_38">🐛 Fixes<a class="headerlink" href="#fixes_38" title="Permanent link">&para;</a></h4>
 <ul>
 <li>conda build now depends on sparrow-devel (<a href="https://github.com/man-group/ArcticDB/issues/2665">#2665</a>)</li>
 <li>Fix flaky filter test (<a href="https://github.com/man-group/ArcticDB/issues/2694">#2694</a>)</li>
@@ -4191,7 +4212,7 @@ For instance,<br />
 </ul>
 <h2 id="v6-2-5">v6.2.5<a class="headerlink" href="#v6-2-5" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-10-13</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.2.5">GitHub release</a></p>
-<h4 id="fixes_38">🐛 Fixes<a class="headerlink" href="#fixes_38" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_39">🐛 Fixes<a class="headerlink" href="#fixes_39" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Increase the version when batch_append and batch_update are called with upsert and the symbol is tombstoned (<a href="https://github.com/man-group/ArcticDB/issues/2661">#2661</a>)</li>
 <li>Fix changed message for GCP (<a href="https://github.com/man-group/ArcticDB/issues/2676">#2676</a>)</li>
@@ -4204,7 +4225,7 @@ For instance,<br />
 </ul>
 <h2 id="v6-2-4">v6.2.4<a class="headerlink" href="#v6-2-4" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-10-08</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.2.4">GitHub release</a></p>
-<h4 id="fixes_39">🐛 Fixes<a class="headerlink" href="#fixes_39" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_40">🐛 Fixes<a class="headerlink" href="#fixes_40" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add UpdatePayload and DeleteRequest to arcticdb. import path (<a href="https://github.com/man-group/ArcticDB/issues/2664">#2664</a>)</li>
 </ul>
@@ -4232,7 +4253,7 @@ lmdb_version_store.write(symbol, df)
 </ul>
 <h2 id="v6-2-3">v6.2.3<a class="headerlink" href="#v6-2-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-09-30</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.2.3">GitHub release</a></p>
-<h4 id="fixes_40">🐛 Fixes<a class="headerlink" href="#fixes_40" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_41">🐛 Fixes<a class="headerlink" href="#fixes_41" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix range intersection calculation in query.cpp (<a href="https://github.com/man-group/ArcticDB/issues/2632">#2632</a>)</li>
 <li>additional check for batch_metadata_multi  (<a href="https://github.com/man-group/ArcticDB/issues/2653">#2653</a>)</li>
@@ -4245,18 +4266,18 @@ lmdb_version_store.write(symbol, df)
 <p><a href="https://github.com/man-group/ArcticDB/compare/v6.2.1...v6.2.2">https://github.com/man-group/ArcticDB/compare/v6.2.1...v6.2.2</a></p>
 <h2 id="v6-2-1">v6.2.1<a class="headerlink" href="#v6-2-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-09-15</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.2.1">GitHub release</a></p>
-<h4 id="fixes_41">🐛 Fixes<a class="headerlink" href="#fixes_41" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_42">🐛 Fixes<a class="headerlink" href="#fixes_42" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Update vcpkg baseline and sparrow to 1.1.0 (<a href="https://github.com/man-group/ArcticDB/issues/2634">#2634</a>)</li>
 </ul>
 <h2 id="v6-2-0">v6.2.0<a class="headerlink" href="#v6-2-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-09-08</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.2.0">GitHub release</a></p>
-<h4 id="features_20">🚀 Features<a class="headerlink" href="#features_20" title="Permanent link">&para;</a></h4>
+<h4 id="features_21">🚀 Features<a class="headerlink" href="#features_21" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add docstring and warning for disparity between <code>will_item_be_pickled</code> and <code>is_symbol_pickle</code> (<a href="https://github.com/man-group/ArcticDB/issues/2548">#2548</a>)</li>
 <li>Remove feature toggle and update docstrings for staged data with tokens (<a href="https://github.com/man-group/ArcticDB/issues/2614">#2614</a>)</li>
 </ul>
-<h4 id="fixes_42">🐛 Fixes<a class="headerlink" href="#fixes_42" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_43">🐛 Fixes<a class="headerlink" href="#fixes_43" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Retry install Azurite (<a href="https://github.com/man-group/ArcticDB/issues/2606">#2606</a>)</li>
 <li>delete_container() operation for Azurite should not be reason tests to fail (<a href="https://github.com/man-group/ArcticDB/issues/2603">#2603</a>)</li>
@@ -4274,7 +4295,7 @@ lmdb_version_store.write(symbol, df)
 </ul>
 <h2 id="v6-1-1">v6.1.1<a class="headerlink" href="#v6-1-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-08-26</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v6.1.1">GitHub release</a></p>
-<h4 id="fixes_43">🐛 Fixes<a class="headerlink" href="#fixes_43" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_44">🐛 Fixes<a class="headerlink" href="#fixes_44" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Mem leaks - increase mem limits so that we have time to create ASV tests (<a href="https://github.com/man-group/ArcticDB/issues/2558">#2558</a>)</li>
 <li>[Bugfix 9754509632] Fix use-after-stack-free (<a href="https://github.com/man-group/ArcticDB/issues/2569">#2569</a>)</li>
@@ -4299,13 +4320,13 @@ lmdb_version_store.write(symbol, df)
 <li>The return type of a projection operation involving a floating point number will always be of type <code>float64</code> regardless of the types involved in the computation.</li>
 <li>Performing a <code>filter</code> or <code>projection</code> on an empty DataFrame might throw an exception depending on the dtype of the columns, while older versions always returned an empty DataFrame. The dtype of the columns of an empty DataFrame depends on the version of Pandas that is used to write them. Some versions use <code>float64</code> by default; others use <code>object</code>. Filtering like <code>query_builder = query_builder[query_builder["col"] &lt; 5]</code> will throw an exception if the DataFrame is empty and the type of an empty column is <code>object</code>.</li>
 </ul>
-<h4 id="features_21">🚀 Features<a class="headerlink" href="#features_21" title="Permanent link">&para;</a></h4>
+<h4 id="features_22">🚀 Features<a class="headerlink" href="#features_22" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Resampling for libraries that use dynamic schema</li>
 <li>Add <code>batch_delete</code> APIs and functionality (<a href="https://github.com/man-group/ArcticDB/issues/2463">#2463</a>)</li>
 <li>Support open ended <code>row_range</code> on <code>QueryBuilder</code> and <code>read</code> methods (<a href="https://github.com/man-group/ArcticDB/issues/2550">#2550</a>)</li>
 </ul>
-<h4 id="fixes_44">🐛 Fixes<a class="headerlink" href="#fixes_44" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_45">🐛 Fixes<a class="headerlink" href="#fixes_45" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix handling of segments contained only of None values in sort merge (<a href="https://github.com/man-group/ArcticDB/issues/2536">#2536</a>)</li>
 <li>Fix OverflowError from to_json() call (<a href="https://github.com/man-group/ArcticDB/issues/2556">#2556</a>)</li>
@@ -4331,7 +4352,7 @@ lmdb_version_store.write(symbol, df)
 <ul>
 <li>Reduce memory overhead when reading dataframes from ArcticDB by <a href="https://github.com/alexowens90">@alexowens90</a> in <a href="https://github.com/man-group/ArcticDB/pull/2435">https://github.com/man-group/ArcticDB/pull/2435</a></li>
 </ul>
-<h4 id="fixes_45">Fixes<a class="headerlink" href="#fixes_45" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_46">Fixes<a class="headerlink" href="#fixes_46" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix recursive normalizers issue by <a href="https://github.com/poodlewars">@poodlewars</a> in <a href="https://github.com/man-group/ArcticDB/pull/2451">https://github.com/man-group/ArcticDB/pull/2451</a></li>
 <li>Use a less strict pin for sparrow by <a href="https://github.com/IvoDD">@IvoDD</a> in <a href="https://github.com/man-group/ArcticDB/pull/2473">https://github.com/man-group/ArcticDB/pull/2473</a></li>
@@ -4340,7 +4361,7 @@ lmdb_version_store.write(symbol, df)
 </ul>
 <h2 id="v5-9-3">v5.9.3<a class="headerlink" href="#v5-9-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-07-28</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.9.3">GitHub release</a></p>
-<h4 id="fixes_46">🐛 Fixes<a class="headerlink" href="#fixes_46" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_47">🐛 Fixes<a class="headerlink" href="#fixes_47" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Remove numpy pin (<a href="https://github.com/man-group/ArcticDB/issues/2494">#2494</a>)</li>
 </ul>
@@ -4358,11 +4379,11 @@ lmdb_version_store.write(symbol, df)
 </ul>
 <h2 id="v5-9-0">v5.9.0<a class="headerlink" href="#v5-9-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-07-07</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.9.0">GitHub release</a></p>
-<h4 id="features_22">🚀 Features<a class="headerlink" href="#features_22" title="Permanent link">&para;</a></h4>
+<h4 id="features_23">🚀 Features<a class="headerlink" href="#features_23" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Enhancement 9351235967: Support projecting a column of constant values (<a href="https://github.com/man-group/ArcticDB/issues/2405">#2405</a>)</li>
 </ul>
-<h4 id="fixes_47">🐛 Fixes<a class="headerlink" href="#fixes_47" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_48">🐛 Fixes<a class="headerlink" href="#fixes_48" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Remove arcticdb package dependencies on tests and do checks during build (<a href="https://github.com/man-group/ArcticDB/issues/2403">#2403</a>)</li>
 <li>Fix Windows 3.13 CI (<a href="https://github.com/man-group/ArcticDB/issues/2409">#2409</a>)</li>
@@ -4376,12 +4397,12 @@ lmdb_version_store.write(symbol, df)
 </ul>
 <h2 id="v5-8-0">v5.8.0<a class="headerlink" href="#v5-8-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-06-09</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.8.0">GitHub release</a></p>
-<h4 id="features_23">🚀 Features<a class="headerlink" href="#features_23" title="Permanent link">&para;</a></h4>
+<h4 id="features_24">🚀 Features<a class="headerlink" href="#features_24" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Query Stats s3 v3 (<a href="https://github.com/man-group/ArcticDB/issues/2309">#2309</a>)</li>
 <li>Implement delete versions funcationality (<a href="https://github.com/man-group/ArcticDB/issues/2352">#2352</a>)</li>
 </ul>
-<h4 id="fixes_48">🐛 Fixes<a class="headerlink" href="#fixes_48" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_49">🐛 Fixes<a class="headerlink" href="#fixes_49" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bugfix 9209057536: Allow concatenation of uint64 columns with int* columns (<a href="https://github.com/man-group/ArcticDB/issues/2365">#2365</a>)</li>
 <li>Try to fix flaky compat tests (<a href="https://github.com/man-group/ArcticDB/issues/2364">#2364</a>)</li>
@@ -4394,7 +4415,7 @@ lmdb_version_store.write(symbol, df)
 </ul>
 <h2 id="v5-7-0">v5.7.0<a class="headerlink" href="#v5-7-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-06-02</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.7.0">GitHub release</a></p>
-<h4 id="features_24">🚀 Features<a class="headerlink" href="#features_24" title="Permanent link">&para;</a></h4>
+<h4 id="features_25">🚀 Features<a class="headerlink" href="#features_25" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Introduce a ternary operator for filters and projections (<a href="https://github.com/man-group/ArcticDB/issues/2103">#2103</a>)</li>
 </ul>
@@ -4403,7 +4424,7 @@ lmdb_version_store.write(symbol, df)
 q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </code></pre></div>
 <p>For more details, see the <a href="https://github.com/man-group/ArcticDB/blob/master/python/arcticdb/version_store/processing.py#L260">docstring</a> and <a href="https://github.com/man-group/ArcticDB/blob/master/python/tests/unit/arcticdb/version_store/test_ternary.py">associated tests</a>.</p>
-<h4 id="fixes_49">🐛 Fixes<a class="headerlink" href="#fixes_49" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_50">🐛 Fixes<a class="headerlink" href="#fixes_50" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bug fixes for resampling (<a href="https://github.com/man-group/ArcticDB/issues/2351">#2351</a>)<ul>
 <li>Fix crash when resampling data that was <code>update</code>d with some particular old ArcticDB client versions</li>
@@ -4422,12 +4443,12 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-6-0">v5.6.0<a class="headerlink" href="#v5-6-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-05-26</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.6.0">GitHub release</a></p>
-<h4 id="features_25">🚀 Features<a class="headerlink" href="#features_25" title="Permanent link">&para;</a></h4>
+<h4 id="features_26">🚀 Features<a class="headerlink" href="#features_26" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Disable s3 checksumming (<a href="https://github.com/man-group/ArcticDB/issues/2337">#2337</a>)</li>
 <li>Enhancement 8277989680: symbol concatenation (<a href="https://github.com/man-group/ArcticDB/issues/2142">#2142</a>)</li>
 </ul>
-<h4 id="fixes_50">🐛 Fixes<a class="headerlink" href="#fixes_50" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_51">🐛 Fixes<a class="headerlink" href="#fixes_51" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Asv v2 s3 tests (Refactored) (<a href="https://github.com/man-group/ArcticDB/issues/2249">#2249</a>)</li>
 <li>Installation tests v4 (<a href="https://github.com/man-group/ArcticDB/issues/2339">#2339</a>)</li>
@@ -4442,18 +4463,18 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-5-1">v5.5.1<a class="headerlink" href="#v5-5-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-05-19</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.5.1">GitHub release</a></p>
-<h4 id="fixes_51">🐛 Fixes<a class="headerlink" href="#fixes_51" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_52">🐛 Fixes<a class="headerlink" href="#fixes_52" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix permissions for the automatic docs building (<a href="https://github.com/man-group/ArcticDB/issues/2347">#2347</a>)</li>
 <li>Delete STS roles regularly  (<a href="https://github.com/man-group/ArcticDB/issues/2344">#2344</a>)</li>
 </ul>
 <h2 id="v5-5-0">v5.5.0<a class="headerlink" href="#v5-5-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-05-13</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.5.0">GitHub release</a></p>
-<h4 id="features_26">🚀 Features<a class="headerlink" href="#features_26" title="Permanent link">&para;</a></h4>
+<h4 id="features_27">🚀 Features<a class="headerlink" href="#features_27" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Query Stat framework v3 (<a href="https://github.com/man-group/ArcticDB/issues/2304">#2304</a>)</li>
 </ul>
-<h4 id="fixes_52">🐛 Fixes<a class="headerlink" href="#fixes_52" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_53">🐛 Fixes<a class="headerlink" href="#fixes_53" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Skip azurite api check (<a href="https://github.com/man-group/ArcticDB/issues/2288">#2288</a>)</li>
 <li>Update docs for sts ca issue (<a href="https://github.com/man-group/ArcticDB/issues/2265">#2265</a>)</li>
@@ -4461,18 +4482,18 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-4-1">v5.4.1<a class="headerlink" href="#v5-4-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-05-05</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.4.1">GitHub release</a></p>
-<h4 id="fixes_53">🐛 Fixes<a class="headerlink" href="#fixes_53" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_54">🐛 Fixes<a class="headerlink" href="#fixes_54" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Timeseries defrag function (<a href="https://github.com/man-group/ArcticDB/issues/2319">#2319</a>)</li>
 <li>initial version fix for GCP (<a href="https://github.com/man-group/ArcticDB/issues/2326">#2326</a>)</li>
 </ul>
 <h2 id="v5-4-0">v5.4.0<a class="headerlink" href="#v5-4-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-04-28</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.4.0">GitHub release</a></p>
-<h4 id="features_27">🚀 Features<a class="headerlink" href="#features_27" title="Permanent link">&para;</a></h4>
+<h4 id="features_28">🚀 Features<a class="headerlink" href="#features_28" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Symbol sizes API (<a href="https://github.com/man-group/ArcticDB/issues/2266">#2266</a>)</li>
 </ul>
-<h4 id="fixes_54">🐛 Fixes<a class="headerlink" href="#fixes_54" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_55">🐛 Fixes<a class="headerlink" href="#fixes_55" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Refactor to_atom and to_ref to properly use forwarding references (<a href="https://github.com/man-group/ArcticDB/issues/2321">#2321</a>)</li>
 <li>ci: Benchmark workflow adaptations (<a href="https://github.com/man-group/ArcticDB/issues/2327">#2327</a>)</li>
@@ -4485,7 +4506,7 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-3-4">v5.3.4<a class="headerlink" href="#v5-3-4" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-04-22</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.3.4">GitHub release</a></p>
-<h4 id="fixes_55">🐛 Fixes<a class="headerlink" href="#fixes_55" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_56">🐛 Fixes<a class="headerlink" href="#fixes_56" title="Permanent link">&para;</a></h4>
 <ul>
 <li>More uniqueness in library names (<a href="https://github.com/man-group/ArcticDB/issues/2305">#2305</a>)</li>
 <li>Remove python conda pin (<a href="https://github.com/man-group/ArcticDB/issues/2287">#2287</a>)</li>
@@ -4500,7 +4521,7 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-3-2">v5.3.2<a class="headerlink" href="#v5-3-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-04-07</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.3.2">GitHub release</a></p>
-<h4 id="fixes_56">🐛 Fixes<a class="headerlink" href="#fixes_56" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_57">🐛 Fixes<a class="headerlink" href="#fixes_57" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Improve error message in case of network error (<a href="https://github.com/man-group/ArcticDB/pull/2257">https://github.com/man-group/ArcticDB/pull/2257</a>)</li>
 <li>Fix the perfect forwarding in variant_match <a href="https://github.com/man-group/ArcticDB/pull/2262">https://github.com/man-group/ArcticDB/pull/2262</a></li>
@@ -4513,7 +4534,7 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-3-1">v5.3.1<a class="headerlink" href="#v5-3-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-04-01</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.3.1">GitHub release</a></p>
-<h4 id="fixes_57">🐛 Fixes<a class="headerlink" href="#fixes_57" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_58">🐛 Fixes<a class="headerlink" href="#fixes_58" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Precompute output schema from processing (<a href="https://github.com/man-group/ArcticDB/issues/2233">#2233</a>)</li>
 <li>Fix convert_int_to_float in compact_incomplete V1 library API method (<a href="https://github.com/man-group/ArcticDB/issues/2235">#2235</a>)</li>
@@ -4530,13 +4551,13 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-3-0">v5.3.0<a class="headerlink" href="#v5-3-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-03-24</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.3.0">GitHub release</a></p>
-<h4 id="features_28">🚀 Features<a class="headerlink" href="#features_28" title="Permanent link">&para;</a></h4>
+<h4 id="features_29">🚀 Features<a class="headerlink" href="#features_29" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Implement batch_update (<a href="https://github.com/man-group/ArcticDB/issues/2100">#2100</a>)</li>
 <li>GCP Support over the S3 XML API (<a href="https://github.com/man-group/ArcticDB/issues/2176">#2176</a>)</li>
 <li>Expose <code>set_config_int</code>, and <code>get_config_int</code> on <code>arcticdb.config</code>, add config docs, documentation fixes (<a href="https://github.com/man-group/ArcticDB/issues/2225">#2225</a>)</li>
 </ul>
-<h4 id="fixes_58">🐛 Fixes<a class="headerlink" href="#fixes_58" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_59">🐛 Fixes<a class="headerlink" href="#fixes_59" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Include wheels in releases (<a href="https://github.com/man-group/ArcticDB/issues/2180">#2180</a>)</li>
 <li>Fix s3 https connection on windows (<a href="https://github.com/man-group/ArcticDB/issues/2182">#2182</a>)</li>
@@ -4599,14 +4620,14 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-2-3">v5.2.3<a class="headerlink" href="#v5-2-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-02-07</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.2.3">GitHub release</a></p>
-<h4 id="fixes_59">🐛 Fixes<a class="headerlink" href="#fixes_59" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_60">🐛 Fixes<a class="headerlink" href="#fixes_60" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix to bound the number of data segments kept live in memory during compaction and sort_merge  by <a href="https://github.com/poodlewars">@poodlewars</a>  in <a href="https://github.com/man-group/ArcticDB/pull/2170">https://github.com/man-group/ArcticDB/pull/2170</a></li>
 <li>Fix debug symbols not attaching to release and release script failing… by <a href="https://github.com/ognyanstoimenov">@ognyanstoimenov</a> in <a href="https://github.com/man-group/ArcticDB/pull/2171">https://github.com/man-group/ArcticDB/pull/2171</a></li>
 </ul>
 <h2 id="v5-2-2">v5.2.2<a class="headerlink" href="#v5-2-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-02-03</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.2.2">GitHub release</a></p>
-<h4 id="fixes_60">Fixes<a class="headerlink" href="#fixes_60" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_61">Fixes<a class="headerlink" href="#fixes_61" title="Permanent link">&para;</a></h4>
 <p>Read and write snapshot metadata from the correct place PR <a href="https://github.com/man-group/ArcticDB/issues/2161">#2161</a> .</p>
 <p>Snapshot metadata is an optional structure of extra information saved with a snapshot, created when you call,</p>
 <div class="highlight"><pre><span></span><code>from arcticdb import Library
@@ -4622,7 +4643,7 @@ lib.list_snapshots()
 <p>This fix has us now check both data formats for snapshot metadata, so ArcticDB v5.2.2 onwards is compatible with snapshot metadata written by any version. We also revert to writing the metadata in its old location from v5.2.2 onwards. This means that ArcticDB clients between v4.5.0 and v5.2.1 will need to upgrade to be able to read snapshot metadata written by clients outside of those versions (otherwise they will see the metadata as <code>None</code>). ArcticDB clients older than v4.5.0 need to upgrade to v5.2.2+ to be able to read snapshot metadata written by versions between v4.5.0 and v5.2.1.</p>
 <h2 id="v5-2-1">v5.2.1<a class="headerlink" href="#v5-2-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-01-29</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.2.1">GitHub release</a></p>
-<h4 id="fixes_61">🐛 Fixes<a class="headerlink" href="#fixes_61" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_62">🐛 Fixes<a class="headerlink" href="#fixes_62" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Use Pandas unpickling to handle Pandas 1 vs Pandas 2 API differences better . This only affects reading Pandas structures saved as <code>metadata</code> with an ArcticDB symbol. (<a href="https://github.com/man-group/ArcticDB/issues/2151">#2151</a>)</li>
 <li>Don't warn about missing keys when reading symbol ref as it is common to try to read a non-existent symbol (<a href="https://github.com/man-group/ArcticDB/issues/2153">#2153</a>).<ul>
@@ -4632,7 +4653,7 @@ lib.list_snapshots()
 </ul>
 <h2 id="v5-2-0">v5.2.0<a class="headerlink" href="#v5-2-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-01-27</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.2.0">GitHub release</a></p>
-<h4 id="features_29">🚀 Features<a class="headerlink" href="#features_29" title="Permanent link">&para;</a></h4>
+<h4 id="features_30">🚀 Features<a class="headerlink" href="#features_30" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Introduce the block version ref key (<a href="https://github.com/man-group/ArcticDB/issues/1969">#1969</a>)</li>
 <li>Add AWS STS authentication support (<a href="https://github.com/man-group/ArcticDB/issues/1884">#1884</a>)</li>
@@ -4646,7 +4667,7 @@ lib.list_snapshots()
 <li>Chunk up incomplete segments by rows when they are staged (<a href="https://github.com/man-group/ArcticDB/issues/2117">#2117</a>)</li>
 <li><code>read_batch</code> performance improvements - now up to 10 times faster</li>
 </ul>
-<h4 id="fixes_62">🐛 Fixes<a class="headerlink" href="#fixes_62" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_63">🐛 Fixes<a class="headerlink" href="#fixes_63" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix decoding of fields with &gt;2^16 blocks (<a href="https://github.com/man-group/ArcticDB/issues/2089">#2089</a>)</li>
 <li>Handle very old normalization metadata RangeIndexes (<a href="https://github.com/man-group/ArcticDB/issues/2118">#2118</a>)</li>
@@ -4679,7 +4700,7 @@ lib.list_snapshots()
 </ul>
 <h2 id="v5-1-1">v5.1.1<a class="headerlink" href="#v5-1-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-12-05</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.1.1">GitHub release</a></p>
-<h4 id="fixes_63">🐛 Fixes<a class="headerlink" href="#fixes_63" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_64">🐛 Fixes<a class="headerlink" href="#fixes_64" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix string reference count leak by <a href="https://github.com/willdealtry">@willdealtry</a> in <a href="https://github.com/man-group/ArcticDB/pull/1998">https://github.com/man-group/ArcticDB/pull/1998</a></li>
 <li>Fix issues with backwards compatibility from 5.1 by <a href="https://github.com/willdealtry">@willdealtry</a> in <a href="https://github.com/man-group/ArcticDB/pull/2017">https://github.com/man-group/ArcticDB/pull/2017</a></li>
@@ -4695,7 +4716,7 @@ lib.list_snapshots()
 </ul>
 <h2 id="v5-1-0">v5.1.0<a class="headerlink" href="#v5-1-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-11-15</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.1.0">GitHub release</a></p>
-<h4 id="features_30">🚀 Features<a class="headerlink" href="#features_30" title="Permanent link">&para;</a></h4>
+<h4 id="features_31">🚀 Features<a class="headerlink" href="#features_31" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Enhancement 1895: Fully parallelise processing in read_batch (<a href="https://github.com/man-group/ArcticDB/issues/1950">#1950</a>)</li>
 </ul>
@@ -4729,7 +4750,7 @@ lib.list_snapshots()
 <li>Use <code>float64</code> as the result type for all division operations in the processing pipeline (<a href="https://github.com/man-group/ArcticDB/pull/1794">#1794</a>)</li>
 <li>Make SymbolDescription return type match type hints (<a href="https://github.com/man-group/ArcticDB/pull/1877">#1877</a>)</li>
 </ul>
-<h4 id="features_31">🚀 Features<a class="headerlink" href="#features_31" title="Permanent link">&para;</a></h4>
+<h4 id="features_32">🚀 Features<a class="headerlink" href="#features_32" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Lazy dataframe implementation (<a href="https://github.com/man-group/ArcticDB/issues/1703">#1703</a>)</li>
 <li>Arbitrary clause ordering (<a href="https://github.com/man-group/ArcticDB/issues/1860">#1860</a>)</li>
@@ -4739,7 +4760,7 @@ lib.list_snapshots()
 <li>Do not fallback to iterating snapshots if if version as_of int or timestamp not found in version chain in V2 API (<a href="https://github.com/man-group/ArcticDB/issues/1672">#1672</a>)</li>
 <li>Use float64 as the result type for all division operations in the processing pipeline (<a href="https://github.com/man-group/ArcticDB/issues/1794">#1794</a>)</li>
 </ul>
-<h4 id="fixes_64">🐛 Fixes<a class="headerlink" href="#fixes_64" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_65">🐛 Fixes<a class="headerlink" href="#fixes_65" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Improve full build time by 30% by adding PCH  (<a href="https://github.com/man-group/ArcticDB/issues/1764">#1764</a>)</li>
 <li>Fix typo in docs flow (<a href="https://github.com/man-group/ArcticDB/issues/1952">#1952</a>)</li>
@@ -4828,7 +4849,7 @@ lib.list_snapshots()
 </ul>
 <h2 id="v4-5-1">v4.5.1<a class="headerlink" href="#v4-5-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-10-18</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.5.1">GitHub release</a></p>
-<h4 id="fixes_65"><img alt="🐛" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f41b.svg" title=":bug:" /> Fixes<a class="headerlink" href="#fixes_65" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_66"><img alt="🐛" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f41b.svg" title=":bug:" /> Fixes<a class="headerlink" href="#fixes_66" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix bug where libraries created with 4.5.0 are not compatible with older versions by <a href="https://github.com/G-D-Petrov">@G-D-Petrov</a> in <a href="https://github.com/man-group/ArcticDB/pull/1842">https://github.com/man-group/ArcticDB/pull/1842</a></li>
 <li>Sort and finalize fixes by <a href="https://github.com/vasil-pashov">@vasil-pashov</a> in <a href="https://github.com/man-group/ArcticDB/pull/1859">https://github.com/man-group/ArcticDB/pull/1859</a></li>
@@ -4851,7 +4872,7 @@ Using the QueryBuilder you can easily resample timseries data as part of the rea
 q = q.resample("h").agg({"to_sum": "sum"})
 lib.read("symbol", query_builder=q).data
 </code></pre></div>
-<h4 id="features_32"><img alt="🚀" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f680.svg" title=":rocket:" /> Features<a class="headerlink" href="#features_32" title="Permanent link">&para;</a></h4>
+<h4 id="features_33"><img alt="🚀" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f680.svg" title=":rocket:" /> Features<a class="headerlink" href="#features_33" title="Permanent link">&para;</a></h4>
 <p>Remove Composite from processing pipeline (<a href="https://github.com/man-group/ArcticDB/issues/1722">#1722</a>)<br />
 Refactor VersionMap to include all combinations of LoadTypes and whether to include_deleted (<a href="https://github.com/man-group/ArcticDB/issues/1443">#1443</a>)<br />
 Multiple aggregators per column are now possible in QueryBuilder (<a href="https://github.com/man-group/ArcticDB/issues/1468">#1468</a>)<br />
@@ -4863,7 +4884,7 @@ list_snapshots: Add option to skip loading metadata (<a href="https://github.com
 LibraryTool add read_index (<a href="https://github.com/man-group/ArcticDB/issues/1533">#1533</a>)<br />
 Make service alive checking more universal (<a href="https://github.com/man-group/ArcticDB/issues/1607">#1607</a>)<br />
 Enhancement/1610/method to force compact symbol list (<a href="https://github.com/man-group/ArcticDB/issues/1624">#1624</a>)</p>
-<h4 id="fixes_66"><img alt="🐛" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f41b.svg" title=":bug:" /> Fixes<a class="headerlink" href="#fixes_66" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_67"><img alt="🐛" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f41b.svg" title=":bug:" /> Fixes<a class="headerlink" href="#fixes_67" title="Permanent link">&para;</a></h4>
 <p>Add maybe_unused to fix MSVC compilation error by <a href="https://github.com/vasil-pashov">@vasil-pashov</a> in <a href="https://github.com/man-group/ArcticDB/issues/1739">#1739</a><br />
 Properly hash descriptor in v1 (master) by <a href="https://github.com/willdealtry">@willdealtry</a> in <a href="https://github.com/man-group/ArcticDB/issues/1682">#1682</a><br />
 Bugfix 1692: fix batch read with row range no query builder (<a href="https://github.com/man-group/ArcticDB/issues/1710">#1710</a>)<br />
@@ -4903,7 +4924,7 @@ Update docstring: added section to clarify that an empty df does not delete (<a 
 </ul>
 <h2 id="v4-4-3">v4.4.3<a class="headerlink" href="#v4-4-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-06-26</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.3">GitHub release</a></p>
-<h4 id="fixes_67">🐛 Fixes<a class="headerlink" href="#fixes_67" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_68">🐛 Fixes<a class="headerlink" href="#fixes_68" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Release GIL on update and append (<a href="https://github.com/man-group/ArcticDB/issues/1559">#1559</a>)</li>
 <li>Only write ref key once when writing with prune_previous_versions (<a href="https://github.com/man-group/ArcticDB/issues/1571">#1571</a>)</li>
@@ -4915,7 +4936,7 @@ Update docstring: added section to clarify that an empty df does not delete (<a 
 </details>
 <h2 id="v4-4-2">v4.4.2<a class="headerlink" href="#v4-4-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-05-08</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.2">GitHub release</a></p>
-<h4 id="fixes_68">🐛 Fixes<a class="headerlink" href="#fixes_68" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_69">🐛 Fixes<a class="headerlink" href="#fixes_69" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix segmentation fault related to Ray package (by reverting to C++ 17 build) <a href="https://github.com/man-group/ArcticDB/issues/1542">#1542</a> </li>
 <li>Fix get_description date range after using delete_data_in_range <a href="https://github.com/man-group/ArcticDB/issues/1526">#1526</a></li>
@@ -4925,7 +4946,7 @@ Update docstring: added section to clarify that an empty df does not delete (<a 
 <p>Please see <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.1">v4.4.1</a> release notes for the previous changes</p>
 <h2 id="v4-4-1">v4.4.1<a class="headerlink" href="#v4-4-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-04-16</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.1">GitHub release</a></p>
-<h4 id="fixes_69">🐛 Fixes<a class="headerlink" href="#fixes_69" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_70">🐛 Fixes<a class="headerlink" href="#fixes_70" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bug fix in Azure Storage, clear <code>to_delete</code> list to allow deletion of more than 256 keys in a batch (<a href="https://github.com/man-group/ArcticDB/issues/1482">#1482</a>)</li>
 </ul>
@@ -4933,7 +4954,7 @@ Update docstring: added section to clarify that an empty df does not delete (<a 
 <p>Please see <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.0">v4.4.0</a> release notes for the main changes from the last release.</p>
 <h2 id="v4-4-0">v4.4.0<a class="headerlink" href="#v4-4-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-04-05</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.0">GitHub release</a></p>
-<h4 id="features_33">🚀 Features<a class="headerlink" href="#features_33" title="Permanent link">&para;</a></h4>
+<h4 id="features_34">🚀 Features<a class="headerlink" href="#features_34" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Prevent writing empty types by default (gives compatibility with v1.6.2 readers) in <a href="https://github.com/man-group/ArcticDB/pull/1440">https://github.com/man-group/ArcticDB/pull/1440</a></li>
 <li>Improved resilience to external (out of order) replication in <a href="https://github.com/man-group/ArcticDB/pull/1355">https://github.com/man-group/ArcticDB/pull/1355</a></li>
@@ -4947,7 +4968,7 @@ lib = ac.create_library("lib")
 ac.modify_library_option(lib, ModifiableLibraryOption.ROWS_PER_SEGMENT, int(1e6))
 </code></pre></div>
 <p>See <code>arcticdb/options.py</code> for a description of the modifiable options.</p>
-<h4 id="fixes_70">🐛 Fixes<a class="headerlink" href="#fixes_70" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_71">🐛 Fixes<a class="headerlink" href="#fixes_71" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bugfix 902: Cannot filter on nans and nones in string and float columns <a href="https://github.com/man-group/ArcticDB/pull/1276">https://github.com/man-group/ArcticDB/pull/1276</a></li>
 <li>Bugfix: Empty type in <a href="https://github.com/man-group/ArcticDB/pull/1227">https://github.com/man-group/ArcticDB/pull/1227</a></li>
@@ -5047,7 +5068,7 @@ ac.modify_library_option(lib, ModifiableLibraryOption.ROWS_PER_SEGMENT, int(1e6)
 </details>
 <h2 id="v4-3-1">v4.3.1<a class="headerlink" href="#v4-3-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-02-09</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.3.1">GitHub release</a></p>
-<h4 id="fixes_71">🐛 Fixes<a class="headerlink" href="#fixes_71" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_72">🐛 Fixes<a class="headerlink" href="#fixes_72" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix regression in round-tripping empty type for dynamic schema (<a href="https://github.com/man-group/ArcticDB/issues/1313">#1313</a>)</li>
 </ul>
@@ -5055,7 +5076,7 @@ ac.modify_library_option(lib, ModifiableLibraryOption.ROWS_PER_SEGMENT, int(1e6)
 <p><em>Released 2024-02-07</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.3.0">GitHub release</a></p>
 <p><strong>Version 4.3.0 was pulled from PyPi and Conda Forge due to a regression.  We no longer provide builds for 4.3.0.<br />
 Regression is fixed in <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.3.1">4.3.1</a> release.  Please use 4.3.1 instead.</strong></p>
-<h4 id="features_34">🚀 Features<a class="headerlink" href="#features_34" title="Permanent link">&para;</a></h4>
+<h4 id="features_35">🚀 Features<a class="headerlink" href="#features_35" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Exposes existing regex filter in <code>lib.list_symbols</code> (<a href="https://github.com/man-group/ArcticDB/issues/1123">#1123</a>)</li>
 </ul>
@@ -5078,7 +5099,7 @@ Regression is fixed in <a href="https://github.com/man-group/ArcticDB/releases/t
 <li>Support sortedness checks and maintenance with parallel writes and appends (<a href="https://github.com/man-group/ArcticDB/issues/1251">#1251</a>)</li>
 <li><a href="https://github.com/man-group/ArcticDB/issues/1014">#1014</a> Introduce storage fixtures to easily test ArcticDB against various storage backends. See <code>arcticdb.storage_fixtures</code> package. (<a href="https://github.com/man-group/ArcticDB/issues/1054">#1054</a>)</li>
 </ul>
-<h4 id="fixes_72">🐛 Fixes<a class="headerlink" href="#fixes_72" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_73">🐛 Fixes<a class="headerlink" href="#fixes_73" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Release the symbol list's storage lock if it has existed for longer than its TTL (<a href="https://github.com/man-group/ArcticDB/issues/1134">#1134</a>)</li>
 <li>Ensure that the version chain is always updated atomically (<a href="https://github.com/man-group/ArcticDB/issues/1104">#1104</a>)</li>
@@ -5162,13 +5183,13 @@ Regression is fixed in <a href="https://github.com/man-group/ArcticDB/releases/t
 <h2 id="v4-2-1">v4.2.1<a class="headerlink" href="#v4-2-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-12-15</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.2.1">GitHub release</a></p>
 <p>This is a patch release to version <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.2.0">4.2.0</a> which fixes Issue <a href="https://github.com/man-group/ArcticDB/issues/1157">#1157</a> regarding the <a href="https://docs.arcticdb.io/latest/api/library/#arcticdb.version_store.library.Library.defragment_symbol_data"><code>defragment_symbol_data</code></a> method.</p>
-<h4 id="fixes_73">🐛 Fixes<a class="headerlink" href="#fixes_73" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_74">🐛 Fixes<a class="headerlink" href="#fixes_74" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Defragmenting a symbol no longer invalidates previous versions (<a href="https://github.com/man-group/ArcticDB/pull/1163">https://github.com/man-group/ArcticDB/pull/1163</a>)</li>
 </ul>
 <h2 id="v4-2-0">v4.2.0<a class="headerlink" href="#v4-2-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-12-12</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.2.0">GitHub release</a></p>
-<h4 id="features_35">🚀 Features<a class="headerlink" href="#features_35" title="Permanent link">&para;</a></h4>
+<h4 id="features_36">🚀 Features<a class="headerlink" href="#features_36" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Remove python deps that are no longer needed (<a href="https://github.com/man-group/ArcticDB/issues/1005">#1005</a>)</li>
 <li>New <code>row_range</code> argument on <code>read</code> and <code>ReadRequest</code> (<a href="https://github.com/man-group/ArcticDB/issues/864">#864</a>)</li>
@@ -5186,7 +5207,7 @@ Regression is fixed in <a href="https://github.com/man-group/ArcticDB/releases/t
 <span class="mi">5</span>     <span class="mi">5</span>   <span class="mi">105</span>
 <span class="mi">6</span>     <span class="mi">6</span>   <span class="mi">106</span>
 </code></pre></div>
-<h4 id="fixes_74">🐛 Fixes<a class="headerlink" href="#fixes_74" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_75">🐛 Fixes<a class="headerlink" href="#fixes_75" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Symbol list refactor (<a href="https://github.com/man-group/ArcticDB/issues/796">#796</a>)</li>
 <li>Fixed aggregation on sparse grouping columns (<a href="https://github.com/man-group/ArcticDB/issues/1068">#1068</a>).<br />
@@ -5260,7 +5281,7 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 <p>This release includes a fix for issue <a href="https://github.com/man-group/ArcticDB/issues/850">#850</a> : Ensure that LMDB libraries are readable after being moved to a different location. <strong>The fix means that LMDB libraries created with <code>arcticdb&gt;=4.1.0</code> will not be readable by older clients and those clients must update</strong>.</p>
 <p>This is because the fix stops us from serializing the LMDB library path (instead we always prefer the one in the Arctic URI), but older clients still expect to see the LMDB path serialized. Older clients reading a new LMDB library will in fact ignore the path passed in to the <code>Arctic</code> constructor and instead read the current working directory.</p>
 <p>When you exceed the LMDB map size, we now raise a custom exception <code>arcticdb.exceptions.LmdbMapFullError</code> that explains how to re-open LMDB with a larger map size, whereas previously we raised a less helpful <code>arcticdb.exceptions.InternalException</code>.</p>
-<h4 id="features_36">🚀 Features<a class="headerlink" href="#features_36" title="Permanent link">&para;</a></h4>
+<h4 id="features_37">🚀 Features<a class="headerlink" href="#features_37" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Support <code>count</code> aggregator with groupby (<a href="https://github.com/man-group/ArcticDB/issues/948">#948</a>)</li>
 <li>Warning for LMDB when two Arctic instances open over the same storage (<a href="https://github.com/man-group/ArcticDB/issues/1000">#1000</a>)</li>
@@ -5273,7 +5294,7 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 <li>ASV Benchmarking published <a href="https://man-group.github.io/ArcticDB/">here</a> (<a href="https://github.com/man-group/ArcticDB/issues/962">#962</a> <a href="https://github.com/man-group/ArcticDB/issues/970">#970</a>)</li>
 <li>Preparatory work for RocksDB backend (<a href="https://github.com/man-group/ArcticDB/issues/945">#945</a>)</li>
 </ul>
-<h4 id="fixes_75">🐛 Fixes<a class="headerlink" href="#fixes_75" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_76">🐛 Fixes<a class="headerlink" href="#fixes_76" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix LZ4 decoding error issues that occurred with a mix of empty and non-empty columns (<a href="https://github.com/man-group/ArcticDB/issues/964">#964</a>)</li>
 <li>Performance improvement for <code>read_batch</code> when called with many symbols (4-5x improvement) (<a href="https://github.com/man-group/ArcticDB/issues/870">#870</a>)</li>
@@ -5318,11 +5339,11 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 </details>
 <h2 id="v4-0-4">v4.0.4<a class="headerlink" href="#v4-0-4" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-03-14</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.0.4">GitHub release</a></p>
-<h4 id="features_37">🚀 Features<a class="headerlink" href="#features_37" title="Permanent link">&para;</a></h4>
+<h4 id="features_38">🚀 Features<a class="headerlink" href="#features_38" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Better backend storage retryable error handling and error message printout <a href="https://github.com/man-group/ArcticDB/issues/1365">#1365</a></li>
 </ul>
-<h4 id="fixes_76">🐛 Fixes<a class="headerlink" href="#fixes_76" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_77">🐛 Fixes<a class="headerlink" href="#fixes_77" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Stop allowing snapshotting tombstoned versions <a href="https://github.com/man-group/ArcticDB/issues/1280">#1280</a></li>
 <li>Add a way to enable/disable silencing of errors when deleting a library <a href="https://github.com/man-group/ArcticDB/issues/1271">#1271</a></li>
@@ -5331,11 +5352,11 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 <h2 id="v4-0-3">v4.0.3<a class="headerlink" href="#v4-0-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-11-23</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.0.3">GitHub release</a></p>
 <p>This is a patch release to version 4.0 that backports some changes from master.</p>
-<h4 id="features_38">🚀 Features<a class="headerlink" href="#features_38" title="Permanent link">&para;</a></h4>
+<h4 id="features_39">🚀 Features<a class="headerlink" href="#features_39" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add preliminary change for slowdown error test (<a href="https://github.com/man-group/ArcticDB/issues/1070">#1070</a>)</li>
 </ul>
-<h4 id="fixes_77">🐛 Fixes<a class="headerlink" href="#fixes_77" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_78">🐛 Fixes<a class="headerlink" href="#fixes_78" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Empty column handling improvements (<a href="https://github.com/man-group/ArcticDB/issues/1079">#1079</a>)</li>
 <li>Use previous build of libmongocxx to avoid missing symbols (<a href="https://github.com/man-group/ArcticDB/issues/1083">#1083</a>)</li>
@@ -5346,16 +5367,16 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 <h2 id="v4-0-2">v4.0.2<a class="headerlink" href="#v4-0-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-11-02</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.0.2">GitHub release</a></p>
 <p>This is a patch release to version <code>4.0</code> that backports some changes from master.</p>
-<h4 id="fixes_78">🐛 Fixes<a class="headerlink" href="#fixes_78" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_79">🐛 Fixes<a class="headerlink" href="#fixes_79" title="Permanent link">&para;</a></h4>
 <p>Bugfix for a deadlock issue when using Python multithreading and <code>batch_read</code> (<a href="https://github.com/man-group/ArcticDB/pull/1021">https://github.com/man-group/ArcticDB/pull/1021</a>)</p>
 <h2 id="v4-0-1">v4.0.1<a class="headerlink" href="#v4-0-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-11-02</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.0.1">GitHub release</a></p>
 <p>This is a patch release to version 4.0 that backports some fixes from master.</p>
-<h4 id="features_39">🚀 Features<a class="headerlink" href="#features_39" title="Permanent link">&para;</a></h4>
+<h4 id="features_40">🚀 Features<a class="headerlink" href="#features_40" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Allow ampersand in symbol names (<a href="https://github.com/man-group/ArcticDB/issues/952">#952</a>)</li>
 </ul>
-<h4 id="fixes_79">🐛 Fixes<a class="headerlink" href="#fixes_79" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_80">🐛 Fixes<a class="headerlink" href="#fixes_80" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Backport minor fixes to 4.0.x (<a href="https://github.com/man-group/ArcticDB/issues/954">#954</a>), not user facing</li>
 </ul>
@@ -5368,7 +5389,7 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 <li>read metadata batch method:  method rationalisation (<a href="https://github.com/man-group/ArcticDB/issues/814">#814</a>)</li>
 <li>Write batch method:  method rationalisation (<a href="https://github.com/man-group/ArcticDB/issues/814">#814</a>)</li>
 </ul>
-<h4 id="features_40">🚀 Features<a class="headerlink" href="#features_40" title="Permanent link">&para;</a></h4>
+<h4 id="features_41">🚀 Features<a class="headerlink" href="#features_41" title="Permanent link">&para;</a></h4>
 <ul>
 <li><strong>Pandas 2.0 support</strong> (<a href="https://github.com/man-group/ArcticDB/issues/343">#343</a>) (<a href="https://github.com/man-group/ArcticDB/issues/540">#540</a>) (<a href="https://github.com/man-group/ArcticDB/issues/804">#804</a>) (<a href="https://github.com/man-group/ArcticDB/issues/846">#846</a>)<ul>
 <li>Modifications have been made to the normalisation and denormalisation processes for <code>pandas.Series</code> and <code>pandas.DataFrame</code> to match the new defaults in pandas 2.0.</li>
@@ -5383,7 +5404,7 @@ q = q.groupby("grouping_column").agg({"a": "count"})
 <li>Code coverage analysis and report workflow (<a href="https://github.com/man-group/ArcticDB/issues/783">#783</a>) (<a href="https://github.com/man-group/ArcticDB/issues/784">#784</a>)</li>
 <li>Add documentation with doxygen (<a href="https://github.com/man-group/ArcticDB/issues/736">#736</a>)</li>
 </ul>
-<h4 id="fixes_80">🐛 Fixes<a class="headerlink" href="#fixes_80" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_81">🐛 Fixes<a class="headerlink" href="#fixes_81" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Update support status: Pandas DataFrame and Series backed by PyArrow are not supported (<a href="https://github.com/man-group/ArcticDB/issues/882">#882</a>)</li>
 <li>Added pymongo to the list of installation dependencies (<a href="https://github.com/man-group/ArcticDB/issues/891">#891</a>)</li>
@@ -5488,7 +5509,7 @@ It's possible those users recorded the credentials, and because those credential
 <p>Previous use cases of ArcticDB had split storage accounts. One account was used to configure libraries and other accounts held the data for those libraries. Credentials to read those data-libraries were then stored into the configuration account and passed to users as needed for access to the data. This code was not caught during our review, and so was not disabled or removed when we made ArcticDB available to others. When we added Azure Blob storage support subsequently, the side-effect of saving anything in the connection-string to storage was not anticipated.</p>
 <p>Having reviewed the codebase again we are confident that this was the only way that credentials could be saved into storage using our public API.</p>
 <p>We plan to continue supporting our split storage solution for some users, but it should always be very clear when access-keys are being stored and what the risks are for that.</p>
-<h4 id="features_41">🚀 Features<a class="headerlink" href="#features_41" title="Permanent link">&para;</a></h4>
+<h4 id="features_42">🚀 Features<a class="headerlink" href="#features_42" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Conda-forge build now supports Azure Blob Storage</li>
 <li>Enhancement/728/make iclause responsible for processing structure (<a href="https://github.com/man-group/ArcticDB/pull/752">https://github.com/man-group/ArcticDB/pull/752</a>)</li>
@@ -5498,7 +5519,7 @@ It's possible those users recorded the credentials, and because those credential
 <li>Enhancement 737: Support empty-type columns in QueryBuilder operations (<a href="https://github.com/man-group/ArcticDB/pull/794">https://github.com/man-group/ArcticDB/pull/794</a>)</li>
 <li>conda-build: Adapt C++ test suite for Linux (<a href="https://github.com/man-group/ArcticDB/pull/713">https://github.com/man-group/ArcticDB/pull/713</a>)</li>
 </ul>
-<h4 id="fixes_81">🐛 Fixes<a class="headerlink" href="#fixes_81" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_82">🐛 Fixes<a class="headerlink" href="#fixes_82" title="Permanent link">&para;</a></h4>
 <ul>
 <li>conda-build: Use default compilers for macOS (<a href="https://github.com/man-group/ArcticDB/pull/662">https://github.com/man-group/ArcticDB/pull/662</a>)</li>
 <li>Bugfix/nativeversionstore write metadata batch should never return dataerror objects (<a href="https://github.com/man-group/ArcticDB/pull/782">https://github.com/man-group/ArcticDB/pull/782</a>)</li>
@@ -5545,7 +5566,7 @@ It's possible those users recorded the credentials, and because those credential
 <ul>
 <li>(Minor) The internal protobuf field <code>arcticc.pb2.descriptors_pb2.TypeDescriptor.MICROS_UTC</code> has changed name to <code>NANOSECONDS_UTC</code>. This is only visible via the <code>Arctic</code> API as a string via <code>get_description</code> &amp; <code>get_description_batch</code> on <code>dtype</code> attributes, so external users will only be affected by this if you are parsing these strings.</li>
 </ul>
-<h4 id="features_42">🚀 Features<a class="headerlink" href="#features_42" title="Permanent link">&para;</a></h4>
+<h4 id="features_43">🚀 Features<a class="headerlink" href="#features_43" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Projections, group-by, and aggregations added to the processing framework (<a href="https://github.com/man-group/ArcticDB/issues/712">#712</a>)</li>
 <li>Reduce memory footprint of head and tail methods (<a href="https://github.com/man-group/ArcticDB/issues/583">#583</a>)</li>
@@ -5558,7 +5579,7 @@ It's possible those users recorded the credentials, and because those credential
 </ul>
 </li>
 </ul>
-<h4 id="fixes_82">🐛 Fixes<a class="headerlink" href="#fixes_82" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_83">🐛 Fixes<a class="headerlink" href="#fixes_83" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Ensure content hash is copied during restore version + fixing timestamp-uniqueness-related flaky tests (<a href="https://github.com/man-group/ArcticDB/issues/600">#600</a>)</li>
 <li>Restrict supported string types to type equality rather than has isinstance (<a href="https://github.com/man-group/ArcticDB/issues/704">#704</a>)</li>
@@ -5579,13 +5600,13 @@ It's possible those users recorded the credentials, and because those credential
 <h2 id="v1-6-2">v1.6.2<a class="headerlink" href="#v1-6-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-10-04</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v1.6.2">GitHub release</a></p>
 <p>This release is a patch release, backporting bug-fixes to v1.6.1 </p>
-<h4 id="fixes_83">🐛 Fixes<a class="headerlink" href="#fixes_83" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_84">🐛 Fixes<a class="headerlink" href="#fixes_84" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fixed a bug in key data retrieval, which could lead to incorrect behavior and segmentation faults (<a href="https://github.com/man-group/ArcticDB/issues/912">#912</a> )</li>
 </ul>
 <h2 id="v1-6-1">v1.6.1<a class="headerlink" href="#v1-6-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-08-09</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v1.6.1">GitHub release</a></p>
-<h4 id="fixes_84">🐛 Fixes<a class="headerlink" href="#fixes_84" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_85">🐛 Fixes<a class="headerlink" href="#fixes_85" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Add a more strict check for chars in the symbol names (<a href="https://github.com/man-group/ArcticDB/issues/627">#627</a>)</li>
 <li>Fix <code>as_of</code> with timestamp reading entire version chain rather than just reading up-to the required version (<a href="https://github.com/man-group/ArcticDB/issues/596">#596</a>)<ul>
@@ -5624,7 +5645,7 @@ ErrorCategory.STORAGE - ErrorCode.E_KEY_NOT_FOUND: At least one of the keys requ
 <ul>
 <li>Accessing a Library that does not exist now throws an <code>arcticdb.exceptions.LibraryNotFound</code> rather than an internal exception.</li>
 </ul>
-<h4 id="features_43">🚀 Features<a class="headerlink" href="#features_43" title="Permanent link">&para;</a></h4>
+<h4 id="features_44">🚀 Features<a class="headerlink" href="#features_44" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Support negative integers in <code>as_of</code> (<a href="https://github.com/man-group/ArcticDB/issues/589">#589</a>)</li>
 </ul>
@@ -5634,7 +5655,7 @@ ErrorCategory.STORAGE - ErrorCode.E_KEY_NOT_FOUND: At least one of the keys requ
 read(...as_of=-1...) will select the most recent version
 read(...as_of=-2...) will select the version prior to the most recent version
 </code></pre></div>
-<h4 id="fixes_85">🐛 Fixes<a class="headerlink" href="#fixes_85" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_86">🐛 Fixes<a class="headerlink" href="#fixes_86" title="Permanent link">&para;</a></h4>
 <p>Various fixes to make our use of LMDB more correct. These only affect LMDB-backed Arctic instances (not S3). These should resolve the segfaults users have been experiencing with LMDB.</p>
 <ul>
 <li>Only open library once in the interpreter lifetime (<a href="https://github.com/man-group/ArcticDB/issues/585">#585</a>)</li>
@@ -5668,7 +5689,7 @@ read(...as_of=-2...) will select the version prior to the most recent version
 </details>
 <h2 id="v1-5-0">v1.5.0<a class="headerlink" href="#v1-5-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-07-11</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v1.5.0">GitHub release</a></p>
-<h4 id="features_44">🚀 Features<a class="headerlink" href="#features_44" title="Permanent link">&para;</a></h4>
+<h4 id="features_45">🚀 Features<a class="headerlink" href="#features_45" title="Permanent link">&para;</a></h4>
 <ul>
 <li>☁️ ArcticDB now supports <a href="https://docs.arcticdb.io/#azure-configuration">Azure Blob Storage!</a> (<a href="https://github.com/man-group/ArcticDB/issues/427">#427</a> <a href="https://github.com/man-group/ArcticDB/issues/464">#464</a>) ☁️. <ul>
 <li><strong>Note:</strong> This does functionality is not yet available in the Conda release of ArcticDB - it is only available in the PyPI release.</li>
@@ -5685,7 +5706,7 @@ read(...as_of=-2...) will select the version prior to the most recent version
 <li>Add test for filtering down the string pool with Nones and NaNs (<a href="https://github.com/man-group/ArcticDB/issues/533">#533</a>)</li>
 <li>ArcticDB now supports <a href="https://docs.arcticdb.io/runtime_config/#logging-destinations">logging to a file for log messages </a>(<a href="https://github.com/man-group/ArcticDB/pull/573">#573</a>)</li>
 </ul>
-<h4 id="fixes_86">🐛 Fixes<a class="headerlink" href="#fixes_86" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_87">🐛 Fixes<a class="headerlink" href="#fixes_87" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Rename write_batch_pickle to write_pickle_batch. Note that this is a breaking API change. (<a href="https://github.com/man-group/ArcticDB/issues/516">#516</a>)</li>
 <li>Fix compilation errors issued by clang-16. (<a href="https://github.com/man-group/ArcticDB/issues/542">#542</a>)</li>
@@ -5694,11 +5715,11 @@ read(...as_of=-2...) will select the version prior to the most recent version
 </ul>
 <h2 id="v1-4-1">v1.4.1<a class="headerlink" href="#v1-4-1" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-06-27</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v1.4.1">GitHub release</a></p>
-<h4 id="features_45">🚀 Features<a class="headerlink" href="#features_45" title="Permanent link">&para;</a></h4>
+<h4 id="features_46">🚀 Features<a class="headerlink" href="#features_46" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Significant performance improvements for <code>get_description_batch</code>, exploiting per-symbol parallelism. Bench-marking suggests an order of magnitude improvement for 1000 symbols.</li>
 </ul>
-<h4 id="fixes_87">🐛 Fixes<a class="headerlink" href="#fixes_87" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_88">🐛 Fixes<a class="headerlink" href="#fixes_88" title="Permanent link">&para;</a></h4>
 <ul>
 <li><code>get_description_batch</code> datetimes now include UTC tzinfo (fixing the batch equivalent of issue <a href="https://github.com/man-group/ArcticDB/issues/197">#197</a>).</li>
 </ul>
@@ -5708,7 +5729,7 @@ read(...as_of=-2...) will select the version prior to the most recent version
 <p>1.4.0 has changed the default value of <code>prune_previous_versions</code>.</p>
 <p>Prior to 1.4.0, if you did not pass a specific value into <code>prune_previous_versions</code>, prior versions would have been removed after successful completion of the <code>write</code>, <code>update</code> or <code>append</code> operation. By changing the default value, previous versions will now be kept by default.</p>
 <p>To maintain the behaviour of previous releases, pass <code>prune_previous_versions=True</code> or manually call <code>prune_previous_versions</code>. </p>
-<h4 id="features_46">🚀 Features<a class="headerlink" href="#features_46" title="Permanent link">&para;</a></h4>
+<h4 id="features_47">🚀 Features<a class="headerlink" href="#features_47" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Support an option to allow Arctic to override storage endpoint and credentials. Useful if replicating a bucket containing existing ArcticDB libraries to another region. (<a href="https://github.com/man-group/ArcticDB/issues/502">#502</a>)</li>
 </ul>
@@ -5739,12 +5760,12 @@ read(...as_of=-2...) will select the version prior to the most recent version
 <ul>
 <li>This release coincides with the release of 1.3.0 on MacOS Apple Silicon on conda-forge!</li>
 </ul>
-<h4 id="features_47">🚀 Features<a class="headerlink" href="#features_47" title="Permanent link">&para;</a></h4>
+<h4 id="features_48">🚀 Features<a class="headerlink" href="#features_48" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Multiple improvements to the reliability and stability of the symbol list caching logic. (<a href="https://github.com/man-group/ArcticDB/issues/393">#393</a>)</li>
 <li>Add get_uri function to the Arctic instance (<a href="https://github.com/man-group/ArcticDB/issues/433">#433</a>)</li>
 </ul>
-<h4 id="fixes_88">🐛 Fixes<a class="headerlink" href="#fixes_88" title="Permanent link">&para;</a></h4>
+<h4 id="fixes_89">🐛 Fixes<a class="headerlink" href="#fixes_89" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Significant performance improvements for <code>read_batch</code>, <code>read_metadata_batch</code> and <code>get_description_batch</code>  (<a href="https://github.com/man-group/ArcticDB/issues/415">#415</a> <a href="https://github.com/man-group/ArcticDB/issues/435">#435</a>)<ul>
 <li>Note that the performance improvements for <code>read_batch</code> will largely only be visible if no <code>QueryBuilder</code> query is passed in. </li>
@@ -5792,7 +5813,7 @@ read(...as_of=-2...) will select the version prior to the most recent version
 </ul>
 <h2 id="v1-2-0">v1.2.0<a class="headerlink" href="#v1-2-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2023-05-22</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v1.2.0">GitHub release</a></p>
-<h4 id="features_48">🚀 Features<a class="headerlink" href="#features_48" title="Permanent link">&para;</a></h4>
+<h4 id="features_49">🚀 Features<a class="headerlink" href="#features_49" title="Permanent link">&para;</a></h4>
 <p>✅ <code>defragment_symbol_data</code>  method added (<a href="https://github.com/man-group/ArcticDB/issues/180">#180</a>)  </p>
 <ul>
 <li>This will defragment fragmented symbols. Fragmented symbols are typically caused by frequent small appends (e.g. 1 row every hour) and result in sub-optimal read performance. Reading defragmented symbols can result in significantly improved performance compared to a more fragmented equivalent!</li>

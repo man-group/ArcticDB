@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.1.1/runtime_config/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.2.0/runtime_config/">
       
       
         <link rel="prev" href="../lib_config/">
@@ -1644,6 +1644,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#versionstorelogallnullcolumns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VersionStore.LogAllNullColumns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#versionstorerecursivenormalizermetastructure" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2827,6 +2838,12 @@ A plain <code>read</code> with no <code>QueryBuilder</code> takes a different co
 <h3 id="versionstorewillitembepickledwarningmsg">VersionStore.WillItemBePickledWarningMsg<a class="headerlink" href="#versionstorewillitembepickledwarningmsg" title="Permanent link">&para;</a></h3>
 <p>Control whether a detailed message explaining how the item is normalized is logged when calling the <code>will_item_be_pickled</code> function.
 Please note that this message is logged as a warning. Therefore, setting the log level to below <code>warning</code> will also suppress the log in the <code>will_item_be_pickled</code> function.</p>
+<p>Values:
+* 0: Disable
+* 1: Enable (Default)</p>
+<h3 id="versionstorelogallnullcolumns">VersionStore.LogAllNullColumns<a class="headerlink" href="#versionstorelogallnullcolumns" title="Permanent link">&para;</a></h3>
+<p>Control whether an info message is logged for each object column that holds only null values (<code>None</code>, <code>NaN</code> or <code>NaT</code>)
+when writing. ArcticDB has to guess the type of such a column, so later appends or updates can fail if the guess is wrong.</p>
 <p>Values:
 * 0: Disable
 * 1: Enable (Default)</p>
