@@ -86,7 +86,7 @@ void tombstone_snapshot(
     store->write_compressed(std::move(key_segment_pair)).get();
 }
 
-void iterate_snapshots(const std::shared_ptr<Store>& store, folly::Function<void(entity::VariantKey&)> visitor) {
+void iterate_snapshots(const std::shared_ptr<Store>& store, folly::Function<void(const entity::VariantKey&)> visitor) {
     ARCTICDB_SAMPLE(IterateSnapshots, 0)
 
     std::vector<VariantKey> snap_variant_keys;

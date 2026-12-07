@@ -440,19 +440,24 @@ std::pair<std::vector<AtomKey>, py::object> get_versions_and_metadata_from_snaps
     return {get_versions_from_segment(snapshot_segment), get_metadata_from_segment(snapshot_segment)};
 }
 
-} // namespace
-
-std::vector<std::pair<SnapshotId, py::object>> PythonVersionStore::list_snapshots(std::optional<bool> load_metadata) {
-    ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: list_snapshots");
+std::vector<std::pair<SnapshotId, py::object>> list_snapshot_ids_and_metadata(
+        const std::shared_ptr<Store>& store, bool fetch_metadata
+) {
     auto snap_ids = std::vector<std::pair<SnapshotId, py::object>>();
-    auto fetch_metadata = opt_false(load_metadata);
-    iterate_snapshots(store(), [store = store(), &snap_ids, fetch_metadata](const VariantKey& vk) {
+    iterate_snapshots(store, [&store, &snap_ids, fetch_metadata](const VariantKey& vk) {
         auto snapshot_meta_as_pyobject = fetch_metadata ? get_metadata_for_snapshot(store, vk) : py::none{};
         auto snapshot_id = fmt::format("{}", variant_key_id(vk));
         snap_ids.emplace_back(std::move(snapshot_id), std::move(snapshot_meta_as_pyobject));
     });
 
     return snap_ids;
+}
+
+} // namespace
+
+std::vector<std::pair<SnapshotId, py::object>> PythonVersionStore::list_snapshots(std::optional<bool> load_metadata) {
+    ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: list_snapshots");
+    return list_snapshot_ids_and_metadata(store(), opt_false(load_metadata));
 }
 
 void PythonVersionStore::add_to_snapshot(
