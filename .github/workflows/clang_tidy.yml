@@ -54,6 +54,12 @@ jobs:
           submodules: recursive
           ref: ${{ inputs.ref }}
 
+      - name: Use a private pipx home
+        # pipx 1.19.3+ rejects the runner image's world-writable /opt/pipx
+        run: |
+          echo "PIPX_HOME=$RUNNER_TEMP/pipx" >> "$GITHUB_ENV"
+          echo "PIPX_BIN_DIR=$RUNNER_TEMP/pipx_bin" >> "$GITHUB_ENV"
+
       - name: Resolve mode and changed files
         id: changes
         run: |
