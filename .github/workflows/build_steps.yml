@@ -492,8 +492,8 @@ jobs:
       - name: Build wheel
         if: inputs.job_type == 'build-python-wheels'
         run: |
-          python -m pip install pipx --retries 3 --timeout 180
-          python -m pipx run cibuildwheel==${{inputs.cibw_version}}
+          python -m pip install cibuildwheel==${{inputs.cibw_version}} --retries 3 --timeout 180
+          python -m cibuildwheel
         env:
           CIBW_MANYLINUX_X86_64_IMAGE: ${{inputs.cibw_image_tag}}
           CIBW_MACOSX_DEPLOYMENT_TARGET: "15.0"
