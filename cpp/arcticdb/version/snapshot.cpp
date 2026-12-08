@@ -10,7 +10,6 @@
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
-#include <arcticdb/python/python_utils.hpp>
 
 #include <algorithm>
 #include <functional>
@@ -22,7 +21,7 @@ namespace arcticdb {
 
 void write_snapshot_entry(
         std::shared_ptr<StreamSink> store, std::vector<AtomKey>& keys, const SnapshotId& snapshot_id,
-        const py::object& user_meta, bool log_changes, KeyType key_type
+        std::optional<google::protobuf::Any> metadata, bool log_changes, KeyType key_type
 ) {
     ARCTICDB_SAMPLE(WriteJournalEntry, 0)
     ARCTICDB_RUNTIME_DEBUG(log::snapshot(), "Command: write snapshot entry");
@@ -43,9 +42,8 @@ void write_snapshot_entry(
         snapshot_agg.add_key(key);
     }
 
-    // Serialize and store the python metadata in the journal entry for snapshot.
-    if (auto output = python_util::py_metadata_to_any(user_meta)) {
-        snapshot_agg.set_metadata(std::move(*output));
+    if (metadata) {
+        snapshot_agg.set_metadata(std::move(*metadata));
 
         // Bewared: Between v4.5.0 and v5.2.1 we only saved this metadata on the
         // timeseries_descriptor user_metadata field and we need to keep support for data serialized like
