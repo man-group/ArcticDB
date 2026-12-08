@@ -991,7 +991,7 @@ namespace decode_retry_test {
 
 constexpr auto max_retries_config = "VersionStore.PandasDecodeErrorMaxRetries";
 
-as::KeySegmentPair ref_key_segment(const RefKey& key, size_t num_rows) {
+static as::KeySegmentPair ref_key_segment(const RefKey& key, size_t num_rows) {
     auto segment_in_memory = get_test_frame<stream::TimeseriesIndex>("symbol", {}, num_rows, 0).segment_;
     auto segment = encode_dispatch(std::move(segment_in_memory), proto::encoding::VariantCodec{}, EncodingVersion::V1);
     (void)segment.calculate_size();
@@ -1000,7 +1000,7 @@ as::KeySegmentPair ref_key_segment(const RefKey& key, size_t num_rows) {
 
 // Stores a 1-row segment and reads it with a continuation whose first `failures` calls each store a segment with one
 // more row and then throw a decode error. Returns the row count decoded, so a re-read gives failures + 1.
-folly::Try<size_t> read_with_failing_decodes(int failures, bool retry_decode_errors, int& calls) {
+static folly::Try<size_t> read_with_failing_decodes(int failures, bool retry_decode_errors, int& calls) {
     auto library = get_test_library();
     const RefKey key{"sym", KeyType::VERSION_REF};
     auto key_seg = ref_key_segment(key, 1);

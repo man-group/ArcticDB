@@ -106,11 +106,11 @@ struct DecodeRetryTest : testing::Test {
                 scalar_field(DataType::UINT64, "d")
         };
         auto test_frame = get_test_frame<stream::TimeseriesIndex>(symbol, fields, num_rows, 0);
-        engine_->write_versioned_dataframe_internal(symbol, std::move(test_frame.frame_), false, false, false);
+        engine_->write_versioned_dataframe_internal(symbol, test_frame.frame_, false, false, false);
         register_native_handler_data_factory();
     }
 
-    SegmentInMemory read(ReadOptions read_options = {}, OutputFormat output_format = OutputFormat::NATIVE) {
+    SegmentInMemory read(const ReadOptions& read_options = {}, OutputFormat output_format = OutputFormat::NATIVE) {
         auto handler_data =
                 std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(output_format));
         return engine_
