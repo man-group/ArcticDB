@@ -830,7 +830,7 @@ def test_streaming_reads_with_invalid_kwargs(in_memory_version_store, kwarg):
 def test_streaming_reads_invalid_prefetch_rows(in_memory_version_store, prefetch_rows):
     lib = in_memory_version_store
     lib.set_output_format("polars")
-    with pytest.raises(ArcticNativeException if isinstance(prefetch_rows, int) else TypeError):
+    with pytest.raises(UserInputException if isinstance(prefetch_rows, int) else TypeError):
         lib.read_streaming_experimental("sym", prefetch_rows=prefetch_rows)
 
 
