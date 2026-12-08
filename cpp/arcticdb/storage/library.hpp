@@ -181,6 +181,8 @@ class Library {
 
     bool supports_atomic_writes() const { return storages_->supports_atomic_writes(); }
 
+    [[nodiscard]] std::optional<uint64_t> max_object_size() const { return storages_->max_object_size(); }
+
     [[nodiscard]] std::optional<size_t> max_delete_batch_size() const { return storages_->max_delete_batch_size(); }
 
     [[nodiscard]] const LibraryPath& library_path() const { return library_path_; }

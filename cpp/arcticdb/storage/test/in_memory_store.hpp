@@ -41,6 +41,8 @@ class InMemoryStore : public Store {
 
     bool supports_atomic_writes() const override { return true; }
 
+    std::optional<uint64_t> max_object_size() const override { return std::nullopt; }
+
     bool fast_delete() override { return false; }
 
     storage::OpenMode open_mode() const override {

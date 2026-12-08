@@ -57,6 +57,8 @@ class Storages {
 
     [[nodiscard]] bool supports_atomic_writes() { return primary().supports_atomic_writes(); }
 
+    [[nodiscard]] std::optional<uint64_t> max_object_size() const { return primary().max_object_size(); }
+
     [[nodiscard]] bool supports_object_size_calculation() {
         return std::all_of(storages_.begin(), storages_.end(), [](const auto& storage) {
             return storage->supports_object_size_calculation();

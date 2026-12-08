@@ -368,6 +368,8 @@ class AsyncStore : public Store {
 
     bool supports_atomic_writes() const override { return library_->supports_atomic_writes(); }
 
+    std::optional<uint64_t> max_object_size() const override { return library_->max_object_size(); }
+
     std::string key_path(const VariantKey& key) const { return library_->key_path(key); }
 
     bool fast_delete() override { return library_->fast_delete(); }

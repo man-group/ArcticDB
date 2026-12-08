@@ -44,6 +44,9 @@ class Store : public stream::StreamSink, public stream::StreamSource, public std
     virtual std::string name() const = 0;
 
     virtual storage::OpenMode open_mode() const = 0;
+
+    // Maximum size in bytes of a single object the underlying storage can store. std::nullopt means no limit.
+    virtual std::optional<uint64_t> max_object_size() const = 0;
 };
 
 } // namespace arcticdb
