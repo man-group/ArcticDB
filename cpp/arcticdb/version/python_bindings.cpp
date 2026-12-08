@@ -570,7 +570,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(py::init())
             .def_readwrite("columns", &ReadQuery::columns)
             .def("set_row_range", &ReadQuery::set_row_range)
-            .def("set_row_filter", &ReadQuery::set_row_filter)
+            .def("set_index_range", &ReadQuery::set_index_range)
             .def("post_processing_filter", &ReadQuery::post_processing_filter)
             .def_readonly("needs_post_processing", &ReadQuery::needs_post_processing)
             // Unsurprisingly, pybind11 doesn't understand folly::poly, so use vector of variants here

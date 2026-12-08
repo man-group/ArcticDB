@@ -26,10 +26,10 @@ struct ReadQuery {
     // std::nullopt -> all columns
     // empty vector -> only the index
     mutable std::optional<std::vector<std::string>> columns;
-    // row_range and row_filter are only both set by read_streaming, otherwise they are mutually exclusive
+    // row_range and index_range are only both set by read_streaming, otherwise they are mutually exclusive
     std::variant<std::monostate, SignedRowRange, RowRange> row_range;
     // row_range now handled by the above, so in practice this is always a date_range
-    std::optional<IndexRange> row_filter; // no filter by default
+    std::optional<IndexRange> index_range; // no filter by default
     std::vector<std::shared_ptr<Clause>> clauses_;
     bool needs_post_processing{true};
 
@@ -43,9 +43,9 @@ struct ReadQuery {
 
     void set_row_range(std::optional<int64_t> start, std::optional<int64_t> end);
 
-    void set_row_filter(const IndexRange& index_range);
+    void set_index_range(const IndexRange& _index_range);
 
-    void convert_to_positive_row_filter(int64_t total_rows);
+    void convert_to_unsigned_row_range(int64_t total_rows);
 
     bool has_row_filtering() const;
 

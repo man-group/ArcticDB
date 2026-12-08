@@ -89,7 +89,7 @@ TEST(IndexFilter, Static) {
     auto pipeline_context = std::make_shared<PipelineContext>(StreamDescriptor{isr.tsd().as_stream_descriptor()});
 
     ReadQuery read_query{};
-    read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
+    read_query.index_range = IndexRange{NumericIndex{25}, NumericIndex{65}};
 
     auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
@@ -121,7 +121,7 @@ TEST(IndexFilter, Dynamic) {
     auto pipeline_context = std::make_shared<PipelineContext>(StreamDescriptor(isr.tsd().as_stream_descriptor()));
 
     ReadQuery read_query{};
-    read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
+    read_query.index_range = IndexRange{NumericIndex{25}, NumericIndex{65}};
 
     auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, true, false);
 
@@ -153,7 +153,7 @@ TEST(IndexFilter, StaticMulticolumn) {
     auto pipeline_context = std::make_shared<PipelineContext>(StreamDescriptor(isr.tsd().as_stream_descriptor()));
 
     ReadQuery read_query{};
-    read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
+    read_query.index_range = IndexRange{NumericIndex{25}, NumericIndex{65}};
 
     auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
@@ -189,7 +189,7 @@ TEST(IndexFilter, MultiColumnSelectAll) {
     auto pipeline_context = std::make_shared<PipelineContext>(StreamDescriptor{isr.tsd().as_stream_descriptor()});
 
     ReadQuery read_query{};
-    read_query.row_filter = IndexRange{NumericIndex{0}, NumericIndex{100}};
+    read_query.index_range = IndexRange{NumericIndex{0}, NumericIndex{100}};
 
     auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
@@ -220,7 +220,7 @@ TEST(IndexFilter, StaticMulticolumnFilterColumns) {
     auto pipeline_context = std::make_shared<PipelineContext>(StreamDescriptor{isr.tsd().as_stream_descriptor()});
 
     ReadQuery read_query{};
-    read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
+    read_query.index_range = IndexRange{NumericIndex{25}, NumericIndex{65}};
     read_query.columns = std::vector<std::string>{"col_10", "col_91"};
 
     auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
