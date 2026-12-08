@@ -2762,6 +2762,8 @@ class NativeVersionStore:
         >>> gen = lib.read_streaming_experimental("sym")
         >>> for idx, row_slice in enumerate(gen):
         >>>     assert row_slice.equals(df.slice(idx * 10, 10))
+        >>> print(idx)
+        4
         >>> gen.versioned_item().version
         4
         """

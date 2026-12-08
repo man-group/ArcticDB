@@ -807,6 +807,7 @@ def test_streaming_reads_docstring_example(in_memory_version_store):
     gen = lib.read_streaming_experimental("sym")
     for idx, row_slice in enumerate(gen):
         assert row_slice.equals(df.slice(idx * 10, 10))
+    assert idx == 4
     assert gen.versioned_item().version == 4
 
 
