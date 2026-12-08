@@ -58,7 +58,7 @@ RC_GTEST_FIXTURE_PROP(CompactDataFixture, StructureRowRanges, ()) {
 RC_GTEST_FIXTURE_PROP(CompactDataFixture, StructureForProcessingStatic, ()) {
     const auto cols_per_segment = *rc::gen::inRange<uint64_t>(1, 1'000);
     const auto num_col_slices = *rc::gen::inRange<uint64_t>(1, 10);
-    std::vector<ColRange> col_ranges;
+    auto col_ranges = util::reserve_vector<ColRange>(num_col_slices);
     for (size_t idx = 0; idx < num_col_slices; ++idx) {
         col_ranges.emplace_back(idx * cols_per_segment, (idx + 1) * cols_per_segment);
     }

@@ -307,7 +307,7 @@ TEST_P(S3AndNfsStorageFixture, test_key_path) {
     auto store = get_storage();
     store->iterate_type(KeyType::TABLE_DATA, [&](VariantKey&& found_key) { res.emplace_back(found_key); }, "");
 
-    for (auto vk : res) {
+    for (const auto& vk : res) {
         auto key_path = store->key_path(vk);
         ASSERT_TRUE(key_path.size() > 0);
         ASSERT_TRUE(key_path.starts_with(get_root_folder(store->library_path())));

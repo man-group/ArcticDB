@@ -17,6 +17,7 @@
 #include <latch>
 #include <arcticdb/util/slab_allocator.hpp>
 #include <arcticdb/util/test/gtest_utils.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 using namespace arcticdb;
 
@@ -58,7 +59,7 @@ static void run_test(MemoryChunk& mc, unsigned int K) {
     std::vector<int64_t> execution_times(num_threads);
     int64_t avg = 0;
     for (size_t k = 0; k < K; ++k) {
-        std::vector<std::future<pointer_set<MemoryChunk>>> v;
+        auto v = util::reserve_vector<std::future<pointer_set<MemoryChunk>>>(num_threads);
         for (size_t i = 0; i < num_threads; ++i) {
             v.emplace_back(std::async(
                     std::launch::async,
@@ -75,7 +76,7 @@ static void run_test(MemoryChunk& mc, unsigned int K) {
             avg += execution_times[i];
         }
 
-        std::vector<pointer_set<MemoryChunk>> comparisons;
+        auto comparisons = util::reserve_vector<pointer_set<MemoryChunk>>(num_threads);
         for (size_t i = 0; i < num_threads; ++i) {
             comparisons.emplace_back(std::move(v[i].get()));
         }
@@ -182,7 +183,7 @@ static std::vector<SlabAllocType::pointer> perform_allocations_with_latches(
         SlabAllocType& mc, size_t num, std::shared_ptr<std::latch> decrease_available_blocks_done,
         std::shared_ptr<std::latch> start_callbacks
 ) {
-    std::vector<SlabAllocType::pointer> res;
+    auto res = util::reserve_vector<SlabAllocType::pointer>(num);
     for (size_t i = 0; i < num; i++) {
         res.push_back(mc.allocate(decrease_available_blocks_done, start_callbacks));
     }
@@ -190,7 +191,7 @@ static std::vector<SlabAllocType::pointer> perform_allocations_with_latches(
 }
 
 static std::vector<SlabAllocType::pointer> perform_allocations(SlabAllocType& mc, size_t num) {
-    std::vector<SlabAllocType::pointer> res;
+    auto res = util::reserve_vector<SlabAllocType::pointer>(num);
     for (size_t i = 0; i < num; i++) {
         res.push_back(mc.allocate());
     }
@@ -204,7 +205,7 @@ TEST(SlabAlloc, MultipleThreads) {
     size_t rounds = 10;
     for (size_t k = 0; k < rounds; k++) {
         ASSERT_EQ(mc.get_approx_free_blocks(), cap);
-        std::vector<std::future<std::vector<SlabAllocType::pointer>>> res;
+        auto res = util::reserve_vector<std::future<std::vector<SlabAllocType::pointer>>>(num_thds);
         for (size_t i = 0; i < num_thds; i++) {
             res.emplace_back(std::async(std::launch::async, perform_allocations, std::ref(mc), cap / num_thds));
         }
@@ -224,11 +225,11 @@ TEST(SlabAlloc, Callbacks) {
     SlabAllocType mc(cap);
     std::atomic<int> cb_called = 0;
     mc.add_cb_when_full([&cb_called]() { cb_called.fetch_add(1); });
-    std::vector<std::future<std::vector<SlabAllocType::pointer>>> res;
+    auto res = util::reserve_vector<std::future<std::vector<SlabAllocType::pointer>>>(num_thds);
     for (size_t i = 0; i < num_thds; i++) {
         res.emplace_back(std::async(std::launch::async, perform_allocations, std::ref(mc), cap / num_thds));
     }
-    std::vector<std::vector<SlabAllocType::pointer>> res2;
+    auto res2 = util::reserve_vector<std::vector<SlabAllocType::pointer>>(num_thds);
     for (size_t i = 0; i < num_thds; i++) {
         res2.emplace_back(res[i].get());
     }

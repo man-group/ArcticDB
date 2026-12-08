@@ -23,6 +23,7 @@
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/pipeline/read_query.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <iterator>
 #include <ranges>
 
@@ -246,7 +247,7 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
     auto segment = incomplete_segment_from_frame(frame, std::nullopt, /*sparsify_floats=*/false, CopyMode::ALWAYS);
     if (options.sort_on_index) {
         util::check(frame->has_index(), "Sort requested on index but no index supplied");
-        std::vector<std::string> cols;
+        auto cols = util::reserve_vector<std::string>(frame->desc().index().field_count());
         for (auto i = 0UL; i < frame->desc().index().field_count(); ++i) {
             cols.emplace_back(frame->desc().fields(i).name());
         }

@@ -6,13 +6,12 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <aws/core/auth/AWSCredentialsProviderChain.h>
-
-namespace arcticdb::storage::s3 {
-
-class MyAWSCredentialsProviderChain : public Aws::Auth::AWSCredentialsProviderChain {
-  public:
-    MyAWSCredentialsProviderChain();
-};
-
-} // namespace arcticdb::storage::s3
+#ifdef ARCTICDB_USE_MIMALLOC
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <mimalloc-new-delete.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+#endif
