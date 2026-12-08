@@ -722,7 +722,7 @@ def test_streaming_reads_prefetch_row_counts(in_memory_store_factory, segment_ro
             min_in_flight_rows = min(remaining_rows, prefetch_rows)
             max_in_flight_rows = min(
                 remaining_rows,
-                segment_row_size * ((prefetch_rows + segment_row_size) // segment_row_size),
+                segment_row_size * ((prefetch_rows + segment_row_size - 1) // segment_row_size),
             )
         assert min_in_flight_rows <= in_flight_rows <= max_in_flight_rows
     assert remaining_rows == 0
