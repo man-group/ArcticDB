@@ -2338,7 +2338,6 @@ class Library:
         ArcticNativeException
             If Pandas output format is explicitly requested. This API only supports the Polars and PyArrow output
             formats.
-            If prefetch_rows is negative.
             If invalid kwargs are provided.
         MissingDataException
             If the symbol does not exist.
@@ -2346,6 +2345,7 @@ class Library:
             If the symbol is recursively normalized, pickled, or a numpy array.
             If a date_range filter is provided, but the data is not a timeseries, or is an unsorted timeseries.
         UserInputException
+            If prefetch_rows is negative.
             If a QueryBuilder is provided with invalid clauses. Supported operations are filters, projections,
             date_range, row_range, head, and tail.
 
