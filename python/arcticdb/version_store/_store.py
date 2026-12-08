@@ -293,8 +293,9 @@ class ArcticReadGenerator:
     # This also only works with "range-based" for loops, not indexing, although this is probably for the best with the
     # read-ahead strategy
     # Add a docstring once form is finalized
-    # TODO 13346982120: Consider returning pa.RecordBatchReader/pl.LazyFrame directly. See PR comment:
+    # TODO 13346982120: Consider returning pa.RecordBatchReader/pl.LazyFrame directly. See PR comments:
     # https://github.com/man-group/ArcticDB/pull/3540/files#r4827924236
+    # https://github.com/man-group/ArcticDB/pull/3540/files#r4828034545
     def __init__(self, nvs, generator_impl, output_format):
         self._nvs = nvs
         self._generator_impl = generator_impl
