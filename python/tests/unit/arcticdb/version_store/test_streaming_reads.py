@@ -436,6 +436,8 @@ def test_streaming_reads_all_data_filtered_out_at_index_level(in_memory_version_
         qs.reset_stats()
         with qs.query_stats():
             # TODO 13346982120: Return a single record-batch with the correct schema in this case
+            # TODO 13346982120: Also add a test like test_compatibility.py::test_compat_date_range_old_updated_data for
+            # streaming reads
             assert not list(gen)
         stats = qs.get_query_stats()
         assert query_stats_operation_count(stats, "Memory_GetObject", "VERSION_REF") == 1
