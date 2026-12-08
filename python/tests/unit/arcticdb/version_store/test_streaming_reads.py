@@ -280,6 +280,7 @@ def test_streaming_reads_head(in_memory_store_factory, clear_query_stats):
     lib.write(sym, df)
     # Only reads the first and second chunk, truncating the second, but the filtering happens later in the pipeline, and
     # so 8 empty slices are also returned
+    # TODO 13346982120: Decide if we ever want to return empty slices, or just call __next__ again
     expected_slices = [df.slice(0, 10), df.slice(10, 5)] + 8 * [df.slice(0, 0)]
     q = QueryBuilder().head(15)
     generic_streaming_reads_test(lib, sym, expected_slices, query_builder=q)
