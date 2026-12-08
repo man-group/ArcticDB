@@ -60,6 +60,117 @@ void ArrowStringHandler::handle_type(
     convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
 }
 
+// Dynamic-string columns into Arrow (encode_variable_length and encode_dictionary), end to end:
+// 1. Each encoder defines an append callback that takes a row and its string-pool offset, writes the row's Arrow
+//    offset or dictionary key, and returns false if the value is not a string (None, NaN).
+// 2. append_dynamic_strings calls it for every stored value in the mapping's row range. A dense column is walked row
+//    by row, collecting the rows that are not strings (usually few) and inverting them into the validity. A sparse
+//    column goes through append_sparse_strings, which visits only the sparse map's set bits in the range, a BitMagic
+//    block at a time, alongside the dense stored values. Both give back the output validity.
+// 3. The encoder truncates the validity to the requested rows, and if any are null create_dense_bitmap_if_any_nulls
+//    writes it as Arrow's packed validity bitmap (bitset_to_packed_bits in util/bitset.cpp).
+namespace {
+// The sparse map's set bits in [first_row, end_row). The map is ANDed with a mask of the range because BitSet's range
+// constructor would also copy every block after the range
+inline util::BitSet stored_rows_in_range(const util::BitSet& sparse_map, size_t first_row, size_t end_row) {
+    util::BitSet range_mask;
+    range_mask.set_range(util::BitSetSizeType(first_row), util::BitSetSizeType(end_row - 1));
+    util::BitSet stored_rows;
+    stored_rows.bit_and(sparse_map, range_mask, util::BitSet::opt_none);
+    return stored_rows;
+}
+
+// The position of first_row's value among the column's dense stored values: the number of stored rows before it
+inline size_t count_stored_rows_before(const util::BitSet& sparse_map, size_t first_row) {
+    return first_row == 0 ? 0 : sparse_map.count_range(0, util::BitSetSizeType(first_row - 1));
+}
+
+// Calls append(row, value) for each stored row in [first_row, end_row) with its dense value, the first being the
+// value at first_value_index, and returns the rows for which append returned false
+template<typename TDT, typename F>
+util::BitSet append_stored_values(
+        const Column& column, size_t first_row, size_t end_row, size_t first_value_index, F& append
+) {
+    util::BitSet not_strings;
+    util::BitSet::bulk_insert_iterator not_strings_inserter(not_strings);
+    const auto data = column.data();
+    auto value_it = data.citerator_at<TDT>(first_value_index);
+    iterate_over_set_positions(column.sparse_map(), first_row, end_row, [&](size_t row) {
+        if (!append(static_cast<ssize_t>(row), *value_it))
+            not_strings_inserter = util::BitSetSizeType(row);
+        ++value_it;
+    });
+    not_strings_inserter.flush();
+    return not_strings;
+}
+
+// Calls append(row, value) for each stored value of a sparse column in [first_row, end_row), and returns the output
+// validity: the sparse map's rows in that range, less those for which append returned false
+template<typename TDT, typename F>
+util::BitSet append_sparse_strings(const Column& column, size_t first_row, size_t end_row, F append) {
+    const auto& sparse_map = column.sparse_map();
+    if (first_row >= end_row)
+        return util::BitSet{};
+    const auto first_bit = util::BitSetSizeType(first_row);
+    const auto last_bit = util::BitSetSizeType(end_row - 1);
+    if (!sparse_map.any_range(first_bit, last_bit))
+        return util::BitSet{};
+    util::BitSet validity = stored_rows_in_range(sparse_map, first_row, end_row);
+    const size_t first_value_index = count_stored_rows_before(sparse_map, first_row);
+    // Release builds do not bounds-check the value iterator, so a corrupt map must be rejected before the walk. Only
+    // the range is counted, as those are the values the walk reads; counting the whole map would add a full pass
+    const size_t stored_in_range = sparse_map.count_range(first_bit, last_bit);
+    const auto value_count = static_cast<size_t>(column.row_count());
+    util::check(
+            first_value_index + stored_in_range <= value_count,
+            "Sparse map has more set bits than the column's {} values",
+            value_count
+    );
+    const util::BitSet not_strings = append_stored_values<TDT>(column, first_row, end_row, first_value_index, append);
+    // Subtracted once, rather than clearing bits during the walk, which is slow on GAP blocks
+    if (not_strings.any())
+        validity -= not_strings;
+    return validity;
+}
+
+// Calls append(row, value) for each value of a dense dynamic-string column in the range, and returns the output
+// validity: every row less those for which append returned false. Those are collected and inverted, as inserting the
+// few rows that are not strings is faster than inserting every row
+template<typename TDT, typename F>
+util::BitSet append_dense_strings(const Column& column, const PositionsAfterTruncation& positions, F append) {
+    util::BitSet not_strings;
+    util::BitSet::bulk_insert_iterator not_strings_inserter(not_strings);
+    for_each_enumerated_flattened<TDT>(
+            column,
+            [&] ARCTICDB_LAMBDA_INLINE(const auto& en) {
+                if (!append(en.idx(), en.value()))
+                    not_strings_inserter = en.idx();
+            },
+            positions.segment_rows.start_,
+            positions.segment_rows.end_
+    );
+    not_strings_inserter.flush();
+    not_strings.invert();
+    return not_strings;
+}
+
+// Calls append(row, value) for each stored value of a dynamic-string column in the mapping's row range, and returns
+// the output validity
+template<typename TDT, typename F>
+util::BitSet append_dynamic_strings(
+        const Column& column, const PositionsAfterTruncation& positions, size_t num_rows, F append
+) {
+    if (column.opt_sparse_map().has_value())
+        return append_sparse_strings<TDT>(
+                column,
+                positions.segment_rows.start_.value_or(0),
+                positions.segment_rows.end_.value_or(num_rows),
+                append
+        );
+    return append_dense_strings<TDT>(column, positions, append);
+}
+} // namespace
+
 template<typename OffsetType>
 static void encode_variable_length(
         const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
@@ -76,7 +187,6 @@ static void encode_variable_length(
             dest_column.bytes_at(mapping.offset_bytes_, mapping.dest_bytes_ + mapping.dest_size_)
     );
     util::BitSet dest_bitset;
-    util::BitSet::bulk_insert_iterator inserter(dest_bitset);
     bool populate_inverted_bitset = !source_column.opt_sparse_map().has_value();
     auto strings = details::visit_type(
             source_column.type().data_type(),
@@ -85,32 +195,27 @@ static void encode_variable_length(
                 if constexpr (is_sequence_type(source_type_info::data_type)) {
                     if constexpr (is_dynamic_string_type(source_type_info::data_type)) {
                         std::vector<std::string_view> strings;
-                        for_each_enumerated_flattened<typename source_type_info::TDT>(
-                                source_column,
-                                [&] ARCTICDB_LAMBDA_INLINE(const auto& en) {
-                                    if (is_a_string(en.value())) {
-                                        while (last_idx <= en.idx()) {
-                                            // According to arrow spec offsets must be monotonic even for null values.
-                                            // Hence, we fill missing values between `last_idx` and `en.idx` so that
-                                            // they contain 0 rows in string buffer
-                                            dest_ptr[last_idx++] = static_cast<OffsetType>(bytes);
-                                        }
-                                        auto strv = string_pool->get_const_view(en.value());
-                                        bytes += strv.size();
-                                        strings.emplace_back(strv);
-                                        if (!populate_inverted_bitset) {
-                                            inserter = en.idx();
-                                        }
-                                    } else if (populate_inverted_bitset) {
-                                        inserter = en.idx();
-                                    }
-                                },
-                                positions.segment_rows.start_,
-                                positions.segment_rows.end_
+                        // Appends the row's string and returns true, or returns false if the value is not a string
+                        auto append_string = [&](ssize_t row, auto offset) {
+                            if (!is_a_string(offset))
+                                return false;
+                            // According to arrow spec offsets must be monotonic even for null values. Hence, we fill
+                            // missing values up to `row` so that they contain 0 rows in string buffer
+                            while (last_idx <= row)
+                                dest_ptr[last_idx++] = static_cast<OffsetType>(bytes);
+                            auto strv = string_pool->get_const_view(offset);
+                            bytes += static_cast<int64_t>(strv.size());
+                            strings.emplace_back(strv);
+                            return true;
+                        };
+                        // populate_inverted_bitset is only for the fixed-width branch
+                        dest_bitset = append_dynamic_strings<typename source_type_info::TDT>(
+                                source_column, positions, mapping.num_rows_, append_string
                         );
                         return strings;
                     } else { // fixed-width string type
                         std::vector<std::string> strings;
+                        util::BitSet::bulk_insert_iterator inserter(dest_bitset);
                         // Experimented with storing a hash map from stringpool offset to UTF-8 strings. Speeds up the
                         // "1 unique string" case by ~40%, but makes the "all strings unique" case ~x3 slower
                         for_each_enumerated_flattened<typename source_type_info::TDT>(
@@ -134,6 +239,11 @@ static void encode_variable_length(
                                 positions.segment_rows.start_,
                                 positions.segment_rows.end_
                         );
+                        inserter.flush();
+                        if (populate_inverted_bitset) {
+                            // A dense column inserted nothing, so inverting gives a value in every row
+                            dest_bitset.invert();
+                        }
                         return strings;
                     }
                 } else {
@@ -154,12 +264,6 @@ static void encode_variable_length(
             bytes,
             std::numeric_limits<OffsetType>::max()
     );
-    inserter.flush();
-    if (populate_inverted_bitset) {
-        // For dense columns at this point bitset has ones where the source column is missing values.
-        // We invert it back, so we can use it for the sparse map on the output column.
-        dest_bitset.invert();
-    }
     dest_bitset.resize(mapping.num_rows_);
 
     truncate_segment_bitset(dest_bitset, positions.segment_rows);
@@ -213,7 +317,6 @@ static void encode_dictionary(
     auto dest_ptr = reinterpret_cast<int32_t*>(dest_column.bytes_at(mapping.offset_bytes_, mapping.dest_bytes_));
 
     util::BitSet dest_bitset;
-    util::BitSet::bulk_insert_iterator inserter(dest_bitset);
     // For dense columns we populate an inverted bitmap (i.e. set the bits where values are missing)
     // This makes processing fully dense columns faster because it doesn't need to insert often into the bitmap.
     // Benchmarks in benchmark_arrow_reads.cpp show a 20% speedup with this approach for a dense string column with few
@@ -229,42 +332,41 @@ static void encode_dictionary(
                     if constexpr (is_dynamic_string_type(source_type_info::data_type)) {
                         ankerl::unordered_dense::map<StringPool::offset_t, DictEntryView> unique_offsets_view;
                         unique_offsets_view.reserve(row_count_after_truncation);
-                        for_each_enumerated_flattened<typename source_type_info::TDT>(
-                                source_column,
-                                [&] ARCTICDB_LAMBDA_INLINE(const auto& en) {
-                                    if (is_a_string(en.value())) {
-                                        if (auto it = unique_offsets_view.find(en.value());
-                                            it == unique_offsets_view.end()) {
-                                            auto entry = unique_offsets_view
-                                                                 .emplace(
-                                                                         en.value(),
-                                                                         DictEntryView{
-                                                                                 unique_offset_count,
-                                                                                 bytes,
-                                                                                 string_pool->get_const_view(en.value())
-                                                                         }
-                                                                 )
-                                                                 .first;
-                                            bytes += entry->second.str.size();
-                                            unique_offsets_in_order.push_back(en.value());
-                                            ++unique_offset_count;
-                                            dest_ptr[en.idx()] = entry->second.offset_buffer_pos_;
-                                        } else {
-                                            dest_ptr[en.idx()] = it->second.offset_buffer_pos_;
-                                        }
-                                        if (!populate_inverted_bitset) {
-                                            inserter = en.idx();
-                                        }
-                                    } else if (populate_inverted_bitset) {
-                                        inserter = en.idx();
-                                    }
-                                },
-                                positions.segment_rows.start_,
-                                positions.segment_rows.end_
+                        // The string's dictionary key, adding the string to the dictionary if it is new
+                        auto dictionary_key_of = [&](StringPool::offset_t offset) {
+                            if (auto it = unique_offsets_view.find(offset); it != unique_offsets_view.end())
+                                return it->second.offset_buffer_pos_;
+                            auto entry = unique_offsets_view
+                                                 .emplace(
+                                                         offset,
+                                                         DictEntryView{
+                                                                 unique_offset_count,
+                                                                 bytes,
+                                                                 string_pool->get_const_view(offset)
+                                                         }
+                                                 )
+                                                 .first;
+                            bytes += static_cast<int64_t>(entry->second.str.size());
+                            unique_offsets_in_order.push_back(offset);
+                            ++unique_offset_count;
+                            return entry->second.offset_buffer_pos_;
+                        };
+                        // Writes the row's dictionary key and returns true, or returns false if the value is not a
+                        // string
+                        auto append_key = [&](ssize_t row, StringPool::offset_t offset) {
+                            if (!is_a_string(offset))
+                                return false;
+                            dest_ptr[row] = dictionary_key_of(offset);
+                            return true;
+                        };
+                        // populate_inverted_bitset is only for the fixed-width branch
+                        dest_bitset = append_dynamic_strings<typename source_type_info::TDT>(
+                                source_column, positions, mapping.num_rows_, append_key
                         );
                         return unique_offsets_view;
                     } else { // fixed-width string type
                         ankerl::unordered_dense::map<StringPool::offset_t, DictEntryOwning> unique_offsets_owning;
+                        util::BitSet::bulk_insert_iterator inserter(dest_bitset);
                         unique_offsets_owning.reserve(row_count_after_truncation);
                         for_each_enumerated_flattened<typename source_type_info::TDT>(
                                 source_column,
@@ -296,6 +398,11 @@ static void encode_dictionary(
                                 positions.segment_rows.start_,
                                 positions.segment_rows.end_
                         );
+                        inserter.flush();
+                        if (populate_inverted_bitset) {
+                            // A dense column inserted nothing, so inverting gives a value in every row
+                            dest_bitset.invert();
+                        }
                         return unique_offsets_owning;
                     }
                 } else {
@@ -303,12 +410,6 @@ static void encode_dictionary(
                 }
             }
     );
-    inserter.flush();
-    if (populate_inverted_bitset) {
-        // For dense columns at this point bitset has ones where the source column is missing values.
-        // We invert it back, so we can use it for the sparse map on the output column.
-        dest_bitset.invert();
-    }
     dest_bitset.resize(mapping.num_rows_);
 
     truncate_segment_bitset(dest_bitset, positions.segment_rows);
@@ -455,7 +556,11 @@ void ArrowBoolHandler::
         }
         truncate_segment_bitset(validity_bitset, bitmap_truncate);
 
-        if (validity_bitset.count() != validity_bitset.size()) {
+        // The rounding above leaves bits even when truncation drops every row. A bitmap for them would sit at the
+        // next segment's offset, so skip it.
+        const bool keeps_rows =
+                positions.segment_rows.start_.value_or(0) < positions.segment_rows.end_.value_or(m.num_rows_);
+        if (keeps_rows && validity_bitset.count() != validity_bitset.size()) {
             create_dense_bitmap(
                     positions.extra_buffer_position, validity_bitset, dest_column, AllocationType::DETACHABLE
             );
