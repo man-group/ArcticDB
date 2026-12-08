@@ -221,6 +221,8 @@ def test_streaming_reads_with_empty_row_range(in_memory_store_factory, row_range
     lib.write(sym, df)
     assert lib.read(sym, row_range=row_range).data.is_empty()
     # TODO 13346982120: Return a single record-batch with the correct schema in this case
+    # This is up for discussion (here and with other similat TODOs). See PR comments:
+    # https://github.com/man-group/ArcticDB/pull/3540#discussion_r4826399922
     assert not list(lib.read_streaming_experimental(sym, row_range=row_range))
 
 
