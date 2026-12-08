@@ -14,6 +14,7 @@
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/config_common.hpp>
+#include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
@@ -984,4 +985,76 @@ TEST(Async, FormatTaskStatsLine) {
             "task_stats pool=IO thread=IOPool7 task_id=42 enqueue_ns=1000 wait_ns=250 run_ns=9000 expired=false "
             "priority=3"
     );
+}
+
+namespace decode_retry_test {
+
+constexpr auto max_retries_config = "VersionStore.PandasDecodeErrorMaxRetries";
+
+as::KeySegmentPair ref_key_segment(const RefKey& key, size_t num_rows) {
+    auto segment_in_memory = get_test_frame<stream::TimeseriesIndex>("symbol", {}, num_rows, 0).segment_;
+    auto segment = encode_dispatch(std::move(segment_in_memory), proto::encoding::VariantCodec{}, EncodingVersion::V1);
+    (void)segment.calculate_size();
+    return {RefKey{key}, std::move(segment)};
+}
+
+// Stores a 1-row segment and reads it with a continuation whose first `failures` calls each store a segment with one
+// more row and then throw a decode error. Returns the row count decoded, so a re-read gives failures + 1.
+folly::Try<size_t> read_with_failing_decodes(int failures, bool retry_decode_errors, int& calls) {
+    auto library = get_test_library();
+    const RefKey key{"sym", KeyType::VERSION_REF};
+    auto key_seg = ref_key_segment(key, 1);
+    library->write(key_seg);
+    calls = 0;
+    auto continuation = [&](as::KeySegmentPair&& read) {
+        ++calls;
+        if (calls <= failures) {
+            auto replacement = ref_key_segment(key, calls + 1);
+            library->update(replacement, as::UpdateOpts{.upsert_ = true});
+            codec::raise<ErrorCode::E_DECODE_ERROR>("Simulated decode error");
+        }
+        return decode_segment(*read.segment_ptr()).row_count();
+    };
+    return folly::makeTryWith([&] {
+        return aa::read_and_continue(key, library, as::ReadKeyOpts{}, std::move(continuation), retry_decode_errors)
+                .get();
+    });
+}
+
+} // namespace decode_retry_test
+
+TEST(ReadAndContinue, DecodeErrorsAreNotRetriedByDefault) {
+    using namespace decode_retry_test;
+    auto config = ScopedConfig::unset_int(max_retries_config);
+    int calls;
+    auto result = read_with_failing_decodes(1, true, calls);
+    ASSERT_TRUE(result.hasException<CodecException>());
+    ASSERT_EQ(calls, 1);
+}
+
+TEST(ReadAndContinue, ReadsKeyAgainAfterDecodeError) {
+    using namespace decode_retry_test;
+    ScopedConfig config(max_retries_config, 2);
+    int calls;
+    auto result = read_with_failing_decodes(2, true, calls);
+    ASSERT_EQ(result.value(), 3);
+    ASSERT_EQ(calls, 3);
+}
+
+TEST(ReadAndContinue, RaisesWhenDecodeRetriesAreExhausted) {
+    using namespace decode_retry_test;
+    ScopedConfig config(max_retries_config, 2);
+    int calls;
+    auto result = read_with_failing_decodes(3, true, calls);
+    ASSERT_TRUE(result.hasException<CodecException>());
+    ASSERT_EQ(calls, 3);
+}
+
+TEST(ReadAndContinue, DecodeErrorsAreNotRetriedWhenDisabledByCaller) {
+    using namespace decode_retry_test;
+    ScopedConfig config(max_retries_config, 2);
+    int calls;
+    auto result = read_with_failing_decodes(1, false, calls);
+    ASSERT_TRUE(result.hasException<CodecException>());
+    ASSERT_EQ(calls, 1);
 }

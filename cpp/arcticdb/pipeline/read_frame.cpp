@@ -1189,7 +1189,12 @@ folly::Future<SegmentInMemory> fetch_data(
         }
     }
     ARCTICDB_SUBSAMPLE_DEFAULT(DoBatchReadCompressed)
-    return folly::collect(ssource->batch_read_compressed(std::move(keys_and_continuations), BatchReadArgs{}))
+    BatchReadArgs args;
+    // The Arrow handlers create each extra buffer in the frame once, so they cannot decode the same segment twice
+    args.retry_decode_errors_ = read_options.output_format_for_frame() == OutputFormat::PANDAS &&
+                                read_options.output_format_for_column_type(make_scalar_type(DataType::UTF_DYNAMIC64)) ==
+                                        OutputFormat::PANDAS;
+    return folly::collect(ssource->batch_read_compressed(std::move(keys_and_continuations), args))
             .via(&async::io_executor())
             .thenValue([frame](auto&&) { return frame; });
 }

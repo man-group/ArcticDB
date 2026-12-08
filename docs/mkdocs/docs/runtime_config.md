@@ -291,6 +291,26 @@ Defaults to `2 * VersionStore.NumIOThreads`.
 
 Must be at least 1.
 
+### VersionStore.PandasDecodeErrorMaxRetries
+
+Controls retrying a key whose data, as read from storage, fails to decode with a `CodecException` such as
+`E_DECODE_ERROR`. Data corrupted in transit can fail to decode, and reading it again normally succeeds. Only the key
+that failed is read from storage again and decoded, up to `VersionStore.PandasDecodeErrorMaxRetries` times, so this
+applies to `read`, `batch_read`, `read_batch` and the version, index, snapshot and symbol list keys they read first.
+`read_index`, column statistics and staged data are not retried.
+
+The default is 0, i.e. no retries. Set it, for example with `ARCTICDB_VersionStore_PandasDecodeErrorMaxRetries_int=1`,
+to enable them. It is read on each decode error, so it can be changed at any time.
+
+Data keys are only retried for reads that return pandas DataFrames, with strings as Python objects. Reads that return
+Arrow or Polars data, or pandas strings as Arrow strings, never retry their data keys, because the partly decoded
+output cannot be decoded into again.
+
+Every key that fails to decode is logged as an error, and every retry as a warning. A corruption that still decodes
+cannot be detected, and returns wrong data whatever this setting is.
+
+A retry leaks the Python objects created for the key's string columns by the failed attempt.
+
 ### VersionStore.WillItemBePickledWarningMsg
 
 Control whether a detailed message explaining how the item is normalized is logged when calling the `will_item_be_pickled` function.
