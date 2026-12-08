@@ -73,6 +73,7 @@ TEST_F(AzureMockStorageFixture, test_remove) {
 
 TEST_F(AzureMockStorageFixture, failed_batch_delete_names_a_bounded_sample_of_objects) {
     std::vector<std::string> symbols;
+    symbols.reserve(BATCH_SUBREQUEST_LIMIT);
     for (size_t i = 0; i < BATCH_SUBREQUEST_LIMIT; ++i) {
         symbols.emplace_back(fmt::format("symbol_{}", i));
     }

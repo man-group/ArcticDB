@@ -429,8 +429,9 @@ TEST_F(S3StorageFixture, delay_and_failure_triggers_combine_in_either_order) {
     }
 }
 
-std::vector<std::string> numbered_symbols(size_t count) {
+static std::vector<std::string> numbered_symbols(size_t count) {
     std::vector<std::string> symbols;
+    symbols.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         symbols.emplace_back(fmt::format("symbol_{}", i));
     }
