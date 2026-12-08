@@ -9,6 +9,7 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <folly/container/Enumerate.h>
 
 #include <algorithm>
@@ -36,7 +37,7 @@ static SegmentInMemory get_shuffled_segment(
 ) {
     // We use a seed to get the same shuffled segment for given arguments.
     std::mt19937 g(0);
-    std::vector<FieldWrapper> fields;
+    auto fields = util::reserve_vector<FieldWrapper>(num_columns);
     for (auto i = 0u; i < num_columns; ++i) {
         fields.emplace_back(make_scalar_type(DataType::UINT64), "column_" + std::to_string(i));
     }

@@ -45,6 +45,11 @@ find_package(azure-identity-cpp CONFIG REQUIRED)
 find_package(azure-storage-blobs-cpp CONFIG REQUIRED)
 find_package(PCRE2 REQUIRED COMPONENTS 8BIT 32BIT)
 
+if(ARCTICDB_MIMALLOC_ENABLED)
+    find_package(mimalloc CONFIG REQUIRED)
+    set(ARCTICDB_MIMALLOC_TARGET $<IF:$<TARGET_EXISTS:mimalloc-static>,mimalloc-static,mimalloc>)
+endif()
+
 if(${ARCTICDB_ENABLE_PERFORMANCE_SAMPLING})
     find_package(unofficial-perfetto CONFIG REQUIRED)
 endif()
@@ -836,6 +841,10 @@ if(${ARCTICDB_COUNT_ALLOCATIONS})
     )
 endif()
 
+if(ARCTICDB_MIMALLOC_ENABLED)
+    list(APPEND arcticdb_core_libraries ${ARCTICDB_MIMALLOC_TARGET})
+endif()
+
 if(${ARCTICDB_PYTHON_EXPLICIT_LINK})
     # Even though python is transitive dependency MSVS builds fail if we don't link against python explicitly
     # TODO: Figure out why
@@ -972,6 +981,30 @@ target_link_libraries(arcticdb_core PRIVATE
 
 target_compile_definitions(arcticdb_core PUBLIC PCRE2_CODE_UNIT_WIDTH=0 ENTT_ID_TYPE=std::uint64_t)
 
+if(ARCTICDB_MIMALLOC_ENABLED)
+    if("${ARCTICDB_PYBIND11_INTERNALS_KIND}" STREQUAL "")
+        message(FATAL_ERROR
+            "ARCTICDB_PYBIND11_INTERNALS_KIND must be non-empty when mimalloc is enabled "
+            "(to build without mimalloc, pass -DARCTICDB_USE_MIMALLOC=OFF)."
+        )
+    endif()
+    # pybind11 shares its internals with every module that has the same internals ID, and those modules
+    # free each other's allocations, so arcticdb_ext gets an ID of its own. Propagated via
+    # arcticdb_core_static and arcticdb_core so every pybind11 TU in the module shares the same ID.
+    target_compile_definitions(
+        arcticdb_core_object
+        PRIVATE "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+    target_compile_definitions(
+        arcticdb_core_static
+        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+    target_compile_definitions(
+        arcticdb_core
+        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+endif()
+
 GENERATE_EXPORT_HEADER(arcticdb_core)
 
 ## Core python bindings, private only ##
@@ -1025,6 +1058,15 @@ if (NOT WIN32)
     endif()
 endif ()
 
+if(ARCTICDB_MIMALLOC_ENABLED)
+    set_pdb_name_per_translation_unit(util/mimalloc_override.cpp)
+    # OBJECT library linked only into final targets (arcticdb_ext, test_unit_arcticdb), not arcticdb_core_static:
+    # MSVC skips unused static-lib archive members so global operator new/delete overrides can be dropped, and
+    # static-lib consumers shouldn't inherit global allocator overrides.
+    add_library(arcticdb_mimalloc_override OBJECT util/mimalloc_override.cpp)
+    target_link_libraries(arcticdb_mimalloc_override PRIVATE ${ARCTICDB_MIMALLOC_TARGET})
+endif()
+
 ## arcticdb_ext python module
 # This configures: linking to Python::Module + pybind, output pre-/suf-fix, -fvisibility=hidden, strip release build
 set(arcticdb_pybind_module_src
@@ -1034,6 +1076,9 @@ set(arcticdb_pybind_module_src
 set(arcticdb_pybind_module_headers python/arctic_version.hpp)
 pybind11_add_module(arcticdb_ext MODULE ${arcticdb_pybind_module_src} ${arcticdb_pybind_module_headers})
 set_pdb_name_per_translation_unit(${arcticdb_pybind_module_src})
+if(ARCTICDB_MIMALLOC_ENABLED)
+    target_sources(arcticdb_ext PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
+endif()
 
 if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
@@ -1127,9 +1172,11 @@ if(${TEST})
             column_store/test/test_memory_segment.cpp
             column_store/test/test_statistics.cpp
             entity/test/test_atom_key.cpp
+            entity/test/test_field_collection.cpp
             entity/test/test_key_serialization.cpp
             entity/test/test_metrics.cpp
             entity/test/test_ref_key.cpp
+            entity/test/test_stream_descriptor.cpp
             entity/test/test_variant_key.cpp
             entity/test/test_tensor.cpp
             log/test/test_log.cpp
@@ -1182,6 +1229,7 @@ if(${TEST})
             storage/test/common.hpp
             storage/test/test_storage_exceptions.cpp
             storage/test/test_azure_storage.cpp
+            storage/test/test_azure_transport.cpp
             storage/test/test_path_validation.cpp
             storage/test/common.hpp
             storage/test/test_storage_operations.cpp
@@ -1202,6 +1250,7 @@ if(${TEST})
             util/test/test_composite.cpp
             util/test/test_cursor.cpp
             util/test/test_decimal.cpp
+            util/test/test_error_code.cpp
             util/test/test_exponential_backoff.cpp
             util/test/test_folly.cpp
             util/test/test_format_date.cpp
@@ -1243,6 +1292,9 @@ if(${TEST})
     set(EXECUTABLE_PERMS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE) # 755
 
     add_executable(test_unit_arcticdb ${unit_test_srcs})
+    if(ARCTICDB_MIMALLOC_ENABLED)
+        target_sources(test_unit_arcticdb PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
+    endif()
 
     install(TARGETS test_unit_arcticdb RUNTIME
                 DESTINATION .
@@ -1339,6 +1391,7 @@ if(${TEST})
             processing/test/benchmark_binary.cpp
             processing/test/benchmark_clause.cpp
             processing/test/benchmark_common.cpp
+            processing/test/benchmark_projection.cpp
             processing/test/benchmark_resample.cpp
             processing/test/benchmark_ternary.cpp
             util/test/benchmark_bitset.cpp

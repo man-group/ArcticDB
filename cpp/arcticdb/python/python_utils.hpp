@@ -18,6 +18,7 @@
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
 #include <arcticdb/column_store/row_ref.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 namespace py = pybind11;
 
@@ -50,7 +51,7 @@ class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
                         set_col(col, py::array(from_string_array(str_arr)));
                     } else if (T::DataTypeTag::data_type == DataType::ASCII_DYNAMIC64) {
                         auto string_refs = segment.tensor_at<entity::position_t>(row_pos, col).value();
-                        std::vector<std::string_view> output;
+                        auto output = util::reserve_vector<std::string_view>(string_refs.size());
                         for (ssize_t i = 0; i < string_refs.size(); ++i)
                             output.emplace_back(view_at(string_refs.at(i)));
 

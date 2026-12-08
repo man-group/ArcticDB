@@ -187,6 +187,9 @@ class VersionedEngine {
             const StreamId& stream_id, const std::optional<std::vector<std::string>>& index_columns,
             const bool prune_previous_versions
     ) = 0;
+
+    virtual std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>>
+    batch_dedup_ratios_internal(const std::vector<StreamId>& stream_ids) = 0;
 };
 
 } // namespace arcticdb::version_store

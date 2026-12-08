@@ -15,6 +15,7 @@
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/config_common.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 #include <folly/executors/ThreadPoolExecutor.h>
 #include <folly/system/ThreadName.h>
@@ -124,7 +125,7 @@ TEST(Async, DeDupTest) {
         slice_key_futures.emplace_back(store.async_write(std::move(fut), de_dup_map));
     }
     auto slice_keys = folly::collect(slice_key_futures).get();
-    std::vector<AtomKey> keys;
+    auto keys = util::reserve_vector<AtomKey>(slice_keys.size());
     for (const auto& slice_key : slice_keys)
         keys.emplace_back(slice_key.key());
 
@@ -245,7 +246,7 @@ TEST(Async, QueryStatsDemo) {
 using IndexSegmentReader = int;
 
 static int get_index_segment_reader_impl(arcticdb::StreamId id) {
-    std::cout << "Getting " << fmt::format("{}", id) << std::endl;
+    std::cout << "Getting " << fmt::format("{}", id) << '\n';
     return 5;
 }
 
@@ -269,7 +270,7 @@ TEST(Async, SemiFuturePassing) {
     auto f3 = do_read(std::move(f2));
     p.setValue("symbol");
     auto thing = std::move(f3).get();
-    std::cout << thing << std::endl;
+    std::cout << thing << '\n';
 }
 
 static folly::Future<int> num_slices(folly::Future<int>&& f) {
@@ -288,7 +289,7 @@ static auto multiplex(folly::Future<int>&& n) {
     using namespace arcticdb;
 
     return std::move(n).thenValue([](auto i) {
-        std::vector<folly::Future<int>> futures;
+        auto futures = util::reserve_vector<folly::Future<int>>(i);
         for (auto x = 0; x < i; ++x) {
             futures.push_back(async::submit_cpu_task(Thing{x}));
         }

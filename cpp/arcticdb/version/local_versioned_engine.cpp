@@ -27,6 +27,7 @@
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <pipeline/column_stats_filter.hpp>
 
 namespace {
@@ -2389,7 +2390,7 @@ SpecificAndLatestVersionKeys LocalVersionedEngine::get_stream_index_map(
         specific_versions = std::make_shared<std::unordered_map<StreamId, AtomKey>>(std::move(result.found));
 
         if (!result.rejected.empty()) {
-            std::vector<std::string> rejected_strs;
+            auto rejected_strs = util::reserve_vector<std::string>(result.rejected.size());
             for (const auto& [symbol, version] : result.rejected) {
                 rejected_strs.push_back(fmt::format("{}:{}", symbol, version));
             }
@@ -2629,14 +2630,16 @@ static constexpr std::array<KeyType, 6> TYPES_FOR_SIZE_BY_STREAM_CALCULATION = {
 
 std::vector<storage::ObjectSizes> LocalVersionedEngine::scan_object_sizes_for_stream(const StreamId& stream_id) {
     using ObjectSizes = storage::ObjectSizes;
-    std::vector<folly::Future<std::shared_ptr<ObjectSizes>>> sizes_futs;
+    auto sizes_futs = util::reserve_vector<folly::Future<std::shared_ptr<ObjectSizes>>>(
+            TYPES_FOR_SIZE_BY_STREAM_CALCULATION.size()
+    );
 
     for (const auto& key_type : TYPES_FOR_SIZE_BY_STREAM_CALCULATION) {
         sizes_futs.push_back(store()->get_object_sizes(key_type, stream_id));
     }
 
     auto ptrs = folly::collect(sizes_futs).via(&async::cpu_executor()).get();
-    std::vector<storage::ObjectSizes> res;
+    auto res = util::reserve_vector<storage::ObjectSizes>(ptrs.size());
     for (const auto& p : ptrs) {
         res.emplace_back(p->key_type_, p->count_, p->compressed_size_, p->scan_duration_ns_);
     }
@@ -2648,7 +2651,7 @@ std::unordered_map<StreamId, std::unordered_map<KeyType, KeySizesInfo>> LocalVer
     std::mutex mutex;
     std::unordered_map<StreamId, std::unordered_map<KeyType, KeySizesInfo>> sizes;
 
-    std::vector<folly::Future<folly::Unit>> futs;
+    auto futs = util::reserve_vector<folly::Future<folly::Unit>>(TYPES_FOR_SIZE_BY_STREAM_CALCULATION.size());
     for (const auto& key_type : TYPES_FOR_SIZE_BY_STREAM_CALCULATION) {
         futs.push_back(store()->visit_object_sizes(
                 key_type,
@@ -2755,6 +2758,199 @@ VersionedItem LocalVersionedEngine::merge_internal(
                 );
             })
             .get();
+}
+
+static std::vector<AtomKeyPacked> extract_live_versions_from_snapshot_map(
+        const MasterSnapshotMap& snap_map, const StreamId& stream_id
+) {
+    if (auto itr = snap_map.find(stream_id); itr != snap_map.end()) {
+        auto result = util::reserve_vector<AtomKeyPacked>(itr->second.size());
+        ranges::copy(itr->second | ranges::views::keys, std::back_inserter(result));
+        return result;
+    }
+
+    return {};
+}
+
+/**
+ * Insert into `out` all index keys for the given `stream_id` that are undeleted
+ * or are kept alive by an existing snapshot.
+ *
+ * @param store
+ * @param version_map
+ * @param snap_map
+ * @param stream_id
+ * @param out
+ */
+static std::vector<AtomKeyPacked> gather_all_live_versions(
+        const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
+        const MasterSnapshotMap& snap_map, const StreamId& stream_id
+) {
+    std::vector<AtomKeyPacked> keys_from_undeleted_versions = get_all_versions(store, version_map, stream_id);
+    std::vector<AtomKeyPacked> keys_from_snapshots = extract_live_versions_from_snapshot_map(snap_map, stream_id);
+    // Correct data on disk would imply keys_from_undeleted_versions arrives in descending order by version_id.
+    // Just make sure.
+    ranges::reverse(keys_from_undeleted_versions);
+    ranges::sort(keys_from_undeleted_versions, {}, &AtomKeyPacked::version_id);
+    ranges::sort(keys_from_snapshots, {}, &AtomKeyPacked::version_id);
+
+    std::vector<AtomKeyPacked> result;
+    ranges::set_union(
+            keys_from_undeleted_versions,
+            keys_from_snapshots,
+            std::back_inserter(result),
+            {},
+            &AtomKeyPacked::version_id,
+            &AtomKeyPacked::version_id
+    );
+
+    return result;
+}
+
+struct DataKeyCellCount {
+    // Due to possibility of MULTI_KEYs (recursive normalizers), we must track full AtomKeys.
+    AtomKey data_key;
+    size_t cell_count;
+};
+
+static std::vector<DataKeyCellCount> get_data_key_cell_counts(SegmentInMemory&& table_index_segment) {
+    const pipelines::index::IndexSegmentReader isr(std::move(table_index_segment));
+    const size_t additional_field_count = isr.tsd().index().field_count();
+    auto result = util::reserve_vector<DataKeyCellCount>(isr.size());
+    for (const SliceAndKey& slice_and_key : isr) {
+        const FrameSlice& slice = slice_and_key.slice();
+        const size_t num_columns = slice.columns().diff() + additional_field_count;
+        result.emplace_back(slice_and_key.key(), slice.rows().diff() * num_columns);
+    }
+    return result;
+}
+
+static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
+        const std::shared_ptr<Store>& store, const AtomKey& index_key
+) {
+    return store->read(index_key)
+            .via(&async::cpu_executor())
+            .thenValue(
+                    [store](std::pair<entity::VariantKey, SegmentInMemory>&& key_segment
+                    ) -> folly::Future<std::vector<DataKeyCellCount>> {
+                        auto& [key, segment] = key_segment;
+                        if (variant_key_type(key) == KeyType::MULTI_KEY) {
+                            util::check(
+                                    segment.row_count() <= std::numeric_limits<ssize_t>::max(),
+                                    "Segment had {} rows which exceeds ssize_t limits",
+                                    segment.row_count()
+                            );
+                            auto sub_counts = util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(
+                                    segment.row_count()
+                            );
+                            ssize_t row_count = static_cast<ssize_t>(segment.row_count());
+                            for (ssize_t idx = 0; idx < row_count; ++idx) {
+                                const AtomKey sub_key = stream::read_key_row(segment, idx);
+                                util::check(
+                                        sub_key.type() == KeyType::TABLE_INDEX,
+                                        "MULTI_KEYs should only contain TABLE_INDEX keys, but found: {}",
+                                        sub_key.type()
+                                );
+                                sub_counts.emplace_back(read_cell_counts(store, sub_key));
+                            }
+
+                            return folly::collect(std::move(sub_counts))
+                                    .via(&async::cpu_executor())
+                                    .thenValue(util::flatten_vectors<DataKeyCellCount>);
+
+                        } else {
+                            return get_data_key_cell_counts(std::move(segment));
+                        }
+                    }
+            );
+}
+
+struct DedupMeasurement {
+    double ratio;
+    ankerl::unordered_dense::set<AtomKey> cur_version_data_keys;
+};
+
+static DedupMeasurement dedup_ratio(
+        std::span<const DataKeyCellCount> data_cell_counts,
+        const ankerl::unordered_dense::set<AtomKey>& prev_version_data_keys
+) {
+    ankerl::unordered_dense::set<AtomKey> cur_version_data_keys;
+    cur_version_data_keys.reserve(data_cell_counts.size());
+    size_t newly_added_cells = 0;
+    size_t total_cells = 0;
+    for (const auto& [data_key, num_cells] : data_cell_counts) {
+        total_cells += num_cells;
+        cur_version_data_keys.insert(data_key);
+        if (!prev_version_data_keys.contains(data_key))
+            newly_added_cells += num_cells;
+    }
+
+    double ratio =
+            total_cells != 0 ? 1 - static_cast<double>(newly_added_cells) / static_cast<double>(total_cells) : 0.0;
+    return DedupMeasurement(ratio, std::move(cur_version_data_keys));
+}
+
+using VersionDedupRatios = std::vector<std::tuple<VersionId, double>>;
+
+std::vector<std::variant<VersionDedupRatios, DataError>> LocalVersionedEngine::batch_dedup_ratios_internal(
+        const std::vector<StreamId>& stream_ids
+) {
+    // TODO: Could provide Config tunables for these if we see a need for it. Both values serve to bound
+    // the amount of data held in RAM during calculation.
+    const size_t symbol_concurrency = async::TaskScheduler::instance()->io_thread_count();
+    const size_t version_concurrency = symbol_concurrency;
+
+    const MasterSnapshotMap master_snapshot_map =
+            get_master_snapshots_map(store(), std::unordered_set<StreamId>{stream_ids.begin(), stream_ids.end()});
+
+    auto scan_symbol = [this, &master_snapshot_map, version_concurrency](const StreamId& stream_id
+                       ) -> folly::Future<VersionDedupRatios> {
+        std::vector<AtomKeyPacked> all_index_keys =
+                gather_all_live_versions(store(), version_map(), master_snapshot_map, stream_id);
+        const size_t num_index_keys = all_index_keys.size();
+
+        if (all_index_keys.empty())
+            return VersionDedupRatios{};
+
+        using VersionCellCounts = std::pair<VersionId, std::vector<DataKeyCellCount>>;
+        std::vector<folly::Future<VersionCellCounts>> cell_counts_by_version = folly::window(
+                &async::cpu_executor(),
+                std::move(all_index_keys),
+                [store = store(), stream_id](const AtomKeyPacked& index_key) {
+                    return read_cell_counts(store, index_key.to_atom_key(stream_id))
+                            .thenValueInline([version_id = index_key.version_id(
+                                              )](std::vector<DataKeyCellCount>&& data_cell_counts) {
+                                return std::pair{
+                                        version_id, std::forward<decltype(data_cell_counts)>(data_cell_counts)
+                                };
+                            });
+                },
+                version_concurrency
+        );
+
+        struct DedupFoldState {
+            ankerl::unordered_dense::set<AtomKey> seen_data_keys;
+            VersionDedupRatios ratios;
+        };
+
+        auto append_ratio_and_advance_seen = [](DedupFoldState&& state, VersionCellCounts&& version_and_counts) {
+            auto& [version_id, data_cell_counts] = version_and_counts;
+            DedupMeasurement measurement = dedup_ratio(data_cell_counts, state.seen_data_keys);
+            state.seen_data_keys = std::move(measurement.cur_version_data_keys);
+            state.ratios.emplace_back(version_id, measurement.ratio);
+            return std::move(state);
+        };
+
+        DedupFoldState initial_state;
+        initial_state.ratios.reserve(num_index_keys);
+        return folly::reduce(std::move(cell_counts_by_version), std::move(initial_state), append_ratio_and_advance_seen)
+                .thenValueInline([](DedupFoldState&& state) { return std::move(state.ratios); });
+    };
+
+    std::vector<folly::Try<VersionDedupRatios>> per_symbol_results =
+            folly::collectAll(folly::window(&async::io_executor(), stream_ids, scan_symbol, symbol_concurrency)).get();
+
+    return transform_batch_items_or_throw(std::move(per_symbol_results), stream_ids, TransformBatchResultsFlags{});
 }
 
 } // namespace arcticdb::version_store

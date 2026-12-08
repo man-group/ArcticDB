@@ -3,6 +3,7 @@
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
 #include <arcticdb/async/tasks.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <folly/futures/Future.h>
 
 namespace arcticdb {
@@ -104,7 +105,7 @@ static AtomKey copy_multi_key_from_source_to_target(
 ) {
     using namespace arcticdb::stream;
     auto [_, index_seg] = source_store->read_sync(index_key);
-    std::vector<AtomKey> keys;
+    auto keys = util::reserve_vector<AtomKey>(index_seg.row_count());
     for (size_t idx = 0; idx < index_seg.row_count(); idx++) {
         keys.push_back(stream::read_key_row(index_seg, static_cast<ssize_t>(idx)));
     }
