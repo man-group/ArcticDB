@@ -89,9 +89,15 @@ def test_streaming_reads_basic(in_memory_store_factory, clear_query_stats, prefe
 @pytest.mark.parametrize(
     "data",
     [
-        pd.DataFrame({"col": np.arange(30)}),
-        pd.DataFrame({"col": np.arange(30)}, index=pd.date_range("2026-01-01", periods=30, name="ts")),
-        pd.DataFrame({"col": np.arange(30)}, index=pd.date_range("2026-01-01", periods=30, tz="Europe/London")),
+        pd.DataFrame({"col": np.arange(30), "other_col": np.arange(30, 60)}),
+        pd.DataFrame(
+            {"col": np.arange(30), "other_col": np.arange(30, 60)},
+            index=pd.date_range("2026-01-01", periods=30, name="ts"),
+        ),
+        pd.DataFrame(
+            {"col": np.arange(30), "other_col": np.arange(30, 60)},
+            index=pd.date_range("2026-01-01", periods=30, tz="Europe/London"),
+        ),
         pd.DataFrame({0: np.arange(30), "col": np.arange(30, 60)}),
         pd.Series(np.arange(30), name="col"),
         pd.Series(np.arange(30)),
