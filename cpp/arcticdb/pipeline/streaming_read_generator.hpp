@@ -26,9 +26,10 @@ namespace arcticdb::version_store {
 class StreamingReadGenerator {
   public:
     StreamingReadGenerator(
-            std::shared_ptr<Store> store, std::shared_ptr<VersionMap> version_map, const StreamId& stream_id,
-            const VersionQuery& version_query, std::shared_ptr<ReadQuery> read_query, const ReadOptions& read_options,
-            std::optional<uint64_t> prefetch_rows, std::shared_ptr<std::any> handler_data
+            std::shared_ptr<Store> store, std::shared_ptr<VersionMap> version_map, bool dynamic_schema,
+            const StreamId& stream_id, const VersionQuery& version_query, std::shared_ptr<ReadQuery> read_query,
+            const ReadOptions& read_options, std::optional<uint64_t> prefetch_rows,
+            std::shared_ptr<std::any> handler_data
     );
 
     ARCTICDB_MOVE_ONLY_DEFAULT(StreamingReadGenerator);
@@ -57,6 +58,7 @@ class StreamingReadGenerator {
     uint64_t in_flight_rows_{0};
     std::shared_ptr<Store> store_;
     std::shared_ptr<VersionMap> version_map_;
+    bool dynamic_schema_;
     StreamId stream_id_;
     VersionQuery version_query_;
     std::shared_ptr<ReadQuery> read_query_;
