@@ -2915,7 +2915,10 @@ class NativeVersionStore:
 
     def read_index(self, symbol: str, as_of: Optional[VersionQueryInput] = None, **kwargs) -> pd.DataFrame:
         """
-        Read the index key for the named symbol.
+        Read the stored index layout for the named symbol.
+
+        If as_of is a PreloadedIndexQuery, use its loaded index without another version
+        lookup or index read. The returned layout describes the stored symbol version.
 
         Parameters
         ----------

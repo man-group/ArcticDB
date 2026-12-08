@@ -46,6 +46,7 @@
 #include <optional>
 #include <aws/core/utils/stream/ResponseStream.h>
 #include <arcticdb/util/bitset.hpp>
+#include <cstring>
 
 namespace arcticdb::version_store {
 
@@ -1631,6 +1632,51 @@ static FrameAndDescriptor read_segment_impl(const std::shared_ptr<Store>& store,
 
 FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const VersionedItem& version) {
     return read_segment_impl(store, version.key_);
+}
+
+FrameAndDescriptor read_index_impl(const pipelines::PreloadedIndexQuery& preloaded_index) {
+    // Keep the cached index unchanged
+    auto index_segment = preloaded_index.index_seg_.clone();
+
+    for (auto& column : index_segment.columns()) {
+        auto& source_buffer = column->buffer();
+        const auto bytes = source_buffer.bytes();
+
+        // Empty columns have no data buffer to transfer to Python
+        if (bytes == 0) {
+            continue;
+        }
+
+        // Create a detachable buffer so Python takes ownership of the output
+        // (a normal clone does not create transferable memory)
+        ChunkedBuffer output_buffer(bytes, AllocationType::DETACHABLE);
+
+        // A column can contain several blocks.
+        // Copy them into one transferable output buffer
+        size_t offset = 0;
+        for (const auto* block : source_buffer.blocks()) {
+            const auto block_bytes = block->physical_bytes();
+
+            // The cloned index buffers must contain only their logical data
+            util::check(
+                    offset <= bytes && block_bytes <= bytes - offset,
+                    "Index column blocks exceed the column buffer size"
+            );
+
+            if (block_bytes > 0) {
+                std::memcpy(output_buffer.data() + offset, block->data(), block_bytes);
+            }
+            offset += block_bytes;
+        }
+
+        util::check(offset == bytes, "Index column blocks do not fill the column buffer");
+
+        // Replace only the working copy's buffer
+        source_buffer = std::move(output_buffer);
+    }
+
+    // Keep the existing conversion and layout representation
+    return frame_and_descriptor_from_segment(std::move(index_segment));
 }
 
 static std::optional<index::IndexSegmentReader> get_index_segment_reader(

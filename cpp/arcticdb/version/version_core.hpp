@@ -102,6 +102,8 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
 
 FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const VersionedItem& version);
 
+FrameAndDescriptor read_index_impl(const pipelines::PreloadedIndexQuery& preloaded_index);
+
 std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
         const std::shared_ptr<Store>& store, const StreamId& stream_id,
         const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,

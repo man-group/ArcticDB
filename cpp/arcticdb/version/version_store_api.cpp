@@ -1445,6 +1445,25 @@ ReadResult PythonVersionStore::read_index(
 ) {
     ARCTICDB_SAMPLE(ReadIndex, 0)
 
+    // A selector may already contain the needed index
+    if (const auto* preloaded = std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+        // Check that the supplied index exists
+        util::check(*preloaded != nullptr, "read_index: missing preloaded index for symbol '{}'", stream_id);
+
+        // An index for another symbol must not satisfy this request
+        util::check(
+                (*preloaded)->index_key_.id() == stream_id,
+                "read_index: preloaded index belongs to a different symbol than '{}'",
+                stream_id
+        );
+
+        // Convert the loaded index without resolving the selector again
+        auto res = read_index_impl(**preloaded);
+
+        // Return the layout using the loaded index's exact version key
+        return read_result_from_single_frame(res, (*preloaded)->index_key_, handler_data, output_format);
+    }
+
     auto version = get_version_to_read(stream_id, version_query);
     if (!version)
         throw NoDataFoundException(fmt::format("read_index: version not found for symbol '{}'", stream_id));
