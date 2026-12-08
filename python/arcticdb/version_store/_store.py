@@ -296,6 +296,7 @@ class ArcticReadGenerator:
     # TODO 13346982120: Consider returning pa.RecordBatchReader/pl.LazyFrame directly. See PR comments:
     # https://github.com/man-group/ArcticDB/pull/3540/files#r4827924236
     # https://github.com/man-group/ArcticDB/pull/3540/files#r4828034545
+    # https://github.com/man-group/ArcticDB/pull/3540/files#r4828088452
     def __init__(self, nvs, generator_impl, output_format):
         self._nvs = nvs
         self._generator_impl = generator_impl
