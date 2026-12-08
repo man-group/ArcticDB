@@ -21,7 +21,7 @@ def test_write_numpy_array(lmdb_version_store):
     arr = np.random.rand(2, 2, 2)
     lmdb_version_store.write(symbol, arr)
 
-    np.array_equal(arr, lmdb_version_store.read(symbol).data)
+    assert np.array_equal(arr, lmdb_version_store.read(symbol).data)
 
 
 def test_write_ascending_sorted_dataframe(lmdb_version_store):
