@@ -31,7 +31,6 @@ def test_preloaded_index_layout(
     """Return the pinned layout without storage reads or changes to the index."""
     lib = in_memory_library_tiny_segment_static_dynamic
 
-    # Several columns should use multiple small column segments of the library
     original = pd.DataFrame(
         {
             "a": np.arange(num_rows, dtype=np.int64),
@@ -49,10 +48,8 @@ def test_preloaded_index_layout(
 
     lib.write("data", original)
 
-    # Use the existing version-number path as the reference
     expected_layout = lib._nvs.read_index("data", as_of=0)
 
-    # Compare the new accessor with the existing stored-layout representation
     expected_records = [
         tuple(int(value) for value in row)
         for row in expected_layout[["start_row", "end_row", "start_col", "end_col"]].itertuples(index=False, name=None)
