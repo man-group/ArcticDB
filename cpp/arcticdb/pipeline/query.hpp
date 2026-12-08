@@ -242,10 +242,10 @@ inline void build_row_read_query_filters(
         const ReadQuery& query, bool dynamic_schema, bool column_groups,
         std::vector<FilterQuery<ContainerType>>& queries
 ) {
-    if (query.row_filter.has_value()) {
-        if (query.row_filter->specified_) {
+    if (query.index_range.has_value()) {
+        if (query.index_range->specified_) {
             queries.emplace_back(
-                    create_index_filter<ContainerType>(*query.row_filter, dynamic_schema, column_groups, true)
+                    create_index_filter<ContainerType>(*query.index_range, dynamic_schema, column_groups, true)
             );
         }
     }

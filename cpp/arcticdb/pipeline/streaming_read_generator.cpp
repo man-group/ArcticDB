@@ -217,8 +217,8 @@ void StreamingReadGenerator::validate_data_format_and_query(const pipelines::ind
                     proto::descriptors::NormalizationMetadata::InputTypeCase::kNp,
             "read_streaming not supported with numpy arrays"
     );
-    read_query_->convert_to_positive_row_filter(static_cast<int64_t>(isr.tsd().total_rows()));
-    if (read_query_->row_filter.has_value()) {
+    read_query_->convert_to_unsigned_row_range(static_cast<int64_t>(isr.tsd().total_rows()));
+    if (read_query_->index_range.has_value()) {
         schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
                 isr.has_timestamp_index(), "Cannot apply date range filter to symbol with non-timestamp index"
         );

@@ -19,7 +19,7 @@ ReadQuery ReadQuery::clone() const {
     ReadQuery res;
     res.columns = columns;
     res.row_range = row_range;
-    res.row_filter = row_filter;
+    res.index_range = index_range;
     res.needs_post_processing = needs_post_processing;
     // Deep copy clauses as processing pipeline modifies them (e.g. attaching ComponentManager)
     res.clauses_ = util::reserve_vector<std::shared_ptr<Clause>>(clauses_.size());
@@ -34,16 +34,16 @@ void ReadQuery::add_clauses(std::vector<std::shared_ptr<Clause>>&& clauses) {
 }
 
 void ReadQuery::set_row_range(std::optional<int64_t> start, std::optional<int64_t> end) {
-    util::check(!row_filter.has_value(), "Cannot set row_range and date_range");
+    util::check(!index_range.has_value(), "Cannot set row_range and date_range");
     row_range = SignedRowRange(start, end);
 }
 
-void ReadQuery::set_row_filter(const IndexRange& index_range) {
+void ReadQuery::set_index_range(const IndexRange& _index_range) {
     util::check(std::holds_alternative<std::monostate>(row_range), "Cannot set row_range and date_range");
-    row_filter = index_range;
+    index_range = _index_range;
 }
 
-void ReadQuery::convert_to_positive_row_filter(int64_t total_rows) {
+void ReadQuery::convert_to_unsigned_row_range(int64_t total_rows) {
     if (const auto* signed_row_range = std::get_if<SignedRowRange>(&row_range)) {
         int64_t supplied_start = signed_row_range->start_.value_or(0);
         size_t start = supplied_start >= 0 ? std::min(supplied_start, total_rows)
@@ -56,16 +56,16 @@ void ReadQuery::convert_to_positive_row_filter(int64_t total_rows) {
 }
 
 bool ReadQuery::has_row_filtering() const {
-    return row_filter.has_value() || !std::holds_alternative<std::monostate>(row_range);
+    return index_range.has_value() || !std::holds_alternative<std::monostate>(row_range);
 }
 
 std::variant<std::monostate, RowRange, IndexRange> ReadQuery::post_processing_filter() const {
-    if (row_filter.has_value()) {
+    if (index_range.has_value()) {
         util::check(
                 std::holds_alternative<std::monostate>(row_range),
                 "ReadQuery::post_processing_filter() expects only one of row range or date range to be set"
         );
-        return *row_filter;
+        return *index_range;
     } else if (std::holds_alternative<RowRange>(row_range)) {
         return std::get<RowRange>(row_range);
     } else {

@@ -469,8 +469,8 @@ FrameTruncation get_truncate_range(
     const auto& row_range = context.slice_and_key().slice().row_range;
     const auto& first_row_offset = frame.offset();
     auto adjusted_row_range = RowRange(row_range.first - first_row_offset, row_range.second - first_row_offset);
-    if (read_query.row_filter.has_value()) {
-        const auto& index_filter = *read_query.row_filter;
+    if (read_query.index_range.has_value()) {
+        const auto& index_filter = *read_query.index_range;
         // Time filter is inclusive of both end points
         const auto& time_filter = static_cast<const TimestampRange&>(index_filter);
         // We have historically had some bugs where the start and end index values in the atom key do not
@@ -507,9 +507,10 @@ FrameTruncation get_truncate_range(
             } else {
                 const auto segment_truncate = get_segment_truncation_from_segment_index(*index_column, time_filter);
                 auto to_frame_row = [&](std::optional<size_t> row) -> std::optional<size_t> {
-                    return row ? std::optional{*row  + adjusted_row_range.first} : std::nullopt;
+                    return row ? std::optional{*row + adjusted_row_range.first} : std::nullopt;
                 };
-                truncate_rows = FrameTruncation{to_frame_row(segment_truncate.start_), to_frame_row(segment_truncate.end_)};
+                truncate_rows =
+                        FrameTruncation{to_frame_row(segment_truncate.start_), to_frame_row(segment_truncate.end_)};
             }
         }
         // Because of an old bug where end_index values in the index key could be larger than the last_ts+1,

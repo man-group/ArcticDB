@@ -1693,13 +1693,13 @@ static void check_can_perform_processing(
     if (pipeline_context->has_on_disk_descriptor()) {
         schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
                 pipeline_context->on_disk_descriptor().index().type() == IndexDescriptor::Type::TIMESTAMP ||
-                        !read_query.row_filter.has_value(),
+                        !read_query.index_range.has_value(),
                 "Cannot apply date range filter to symbol with non-timestamp index"
         );
         const auto sorted_value = pipeline_context->on_disk_descriptor().sorted();
         sorting::check<ErrorCode::E_UNSORTED_DATA>(
                 sorted_value == SortedValue::UNKNOWN || sorted_value == SortedValue::ASCENDING ||
-                        !read_query.row_filter.has_value(),
+                        !read_query.index_range.has_value(),
                 "When filtering data using date_range, the symbol must be sorted in ascending order. ArcticDB believes "
                 "it is not sorted in ascending order and cannot therefore filter the data using date_range."
         );
@@ -1722,7 +1722,7 @@ static void read_indexed_keys_to_pipeline(
     add_index_columns_to_query(read_query, index_segment_reader.tsd());
 
     const auto& tsd = index_segment_reader.tsd();
-    read_query.convert_to_positive_row_filter(static_cast<int64_t>(tsd.total_rows()));
+    read_query.convert_to_unsigned_row_range(static_cast<int64_t>(tsd.total_rows()));
     const bool bucketize_dynamic = index_segment_reader.bucketize_dynamic();
     pipeline_context->set_on_disk_descriptor(tsd.as_stream_descriptor());
 
@@ -1781,7 +1781,7 @@ static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
         incompletes = get_incomplete(
                 store,
                 pipeline_context->stream_id_,
-                read_query.row_filter,
+                read_query.index_range,
                 pipeline_context->last_row(),
                 flags.via_iteration,
                 false
@@ -2326,7 +2326,7 @@ void create_column_stats_impl(
             "Cannot create column stats on pickled data"
     );
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-            !read_query->row_filter.has_value() || tsd.index().type() == IndexDescriptor::Type::TIMESTAMP,
+            !read_query->index_range.has_value() || tsd.index().type() == IndexDescriptor::Type::TIMESTAMP,
             "date_range is only supported for timestamp-indexed symbols when creating column stats"
     );
 
@@ -3094,8 +3094,8 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
     }
 
     if (read_options.get_incompletes()) {
-        util::check(read_query.row_filter.has_value(), "Streaming read requires date range filter");
-        const auto& query_range = *read_query.row_filter;
+        util::check(read_query.index_range.has_value(), "Streaming read requires date range filter");
+        const auto& query_range = *read_query.index_range;
         const auto existing_range = pipeline_context->index_range();
         if (!existing_range.specified_ || query_range.end_ > existing_range.end_) {
             const ReadIncompletesFlags read_incompletes_flags{
