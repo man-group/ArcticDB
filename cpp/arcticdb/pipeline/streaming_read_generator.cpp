@@ -14,12 +14,13 @@
 
 namespace arcticdb::version_store {
 StreamingReadGenerator::StreamingReadGenerator(
-        std::shared_ptr<Store> store, std::shared_ptr<VersionMap> version_map, const StreamId& stream_id,
-        const VersionQuery& version_query, std::shared_ptr<ReadQuery> read_query, const ReadOptions& read_options,
-        std::optional<uint64_t> prefetch_rows, std::shared_ptr<std::any> handler_data
+        std::shared_ptr<Store> store, std::shared_ptr<VersionMap> version_map, bool dynamic_schema,
+        const StreamId& stream_id, const VersionQuery& version_query, std::shared_ptr<ReadQuery> read_query,
+        const ReadOptions& read_options, std::optional<uint64_t> prefetch_rows, std::shared_ptr<std::any> handler_data
 ) :
     store_(std::move(store)),
     version_map_(std::move(version_map)),
+    dynamic_schema_(dynamic_schema),
     stream_id_(stream_id),
     version_query_(version_query),
     read_query_(std::move(read_query)),
@@ -145,45 +146,26 @@ void StreamingReadGenerator::ensure_index_information() {
     // TODO 13346982120: Does ISR have to consume the index segment?
     index::IndexSegmentReader isr{index_information->index_.second.clone()};
     validate_data_format_and_query(isr);
-    for (const auto& slice_and_key : isr) {
-        // We can extract all the row-slices from the first column slice
-        if (!to_process_.empty() && slice_and_key.slice().rows().first < to_process_.back().row_range_.second) {
-            break;
+    std::vector<FilterQuery<index::IndexSegmentReader>> queries;
+    build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);
+    auto slice_and_keys = filter_index(isr, combine_filter_functions(queries));
+    // All index keys are currently ordered by column slice and then row slice, this makes us future-proof to swapping
+    // that order (e.g. to facilitate binary searching the start/end index/row)
+    std::unordered_set<RowRange> unique_row_ranges;
+    for (const auto& slice_and_key : slice_and_keys) {
+        auto slice_row_range = slice_and_key.slice().rows();
+        if (unique_row_ranges.insert(slice_row_range).second) {
+            util::variant_match(
+                    read_query_->post_processing_filter(),
+                    [&](const RowRange& row_range) {
+                        slice_row_range.first = std::max(slice_row_range.first, row_range.first);
+                        slice_row_range.second = std::min(slice_row_range.second, row_range.second);
+                    },
+                    [](const auto&) {}
+            );
+            to_process_.emplace_back(slice_row_range, slice_and_key.key().start_time(), slice_and_key.key().end_time());
         }
-        to_process_.emplace_back(
-                slice_and_key.slice().rows(), slice_and_key.key().start_time(), slice_and_key.key().end_time()
-        );
     }
-
-    util::variant_match(
-            read_query_->post_processing_filter(),
-            [&](const RowRange& row_range) {
-                for (auto row_slice = to_process_.begin(); row_slice != to_process_.end();) {
-                    row_slice->row_range_.first = std::max(row_slice->row_range_.first, row_range.first);
-                    row_slice->row_range_.second = std::min(row_slice->row_range_.second, row_range.second);
-                    if (row_slice->row_range_.first >= row_slice->row_range_.second) {
-                        row_slice = to_process_.erase(row_slice);
-                    } else {
-                        ++row_slice;
-                    }
-                }
-            },
-            [&](const IndexRange& index_range) {
-                if (std::holds_alternative<timestamp>(index_range.start_) &&
-                    std::holds_alternative<timestamp>(index_range.end_)) {
-                    auto start_ts = std::get<timestamp>(index_range.start_);
-                    auto end_ts = std::get<timestamp>(index_range.end_);
-                    for (auto row_slice = to_process_.begin(); row_slice != to_process_.end();) {
-                        if (row_slice->end_index_ <= start_ts || row_slice->start_index_ > end_ts) {
-                            row_slice = to_process_.erase(row_slice);
-                        } else {
-                            ++row_slice;
-                        }
-                    }
-                }
-            },
-            [](const std::monostate&) {}
-    );
     // TODO 13346982120: Better heuristic when user doesn't specify, and a way to say "prefetch everything"
     prefetch_rows_ = prefetch_rows_.value_or(1'000'000);
     index_information_ = std::move(index_information);

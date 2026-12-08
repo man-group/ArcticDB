@@ -1134,7 +1134,15 @@ StreamingReadGenerator PythonVersionStore::read_streaming(
         const std::shared_ptr<std::any>& handler_data
 ) {
     return StreamingReadGenerator{
-            store(), version_map(), stream_id, version_query, read_query, read_options, prefetch_rows, handler_data
+            store(),
+            version_map(),
+            get_write_options().dynamic_schema,
+            stream_id,
+            version_query,
+            read_query,
+            read_options,
+            prefetch_rows,
+            handler_data
     };
 }
 
