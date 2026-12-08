@@ -154,8 +154,10 @@ def test_streaming_reads_col_slicing(in_memory_store_factory, clear_query_stats)
     generic_streaming_reads_test(lib, sym, [df.slice(idx * 10, 10) for idx in range(10)])
 
 
-@pytest.mark.parametrize("row_filter", [None, "row_range", "date_range"])
-def test_streaming_reads_col_filtering(in_memory_store_factory, clear_query_stats, row_filter):
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"row_range": (15, 85)}, {"date_range": (pd.Timestamp("2026-01-16"), pd.Timestamp("2026-03-26"))}]
+)
+def test_streaming_reads_col_filtering(in_memory_store_factory, clear_query_stats, kwargs):
     lib = in_memory_store_factory(segment_row_size=10, column_group_size=2)
     lib.set_output_format("polars")
     sym = "test_streaming_reads_col_filtering"
@@ -169,15 +171,10 @@ def test_streaming_reads_col_filtering(in_memory_store_factory, clear_query_stat
     )
     lib.write(sym, df, index_column=True)
     expected_df = df.select("ts", "col_1", "col_4")
-    kwargs = {"columns": ["col_1", "col_4"]}
-    if row_filter is None:
+    if not len(kwargs):
         expected_slices = [expected_df.slice(idx * 10, 10) for idx in range(10)]
     else:
         expected_df = expected_df.slice(15, 70)
-        if row_filter == "row_range":
-            kwargs["row_range"] = (15, 85)
-        elif row_filter == "date_range":
-            kwargs["date_range"] = (pd.Timestamp("2026-01-16"), pd.Timestamp("2026-03-26"))
         expected_slices = []
         for idx in range(8):
             if idx == 0:
@@ -186,6 +183,7 @@ def test_streaming_reads_col_filtering(in_memory_store_factory, clear_query_stat
                 expected_slices.append(expected_df.slice(65, 5))
             else:
                 expected_slices.append(expected_df.slice(idx * 10 - 5, 10))
+    kwargs["columns"] = ["col_1", "col_4"]
     generic_streaming_reads_test(lib, sym, expected_slices, **kwargs)
 
 
