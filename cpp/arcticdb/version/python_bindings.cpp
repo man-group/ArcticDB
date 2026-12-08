@@ -233,7 +233,6 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         std::vector<std::tuple<size_t, size_t, size_t, size_t>> layout;
                         layout.reserve(reader.size());
 
-                        // Return independent values, avoiding pandas buffer-ownership transfer
                         for (const auto& entry : reader) {
                             const auto& slice = entry.slice();
                             layout.emplace_back(

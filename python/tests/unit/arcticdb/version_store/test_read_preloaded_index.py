@@ -72,7 +72,6 @@ def test_preloaded_index_layout(
         info.column_stats_segment,
     )
 
-    # Publish a separate version 1
     newer = pd.DataFrame(
         {
             "a": np.arange(11, dtype=np.int64),

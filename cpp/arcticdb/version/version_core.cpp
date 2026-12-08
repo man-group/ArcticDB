@@ -1633,8 +1633,6 @@ FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const Ve
     return read_segment_impl(store, version.key_);
 }
 
-
-
 static std::optional<index::IndexSegmentReader> get_index_segment_reader(
         const std::shared_ptr<PipelineContext>& pipeline_context, std::pair<VariantKey, SegmentInMemory>&& index_key_seg
 ) {
