@@ -27,6 +27,12 @@ AWSError<CoreErrors> checksum_mismatch_error() {
     return {CoreErrors::VALIDATION, "", "Response checksums mismatch", false};
 }
 
+AWSError<CoreErrors> bad_request_error(bool retryable = false) {
+    AWSError<CoreErrors> error{CoreErrors::UNKNOWN, "InvalidRequest", "Bad Request", retryable};
+    error.SetResponseCode(Aws::Http::HttpResponseCode::BAD_REQUEST);
+    return error;
+}
+
 } // namespace
 
 TEST(S3ChecksumMismatchRetryStrategy, IdentifiesChecksumMismatch) {
@@ -82,6 +88,30 @@ TEST(S3ChecksumMismatchRetryStrategy, DelegatesOtherErrorsToTheInnerStrategy) {
     ASSERT_FALSE(strategy.ShouldRetry({CoreErrors::NETWORK_CONNECTION, true}, 3));
     ASSERT_FALSE(strategy.ShouldRetry({CoreErrors::ACCESS_DENIED, false}, 0));
     ASSERT_FALSE(strategy.ShouldRetry({CoreErrors::VALIDATION, "", "Invalid DNS Label", false}, 0));
+    ASSERT_FALSE(strategy.ShouldRetry(bad_request_error(), 0));
+}
+
+TEST(S3ChecksumMismatchRetryStrategy, UnwrappedStrategiesDoNotRetryBadRequest) {
+    ASSERT_FALSE(Aws::Client::DefaultRetryStrategy(3).ShouldRetry(bad_request_error(), 0));
+    ASSERT_FALSE(Aws::Client::StandardRetryStrategy(3).ShouldRetry(bad_request_error(), 0));
+}
+
+TEST(S3ChecksumMismatchRetryStrategy, RetriesBadRequestUpToMaxRetries) {
+    for (long max_retries : {0L, 1L, 5L}) {
+        ChecksumMismatchRetryStrategy strategy(std::make_shared<Aws::Client::DefaultRetryStrategy>(10), 0, max_retries);
+        for (long attempted_retries = 0; attempted_retries < max_retries; ++attempted_retries) {
+            ASSERT_TRUE(strategy.ShouldRetry(bad_request_error(), attempted_retries));
+        }
+        ASSERT_FALSE(strategy.ShouldRetry(bad_request_error(), max_retries));
+        ASSERT_FALSE(strategy.ShouldRetry(checksum_mismatch_error(), 0));
+    }
+}
+
+TEST(S3ChecksumMismatchRetryStrategy, BadRequestMaxRetriesDoesNotLimitRetryableBadRequests) {
+    // e.g. S3's RequestTimeout is a 400 that the SDK already retries
+    ChecksumMismatchRetryStrategy strategy(std::make_shared<Aws::Client::DefaultRetryStrategy>(3), 0, 0);
+    ASSERT_TRUE(strategy.ShouldRetry(bad_request_error(true), 0));
+    ASSERT_FALSE(strategy.ShouldRetry(bad_request_error(true), 3));
 }
 
 } // namespace arcticdb::storage::s3

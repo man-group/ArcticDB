@@ -123,6 +123,19 @@ Response checksums are only validated if the AWS SDK is asked to, e.g. with
     long as `AWS_MAX_ATTEMPTS` allows it. With the AWS SDK's defaults (`AWS_MAX_ATTEMPTS` unset), that is at most 2
     retries
 
+### S3Storage.BadRequestMaxRetries
+
+Controls retrying an S3 request that failed with `400 Bad Request`, which the AWS SDK does not retry by itself. A
+request corrupted in transit can be rejected this way. 400 errors that the AWS SDK already retries, such as
+`RequestTimeout`, are not affected.
+
+The default is 1. Set it to 0 to disable these retries. Each such error is logged as a warning. When the retries are
+exhausted, the operation fails with `E_BAD_REQUEST`.
+
+It is read when the S3 client is created, e.g. with `ARCTICDB_S3Storage_BadRequestMaxRetries_int=3`. Like
+`S3Storage.ChecksumMismatchMaxRetries`, it is compared against the AWS SDK's single retry count for the request, which
+covers every error, and the AWS SDK's own attempt limit (`AWS_MAX_ATTEMPTS`) also applies.
+
 ### S3Storage.VerifySSL
 
 Control whether the client should verify the SSL certificate of the storage. If set, this will override the library option set upon library creation.
