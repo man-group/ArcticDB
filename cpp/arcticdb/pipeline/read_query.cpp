@@ -69,6 +69,10 @@ std::variant<std::monostate, RowRange, IndexRange> ReadQuery::post_processing_fi
     } else if (std::holds_alternative<RowRange>(row_range)) {
         return std::get<RowRange>(row_range);
     } else {
+        util::check(
+                !std::holds_alternative<SignedRowRange>(row_range),
+                "ReadQuery::post_processing_filter() expected row ranges to be unsigned"
+        );
         return std::monostate();
     }
 }
