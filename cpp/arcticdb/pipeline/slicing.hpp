@@ -65,7 +65,19 @@ class NoSlicing {};
 
 using SlicingPolicy = std::variant<NoSlicing, FixedSlicer, SpecificSlicer, HashedSlicer>;
 
-SlicingPolicy get_slicing_policy(const WriteOptions& options, const arcticdb::pipelines::InputFrame& frame);
+size_t indivisible_object_rows_per_segment(
+        size_t num_rows, size_t rows_per_segment, std::optional<uint64_t> max_object_size
+);
+
+size_t slicing_rows_per_segment(
+        const proto::descriptors::NormalizationMetadata& norm, size_t total_rows, size_t default_rows_per_segment,
+        std::optional<uint64_t> max_object_size
+);
+
+SlicingPolicy get_slicing_policy(
+        const WriteOptions& options, const arcticdb::pipelines::InputFrame& frame,
+        std::optional<uint64_t> max_object_size
+);
 
 std::vector<FrameSlice> slice(InputFrame& frame, const SlicingPolicy& slicer);
 

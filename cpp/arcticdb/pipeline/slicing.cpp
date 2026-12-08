@@ -13,21 +13,80 @@
 
 namespace arcticdb::pipelines {
 
-static std::pair<size_t, size_t> get_index_and_field_count(const arcticdb::pipelines::InputFrame& frame) {
+namespace {
+std::pair<size_t, size_t> get_index_and_field_count(const arcticdb::pipelines::InputFrame& frame) {
     return {frame.desc().index().field_count(), frame.desc().fields().size()};
 }
 
-SlicingPolicy get_slicing_policy(const WriteOptions& options, const arcticdb::pipelines::InputFrame& frame) {
+void add_index_fields(const arcticdb::pipelines::InputFrame& frame, FieldCollection& current_fields) {
+    for (auto i = 0u; i < frame.desc().index().field_count(); ++i) {
+        const auto& field = frame.desc().fields(0);
+        current_fields.add({field.type(), field.name()});
+    }
+}
+
+std::pair<size_t, size_t> get_first_and_last_row(const arcticdb::pipelines::InputFrame& frame) {
+    return {frame.offset, frame.num_rows + frame.offset};
+}
+
+bool object_type_supports_reading_slice_subset(const proto::descriptors::NormalizationMetadata& norm) {
+    switch (norm.input_type_case()) {
+    case proto::descriptors::NormalizationMetadata::kMsgPackFrame:
+    case proto::descriptors::NormalizationMetadata::kNp:
+        return false;
+    default:
+        return true;
+    }
+}
+} // namespace
+
+size_t indivisible_object_rows_per_segment(
+        size_t num_rows, size_t rows_per_segment, std::optional<uint64_t> max_object_size
+) {
+    // Mongo caps documents at 16MB. For an ndarray of uncompressable strings, it would be easy to exceed this, so do
+    // not change the current behaviour. LMDB defaults to 4GiB, but can also have a small max_object_size based on the
+    // map size. S3, GCP, and Azure are all at least 5GB.
+    if (num_rows == 0 || (max_object_size.has_value() && *max_object_size < 0xffffffffULL)) {
+        return rows_per_segment;
+    }
+    auto default_row_slices = (num_rows + rows_per_segment - 1) / rows_per_segment;
+    auto config_option = ConfigsMap::instance()->get_int("VersionStore.IndivisibleObjectMaxDataKeys", 256);
+    if (config_option < 1) {
+        log::version().warn(
+                "VersionStore.IndivisibleObjectMaxDataKeys must be positive, received {}. Defaulting to 256",
+                config_option
+        );
+        config_option = 256;
+    }
+    auto row_slices = std::min(default_row_slices, static_cast<size_t>(config_option));
+    return (num_rows + row_slices - 1) / row_slices;
+}
+
+size_t slicing_rows_per_segment(
+        const proto::descriptors::NormalizationMetadata& norm, size_t total_rows, size_t default_rows_per_segment,
+        std::optional<uint64_t> max_object_size
+) {
+    if (object_type_supports_reading_slice_subset(norm)) {
+        return default_rows_per_segment;
+    } else {
+        return indivisible_object_rows_per_segment(total_rows, default_rows_per_segment, max_object_size);
+    }
+}
+
+SlicingPolicy get_slicing_policy(
+        const WriteOptions& options, const InputFrame& frame, std::optional<uint64_t> max_object_size
+) {
+    auto rows_per_segment =
+            slicing_rows_per_segment(frame.norm_meta, frame.num_rows, options.segment_row_size, max_object_size);
     if (frame.bucketize_dynamic) {
         const auto [index_count, field_count] = get_index_and_field_count(frame);
         const auto col_count = field_count - index_count;
         const auto num_buckets = std::min(
                 static_cast<size_t>(std::ceil(double(col_count) / options.column_group_size)), options.max_num_buckets
         );
-        return HashedSlicer(num_buckets, options.segment_row_size);
+        return HashedSlicer(num_buckets, rows_per_segment);
     }
-
-    return FixedSlicer{options.column_group_size, options.segment_row_size};
+    return FixedSlicer{options.column_group_size, rows_per_segment};
 }
 
 std::vector<FrameSlice> slice(InputFrame& frame, const SlicingPolicy& arg) {
@@ -42,17 +101,6 @@ std::vector<FrameSlice> slice(InputFrame& frame, const SlicingPolicy& arg) {
             },
             [&frame](const auto& slicer) { return slicer(frame); }
     );
-}
-
-static void add_index_fields(const arcticdb::pipelines::InputFrame& frame, FieldCollection& current_fields) {
-    for (auto i = 0u; i < frame.desc().index().field_count(); ++i) {
-        const auto& field = frame.desc().fields(0);
-        current_fields.add({field.type(), field.name()});
-    }
-}
-
-static std::pair<size_t, size_t> get_first_and_last_row(const arcticdb::pipelines::InputFrame& frame) {
-    return {frame.offset, frame.num_rows + frame.offset};
 }
 
 std::vector<FrameSlice> FixedSlicer::operator()(const arcticdb::pipelines::InputFrame& frame) const {

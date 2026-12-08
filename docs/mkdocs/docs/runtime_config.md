@@ -322,6 +322,22 @@ Values:
 * 1: V1
 * 2: V2 (Default since v7.0.0)
 
+### VersionStore.IndivisibleObjectMaxDataKeys
+
+All data written to ArcticDB is sliced into multiple objects on-disk.
+When reading back types such as Pandas and Polars dataframes, certain filters such as `date_range`, `row_range`, and `columns` result in only a subset of the on-disk objects needing to be read.
+
+However, when reading `numpy` arrays and pickled data, every on-disk object must always be read, as the filters described above are not supported with such data. There is therefore no advantage to slicing such data into 1000s of on-disk objects.
+There _is_ a reason to slice into more than one object though, as each on-disk object is decompressed in parallel across multiple cores.
+
+This option controls the maximum number of on-disk objects that `numpy` arrays and pickled data will be split over.
+This upper bound is hard when calling `write/write_pickle` and their batch equivalents, and approximate when calling `compact_data` or `append` with `compact_data=True`.
+
+The default value is 256, reflecting the maximum level of parallelism we expect to be able to achieve when decoding.
+If all readers are known to have significantly fewer cores than this, then this value should be tuned down accordingly.
+
+Note that this setting does not apply with Mongo-backed libraries due to an object size limit of 16MB, nor to LMDB with a map size less than 4GB.
+
 ### Compact.LogProgressPercentage
 
 Controls how frequently progress is logged during `finalize_staged_data` operations. A log line is emitted each time this percentage of segments has been processed.
