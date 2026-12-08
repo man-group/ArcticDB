@@ -224,6 +224,16 @@ def test_streaming_reads_with_empty_row_range(in_memory_store_factory, row_range
     assert not list(lib.read_streaming_experimental(sym, row_range=row_range))
 
 
+@pytest.mark.xfail(reason="TODO 13346982120: Return a single record-batch with the correct schema in this case")
+def test_streaming_reads_with_zero_length_row_range(in_memory_store_factory):
+    lib = in_memory_store_factory(segment_row_size=10)
+    lib.set_output_format("polars")
+    sym = "test_streaming_reads_with_zero_length_row_range"
+    df = pl.from_pandas(pd.DataFrame({"col": np.arange(30)}))
+    lib.write(sym, df)
+    generic_streaming_reads_test(lib, sym, [df.slice(0, 0)], row_range=(15, 15))
+
+
 def test_streaming_reads_with_row_range_exact_boundaries(in_memory_store_factory, clear_query_stats):
     lib = in_memory_store_factory(segment_row_size=10)
     lib.set_output_format("polars")
@@ -378,6 +388,23 @@ def test_streaming_reads_with_date_range_index_values_duplicated_across_segment_
             expected_slices.append(df.slice((idx + 1) * 10, 10))
     generic_streaming_reads_test(
         lib, sym, expected_slices, date_range=(pd.Timestamp("2026-01-03"), pd.Timestamp("2026-01-14"))
+    )
+
+
+def test_streaming_reads_with_zero_length_date_range(in_memory_store_factory):
+    lib = in_memory_store_factory(segment_row_size=10)
+    lib.set_output_format("polars")
+    sym = "test_streaming_reads_with_zero_length_date_range"
+    df = pl.from_pandas(
+        pd.DataFrame({"col": np.arange(100)}, index=pd.date_range("2026-01-01", periods=100, name="ts")),
+        include_index=True,
+    )
+    lib.write(sym, df, index_column=True)
+    generic_streaming_reads_test(
+        lib,
+        sym,
+        [df.slice(0, 0)],
+        date_range=(pd.Timestamp("2026-01-01 12:00:00"), pd.Timestamp("2026-01-01 13:00:00")),
     )
 
 
