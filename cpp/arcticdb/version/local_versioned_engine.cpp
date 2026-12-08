@@ -7,6 +7,7 @@
  */
 
 #include <algorithm>
+#include <limits>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/async/async_store.hpp>
 #include <arcticdb/codec/default_codecs.hpp>
@@ -508,9 +509,16 @@ DescriptorItem descriptor_from_index(
                 [&end_index_column, &end_index, row_count = segment.row_count()](auto column_desc_tag) {
                     using type_info = ScalarTypeInfo<decltype(column_desc_tag)>;
                     if constexpr (is_time_type(type_info::data_type)) {
-                        // Stored end timestamps are exclusive.
-                        // The descriptor reports the inclusive end instead
-                        end_index = *end_index_column.template scalar_at<timestamp>(row_count - 1) - 1;
+                        // Check that the unsigned row offset fits the signed position type
+                        const auto last_row_offset = row_count - 1;
+                        util::check(
+                                last_row_offset <= static_cast<size_t>(std::numeric_limits<position_t>::max()),
+                                "Index row offset exceeds the supported position range"
+                        );
+                        const auto last_row = static_cast<position_t>(last_row_offset);
+
+                        // Convert the stored exclusive timestamp end to an inclusive end
+                        end_index = *end_index_column.template scalar_at<timestamp>(last_row) - 1;
                     }
                 }
         );
