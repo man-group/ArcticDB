@@ -30,7 +30,6 @@ StreamingReadGenerator::StreamingReadGenerator(
 }
 
 ReadResult StreamingReadGenerator::read_result() {
-    py::gil_scoped_release release_gil;
     log::version().debug("StreamingReadGenerator::read_result() called for {}", stream_id_);
     ensure_index_information();
     VersionedItem versioned_item{to_atom(index_information_->index_.first)};
@@ -101,7 +100,6 @@ void StreamingReadGenerator::prefetch_slices() {
 }
 
 std::optional<ReadResult> StreamingReadGenerator::next() {
-    py::gil_scoped_release release_gil;
     log::version().debug("StreamingReadGenerator::next() called for {}", stream_id_);
     ensure_index_information();
     if (being_processed_.empty() && to_process_.empty()) {
@@ -126,7 +124,8 @@ std::optional<ReadResult> StreamingReadGenerator::next() {
     // TODO 13346982120: If there is an exception thrown during reading/processing, it will be re-raised on this call to
     // get(). If next() is then called again, we could crash as prefetch_slices() was not called after the exception
     // raise. We should clear to_process_, wait for all in-flight futures in being_processed_ (otherwise their memory
-    // will leak), and then re-raise the exception.
+    // will leak until this object is deleted, which might not be until the next garbage collection run in Python), and
+    // then re-raise the exception.
     // Similarly, how should we handle a loop in the Python layer calling break? Or the generator object being deleted?
     auto res = std::move(*row_slice.opt_read_result_fut_).get();
     prefetch_slices();

@@ -219,14 +219,23 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
     py::class_<StreamingReadGenerator>(version, "StreamingReadGenerator")
             .def(
                     "read_result",
-                    [&](StreamingReadGenerator& self) { return adapt_read_df(self.read_result(), nullptr); },
+                    [&](StreamingReadGenerator& self) {
+                        auto read_result = [&self]() {
+                            py::gil_scoped_release release_gil;
+                            return self.read_result();
+                        }();
+                        return adapt_read_df(std::move(read_result), nullptr);
+                    },
                     py::call_guard<SingleThreadMutexHolder>(),
                     "Fetch the index key level information (norm meta, user meta, etc)"
             )
             .def(
                     "next",
                     [](StreamingReadGenerator& self) -> py::object {
-                        auto opt_read_result = self.next();
+                        auto opt_read_result = [&self]() {
+                            py::gil_scoped_release release_gil;
+                            return self.next();
+                        }();
                         if (!opt_read_result.has_value()) {
                             return py::none();
                         }
