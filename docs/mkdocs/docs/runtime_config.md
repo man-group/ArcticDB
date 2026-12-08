@@ -252,6 +252,10 @@ The warning is only present in builds for Python 3.12 and later, the version whe
 `forkserver`), which is indistinguishable from an unsafe fork at the point the warning would be logged, so it would
 fire for those safe cases too.
 
+Separately, and on every Python version, an S3 client logs a warning the first time it is used in a process other than
+the one that created it, e.g. when a `Library` created before a `fork()` is used in the child. This warning is not
+controlled by `Fork.WarnOnFork`.
+
 ### VersionStore.NumProcessingUnitsLive
 
 `QueryBuilder` operations (`filter`, `groupby`, `resample`, etc.) read data in units of one or

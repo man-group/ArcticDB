@@ -14,6 +14,10 @@
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/log/log.hpp>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include <aws/s3/model/GetObjectRequest.h>
 #include <aws/s3/model/PutObjectRequest.h>
 #include <aws/s3/model/DeleteObjectRequest.h>
@@ -37,8 +41,32 @@ using namespace object_store_utils;
 
 namespace s3 {
 
+int S3ClientImpl::current_pid() {
+#ifdef _WIN32
+    return 0;
+#else
+    return getpid();
+#endif
+}
+
+void S3ClientImpl::warn_if_used_after_fork() const {
+    const int pid = current_pid();
+    if (pid == creation_pid_ || warned_pid_.exchange(pid, std::memory_order_relaxed) == pid) {
+        return;
+    }
+    log::storage().warn(
+            "S3 client created in process {} is being used in process {}, so the process has probably forked. Both "
+            "processes share the client's open connections, so their requests and responses can be interleaved and "
+            "corrupted, e.g. E_DECODE_ERROR on a read or 400 Bad Request on a write. Create a new Arctic instance in "
+            "the child, or use the 'spawn' multiprocessing start method. Logged once per client in each process.",
+            creation_pid_,
+            pid
+    );
+}
+
 S3Result<std::monostate> S3ClientImpl::head_object(const std::string& s3_object_name, const std::string& bucket_name)
         const {
+    warn_if_used_after_fork();
 
     ARCTICDB_RUNTIME_DEBUG(log::storage(), "Looking for head of object {}", s3_object_name);
     Aws::S3::Model::HeadObjectRequest request;
@@ -104,6 +132,7 @@ static Aws::IOStreamFactory S3StreamFactory() {
 }
 
 S3Result<Segment> S3ClientImpl::get_object(const std::string& s3_object_name, const std::string& bucket_name) const {
+    warn_if_used_after_fork();
     ARCTICDB_RUNTIME_DEBUG(log::storage(), "Looking for object {}", s3_object_name);
     auto start = util::SysClock::coarse_nanos_since_epoch();
     Aws::S3::Model::GetObjectRequest request;
@@ -150,6 +179,7 @@ struct GetObjectAsyncHandler {
 folly::Future<S3Result<Segment>> S3ClientImpl::get_object_async(
         const std::string& s3_object_name, const std::string& bucket_name
 ) const {
+    warn_if_used_after_fork();
     auto promise = std::make_shared<folly::Promise<S3Result<Segment>>>();
     auto future = promise->getFuture().via(&async::io_executor());
     Aws::S3::Model::GetObjectRequest request;
@@ -163,6 +193,7 @@ folly::Future<S3Result<Segment>> S3ClientImpl::get_object_async(
 S3Result<std::monostate> S3ClientImpl::put_object(
         const std::string& s3_object_name, Segment& segment, const std::string& bucket_name, PutHeader header
 ) {
+    warn_if_used_after_fork();
 
     ARCTICDB_SUBSAMPLE(S3StorageWritePreamble, 0)
     Aws::S3::Model::PutObjectRequest request;
@@ -212,6 +243,7 @@ struct ChecksumConfigurableDeleteObjectsRequest : public Aws::S3::Model::DeleteO
 S3Result<DeleteObjectsOutput> S3ClientImpl::delete_objects(
         const std::vector<std::string>& s3_object_names, const std::string& bucket_name
 ) {
+    warn_if_used_after_fork();
     ChecksumConfigurableDeleteObjectsRequest request;
     request.WithBucket(bucket_name.c_str());
     Aws::S3::Model::Delete del_objects;
@@ -270,6 +302,7 @@ struct DeleteObjectAsyncHandler {
 folly::Future<S3Result<std::monostate>> S3ClientImpl::delete_object(
         const std::string& s3_object_name, const std::string& bucket_name
 ) {
+    warn_if_used_after_fork();
     ARCTICDB_RUNTIME_DEBUG(log::storage(), "Removing s3 object with key {} (async)", s3_object_name);
     auto promise = std::make_shared<folly::Promise<S3Result<std::monostate>>>();
     auto future = promise->getFuture();
@@ -285,6 +318,7 @@ S3Result<ListObjectsOutput> S3ClientImpl::list_objects(
         const std::string& name_prefix, const std::string& bucket_name,
         const std::optional<std::string>& continuation_token
 ) const {
+    warn_if_used_after_fork();
 
     ARCTICDB_RUNTIME_DEBUG(
             log::storage(), "Searching for objects in bucket {} with prefix {}", bucket_name, name_prefix
