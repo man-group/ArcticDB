@@ -136,7 +136,7 @@ class StreamReader {
     }
 
     auto&& generate_rows_from_data_segments() {
-        return folly::gen::map([](auto&& key_seg) {
+        return folly::gen::map([](std::pair<entity::VariantKey, SegmentInMemory>&& key_seg) {
                    return folly::gen::detail::GeneratorBuilder<RowRef>() + [&](auto&& yield) {
                        auto [key, seg] = std::move(key_seg);
                        for (std::size_t i = 0; i < seg.row_count(); ++i) {
