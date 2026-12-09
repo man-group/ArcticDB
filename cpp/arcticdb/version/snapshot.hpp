@@ -20,7 +20,7 @@ namespace arcticdb {
 
 void write_snapshot_entry(
         std::shared_ptr<stream::StreamSink> store, std::vector<AtomKey>& keys, const SnapshotId& snapshot_id,
-        const py::object& user_meta, bool log_changes, KeyType key_type = KeyType::SNAPSHOT_REF
+        std::optional<google::protobuf::Any> metadata, bool log_changes, KeyType key_type = KeyType::SNAPSHOT_REF
 );
 
 void tombstone_snapshot(
