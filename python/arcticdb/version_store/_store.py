@@ -1344,7 +1344,7 @@ class NativeVersionStore:
                     "When passing date_range parameter to update either both the date_range and the index of the data must be timezone aware or both must be timezone naive."
                 )
             normalized_start, normalized_end = normalize_dt_range_to_ts(date_range)
-            update_query.index_range = _IndexRange(normalized_start.value, normalized_end.value)
+            update_query.row_filter = _IndexRange(normalized_start.value, normalized_end.value)
             return restrict_data_to_date_range_only(data, start=normalized_start, end=normalized_end)
         return data
 
@@ -3706,7 +3706,7 @@ class NativeVersionStore:
                     "prune_previous_version", proto_cfg, global_default=False, **kwargs
                 )
             update_query = _PythonVersionStoreUpdateQuery()
-            update_query.index_range = _normalize_dt_range(date_range)
+            update_query.row_filter = _normalize_dt_range(date_range)
             self.version_store.delete_range(symbol, update_query, dynamic_schema, prune_previous_version)
 
         else:
