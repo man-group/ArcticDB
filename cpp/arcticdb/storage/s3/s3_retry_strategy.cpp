@@ -13,29 +13,43 @@
 namespace arcticdb::storage::s3 {
 
 ChecksumMismatchRetryStrategy::ChecksumMismatchRetryStrategy(
-        std::shared_ptr<Aws::Client::RetryStrategy> inner, long max_retries
+        std::shared_ptr<Aws::Client::RetryStrategy> inner, long max_retries, long bad_request_max_retries
 ) :
     inner_(std::move(inner)),
-    max_retries_(max_retries) {
+    max_retries_(max_retries),
+    bad_request_max_retries_(bad_request_max_retries) {
     util::check(inner_ != nullptr, "ChecksumMismatchRetryStrategy requires a strategy to wrap");
 }
 
 bool ChecksumMismatchRetryStrategy::ShouldRetry(
         const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attempted_retries
 ) const {
-    if (!is_response_checksum_mismatch(error)) {
-        return inner_->ShouldRetry(error, attempted_retries);
+    if (is_response_checksum_mismatch(error)) {
+        return retry_as_retryable(error, attempted_retries, max_retries_, "response checksum mismatch");
     }
+    if (is_non_retryable_bad_request(error)) {
+        return retry_as_retryable(error, attempted_retries, bad_request_max_retries_, "400 Bad Request");
+    }
+    return inner_->ShouldRetry(error, attempted_retries);
+}
+
+bool ChecksumMismatchRetryStrategy::retry_as_retryable(
+        const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attempted_retries, long max_retries,
+        std::string_view description
+) const {
     // attempted_retries counts every retry of the request, not only the ones for mismatches: the SDK passes no other
     // count. The wrapped strategy's attempt limit applies too.
     auto retryable = error;
     retryable.SetRetryableType(Aws::Client::RetryableType::RETRYABLE);
-    const bool will_retry = attempted_retries < max_retries_ && inner_->ShouldRetry(retryable, attempted_retries);
+    const bool will_retry = attempted_retries < max_retries && inner_->ShouldRetry(retryable, attempted_retries);
     log::storage().warn(
-            "S3 response checksum mismatch from {} (attempt {}), {}",
+            "S3 {} from {} (attempt {}), {}. {}: {}",
+            description,
             error.GetRemoteHostIpAddress(),
             attempted_retries + 1,
-            will_retry ? "retrying" : "giving up"
+            will_retry ? "retrying" : "giving up",
+            error.GetExceptionName(),
+            error.GetMessage()
     );
     return will_retry;
 }

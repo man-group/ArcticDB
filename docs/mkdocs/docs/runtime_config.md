@@ -123,6 +123,19 @@ Response checksums are only validated if the AWS SDK is asked to, e.g. with
     long as `AWS_MAX_ATTEMPTS` allows it. With the AWS SDK's defaults (`AWS_MAX_ATTEMPTS` unset), that is at most 2
     retries
 
+### S3Storage.BadRequestMaxRetries
+
+Controls retrying an S3 request that failed with `400 Bad Request`, which the AWS SDK does not retry by itself. A
+request corrupted in transit can be rejected this way. 400 errors that the AWS SDK already retries, such as
+`RequestTimeout`, are not affected.
+
+The default is 1. Set it to 0 to disable these retries. Each such error is logged as a warning. When the retries are
+exhausted, the operation fails with `E_BAD_REQUEST`.
+
+It is read when the S3 client is created, e.g. with `ARCTICDB_S3Storage_BadRequestMaxRetries_int=3`. Like
+`S3Storage.ChecksumMismatchMaxRetries`, it is compared against the AWS SDK's single retry count for the request, which
+covers every error, and the AWS SDK's own attempt limit (`AWS_MAX_ATTEMPTS`) also applies.
+
 ### S3Storage.VerifySSL
 
 Control whether the client should verify the SSL certificate of the storage. If set, this will override the library option set upon library creation.
@@ -239,6 +252,10 @@ The warning is only present in builds for Python 3.12 and later, the version whe
 `forkserver`), which is indistinguishable from an unsafe fork at the point the warning would be logged, so it would
 fire for those safe cases too.
 
+Separately, and on every Python version, an S3 client logs a warning the first time it is used in a process other than
+the one that created it, e.g. when a `Library` created before a `fork()` is used in the child. This warning is not
+controlled by `Fork.WarnOnFork`.
+
 ### VersionStore.NumProcessingUnitsLive
 
 `QueryBuilder` operations (`filter`, `groupby`, `resample`, etc.) read data in units of one or
@@ -273,6 +290,26 @@ A plain `read` with no `QueryBuilder` takes a different code path and is not aff
 Defaults to `2 * VersionStore.NumIOThreads`.
 
 Must be at least 1.
+
+### VersionStore.PandasDecodeErrorMaxRetries
+
+Controls retrying a key whose data, as read from storage, fails to decode with a `CodecException` such as
+`E_DECODE_ERROR`. Data corrupted in transit can fail to decode, and reading it again normally succeeds. Only the key
+that failed is read from storage again and decoded, up to `VersionStore.PandasDecodeErrorMaxRetries` times, so this
+applies to `read`, `batch_read`, `read_batch` and the version, index, snapshot and symbol list keys they read first.
+`read_index`, column statistics and staged data are not retried.
+
+The default is 0, i.e. no retries. Set it, for example with `ARCTICDB_VersionStore_PandasDecodeErrorMaxRetries_int=1`,
+to enable them. It is read on each decode error, so it can be changed at any time.
+
+Data keys are only retried for reads that return pandas DataFrames, with strings as Python objects. Reads that return
+Arrow or Polars data, or pandas strings as Arrow strings, never retry their data keys, because the partly decoded
+output cannot be decoded into again.
+
+Every key that fails to decode is logged as an error, and every retry as a warning. A corruption that still decodes
+cannot be detected, and returns wrong data whatever this setting is.
+
+A retry leaks the Python objects created for the key's string columns by the failed attempt.
 
 ### VersionStore.WillItemBePickledWarningMsg
 

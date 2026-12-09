@@ -30,16 +30,59 @@ DeDupLookupResult lookup_match_in_dedup_map(
         const std::shared_ptr<DeDupMap>& de_dup_map, storage::KeySegmentPair& key_seg
 );
 
+// A segment corrupted in transit can fail to decode. Unless retry_decode_errors is false, the key is then read from
+// storage again and the continuation run on the new segment, up to VersionStore.PandasDecodeErrorMaxRetries times.
+template<typename Callable>
+auto continue_with_decode_retries(
+        storage::KeySegmentPair&& key_seg, Callable& continuation, const std::shared_ptr<storage::Library>& library,
+        const storage::ReadKeyOpts& opts, bool retry_decode_errors
+) {
+    for (int64_t retries = 0;; ++retries) {
+        // Shares the key and segment, since the continuation may move from key_seg and then throw
+        const storage::KeySegmentPair attempted = key_seg;
+        try {
+            return continuation(std::move(key_seg));
+        } catch (const CodecException& e) {
+            log::codec().error(
+                    "Failed to decode {} with {} bytes of data read from storage: {}",
+                    attempted.variant_key(),
+                    attempted.segment_ptr()->buffer_bytes(),
+                    e.what()
+            );
+            const int64_t max_retries =
+                    retry_decode_errors ? ConfigsMap::instance()->get_int("VersionStore.PandasDecodeErrorMaxRetries", 0)
+                                        : 0;
+            if (retries >= max_retries) {
+                throw;
+            }
+            log::codec().warn(
+                    "Reading {} from storage again after a decode error (retry {} of {})",
+                    attempted.variant_key(),
+                    retries + 1,
+                    max_retries
+            );
+            key_seg = read_sync_dispatch(attempted.variant_key(), library, opts);
+        }
+    }
+}
+
 template<typename Callable>
 auto read_and_continue(
-        const VariantKey& key, std::shared_ptr<storage::Library> library, const storage::ReadKeyOpts& opts, Callable&& c
+        const VariantKey& key, std::shared_ptr<storage::Library> library, const storage::ReadKeyOpts& opts,
+        Callable&& c, bool retry_decode_errors = true
 ) {
     return async::submit_io_task(ReadCompressedTask{key, library, opts, std::forward<decltype(c)>(c)})
-            .thenValueInline([](auto&& result) mutable {
+            .thenValueInline([library, opts, retry_decode_errors](auto&& result) mutable {
                 auto&& [key_seg_fut, continuation] = std::forward<decltype(result)>(result);
                 return std::move(key_seg_fut)
-                        .thenValueInline([continuation = std::move(continuation)](storage::KeySegmentPair&& key_seg
-                                         ) mutable { return continuation(std::move(key_seg)); });
+                        .thenValueInline([continuation = std::move(continuation),
+                                          library = std::move(library),
+                                          opts,
+                                          retry_decode_errors](storage::KeySegmentPair&& key_seg) mutable {
+                            return continue_with_decode_retries(
+                                    std::move(key_seg), continuation, library, opts, retry_decode_errors
+                            );
+                        });
             });
 }
 
@@ -316,7 +359,8 @@ class AsyncStore : public Store {
 
     std::pair<entity::VariantKey, SegmentInMemory> read_sync(const entity::VariantKey& key, storage::ReadKeyOpts opts)
             override {
-        return DecodeSegmentTask{}(read_sync_dispatch(key, library_, opts));
+        DecodeSegmentTask decode;
+        return continue_with_decode_retries(read_sync_dispatch(key, library_, opts), decode, library_, opts, true);
     }
 
     folly::Future<storage::KeySegmentPair> read_compressed(const entity::VariantKey& key, storage::ReadKeyOpts opts)
@@ -348,8 +392,8 @@ class AsyncStore : public Store {
     std::pair<VariantKey, TimeseriesDescriptor> read_timeseries_descriptor_sync(
             const entity::VariantKey& key, storage::ReadKeyOpts opts
     ) override {
-        auto key_seg = read_sync_dispatch(key, library_, opts);
-        return DecodeTimeseriesDescriptorTask{}(std::move(key_seg));
+        DecodeTimeseriesDescriptorTask decode;
+        return continue_with_decode_retries(read_sync_dispatch(key, library_, opts), decode, library_, opts, true);
     }
 
     folly::Future<bool> key_exists(entity::VariantKey&& key) {
@@ -448,9 +492,11 @@ class AsyncStore : public Store {
         );
         return folly::window(
                 std::move(keys_and_continuations),
-                [this](auto&& key_and_continuation) {
+                [this, retry_decode_errors = args.retry_decode_errors_](auto&& key_and_continuation) {
                     auto [key, continuation] = std::forward<decltype(key_and_continuation)>(key_and_continuation);
-                    return read_and_continue(key, library_, storage::ReadKeyOpts{}, std::move(continuation));
+                    return read_and_continue(
+                            key, library_, storage::ReadKeyOpts{}, std::move(continuation), retry_decode_errors
+                    );
                 },
                 args.batch_size_
         );

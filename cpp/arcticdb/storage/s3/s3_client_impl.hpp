@@ -11,6 +11,8 @@
 #include <aws/s3/S3Client.h>
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
 
+#include <atomic>
+
 namespace arcticdb::storage::s3 {
 
 class S3ClientImpl : public S3ClientInterface {
@@ -45,7 +47,15 @@ class S3ClientImpl : public S3ClientInterface {
     ) const override;
 
   private:
+    static int current_pid();
+
+    // A child of fork() inherits the client's open connections, which the parent may still be using
+    void warn_if_used_after_fork() const;
+
     Aws::S3::S3Client s3_client;
+    const int creation_pid_ = current_pid();
+    // The last process that warned, so that each process warns once per client
+    mutable std::atomic<int> warned_pid_ = creation_pid_;
 };
 
 } // namespace arcticdb::storage::s3

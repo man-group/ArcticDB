@@ -1229,6 +1229,7 @@ if(${TEST})
             util/test/segment_generation_utils.cpp
             version/test/test_admission_handler.cpp
             version/test/test_append.cpp
+            version/test/test_decode_error_retry.cpp
             version/test/test_key_block.cpp
             version/test/test_object_sizes.cpp
             version/test/test_sort_index.cpp

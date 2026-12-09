@@ -17,5 +17,8 @@ struct BatchReadArgs {
     explicit BatchReadArgs(size_t batch_size) : batch_size_(batch_size) {}
 
     size_t batch_size_ = ConfigsMap::instance()->get_int("BatchRead.BatchSize", 200);
+    // Whether to re-read segment and continuation after throwing a CodecException part way.
+    // Retry attempts defined by VersionStore.PandasDecodeErrorMaxRetries.
+    bool retry_decode_errors_ = true;
 };
 } // namespace arcticdb

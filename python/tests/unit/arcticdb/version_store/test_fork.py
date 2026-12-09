@@ -334,3 +334,28 @@ def test_set_config_int_overrides_env_var_after_spawn(lmdb_version_store_v1, mon
             p.map(_check_config_in_child, [(lmdb_version_store_v1, "SPAWNOVERRIDE", 99)])
     finally:
         unset_config_int("SPAWNOVERRIDE")
+
+
+S3_CLIENT_USED_AFTER_FORK = "so the process has probably forked"
+
+
+@FORK_SUPPORTED
+def test_s3_client_used_after_fork_is_logged(s3_version_store_v1, capfd):
+    lib = s3_version_store_v1
+    lib.write("sym", df("sym"))
+    capfd.readouterr()
+
+    pid = os.fork()
+    if pid == 0:
+        exit_code = 1
+        try:
+            lib.read("sym")
+            lib.read("sym")
+            exit_code = 0
+        finally:
+            os._exit(exit_code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+    lib.read("sym")
+
+    assert capfd.readouterr().err.count(S3_CLIENT_USED_AFTER_FORK) == 1
