@@ -660,7 +660,7 @@ TEST(VersionMap, StorageLogging) {
 }
 
 struct VersionChainOperation {
-    enum class Type { WRITE, TOMBSTONE, TOMBSTONE_ALL } type{Type::WRITE};
+    enum class Type : uint8_t { WRITE, TOMBSTONE, TOMBSTONE_ALL } type{Type::WRITE};
 
     std::optional<VersionId> version_id{std::nullopt};
 };

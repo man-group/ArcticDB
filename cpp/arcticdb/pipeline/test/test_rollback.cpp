@@ -103,7 +103,7 @@ TestTensorFrame append_with_three_segments(version_store::PythonVersionStore& st
 }
 } // namespace
 
-enum class Outcome { QUOTA, OTHER, NONE, UNKNOWN_EXCEPTION };
+enum class Outcome : uint8_t { QUOTA, OTHER, NONE, UNKNOWN_EXCEPTION };
 
 static StorageFailureSimulator::ParamActionSequence make_fault_sequence(const std::vector<Outcome>& types) {
     StorageFailureSimulator::ParamActionSequence seq;
@@ -127,7 +127,7 @@ static StorageFailureSimulator::ParamActionSequence make_fault_sequence(const st
     return seq;
 }
 
-enum class Operation { WRITE, WRITE_REC_NORM, UPDATE, APPEND };
+enum class Operation : uint8_t { WRITE, WRITE_REC_NORM, UPDATE, APPEND };
 
 struct TestScenario {
     std::string name;

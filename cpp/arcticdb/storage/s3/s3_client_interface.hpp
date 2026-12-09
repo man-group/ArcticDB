@@ -69,7 +69,7 @@ struct DeleteObjectsOutput {
     std::vector<FailedDelete> failed_deletes;
 };
 
-enum class PutHeader { NONE, IF_NONE_MATCH };
+enum class PutHeader : uint8_t { NONE, IF_NONE_MATCH };
 
 // An abstract class, which is responsible for sending the requests and parsing the responses from S3.
 // It can be derived as either a real connection to S3 or a mock used for unit tests.

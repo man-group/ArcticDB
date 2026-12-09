@@ -12,9 +12,11 @@
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/codec/segment.hpp>
 
+#include <cstdint>
+
 namespace arcticdb::storage {
 
-enum class StorageOperation {
+enum class StorageOperation : uint8_t {
     READ,
     WRITE,
     DELETE, // Triggers a global failure (i.e. delete_objects will fail for all objects if one of them triggers a delete
