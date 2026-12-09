@@ -477,8 +477,11 @@ std::vector<AppendMapEntry> load_via_list(
             next_key = entry.next_key_;
             output.emplace_back(std::move(entry));
         }
-    } catch (const storage::KeyNotFoundException&) {
+    } catch (const storage::KeyNotFoundException& ex) {
         // Most likely compacted up to this point
+        ARCTICDB_RUNTIME_DEBUG(
+                log::version(), "Key not found while loading incompletes for {}: {}", stream_id, ex.what()
+        );
     }
     return output;
 }
