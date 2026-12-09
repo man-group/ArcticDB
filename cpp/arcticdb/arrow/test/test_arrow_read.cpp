@@ -410,7 +410,7 @@ TEST_F(ArrowReadStore, ReadTruncatedAtBothEndsAcrossSegments) {
         if (use_date_range)
             read_query->index_range = IndexRange(timestamp(kFirstRow), timestamp(kLastRow));
         else
-            read_query->index_range = pipelines::RowRange(kFirstRow, kLastRow + 1);
+            read_query->row_range = pipelines::RowRange(kFirstRow, kLastRow + 1);
         auto handler_data =
                 std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::ARROW));
         auto read_result = test_store_->read_dataframe_version(
