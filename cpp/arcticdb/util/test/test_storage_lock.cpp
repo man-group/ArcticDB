@@ -347,7 +347,7 @@ TEST(StorageLock, ForceReleaseLock) {
     testing::internal::CaptureStdout();
     std::vector<Future<Unit>> futures;
     for (auto i = size_t{0}; i < 4; ++i) {
-        futures.emplace_back(exec.addFuture(ForceReleaseLockTask{lock_data, 10 * 1000}));
+        futures.emplace_back(exec.addFuture(ForceReleaseLockTask{lock_data, size_t{10} * 1000}));
     }
 
     collect(futures).get();
@@ -396,7 +396,7 @@ TEST(StorageLock, OptimisticForceReleaseLock) {
     testing::internal::CaptureStdout();
     std::vector<Future<Unit>> futures;
     for (auto i = size_t{0}; i < 4; ++i) {
-        futures.emplace_back(exec.addFuture(OptimisticForceReleaseLockTask{lock_data, 10 * 1000, 100}));
+        futures.emplace_back(exec.addFuture(OptimisticForceReleaseLockTask{lock_data, size_t{10} * 1000, 100}));
     }
 
     collect(futures).get();

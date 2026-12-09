@@ -82,7 +82,7 @@ struct NativeTensor {
             strides_[i] = other.strides_[i];
     }
 
-    friend void swap(NativeTensor& left, NativeTensor& right) {
+    friend void swap(NativeTensor& left, NativeTensor& right) noexcept {
         using std::swap;
         swap(left.magic_, right.magic_);
         swap(left.nbytes_, right.nbytes_);

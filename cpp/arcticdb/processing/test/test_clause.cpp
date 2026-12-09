@@ -105,7 +105,7 @@ TEST(Clause, AggregationEmptyColumn) {
     ASSERT_TRUE(aggregated.segments_.has_value());
     const auto segments = aggregated.segments_.value();
     ASSERT_EQ(1, segments.size());
-    const auto segment = segments[0];
+    const auto& segment = segments[0];
 
     // Empty columns are not added to the segment.
     // Calls to modify_segment are adding the field and then the NullValueReducer will fill in with the correct values

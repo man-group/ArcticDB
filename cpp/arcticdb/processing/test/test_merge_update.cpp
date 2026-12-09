@@ -1808,7 +1808,9 @@ TEST_P(MergeUpdateClauseInsertAndUpdate, InsertAfterLastRow) {
             std::array<timestamp, 3>{111, 222, 333}
     );
     sort_by_rowslice(row_ranges, col_ranges, segments);
-    std::span last_row_slice{segments.begin() + (row_slice_count - 1) * col_slice_count, segments.end()};
+    std::span last_row_slice{
+            segments.begin() + (row_slice_count - std::ptrdiff_t{1}) * col_slice_count, segments.end()
+    };
     ASSERT_EQ(last_row_slice.size(), new_data_segments.size());
     for (size_t i = 0; i < new_data_segments.size(); ++i) {
         last_row_slice[i].append(new_data_segments[i]);
@@ -2097,7 +2099,7 @@ TEST_P(MergeUpdateClauseUpdateOffByOne, UpdateOffByOne) {
     constexpr static std::array fields{
             FieldRef{{DataType::INT64, Dimension::Dim0}, "a"}, FieldRef{{DataType::INT32, Dimension::Dim0}, "b"}
     };
-    constexpr static int index_step = 5;
+    constexpr static timestamp index_step = 5;
     constexpr static int rows_per_segment = 5;
     constexpr static int cols_per_segment = 1;
     constexpr static int num_rows = 27;

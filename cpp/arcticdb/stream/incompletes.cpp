@@ -93,8 +93,6 @@ static std::vector<AppendMapEntry> get_incomplete_append_slices_for_stream_id(
 inline static std::vector<AppendMapEntry> load_via_iteration(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, bool load_data
 ) {
-    auto prefix = std::holds_alternative<StringId>(stream_id) ? std::get<StringId>(stream_id) : std::string();
-
     std::vector<AppendMapEntry> output;
     store->iterate_type(KeyType::APPEND_DATA, [&store, load_data, &output, &stream_id](const auto& vk) {
         const auto& key = to_atom(vk);
