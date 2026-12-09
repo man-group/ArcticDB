@@ -3363,9 +3363,12 @@ class Library:
         prune_previous_versions: Optional[bool] = None,
     ) -> VersionedItem:
         """
-        Compact the data keys associated with the latest version of a symbol such that the number of rows in each segment is close to rows_per_segment.
+        Compact the data keys associated with the latest version of a symbol such that the number of rows in each
+        segment is close to rows_per_segment.
 
-        After compaction, all segments will have a row count within 33% of rows_per_segment.
+        After compaction, all segments will have a row count within 33% of rows_per_segment (except for numpy arrays and
+        pickled data, which may have more, see documentation on the `VersionStore.IndivisibleObjectMaxDataKeys` config
+        option for more details).
 
         This operation creates a new version, unless the data is already compacted.
 
@@ -3421,9 +3424,12 @@ class Library:
         prune_previous_versions: Optional[bool] = None,
     ) -> List[Union[VersionedItem, DataError]]:
         """
-        Compact the data keys associated with the latest versions of a collection of symbols such that the number of rows in each segment is close to rows_per_segment.
+        Compact the data keys associated with the latest versions of a collection of symbols such that the number of
+        rows in each segment is close to rows_per_segment.
 
-        After compaction, all segments will have a row count within 33% of rows_per_segment.
+        After compaction, all segments will have a row count within 33% of rows_per_segment (except for numpy arrays and
+        pickled data, which may have more, see documentation on the `VersionStore.IndivisibleObjectMaxDataKeys` config
+        option for more details).
 
         For each symbol, this operation creates a new version, unless the data for that symbol is already compacted.
 

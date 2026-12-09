@@ -190,6 +190,9 @@ class Storage {
         return do_verify_library_suffix(path);
     }
 
+    // Maximum size in bytes of a single object this backend can store. std::nullopt means no limit.
+    [[nodiscard]] std::optional<uint64_t> max_object_size() const { return do_max_object_size(); }
+
     [[nodiscard]] const LibraryPath& library_path() const { return lib_path_; }
     [[nodiscard]] OpenMode open_mode() const { return mode_; }
 
@@ -286,6 +289,8 @@ class Storage {
         return GLOBALLY_UNSUPPORTED_CHARS;
     }
     [[nodiscard]] virtual std::optional<char> do_verify_library_suffix(std::string_view) const { return std::nullopt; }
+
+    [[nodiscard]] virtual std::optional<uint64_t> do_max_object_size() const { return std::nullopt; }
 
     LibraryPath lib_path_;
     OpenMode mode_;

@@ -81,6 +81,8 @@ class LmdbStorage final : public Storage {
 
     std::optional<char> do_verify_library_suffix(std::string_view path) const final;
 
+    std::optional<uint64_t> do_max_object_size() const final;
+
     ::lmdb::env& env();
 
     ::lmdb::dbi& get_dbi(const std::string& db_name);

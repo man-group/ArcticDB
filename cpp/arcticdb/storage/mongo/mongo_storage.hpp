@@ -54,6 +54,9 @@ class MongoStorage final : public Storage {
 
     std::string do_key_path(const VariantKey&) const final { return {}; };
 
+    // Maximum BSON document size
+    std::optional<uint64_t> do_max_object_size() const final { return 16 * 1024 * 1024; }
+
     const std::set<char>& do_unsupported_library_chars() const final;
 
     std::string collection_name(KeyType k);

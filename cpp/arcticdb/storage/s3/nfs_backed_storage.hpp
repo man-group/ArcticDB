@@ -63,6 +63,9 @@ class NfsBackedStorage final : public Storage {
 
     std::string do_key_path(const VariantKey&) const final;
 
+    // Largest object a single PutObject request can upload
+    std::optional<uint64_t> do_max_object_size() const final { return 5ULL << 30; }
+
     const std::string& bucket_name() const { return bucket_name_; }
     const std::string& root_folder() const { return root_folder_; }
     const std::string& region() const { return region_; }

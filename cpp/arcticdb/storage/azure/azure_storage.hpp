@@ -58,6 +58,9 @@ class AzureStorage final : public Storage {
 
     std::string do_key_path(const VariantKey&) const final;
 
+    // Maximum block blob size: 50,000 blocks of 4,000 MiB
+    std::optional<uint64_t> do_max_object_size() const final { return 50'000ULL * 4'000ULL * (1ULL << 20); }
+
     const std::set<char>& do_unsupported_symbol_chars() const final;
 
     const std::set<char>& do_unsupported_library_chars() const final;

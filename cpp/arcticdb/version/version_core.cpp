@@ -69,7 +69,7 @@ std::tuple<IndexPartialKey, SlicingPolicy> get_partial_key_and_slicing_policy(
     }
 
     // Slice the frame according to the write options
-    auto slicing_arg = get_slicing_policy(options, frame);
+    auto slicing_arg = get_slicing_policy(options, frame, store->max_object_size());
     auto partial_key = IndexPartialKey{frame.desc().id(), version_id};
     if (validate_index && !index_is_not_timeseries_or_is_sorted_ascending(frame)) {
         sorting::raise<ErrorCode::E_UNSORTED_DATA>(
@@ -215,7 +215,7 @@ folly::Future<AtomKey> async_append_impl(
                 auto merged_tsd = prepare_append(
                         *frame, index_segment_reader.tsd(), last_existing_index_value, options, validate_index
                 );
-                auto slicing_arg = get_slicing_policy(options, *frame);
+                auto slicing_arg = get_slicing_policy(options, *frame, store->max_object_size());
                 return append_frame(
                         IndexPartialKey{frame->desc().id(), update_info.next_version_id_},
                         frame,
@@ -974,6 +974,15 @@ std::vector<SliceAndMergeInfo> gather_slices_and_infos_for_merge_update_index_co
     return total_slices_and_infos;
 }
 
+uint64_t compact_data_rows_per_segment(
+        const TimeseriesDescriptor& tsd, uint64_t rows_per_segment, std::optional<uint64_t> max_object_size,
+        uint64_t appended_rows = 0
+) {
+    return slicing_rows_per_segment(
+            tsd.normalization(), tsd.total_rows() + appended_rows, rows_per_segment, max_object_size
+    );
+}
+
 } // namespace
 
 VersionedItem delete_range_impl(
@@ -1161,7 +1170,7 @@ folly::Future<AtomKey> async_update_impl(
                 );
                 return slice_and_write(
                                frame,
-                               get_slicing_policy(options, *frame),
+                               get_slicing_policy(options, *frame, store->max_object_size()),
                                IndexPartialKey{frame->desc().id(), update_info.next_version_id_},
                                store
                 )
@@ -3473,72 +3482,83 @@ folly::Future<CompactDataInfo> compact_data_explain_plan_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, uint64_t rows_per_segment
 ) {
     return read_index_key_without_column_stats(store, *update_info.previous_index_key_)
-            .thenValueInline([store, update_info, rows_per_segment](auto&& index_information) -> CompactDataInfo {
-                VersionIdentifier resolved_version = std::make_shared<IndexInformation>(std::move(index_information));
-                ReadQuery read_query;
-                auto pipeline_context = setup_pipeline_context(store, std::move(resolved_version), read_query, {});
-                auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
-                if (ranges_and_keys.empty()) {
-                    return {{},
-                            {},
-                            update_info.previous_index_key_->version_id(),
-                            update_info.previous_index_key_->version_id()};
-                }
-                // Extract the unique row ranges
-                std::set<RowRange> row_ranges;
-                std::vector<uint64_t> row_slices_before;
-                for (const auto& range_and_key : ranges_and_keys) {
-                    const auto& row_range = range_and_key.row_range();
-                    if (row_ranges.insert(row_range).second) {
-                        if (row_slices_before.empty()) {
-                            util::check(
-                                    row_range.first == 0,
-                                    "Unexpected non-zero first row-range entry {}",
-                                    row_range.first
-                            );
-                            row_slices_before.emplace_back(0);
+            .thenValueInline(
+                    [store, update_info, rows_per_segment](auto&& index_information) mutable -> CompactDataInfo {
+                        rows_per_segment = compact_data_rows_per_segment(
+                                index_information.index_.second.index_descriptor(),
+                                rows_per_segment,
+                                store->max_object_size()
+                        );
+                        VersionIdentifier resolved_version =
+                                std::make_shared<IndexInformation>(std::move(index_information));
+                        ReadQuery read_query;
+                        auto pipeline_context =
+                                setup_pipeline_context(store, std::move(resolved_version), read_query, {});
+                        auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
+                        if (ranges_and_keys.empty()) {
+                            return {{},
+                                    {},
+                                    update_info.previous_index_key_->version_id(),
+                                    update_info.previous_index_key_->version_id()};
+                        }
+                        // Extract the unique row ranges
+                        std::set<RowRange> row_ranges;
+                        std::vector<uint64_t> row_slices_before;
+                        for (const auto& range_and_key : ranges_and_keys) {
+                            const auto& row_range = range_and_key.row_range();
+                            if (row_ranges.insert(row_range).second) {
+                                if (row_slices_before.empty()) {
+                                    util::check(
+                                            row_range.first == 0,
+                                            "Unexpected non-zero first row-range entry {}",
+                                            row_range.first
+                                    );
+                                    row_slices_before.emplace_back(0);
+                                } else {
+                                    util::check(
+                                            row_range.first == row_slices_before.back(),
+                                            "Unexpected mismatch between row ranges {} != {}",
+                                            row_range.first,
+                                            row_slices_before.back()
+                                    );
+                                }
+                                row_slices_before.emplace_back(row_range.second);
+                            }
+                        }
+                        CompactDataClause clause{rows_per_segment};
+                        std::vector<uint64_t> row_slices_after;
+                        VersionId version_id_after;
+                        // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction
+                        // will be a no-op
+                        if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
+                            (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
+                            version_id_after = update_info.previous_index_key_->version_id();
+                            row_slices_after = row_slices_before;
                         } else {
-                            util::check(
-                                    row_range.first == row_slices_before.back(),
-                                    "Unexpected mismatch between row ranges {} != {}",
-                                    row_range.first,
-                                    row_slices_before.back()
-                            );
+                            version_id_after = update_info.next_version_id_;
+                            auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
+                            row_slices_after.emplace_back(0);
+                            for (const auto& row_range : processing_row_ranges) {
+                                ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
+                                for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
+                                    row_slices_after.emplace_back(
+                                            row_slices_after.back() + reslicing_info.rows_in_slice(idx)
+                                    );
+                                }
+                            }
                         }
-                        row_slices_before.emplace_back(row_range.second);
+                        util::check(
+                                row_slices_before.back() == row_slices_after.back(),
+                                "Mismatching row counts in compact_data_explain_plan {} != {}",
+                                row_slices_before.back(),
+                                row_slices_after.back()
+                        );
+                        return {std::move(row_slices_before),
+                                std::move(row_slices_after),
+                                update_info.previous_index_key_->version_id(),
+                                version_id_after};
                     }
-                }
-                CompactDataClause clause{rows_per_segment};
-                std::vector<uint64_t> row_slices_after;
-                VersionId version_id_after;
-                // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction will be a
-                // no-op
-                if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
-                    (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
-                    version_id_after = update_info.previous_index_key_->version_id();
-                    row_slices_after = row_slices_before;
-                } else {
-                    version_id_after = update_info.next_version_id_;
-                    auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
-                    row_slices_after.emplace_back(0);
-                    for (const auto& row_range : processing_row_ranges) {
-                        ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
-                        for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
-                            row_slices_after.emplace_back(row_slices_after.back() + reslicing_info.rows_in_slice(idx));
-                        }
-                    }
-                }
-                util::check(
-                        row_slices_before.back() == row_slices_after.back(),
-                        "Mismatching row counts in compact_data_explain_plan {} != {}",
-                        row_slices_before.back(),
-                        row_slices_after.back()
-                );
-                return {std::move(row_slices_before),
-                        std::move(row_slices_after),
-                        update_info.previous_index_key_->version_id(),
-                        version_id_after};
-            });
+            );
 }
 
 static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
@@ -3672,6 +3692,12 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                         write_options,
                         rows_per_segment,
                         compact_data_frame = std::move(compact_data_frame)](auto&& index_information) mutable {
+                rows_per_segment = compact_data_rows_per_segment(
+                        index_information.index_.second.index_descriptor(),
+                        rows_per_segment,
+                        store->max_object_size(),
+                        compact_data_frame.has_value() ? compact_data_frame->frame_->num_rows : 0
+                );
                 VersionIdentifier resolved = std::make_shared<IndexInformation>(std::move(index_information));
                 auto read_query = std::make_shared<ReadQuery>();
                 if (compact_data_frame.has_value()) {

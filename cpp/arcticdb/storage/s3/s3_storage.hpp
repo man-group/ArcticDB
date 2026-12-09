@@ -85,6 +85,9 @@ class S3Storage : public Storage, AsyncStorage {
 
     std::string do_key_path(const VariantKey& key) const final { return get_key_path(key); };
 
+    // Largest object a single PutObject request can upload
+    std::optional<uint64_t> do_max_object_size() const override { return 5ULL << 30; }
+
     const std::string& bucket_name() const { return bucket_name_; }
     const std::string& root_folder() const { return root_folder_; }
 
@@ -111,6 +114,9 @@ class GCPXMLStorage : public S3Storage {
   protected:
     void do_remove(std::span<VariantKey> variant_keys, RemoveOpts opts) override;
     void do_remove(VariantKey&& variant_key, RemoveOpts opts) override;
+
+    // Maximum GCS object size, which also applies to single-request uploads
+    std::optional<uint64_t> do_max_object_size() const override { return 5ULL << 40; }
 };
 
 inline arcticdb::proto::storage::VariantStorage pack_config(const std::string& bucket_name) {

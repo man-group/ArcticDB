@@ -37,6 +37,17 @@ struct LmdbKeepalive {
         transaction_(std::move(transaction)) {}
 };
 
+std::optional<uint64_t> LmdbStorage::do_max_object_size() const {
+    // MAXDATASIZE in mdb.c, the largest value mdb_put accepts in a non-dupsort database
+    constexpr uint64_t max_data_size = 0xffffffffULL;
+    storage::check<ErrorCode::E_UNEXPECTED_LMDB_ERROR>(
+            lmdb_instance_, "Unexpected LMDB Error: Invalid operation: LMDB environment has been removed"
+    );
+    MDB_envinfo info{};
+    ::lmdb::env_info(lmdb_instance_->env_.handle(), &info);
+    return std::min(max_data_size, static_cast<uint64_t>(info.me_mapsize));
+}
+
 ::lmdb::env& LmdbStorage::env() {
     storage::check<ErrorCode::E_UNEXPECTED_LMDB_ERROR>(
             lmdb_instance_,
