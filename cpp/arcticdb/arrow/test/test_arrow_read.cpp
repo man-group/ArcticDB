@@ -408,9 +408,9 @@ TEST_F(ArrowReadStore, ReadTruncatedAtBothEndsAcrossSegments) {
         SCOPED_TRACE(fmt::format("use_date_range {}", use_date_range));
         auto read_query = std::make_shared<ReadQuery>();
         if (use_date_range)
-            read_query->row_filter = IndexRange(timestamp(kFirstRow), timestamp(kLastRow));
+            read_query->index_range = IndexRange(timestamp(kFirstRow), timestamp(kLastRow));
         else
-            read_query->row_filter = pipelines::RowRange(kFirstRow, kLastRow + 1);
+            read_query->row_range = pipelines::RowRange(kFirstRow, kLastRow + 1);
         auto handler_data =
                 std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::ARROW));
         auto read_result = test_store_->read_dataframe_version(

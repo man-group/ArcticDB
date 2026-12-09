@@ -129,7 +129,7 @@ TEST_F(IngestionStressStore, ScalarIntAppend) {
     ro.set_dynamic_schema(true);
     ro.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -222,7 +222,7 @@ TEST_F(IngestionStressStore, ScalarIntDynamicSchema) {
     read_options.set_allow_sparse(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -284,7 +284,7 @@ TEST_F(IngestionStressStore, DynamicSchemaWithStrings) {
     read_options.set_allow_sparse(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));

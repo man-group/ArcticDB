@@ -229,7 +229,7 @@ TEST_F(SparseTestStore, SimpleRoundtrip) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -314,7 +314,7 @@ TEST_F(SparseTestStore, SimpleRoundtripBackwardsCompat) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -367,7 +367,7 @@ TEST_F(SparseTestStore, DenseToSparse) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -420,7 +420,7 @@ TEST_F(SparseTestStore, SimpleRoundtripStrings) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::PANDAS));
     auto read_result = test_store_->read_dataframe_version(
@@ -478,7 +478,7 @@ TEST_F(SparseTestStore, Multiblock) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -536,7 +536,7 @@ TEST_F(SparseTestStore, Segment) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -605,7 +605,7 @@ TEST_F(SparseTestStore, SegmentWithExistingIndex) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -675,7 +675,7 @@ TEST_F(SparseTestStore, SegmentAndFilterColumn) {
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
     read_query->columns = {"time", "first"};
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -740,7 +740,7 @@ TEST_F(SparseTestStore, SegmentWithRangeFilter) {
     read_options.set_dynamic_schema(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = IndexRange(timestamp{3000}, timestamp{6999});
+    read_query->index_range = IndexRange(timestamp{3000}, timestamp{6999});
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -801,7 +801,7 @@ TEST_F(SparseTestStore, Compact) {
     ReadOptions read_options;
     read_options.set_dynamic_schema(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -867,7 +867,7 @@ TEST_F(SparseTestStore, CompactWithStrings) {
     ReadOptions read_options;
     read_options.set_dynamic_schema(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::PANDAS));
     auto read_result =
