@@ -45,8 +45,10 @@ find_package(azure-identity-cpp CONFIG REQUIRED)
 find_package(azure-storage-blobs-cpp CONFIG REQUIRED)
 find_package(PCRE2 REQUIRED COMPONENTS 8BIT 32BIT)
 
-if(ARCTICDB_MIMALLOC_ENABLED AND NOT ARCTICDB_USING_CONDA)
-    find_package(mimalloc CONFIG REQUIRED)
+if(ARCTICDB_MIMALLOC_ENABLED)
+    if(NOT ARCTICDB_USING_CONDA)
+        find_package(mimalloc CONFIG REQUIRED)
+    endif()
     set(ARCTICDB_MIMALLOC_TARGET $<IF:$<TARGET_EXISTS:mimalloc-static>,mimalloc-static,mimalloc>)
 endif()
 
