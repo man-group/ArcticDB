@@ -56,9 +56,11 @@ folly::Future<entity::AtomKey> write_index(
         const IndexPartialKey& partial_key, const std::shared_ptr<stream::StreamSink>& sink
 ) {
     auto keys_fut = folly::collect(std::move(slice_and_keys)).via(&async::cpu_executor());
-    return std::move(keys_fut).thenValue([frame = frame, &partial_key, &sink](auto&& slice_and_keys_vals) mutable {
-        return write_index(frame, std::move(slice_and_keys_vals), partial_key, sink);
-    });
+    return std::move(keys_fut).thenValue(
+            [frame = frame, &partial_key, &sink](std::vector<SliceAndKey>&& slice_and_keys_vals) mutable {
+                return write_index(frame, std::move(slice_and_keys_vals), partial_key, sink);
+            }
+    );
 }
 
 std::pair<index::IndexSegmentReader, std::vector<SliceAndKey>> read_index_to_vector(
