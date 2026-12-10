@@ -9,12 +9,11 @@
 #pragma once
 
 #include <arcticdb/codec/core.hpp>
+#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/util/preconditions.hpp>
-
 #include <arcticdb/util/hash.hpp>
 
 #include <lz4.h>
-#include <type_traits>
 
 namespace arcticdb::detail {
 
