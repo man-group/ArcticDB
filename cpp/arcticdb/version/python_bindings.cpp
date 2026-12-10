@@ -34,9 +34,6 @@
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/entity/python_bindings_common.hpp>
-#include <arcticdb/pipeline/index_segment_reader.hpp>
-#include <tuple>
-#include <vector>
 
 namespace arcticdb::version_store {
 
@@ -217,37 +214,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  py::arg("index_key"),
                  py::arg("index_seg"),
                  py::arg("column_stats_seg") = nullptr)
-            .def(
-                    "get_layout",
-                    [](const PreloadedIndexQuery& preloaded) {
-                        // Recursive objects do not have an ordinary table-slice layout
-                        util::check(
-                                preloaded.index_key_.type() == entity::KeyType::TABLE_INDEX,
-                                "get_layout requires a table index"
-                        );
-
-                        // Share the index for inspection without consuming or cloning its buffers
-                        auto segment = preloaded.index_seg_;
-                        pipelines::index::IndexSegmentReader reader{std::move(segment)};
-
-                        std::vector<std::tuple<size_t, size_t, size_t, size_t>> layout;
-                        layout.reserve(reader.size());
-
-                        for (const auto& entry : reader) {
-                            const auto& slice = entry.slice();
-                            layout.emplace_back(
-                                    slice.rows().first,
-                                    slice.rows().second,
-                                    slice.columns().first,
-                                    slice.columns().second
-                            );
-                        }
-
-                        return layout;
-                    },
-                    "Return stored (start_row, end_row, start_col, end_col) tuples "
-                    "in index order. Ends are exclusive. No storage reads are performed."
-            );
+            .def("get_layout",
+                 &PreloadedIndexQuery::get_layout,
+                 "Return the stored FrameSlice of each data segment, in index order. "
+                 "Range ends are exclusive. No storage reads are performed.");
 
     py::class_<VersionQuery>(version, "PythonVersionStoreVersionQuery")
             .def(py::init())

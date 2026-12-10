@@ -17,7 +17,11 @@ from arcticdb.util.test import (
     config_context,
     query_stats_operation_count,
 )
-from arcticdb_ext.version_store import PreloadedIndexQuery
+from arcticdb.exceptions import SchemaException
+
+
+def _layout_as_tuples(layout):
+    return [(s.row_range.start, s.row_range.end, s.col_range.start, s.col_range.end) for s in layout]
 
 
 @pytest.mark.parametrize("timeseries", [False, True], ids=["row-index", "time-index"])
@@ -57,17 +61,9 @@ def test_preloaded_index_layout(
 
     expected_data = lib.read("data", as_of=0).data
 
-    # Load version 0's index before measuring storage reads
-    info = lib._nvs._get_info(
-        "data",
-        0,
-        include_index_segment=True,
-    )
-    preloaded = PreloadedIndexQuery(
-        info.key,
-        info.index_segment,
-        info.column_stats_segment,
-    )
+    lazy_df = lib.read("data", as_of=0, lazy=True)
+    lazy_df._collect_schema()
+    preloaded = lazy_df._preloaded_index
 
     newer = pd.DataFrame(
         {
@@ -91,8 +87,8 @@ def test_preloaded_index_layout(
         qs.reset_stats()
         with qs.query_stats():
             # Both calls must leave the loaded index reusable
-            first = preloaded.get_layout()
-            second = preloaded.get_layout()
+            first = _layout_as_tuples(preloaded.get_layout())
+            second = _layout_as_tuples(preloaded.get_layout())
             stats = qs.get_query_stats()
 
     # Return version 0's complete layout, not latest's layout
@@ -110,31 +106,36 @@ def test_preloaded_index_layout(
         assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
 
     # Layout conversion must leave the loaded index usable for data reads
-    result = lib.read("data", as_of=preloaded)
+    result = lazy_df.collect()
     assert result.version == 0
     assert_frame_equal(result.data, expected_data, check_freq=False)
 
 
-def test_preloaded_layout_result_is_independent(mem_library):
+def test_preloaded_index_no_shared_memory_with_layout(mem_library):
     """Changing a returned list must not change the cached layout."""
     lib = mem_library
     lib.write("data", pd.DataFrame({"a": [1, 2, 3]}))
 
-    info = lib._nvs._get_info(
-        "data",
-        0,
-        include_index_segment=True,
-    )
-    preloaded = PreloadedIndexQuery(
-        info.key,
-        info.index_segment,
-        info.column_stats_segment,
-    )
+    lazy_df = lib.read("data", as_of=0, lazy=True)
+    lazy_df._collect_schema()
+    preloaded = lazy_df._preloaded_index
 
-    expected = preloaded.get_layout()
+    expected = _layout_as_tuples(preloaded.get_layout())
     assert expected
 
     returned = preloaded.get_layout()
     returned.clear()
 
-    assert preloaded.get_layout() == expected
+    assert _layout_as_tuples(preloaded.get_layout()) == expected
+
+
+def test_preloaded_index_layout_recursive_normalizers(mem_library):
+    lib = mem_library
+    df = pd.DataFrame({"a": [1, 2, 3]})
+    lib.write("data", {"a": df, "b": df}, recursive_normalizers=True)
+
+    lazy_df = lib.read("data", lazy=True)
+    with pytest.raises(SchemaException):
+        lazy_df._collect_schema()
+    with pytest.raises(SchemaException):
+        lazy_df._preloaded_index.get_layout()
