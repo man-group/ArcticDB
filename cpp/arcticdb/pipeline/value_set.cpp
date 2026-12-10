@@ -12,6 +12,7 @@
 #include <arcticdb/pipeline/value.hpp>
 #include <arcticdb/util/preconditions.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace arcticdb {
@@ -23,45 +24,6 @@ ValueSet::ValueSet(std::vector<std::string>&& value_list) {
         typed_set_string_->emplace(std::move(value));
     }
     empty_ = value_list.empty();
-}
-
-// This currently assumes that the numpy array passed in is already of minimal type, and cannot be shrunk further
-// We could relax this assumption with additional checks involving numeric limits here
-ValueSet::ValueSet(py::array value_list) {
-    if (py::isinstance<py::array_t<uint8_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::UINT, entity::SizeBits::S8));
-        numeric_base_set_ = typed_set_uint8_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<uint16_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::UINT, entity::SizeBits::S16));
-        numeric_base_set_ = typed_set_uint16_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<uint32_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::UINT, entity::SizeBits::S32));
-        numeric_base_set_ = typed_set_uint32_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<uint64_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::UINT, entity::SizeBits::S64));
-        numeric_base_set_ = typed_set_uint64_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<int8_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::INT, entity::SizeBits::S8));
-        numeric_base_set_ = typed_set_int8_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<int16_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::INT, entity::SizeBits::S16));
-        numeric_base_set_ = typed_set_int16_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<int32_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::INT, entity::SizeBits::S32));
-        numeric_base_set_ = typed_set_int32_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<int64_t>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::INT, entity::SizeBits::S64));
-        numeric_base_set_ = typed_set_int64_t_.create(value_list);
-    } else if (py::isinstance<py::array_t<float>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::FLOAT, entity::SizeBits::S32));
-        numeric_base_set_ = typed_set_float_.create(value_list);
-    } else if (py::isinstance<py::array_t<double>>(value_list)) {
-        base_type_ = make_scalar_type(combine_data_type(entity::ValueType::FLOAT, entity::SizeBits::S64));
-        numeric_base_set_ = typed_set_double_.create(value_list);
-    } else {
-        util::raise_rte("Unexpected numpy array type passed to ValueSet constructor");
-    }
-    util::variant_match(numeric_base_set_, [&](const auto& numeric_base_set) { empty_ = numeric_base_set->empty(); });
 }
 
 ValueSet::ValueSet(NumericSetType&& value_set) : numeric_base_set_(std::move(value_set)) {
