@@ -7,10 +7,7 @@
  */
 
 #pragma once
-#include <fmt/format.h>
-
 #include <arcticdb/storage/storage.hpp>
-#include <arcticdb/entity/protobufs.hpp>
 
 namespace arcticdb::storage::mongo {
 

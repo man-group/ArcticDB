@@ -11,7 +11,7 @@
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/mongo/mongo_client_interface.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/mongo_storage.hpp>
 #include <arcticdb/util/pb_util.hpp>
 
 namespace arcticdb::storage::mongo {

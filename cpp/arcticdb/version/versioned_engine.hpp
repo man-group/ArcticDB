@@ -12,7 +12,8 @@
 #include <arcticdb/version/symbol_list.hpp>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/entity/data_error.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/descriptors.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/entity/stage_result.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/entity/versioned_item.hpp>

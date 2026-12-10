@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/codec/encoded_field.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include "arcticdb/storage/memory_layout.hpp"

@@ -15,11 +15,12 @@
 
 #include <folly/futures/Future.h>
 #include <folly/Function.h>
+#include <google/protobuf/any.pb.h>
 
 namespace arcticdb::pipelines {
 struct RangesAndKey;
 struct SegmentAndSlice;
-}
+} // namespace arcticdb::pipelines
 
 namespace arcticdb::stream {
 

@@ -9,7 +9,7 @@
 #pragma once
 
 #include <boost/algorithm/string.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/config.hpp>
 
 #include <unordered_map>
 #include <memory>

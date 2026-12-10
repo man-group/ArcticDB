@@ -11,7 +11,7 @@
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/util/preprocess.hpp>
 #include <arcticdb/util/constructors.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/entity/frame_and_descriptor.hpp>
 #include <arcticdb/pipeline/pandas_output_frame.hpp>
 #include <arcticdb/processing/component_manager.hpp>

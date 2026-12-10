@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <arcticdb/entity/protobufs/lmdb_storage.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/storage/lmdb/lmdb_client_interface.hpp>

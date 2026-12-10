@@ -10,7 +10,7 @@
 
 #include <variant>
 #include <arcticdb/util/string_wrapping_value.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/storage/s3/s3_settings.hpp>

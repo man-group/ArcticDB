@@ -1,3 +1,4 @@
+#include <arcticdb/entity/protobufs/lmdb_storage.hpp>
 #include <arcticdb/version/test/store_fixture.hpp>
 
 #include <filesystem>

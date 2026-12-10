@@ -14,7 +14,7 @@
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/native_tensor.hpp>
 #include <arcticdb/stream/index.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/type_traits.hpp>
