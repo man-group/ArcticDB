@@ -12,7 +12,7 @@
 #include <arcticdb/version/symbol_list.hpp>
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/version/snapshot.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/entity/versioned_item.hpp>

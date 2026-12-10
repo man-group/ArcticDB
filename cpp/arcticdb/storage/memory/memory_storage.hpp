@@ -9,7 +9,8 @@
 #pragma once
 
 #include <arcticdb/storage/storage.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/in_memory_storage.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 #include <folly/concurrency/ConcurrentHashMap.h>
 #include <arcticdb/util/pb_util.hpp>
 

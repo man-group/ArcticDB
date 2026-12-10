@@ -14,7 +14,7 @@
 #include <ankerl/unordered_dense.h>
 
 #include <arcticdb/arrow/sparrow_fwd.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/entity/types.hpp>
 
 namespace arcticdb {

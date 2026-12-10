@@ -132,7 +132,7 @@ ArcticDB exception classes (in `cpp/arcticdb/util/`):
 | `ref_key.hpp` | RefKey implementation |
 | `types.hpp` | Data types and type descriptors |
 | `field_collection.hpp` | Field/column collection |
-| `protobufs.hpp` | Protobuf conversion helpers |
+| `protobufs/*.hpp` | Protobuf conversion helpers |
 
 ## Usage
 

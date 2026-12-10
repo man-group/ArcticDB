@@ -3,6 +3,8 @@
 #include <arcticdb/async/async_store.hpp>
 #include <arcticdb/codec/default_codecs.hpp>
 #include <arcticdb/entity/metrics.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
+#include <arcticdb/entity/protobufs/utils.hpp>
 #include <arcticdb/stream/stream_source.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/version/snapshot.hpp>
