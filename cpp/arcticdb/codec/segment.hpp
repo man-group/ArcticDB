@@ -9,7 +9,7 @@
 #pragma once
 
 #include <arcticdb/codec/segment_header.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/util/variant_buffer.hpp>
 #include <any>

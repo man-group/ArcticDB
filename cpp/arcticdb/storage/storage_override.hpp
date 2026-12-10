@@ -3,7 +3,10 @@
 #include <variant>
 #include <string>
 
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
+#include <arcticdb/entity/protobufs/s3_storage.hpp>
+#include <arcticdb/entity/protobufs/azure_storage.hpp>
+#include <arcticdb/entity/protobufs/lmdb_storage.hpp>
 #include <arcticdb/util/pb_util.hpp>
 
 namespace arcticdb::storage {

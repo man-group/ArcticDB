@@ -12,6 +12,7 @@
 #include <azure/core.hpp>
 #include <azure/storage/blobs.hpp>
 
+#include <arcticdb/entity/protobufs/azure_storage.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 
 namespace arcticdb::storage::azure {

@@ -10,7 +10,7 @@
 
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/codec/encode_common.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/codec/segment_header.hpp>
 #include <arcticdb/util/hash.hpp>

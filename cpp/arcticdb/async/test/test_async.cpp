@@ -7,6 +7,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <arcticdb/entity/protobufs/nfs_backed_storage.hpp>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/library_index.hpp>

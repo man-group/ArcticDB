@@ -15,10 +15,8 @@
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
-#include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
 #include <arcticdb/stream/protobuf_mappings.hpp>
-#include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/pipeline/slicing.hpp>
 
 #include <folly/futures/Future.h>
@@ -26,8 +24,6 @@
 #include <google/protobuf/any.pb.h>
 
 namespace arcticdb::stream {
-
-namespace pb = arcticdb::proto::descriptors;
 
 template<class Verifier, class IndexType>
 folly::Future<VariantKey> collect_and_commit(

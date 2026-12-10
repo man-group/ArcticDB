@@ -13,7 +13,7 @@
 #include <arcticdb/storage/library_path.hpp>
 #include <arcticdb/storage/storage_override.hpp>
 #include <arcticdb/util/lru_cache.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 
 #include <pybind11/pybind11.h>
 

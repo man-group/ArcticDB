@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 
 namespace arcticdb {
 struct WriteOptions {

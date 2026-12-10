@@ -9,13 +9,12 @@
 #pragma once
 
 #include <arcticdb/storage/single_file_storage.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/mapped_file_storage.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/entity/protobuf_mappings.hpp>
 #include <arcticdb/util/memory_mapped_file.hpp>
 #include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/storage/coalesced/multi_segment_header.hpp>
-
-namespace fs = std::filesystem;
 
 namespace arcticdb::storage::file {
 

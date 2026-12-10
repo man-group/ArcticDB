@@ -12,7 +12,7 @@
 
 #include <arcticdb/codec/segment.hpp>
 #include <arcticdb/entity/types.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/codec/default_codecs.hpp>
 
