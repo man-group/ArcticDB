@@ -13,7 +13,7 @@
 #include <arcticdb/entity/timeseries_descriptor.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/read_options.hpp>
-#include <arcticdb/pipeline/index_utils.hpp>
+#include <arcticdb/pipeline/required_field_info.hpp>
 #include <arcticdb/util/bitset.hpp>
 #include <memory>
 

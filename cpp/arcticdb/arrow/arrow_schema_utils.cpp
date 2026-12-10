@@ -12,7 +12,7 @@
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/arrow_pandas_norm.hpp>
 #include <arcticdb/entity/normalization_utils.hpp>
-#include <arcticdb/pipeline/index_utils.hpp>
+#include <arcticdb/pipeline/required_field_info.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb {
