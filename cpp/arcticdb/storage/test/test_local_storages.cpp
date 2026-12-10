@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/codec/codec.hpp>
+#include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 
