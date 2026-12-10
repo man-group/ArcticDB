@@ -427,6 +427,7 @@ set(arcticdb_srcs
         util/cursor.hpp
         util/decimal.hpp
         util/encoding_conversion.hpp
+        util/exception_utils.hpp
         util/exponential_backoff.hpp
         util/flatten_utils.hpp
         util/format_bytes.hpp

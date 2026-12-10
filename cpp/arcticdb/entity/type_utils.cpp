@@ -151,37 +151,29 @@ bool is_valid_type_promotion_to_target(
             return false;
         }
     } else if (is_signed_type(source_type)) {
-        if (is_unsigned_type(target_type)) {
-            // INT->UINT never promotable
-            return false;
-        } else if (is_signed_type(target_type)) {
+        if (is_signed_type(target_type)) {
             // INT->INT
             return target_size >= source_size;
         } else if (is_floating_point_type(target_type)) {
             // INT->FLOAT
             return is_valid_int_to_float_conversion(source, target, int_to_to_float_conversion);
         } else {
-            // Non-numeric target type
+            // INT->UINT never promotable, or non-numeric target type
             return false;
         }
     } else if (is_floating_point_type(source_type)) {
-        if (is_integer_type(target_type)) {
-            // FLOAT->U/INT never promotable
-            return false;
-        } else if (is_floating_point_type(target_type)) {
+        if (is_floating_point_type(target_type)) {
             // FLOAT->FLOAT
             return target_size >= source_size;
         } else {
-            // Non-numeric target type
+            // FLOAT->U/INT never promotable, or non-numeric target type
             return false;
         }
     } else if (is_sequence_type(source_type) && is_sequence_type(target_type)) {
         // Only allow promotion with UTF strings, and only to dynamic (never to fixed width)
         return is_utf_type(source_type) && is_utf_type(target_type) && is_dynamic_string_type(target_type);
-    } else if (is_bool_object_type(source_type)) {
-        return false;
     } else {
-        // Non-numeric source type
+        // Bool object or non-numeric source type
         return false;
     }
 }
