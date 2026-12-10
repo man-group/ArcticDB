@@ -113,7 +113,7 @@ constexpr size_t round_to_alignment(size_t size) {
     return new_size;
 }
 
-constexpr size_t ArcticNativeMassiveAllocSize = 1000 * 1024 * 1024;
+constexpr size_t ArcticNativeMassiveAllocSize = size_t{1000} * 1024 * 1024;
 
 template<class TracingPolicy = NullTracingPolicy, class ClockType = util::LinearClock>
 class AllocatorImpl {

@@ -14,10 +14,10 @@
 
 using namespace arcticdb;
 
-std::random_device rd;
-std::mt19937 gen(rd());
+static std::random_device rd;
+static std::mt19937 gen(rd());
 
-util::BitSet generate_bitset_random(const size_t num_rows, const int dense_percentage) {
+static util::BitSet generate_bitset_random(const size_t num_rows, const int dense_percentage) {
     util::BitSet bitset;
     bitset.resize(num_rows);
     util::BitSet::bulk_insert_iterator inserter(bitset);
@@ -31,7 +31,7 @@ util::BitSet generate_bitset_random(const size_t num_rows, const int dense_perce
     return bitset;
 }
 
-ColumnWithStrings generate_numeric_dense_column(const size_t num_rows) {
+static ColumnWithStrings generate_numeric_dense_column(const size_t num_rows) {
     std::vector<int64_t> data;
     data.reserve(num_rows);
     std::uniform_int_distribution<int64_t> dis(0, 99);
@@ -44,7 +44,7 @@ ColumnWithStrings generate_numeric_dense_column(const size_t num_rows) {
     return {std::move(col), {}, ""};
 }
 
-ColumnWithStrings generate_numeric_sparse_column(const size_t num_rows, const int dense_percentage) {
+static ColumnWithStrings generate_numeric_sparse_column(const size_t num_rows, const int dense_percentage) {
     auto sparse_map = generate_bitset_random(num_rows, dense_percentage);
     std::vector<int64_t> data;
     auto num_values = sparse_map.count();

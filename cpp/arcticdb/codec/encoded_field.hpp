@@ -296,7 +296,7 @@ struct EncodedFieldImpl : public EncodedField {
     }
 
     EncodedBlock* add_shapes() {
-        auto block = new (blocks() + (shapes_count_ * 2)) EncodedBlock{true};
+        auto block = new (blocks() + (shapes_count_ * size_t{2})) EncodedBlock{true};
         ++shapes_count_;
         return block;
     }

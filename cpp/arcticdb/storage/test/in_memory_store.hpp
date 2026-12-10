@@ -266,7 +266,7 @@ class InMemoryStore : public Store {
             auto ref_key = std::get<RefKey>(key);
             add_segment(ref_key, decode_segment(*key_segment.segment_ptr()));
         } else {
-            auto atom_key = key_segment.atom_key();
+            const auto& atom_key = key_segment.atom_key();
             add_segment(atom_key, decode_segment(*key_segment.segment_ptr()));
         }
     }
@@ -280,7 +280,7 @@ class InMemoryStore : public Store {
             auto ref_key = std::get<RefKey>(key);
             add_segment(ref_key, decode_segment(*key_segment.segment_ptr()));
         } else {
-            auto atom_key = key_segment.atom_key();
+            const auto& atom_key = key_segment.atom_key();
             add_segment(atom_key, decode_segment(*key_segment.segment_ptr()));
         }
     }
