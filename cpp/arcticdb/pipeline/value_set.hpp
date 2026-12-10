@@ -8,16 +8,14 @@
 
 #pragma once
 
-#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <variant>
 #include <vector>
-
-#include <pybind11/numpy.h>
 
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/pipeline/value.hpp>
@@ -25,8 +23,6 @@
 #include <arcticdb/util/variant.hpp>
 
 namespace arcticdb {
-
-namespace py = pybind11;
 
 using NumericSetType = std::variant<
         std::shared_ptr<std::unordered_set<uint8_t>>, std::shared_ptr<std::unordered_set<uint16_t>>,
@@ -38,7 +34,6 @@ using NumericSetType = std::variant<
 class ValueSet {
   public:
     explicit ValueSet(std::vector<std::string>&& value_list);
-    explicit ValueSet(py::array value_list);
     explicit ValueSet(NumericSetType&& value_set);
 
     bool empty() const;
@@ -65,11 +60,6 @@ class ValueSet {
     template<typename T>
     class typed_set {
       public:
-        ARCTICDB_VISIBILITY_HIDDEN std::shared_ptr<std::unordered_set<T>> create(py::array value_list) {
-            std::call_once(flag_, [&] { set_ = create_internal(value_list); });
-            return set_;
-        }
-
         std::shared_ptr<std::unordered_set<T>> transform(const NumericSetType& numeric_base_set) {
             std::call_once(flag_, [&] { set_ = transform_internal(numeric_base_set); });
             return set_;
@@ -78,15 +68,6 @@ class ValueSet {
       private:
         std::shared_ptr<std::unordered_set<T>> set_;
         std::once_flag flag_;
-
-        std::shared_ptr<std::unordered_set<T>> create_internal(py::array value_list) {
-            auto arr = value_list.unchecked<T, 1>();
-            auto set = std::make_shared<std::unordered_set<T>>();
-            for (py::ssize_t i = 0; i < arr.shape(0); i++) {
-                set->insert(arr(i));
-            }
-            return set;
-        }
 
         std::shared_ptr<std::unordered_set<T>> transform_internal(const NumericSetType& numeric_base_set) {
             auto target_set = std::make_shared<std::unordered_set<T>>();

@@ -279,7 +279,12 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(py::init([](std::vector<std::string>&& value_list) {
                 return std::make_shared<ValueSet>(std::move(value_list));
             }))
-            .def(py::init([](py::array value_list) { return std::make_shared<ValueSet>(value_list); }));
+            // TODO: Copy the data here into an unordered set.
+            // Note that the existing ValueSet constructor deep-copied the data anyway. There is no perf
+            // loss to do the conversion right here and pass in an unordered_set.
+            // .def(py::init([]([[maybe_unused]] py::array value_list) { return std::make_shared<ValueSet>(value_list);
+            // }))
+            ;
 
     py::class_<storage::KeySegmentPair>(version, "KeySegmentPair").def(py::init<>());
 
