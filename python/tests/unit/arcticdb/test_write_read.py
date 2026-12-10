@@ -21,7 +21,7 @@ from arcticdb_ext.types import (
     IndexDescriptor,
     IndexKind,
 )
-from arcticdb_ext.stream import FixedTickRowBuilder, SegmentHolder, FixedTimestampAggregator, TickReader
+from arcticdb_ext.stream import SegmentHolder, FixedTimestampAggregator, TickReader
 
 
 def _add_neg(a):
