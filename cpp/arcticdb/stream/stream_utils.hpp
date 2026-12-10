@@ -21,6 +21,7 @@
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
 #include <arcticdb/pipeline/index_utils.hpp>
+#include <arcticdb/pipeline/required_field_info.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
 
 #include <folly/gen/Base.h>
