@@ -25,7 +25,7 @@ from arcticdb_ext.types import (
     IndexDescriptor,
     IndexKind,
 )
-from arcticdb_ext.stream import FixedTickRowBuilder, SegmentHolder, FixedTimestampAggregator, TickReader
+from arcticdb_ext.stream import SegmentHolder, FixedTimestampAggregator, TickReader
 from arcticdb import QueryBuilder
 from arcticdb.util.test import assert_frame_equal, arrow_string_read, assert_null_string
 

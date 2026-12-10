@@ -10,6 +10,7 @@
 
 #include <arcticdb/stream/row_builder.hpp>
 #include <arcticdb/stream/index.hpp>
+#include <arcticdb/stream/schema.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/util/constants.hpp>
 
