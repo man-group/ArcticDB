@@ -32,6 +32,7 @@ struct IndexSegmentReader {
     ARCTICDB_MOVE_ONLY_DEFAULT(IndexSegmentReader)
 
     explicit IndexSegmentReader(SegmentInMemory&& s);
+    explicit IndexSegmentReader(const SegmentInMemory& s);
 
     const Column& column(Fields field) const;
 
