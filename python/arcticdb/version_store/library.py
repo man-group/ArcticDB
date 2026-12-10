@@ -540,11 +540,13 @@ class LazyDataFrame(QueryBuilder):
             self._optimisation = read_request.query_builder._optimisation
         self.lib = lib
         self.read_request = read_request._replace(query_builder=None)
-        self._preloaded_index = None
 
     def _to_read_request(self) -> ReadRequest:
         """
         Convert this object into a ReadRequest, including any queries applied to this object since the read call.
+
+        Schema discovery stores its resolved index in read_request.as_of,
+        so subsequent requests reuse the same version.
 
         Returns
         -------
@@ -553,6 +555,7 @@ class LazyDataFrame(QueryBuilder):
         """
         q = QueryBuilder().prepend(self)
         q._optimisation = self._optimisation
+
         return ReadRequest(
             symbol=self.read_request.symbol,
             as_of=self.read_request.as_of,
@@ -574,29 +577,36 @@ class LazyDataFrame(QueryBuilder):
         VersionedItem
             Object that contains a .data and .metadata element.
         """
-        if self._preloaded_index is None:
-            return self.lib.read(**self._to_read_request()._asdict())
-        else:
-            read_request = self._to_read_request()._replace(as_of=self._preloaded_index)
-            return self.lib.read(**read_request._asdict())
+        # The generated request already includes any preloaded index
+        return self.lib.read(**self._to_read_request()._asdict())
 
     # Polars is an optional dependency, using pl.Schema here without the quotation marks results in failed imports when
     # Polars is not installed
     def _collect_schema(self) -> "pl.Schema":
-        # Considered wrapping this in an if self._preloaded_index is None statement, but this could then give
-        # non-intuitive results when using as_of snapshots that are changing or negative integers when new versions
-        # are being created, so to be on the safe side we will always return to storage, even though the result will
-        # probably be the same when collect_schema is called multiple times
-        dit = self.lib._nvs._get_info(
-            self.read_request.symbol,
-            self.read_request.as_of,
-            iterate_snapshots_if_tombstoned=False,
-            include_index_segment=True,
-        )
-        self._preloaded_index = _PreloadedIndexQuery(dit.key, dit.index_segment, dit.column_stats_segment)
+        """Resolve the source once and derive its schema from the loaded index."""
+        # An index loaded by an earlier schema call is reused as is.
+        # Repeated schema calls therefore keep the same version and read nothing
+        if not isinstance(self.read_request.as_of, _PreloadedIndexQuery):
+            dit = self.lib._nvs._get_info(
+                self.read_request.symbol,
+                self.read_request.as_of,
+                iterate_snapshots_if_tombstoned=False,
+                include_index_segment=True,
+            )
+
+            # Replace the original selector with the resolved index.
+            # ReadRequest is immutable, so create a replacement request
+            self.read_request = self.read_request._replace(
+                as_of=_PreloadedIndexQuery(
+                    dit.key,
+                    dit.index_segment,
+                    dit.column_stats_segment,
+                ),
+            )
+
         read_request = self._to_read_request()
         return self.lib._nvs._modify_schema(
-            self._preloaded_index,
+            read_request.as_of,
             columns=read_request.columns,
             query_builder=read_request.query_builder,
             arrow_string_format_default=read_request.arrow_string_format_default,
@@ -709,14 +719,14 @@ class LazyDataFrameCollection(QueryBuilder):
         )
 
     def _read_requests(self) -> List[ReadRequest]:
-        # Combines queries for individual LazyDataFrames with the global query associated with this
-        # LazyDataFrameCollection and returns a list of corresponding read requests
+        """Build requests with individual and collection-level (batch) processing."""
         read_requests = [lazy_dataframe._to_read_request() for lazy_dataframe in self._lazy_dataframes]
+
         if len(self.clauses):
             for read_request in read_requests:
-                if read_request.query_builder is None:
-                    read_request.query_builder = QueryBuilder()
+                # Add the collection's shared processing to each fresh query
                 read_request.query_builder.then(self)
+
         return read_requests
 
     def __str__(self) -> str:

@@ -343,7 +343,7 @@ struct StreamVersionData {
     void do_react(const pipelines::SnapshotVersionQuery& snapshot_query);
 };
 
-std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
+std::vector<folly::Future<VersionQueryResult>> batch_get_versions_async(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
         const std::vector<StreamId>& symbols, const std::vector<pipelines::VersionQuery>& version_queries
 );
