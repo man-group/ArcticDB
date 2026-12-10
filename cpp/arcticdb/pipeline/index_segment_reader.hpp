@@ -10,8 +10,8 @@
 
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
+
 #include <boost/iterator/iterator_facade.hpp>
-#include <folly/futures/Future.h>
 
 #include <iterator>
 
@@ -98,10 +98,6 @@ struct IndexSegmentIterator
 static_assert(std::bidirectional_iterator<IndexSegmentIterator>);
 
 index::IndexSegmentReader get_index_reader(const AtomKey& prev_index, const std::shared_ptr<Store>& store);
-
-folly::Future<IndexSegmentReader> async_get_index_reader(
-        const AtomKey& prev_index, const std::shared_ptr<Store>& store
-);
 
 IndexRange get_index_segment_range(const AtomKey& prev_index, const std::shared_ptr<Store>& store);
 
