@@ -213,7 +213,11 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(py::init<AtomKey, SegmentInMemory, std::shared_ptr<Segment>>(),
                  py::arg("index_key"),
                  py::arg("index_seg"),
-                 py::arg("column_stats_seg") = nullptr);
+                 py::arg("column_stats_seg") = nullptr)
+            .def("get_layout",
+                 &PreloadedIndexQuery::get_layout,
+                 "Return the stored FrameSlice of each data segment, in index order. "
+                 "Range ends are exclusive. No storage reads are performed.");
 
     py::class_<VersionQuery>(version, "PythonVersionStoreVersionQuery")
             .def(py::init())
