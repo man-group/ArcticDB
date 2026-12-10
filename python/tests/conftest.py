@@ -1889,6 +1889,7 @@ def lmdb_or_in_memory_version_store_tiny_segment(request) -> Library:
         pytest.param("4.5.1", marks=VENV_COMPAT_TESTS_MARK),
         pytest.param("5.0.0", marks=VENV_COMPAT_TESTS_MARK),
         pytest.param("6.27.1", marks=VENV_COMPAT_TESTS_MARK),
+        pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK),
     ],  # TODO: Extend this list with other old versions
 )
 def old_venv(request, tmp_path_factory):
@@ -1900,6 +1901,17 @@ def old_venv(request, tmp_path_factory):
 
     with Venv(venv_dir, requirements_file, version) as old_venv:
         yield old_venv
+
+
+@pytest.fixture(scope="session", params=[pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK)])
+def venv_7_0_0(request, tmp_path_factory):
+    """A venv with ArcticDB 7.0.0, the last release before Arrow writes recorded their source format."""
+    venvs_dir = tmp_path_factory.mktemp("venvs")
+    venv_dir = venvs_dir / request.param
+    requirements_file = os.path.join(os.path.dirname(__file__), "compat", f"requirements-{request.param}.txt")
+
+    with Venv(venv_dir, requirements_file, request.param) as venv:
+        yield venv
 
 
 @pytest.fixture(scope="session")

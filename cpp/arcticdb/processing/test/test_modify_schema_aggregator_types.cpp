@@ -351,3 +351,54 @@ TEST_F(ResampleClauseOutputTypesTest, Last) {
         ASSERT_EQ(stream_desc.field(idx).type().data_type(), initial_stream_desc_.field(idx).type().data_type());
     }
 }
+
+TEST(AggregationClauseModifySchema, ArrowNormalizationMetadataStaysArrow) {
+    StreamDescriptor stream_desc{StreamId("test symbol")};
+    stream_desc.set_index({IndexDescriptor::Type::TIMESTAMP, 1});
+    stream_desc.add_scalar_field(DataType::NANOSECONDS_UTC64, "time");
+    stream_desc.add_scalar_field(DataType::UTF_DYNAMIC64, "to_group");
+    stream_desc.add_scalar_field(DataType::INT64, "value");
+    proto::descriptors::NormalizationMetadata norm_meta;
+    auto& arrow = *norm_meta.mutable_arrow();
+    arrow.set_has_index(true);
+    (*arrow.mutable_columns())["time"].set_timezone("Europe/London");
+    (*arrow.mutable_columns())["to_group"].set_string_format(proto::descriptors::ArrowStringFormat::CATEGORICAL);
+
+    AggregationClause aggregation_clause{"to_group", {{"sum", "value", "value"}}};
+    const auto schema = aggregation_clause.modify_schema({std::move(stream_desc), norm_meta});
+
+    ASSERT_TRUE(schema.norm_metadata_.has_arrow());
+    const auto& output_arrow = schema.norm_metadata_.arrow();
+    EXPECT_FALSE(output_arrow.has_index());
+    EXPECT_EQ(output_arrow.columns().at("time").timezone(), "Europe/London");
+    EXPECT_EQ(
+            output_arrow.columns().at("to_group").string_format(), proto::descriptors::ArrowStringFormat::CATEGORICAL
+    );
+    ASSERT_TRUE(output_arrow.has_df());
+    EXPECT_EQ(output_arrow.df().common().index().name(), "to_group");
+    EXPECT_TRUE(output_arrow.df().common().index().is_physically_stored());
+}
+
+TEST(AggregationClauseModifySchema, OneDimensionalArrowOutputBecomesTwoDimensional) {
+    StreamDescriptor stream_desc{StreamId("test symbol")};
+    stream_desc.set_index({IndexDescriptor::Type::ROWCOUNT, 0});
+    stream_desc.add_scalar_field(DataType::INT64, "to_group");
+    stream_desc.add_scalar_field(DataType::INT64, "value");
+    proto::descriptors::NormalizationMetadata norm_meta;
+    auto& arrow = *norm_meta.mutable_arrow();
+    arrow.set_one_dimensional(true);
+    arrow.set_polars_series_name("value");
+    arrow.mutable_series()->mutable_common()->set_name("value");
+
+    AggregationClause aggregation_clause{"to_group", {{"sum", "value", "value"}}};
+    const auto schema = aggregation_clause.modify_schema({std::move(stream_desc), norm_meta});
+
+    ASSERT_TRUE(schema.norm_metadata_.has_arrow());
+    const auto& output_arrow = schema.norm_metadata_.arrow();
+    EXPECT_FALSE(output_arrow.one_dimensional());
+    EXPECT_FALSE(output_arrow.has_polars_series_name());
+    // The embedded pandas Series becomes a DataFrame indexed by the grouping column
+    ASSERT_TRUE(output_arrow.has_df());
+    EXPECT_FALSE(output_arrow.has_series());
+    EXPECT_EQ(output_arrow.df().common().index().name(), "to_group");
+}

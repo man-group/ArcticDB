@@ -9,6 +9,8 @@ from packaging import version
 import pandas as pd
 import numpy as np
 import pyarrow as pa
+import polars as pl
+from polars.testing import assert_frame_equal as polars_assert_frame_equal
 from arcticdb import QueryBuilder, LibraryOptions
 from arcticdb.util.test import assert_frame_equal, assert_frame_equal_with_arrow, merge, config_context
 from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
@@ -65,6 +67,24 @@ def test_compat_write_read(old_venv_and_arctic_uri, lib_name, any_output_format)
         with compat.current_version() as curr:
             read_df = curr.lib.read(sym, output_format=any_output_format).data
             assert_frame_equal_with_arrow(read_df, df_2)
+
+
+def test_arrow_written_without_source_format_reads_as_polars(venv_7_0_0, arctic_uri, lib_name):
+    with CompatLibrary(venv_7_0_0, arctic_uri, lib_name) as compat:
+        compat.old_lib.execute(
+            [
+                "import polars as pl",
+                "import pyarrow as pa",
+                "lib.write('polars', pl.DataFrame({'a': [1, 2, 3]}))",
+                "lib.write('pyarrow', pa.table({'a': pa.array([1, 2, 3], pa.int64())}))",
+                "lib.write('chunked_array', pa.chunked_array([[1, 2], [3]]))",
+            ]
+        )
+        with compat.current_version() as curr:
+            expected = pl.DataFrame({"a": [1, 2, 3]})
+            polars_assert_frame_equal(curr.lib.read("polars").data, expected)
+            polars_assert_frame_equal(curr.lib.read("pyarrow").data, expected)
+            assert type(curr.lib.read("chunked_array").data) is pl.Series
 
 
 def test_modify_old_library_option_with_current(old_venv_and_arctic_uri, lib_name):

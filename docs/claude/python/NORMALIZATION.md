@@ -132,9 +132,17 @@ Both `pa.Table` and `pl.DataFrame` are handled by `ArrowTableNormalizer`. Polars
 ### Read Path
 
 The `output_format` parameter on read methods controls the return type:
-- `OutputFormat.PANDAS` (default) — returns `pd.DataFrame`
+- `OutputFormat.UNSPECIFIED` (default) — defers to the library, then the `Arctic` instance, then `ARCTICDB_OUTPUT_FORMAT`, then `AUTO` (`options.py:resolve_output_format`)
+- `OutputFormat.AUTO` — each symbol in the format it was written in, see below
+- `OutputFormat.PANDAS` — returns `pd.DataFrame`
 - `OutputFormat.PYARROW` — returns `pa.Table`
 - `OutputFormat.POLARS` — returns `pl.DataFrame` (converted from `pa.Table` via `pl.from_arrow()`)
+
+`AUTO`:
+- Python sends an `AutoOutputConfig` (`pipeline/output_config.hpp`), the third `OutputConfig` alternative, holding both a pandas and an Arrow config.
+- `ReadOptions::output_config_for_frame(norm_meta)` (`pipeline/read_options.hpp`) is the one rule: non-Arrow norm meta gives the pandas config, Arrow norm meta the Arrow config with its library from `NormalizationMetadata.Arrow.source_format` (set by `ArrowTableNormalizer.normalize`). When unset (older writers, pandas converted to Arrow) the library is Polars. `accumulate_arrow_and_arrow_norm` keeps the base schema's source format unless that is unset.
+- `modify_read_options_from_norm_meta` (`version_core.cpp`) resolves the config with it before decoding, so the decoder sees the real library. The decode-time accessors raise for an unresolved config.
+- `create_python_read_result` applies the same rule to each frame and multi-key node, so a batch can mix formats, and reports the library in `ArrowOutputFrame.output_format`, which tells `_adapt_frame_data` whether to convert to Polars. Clauses must keep Arrow norm meta as Arrow for this to agree with the pipeline.
 
 Column names for Arrow output are set in C++ by `prepare_for_arrow_output()` (`cpp/arcticdb/arrow/arrow_schema_utils.cpp`), which converts pandas metadata to Arrow metadata and renames the descriptor's fields in place. It shares its naming rules with `rename_columns_arrow_compat`:
 
