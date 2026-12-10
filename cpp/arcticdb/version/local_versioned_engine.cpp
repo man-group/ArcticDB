@@ -7,7 +7,6 @@
  */
 
 #include <algorithm>
-#include <limits>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/async/async_store.hpp>
 #include <arcticdb/codec/default_codecs.hpp>
@@ -476,10 +475,9 @@ static VersionIdentifier get_version_identifier(
 namespace {
 
 // Build table information from an index already available in memory.
-// This function does not perform any storage reads
-DescriptorItem descriptor_from_index(
-        AtomKey key, SegmentInMemory segment, const std::shared_ptr<Segment>& column_stats, bool include_index_segment
-) {
+// This function does not perform any storage reads.
+// The index segment is not attached: callers that need it move or clone it in themselves
+DescriptorItem descriptor_from_index(AtomKey&& key, const SegmentInMemory& segment) {
     // Copy the table's schema and normalization information, when present
     std::optional<TimeseriesDescriptor> timeseries_descriptor;
     if (segment.has_index_descriptor()) {
@@ -510,15 +508,9 @@ DescriptorItem descriptor_from_index(
                 [&end_index_column, &end_index, row_count = segment.row_count()](auto column_desc_tag) {
                     using type_info = ScalarTypeInfo<decltype(column_desc_tag)>;
                     if constexpr (is_time_type(type_info::data_type)) {
-                        // Check that the unsigned row offset fits the signed position type
-                        const auto last_row_offset = row_count - 1;
-                        util::check(
-                                last_row_offset <= static_cast<size_t>(std::numeric_limits<position_t>::max()),
-                                "Index row offset exceeds the supported position range"
-                        );
-                        const auto last_row = static_cast<position_t>(last_row_offset);
-
-                        // Convert the stored exclusive timestamp end to an inclusive end
+                        // -1 as the end timestamp in the data keys is one nanosecond greater than the last
+                        // value in the index column
+                        const auto last_row = static_cast<position_t>(row_count - 1);
                         end_index = *end_index_column.template scalar_at<timestamp>(last_row) - 1;
                     }
                 }
@@ -526,21 +518,12 @@ DescriptorItem descriptor_from_index(
     }
 
     // The key identifies the symbol and its exact version
-    DescriptorItem descriptor{std::move(key), start_index, end_index, std::move(timeseries_descriptor)};
-
-    // Some callers need only the description; schema discovery also needs
-    // the loaded index and any available column statistics
-    if (include_index_segment) {
-        descriptor.index_segment_ = std::move(segment);
-        descriptor.column_stats_segment_ = column_stats;
-    }
-
-    return descriptor;
+    return DescriptorItem{std::move(key), start_index, end_index, std::move(timeseries_descriptor)};
 }
 
 // Prepare an already-loaded index for one read.
 // Give each read its own working copy so the original index can be reused
-VersionIdentifier prepare_preloaded_index(
+VersionIdentifier index_information_for_preloaded_index(
         const std::shared_ptr<PreloadedIndexQuery>& preloaded_index, const std::shared_ptr<ReadQuery>& read_query
 ) {
     std::optional<ColumnStatsSource> column_stats;
@@ -559,6 +542,26 @@ VersionIdentifier prepare_preloaded_index(
     );
 }
 
+// Turn one batch_get_versions_async result into the identifier the read pipeline needs
+VersionIdentifier version_identifier_from_result(
+        VersionQueryResult&& version_result, const StreamId& stream_id, const VersionQuery& version_query,
+        const ReadOptions& read_options, const std::shared_ptr<ReadQuery>& read_query
+) {
+    return util::variant_match(
+            std::move(version_result),
+            [&](const std::shared_ptr<PreloadedIndexQuery>& preloaded_index) -> VersionIdentifier {
+                return index_information_for_preloaded_index(preloaded_index, read_query);
+            },
+            [&](AtomKey&& index_key) -> VersionIdentifier {
+                return get_version_identifier(
+                        stream_id, version_query, read_options, std::make_optional<VersionedItem>(std::move(index_key))
+                );
+            },
+            [&](std::monostate) -> VersionIdentifier {
+                return get_version_identifier(stream_id, version_query, read_options, std::nullopt);
+            }
+    );
+}
 } // namespace
 
 ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal(
@@ -572,7 +575,7 @@ ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal
             // Run this branch when the selector contains a preloaded index
             [&](const std::shared_ptr<PreloadedIndexQuery>& preloaded_index_query) -> VersionIdentifier {
                 // Prepare the saved index without looking it up again
-                return prepare_preloaded_index(preloaded_index_query, read_query);
+                return index_information_for_preloaded_index(preloaded_index_query, read_query);
             },
 
             // Run this branch for ordinary selectors, such as latest or version 0
@@ -670,52 +673,49 @@ folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor(AtomKey&& k, 
                 auto key = to_atom(std::move(key_seg_pair.first));
                 auto segment = std::move(key_seg_pair.second);
 
-                // Unavailable statistics do not prevent descriptor retrieval
-                std::shared_ptr<Segment> column_stats;
-                if (include_index_segment && !column_stats_try.hasException()) {
-                    column_stats = std::move(column_stats_try).value();
-                }
-
                 // Share descriptor construction with the preloaded path
-                return descriptor_from_index(std::move(key), std::move(segment), column_stats, include_index_segment);
+                auto descriptor = descriptor_from_index(std::move(key), segment);
+                if (include_index_segment) {
+                    // This segment was just read from storage, so hand it over without a clone
+                    descriptor.index_segment_ = std::move(segment);
+                    // Unavailable statistics do not prevent descriptor retrieval
+                    if (!column_stats_try.hasException()) {
+                        descriptor.column_stats_segment_ = std::move(column_stats_try).value();
+                    }
+                }
+                return descriptor;
             });
 }
 
 folly::Future<DescriptorItem> LocalVersionedEngine::get_descriptor_async(
-        folly::Future<std::optional<AtomKey>>&& opt_index_key_fut, const StreamId& stream_id,
+        folly::Future<VersionQueryResult>&& version_result_fut, const StreamId& stream_id,
         const VersionQuery& version_query
 ) {
-    return std::move(opt_index_key_fut)
+    return std::move(version_result_fut)
             .thenValue(
-                    [this, &stream_id, &version_query](std::optional<AtomKey>&& opt_index_key
+                    [this, &stream_id, &version_query](VersionQueryResult&& version_result
                     ) -> folly::Future<DescriptorItem> {
-                        missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
-                                opt_index_key.has_value(),
-                                "Unable to retrieve descriptor data. {}@{}: version not found",
-                                stream_id,
-                                version_query
+                        return util::variant_match(
+                                std::move(version_result),
+                                [&](std::monostate) -> folly::Future<DescriptorItem> {
+                                    missing_data::raise<ErrorCode::E_NO_SUCH_VERSION>(
+                                            "Unable to retrieve descriptor data. {}@{}: version not found",
+                                            stream_id,
+                                            version_query
+                                    );
+                                },
+                                [this](AtomKey&& index_key) -> folly::Future<DescriptorItem> {
+                                    return get_descriptor(std::move(index_key));
+                                },
+                                [](const std::shared_ptr<PreloadedIndexQuery>& preloaded_index
+                                ) -> folly::Future<DescriptorItem> {
+                                    // Batch descriptors do not include the index segment, so nothing is cloned
+                                    auto index_key = preloaded_index->index_key_;
+                                    return folly::makeFuture(
+                                            descriptor_from_index(std::move(index_key), preloaded_index->index_seg_)
+                                    );
+                                }
                         );
-
-                        if (const auto* preloaded =
-                                    std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
-                            util::check(*preloaded != nullptr, "Missing preloaded index for symbol {}", stream_id);
-                            util::check(
-                                    (*preloaded)->index_key_.id() == stream_id,
-                                    "Preloaded index belongs to a different symbol than {}",
-                                    stream_id
-                            );
-
-                            // Batch descriptors do not include the index segment.
-                            // Their description can still be built from the loaded index
-                            return folly::makeFuture(descriptor_from_index(
-                                    (*preloaded)->index_key_,
-                                    (*preloaded)->index_seg_.clone(),
-                                    (*preloaded)->column_stats_seg_,
-                                    false
-                            ));
-                        }
-
-                        return get_descriptor(std::move(*opt_index_key));
                     }
             )
             .via(&async::cpu_executor());
@@ -735,15 +735,16 @@ DescriptorItem LocalVersionedEngine::read_descriptor_internal(
                 stream_id
         );
 
-        // Reuse the loaded version without another version or index lookup.
-        // Clone the segment so the returned descriptor does not expose the
-        // cached segment as a mutable working copy
-        return descriptor_from_index(
-                (*preloaded)->index_key_,
-                (*preloaded)->index_seg_.clone(),
-                (*preloaded)->column_stats_seg_,
-                include_index_segment
-        );
+        // Reuse the loaded version without another version or index lookup
+        auto index_key = (*preloaded)->index_key_;
+        auto descriptor = descriptor_from_index(std::move(index_key), (*preloaded)->index_seg_);
+        if (include_index_segment) {
+            // Clone the segment so the returned descriptor does not expose the
+            // cached segment as a mutable working copy
+            descriptor.index_segment_ = (*preloaded)->index_seg_.clone();
+            descriptor.column_stats_segment_ = (*preloaded)->column_stats_seg_;
+        }
+        return descriptor;
     }
 
     // Ordinary selectors keep the existing version-resolution path
@@ -761,11 +762,11 @@ std::vector<std::variant<DescriptorItem, DataError>> LocalVersionedEngine::batch
         const std::vector<StreamId>& stream_ids, const std::vector<VersionQuery>& version_queries,
         const BatchReadOptions& batch_read_options
 ) {
-    auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
+    auto version_result_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
     std::vector<folly::Future<DescriptorItem>> descriptor_futures;
-    for (auto&& [idx, opt_index_key_fut] : folly::enumerate(opt_index_key_futs)) {
+    for (auto&& [idx, version_result_fut] : folly::enumerate(version_result_futs)) {
         descriptor_futures.emplace_back(
-                get_descriptor_async(std::move(opt_index_key_fut), stream_ids[idx], version_queries[idx])
+                get_descriptor_async(std::move(version_result_fut), stream_ids[idx], version_queries[idx])
         );
     }
     auto descriptors = folly::collectAll(descriptor_futures).get();
@@ -1510,18 +1511,18 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
     }
 
     // Look up versions only for requests without a loaded index
-    auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
+    auto version_result_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
 
     std::vector<folly::Future<ReadVersionWithNodesOutput>> read_versions_futs;
 
     const auto max_batch_size = ConfigsMap::instance()->get_int("BatchRead.MaxConcurrency", 50);
     ARCTICDB_RUNTIME_DEBUG(log::inmem(), "Running batch read with a maximum concurrency of {}", max_batch_size);
     std::vector<folly::Try<ReadVersionWithNodesOutput>> all_results;
-    all_results.reserve(opt_index_key_futs.size());
+    all_results.reserve(version_result_futs.size());
     size_t batch_count = 0UL;
-    for (auto idx = 0UL; idx < opt_index_key_futs.size(); ++idx) {
+    for (auto idx = 0UL; idx < version_result_futs.size(); ++idx) {
         read_versions_futs.emplace_back(
-                std::move(opt_index_key_futs[idx])
+                std::move(version_result_futs[idx])
                         .thenValue([store = store(),
                                     idx,
                                     &stream_ids,
@@ -1529,28 +1530,14 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
                                     read_query =
                                             read_queries.empty() ? std::make_shared<ReadQuery>() : read_queries[idx],
                                     read_options = batch_read_options.at(idx),
-                                    handler_data](auto&& opt_index_key) {
+                                    handler_data](VersionQueryResult&& version_result) {
                             // Choose the index information for this request
-                            auto version_info = util::variant_match(
-                                    version_queries[idx].content_,
-
-                                    // Handle an index already loaded in memory
-                                    [&](const std::shared_ptr<PreloadedIndexQuery>& preloaded_index
-                                    ) -> VersionIdentifier {
-                                        return prepare_preloaded_index(preloaded_index, read_query);
-                                    },
-
-                                    // Handle a normal version lookup result
-                                    [&](const auto&) -> VersionIdentifier {
-                                        return get_version_identifier(
-                                                stream_ids[idx],
-                                                version_queries[idx],
-                                                read_options,
-                                                opt_index_key.has_value()
-                                                        ? std::make_optional<VersionedItem>(std::move(*opt_index_key))
-                                                        : std::nullopt
-                                        );
-                                    }
+                            auto version_info = version_identifier_from_result(
+                                    std::move(version_result),
+                                    stream_ids[idx],
+                                    version_queries[idx],
+                                    read_options,
+                                    read_query
                             );
 
                             // Start reading data using the selected index
@@ -1653,13 +1640,13 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
     util::check(!clauses.empty(), "Cannot join with no joining clause provided");
     clauses = plan_query(std::move(clauses));
     // Reuse loaded indexes and resolve only the remaining requests
-    auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), *stream_ids, *version_queries);
+    auto version_result_futs = batch_get_versions_async(store(), version_map(), *stream_ids, *version_queries);
     std::vector<folly::Future<SymbolProcessingResult>> symbol_processing_result_futs;
-    symbol_processing_result_futs.reserve(opt_index_key_futs.size());
+    symbol_processing_result_futs.reserve(version_result_futs.size());
     auto component_manager = std::make_shared<ComponentManager>();
-    for (auto&& [idx, opt_index_key_fut] : folly::enumerate(opt_index_key_futs)) {
+    for (auto&& [idx, version_result_fut] : folly::enumerate(version_result_futs)) {
         symbol_processing_result_futs.emplace_back(
-                std::move(opt_index_key_fut)
+                std::move(version_result_fut)
                         .thenValue([store = store(),
                                     stream_ids,
                                     version_queries,
@@ -1667,29 +1654,14 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
                                             read_queries.empty() ? std::make_shared<ReadQuery>() : read_queries[idx],
                                     idx,
                                     read_options,
-                                    component_manager](std::optional<AtomKey>&& opt_index_key) {
-                            // Choose the index for this input symbol.
-                            auto version_info = util::variant_match(
-                                    (*version_queries)[idx].content_,
-
-                                    // A preloaded request already has its index
-                                    [&](const std::shared_ptr<PreloadedIndexQuery>& preloaded_index
-                                    ) -> VersionIdentifier {
-                                        // Give this execution its own working index copy
-                                        return prepare_preloaded_index(preloaded_index, read_query);
-                                    },
-
-                                    // Ordinary requests use the version lookup result
-                                    [&](const auto&) -> VersionIdentifier {
-                                        return get_version_identifier(
-                                                (*stream_ids)[idx],
-                                                (*version_queries)[idx],
-                                                read_options,
-                                                opt_index_key.has_value()
-                                                        ? std::make_optional<VersionedItem>(std::move(*opt_index_key))
-                                                        : std::nullopt
-                                        );
-                                    }
+                                    component_manager](VersionQueryResult&& version_result) {
+                            // Choose the index for this input symbol
+                            auto version_info = version_identifier_from_result(
+                                    std::move(version_result),
+                                    (*stream_ids)[idx],
+                                    (*version_queries)[idx],
+                                    read_options,
+                                    read_query
                             );
 
                             return read_and_process(
@@ -2289,8 +2261,13 @@ std::vector<std::pair<VersionedItem, TimeseriesDescriptor>> LocalVersionedEngine
 ) {
     check_for_duplicated_symbols(stream_ids, "restore_version");
     auto previous = batch_get_latest_version_with_deletion_info(store(), version_map(), stream_ids, true);
-    auto versions_to_restore =
+    auto version_results =
             folly::collect(batch_get_versions_async(store(), version_map(), stream_ids, version_queries)).get();
+    std::vector<std::optional<AtomKey>> versions_to_restore;
+    versions_to_restore.reserve(version_results.size());
+    for (const auto& version_result : version_results) {
+        versions_to_restore.push_back(index_key_from_version_result(version_result));
+    }
 
     std::vector<StreamId> symbols_with_missing_versions;
     for (const auto& [i, opt_key] : folly::enumerate(versions_to_restore)) {
@@ -2426,11 +2403,13 @@ folly::Future<std::pair<std::optional<VariantKey>, std::optional<google::protobu
 }
 
 folly::Future<std::pair<VariantKey, std::optional<google::protobuf::Any>>> LocalVersionedEngine::get_metadata_async(
-        folly::Future<std::optional<AtomKey>>&& opt_index_key_fut, const StreamId& stream_id,
+        folly::Future<VersionQueryResult>&& version_result_fut, const StreamId& stream_id,
         const VersionQuery& version_query
 ) {
-    return std::move(opt_index_key_fut)
-            .thenValue([this, &stream_id, &version_query](std::optional<AtomKey>&& opt_index_key) {
+    return std::move(version_result_fut)
+            .thenValue([this, &stream_id, &version_query](const VersionQueryResult& version_result) {
+                // Metadata is read through the index key, whether or not the index was preloaded
+                auto opt_index_key = index_key_from_version_result(version_result);
                 missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
                         opt_index_key.has_value(),
                         "Unable to retrieve  metadata. {}@{}: version not found",
@@ -2450,11 +2429,11 @@ std::vector<std::variant<std::pair<VariantKey, std::optional<google::protobuf::A
                 const std::vector<StreamId>& stream_ids, const std::vector<VersionQuery>& version_queries,
                 const BatchReadOptions& batch_read_options
         ) {
-    auto opt_index_key_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
+    auto version_result_futs = batch_get_versions_async(store(), version_map(), stream_ids, version_queries);
     std::vector<folly::Future<std::pair<VariantKey, std::optional<google::protobuf::Any>>>> metadata_futures;
-    for (auto&& [idx, opt_index_key_fut] : folly::enumerate(opt_index_key_futs)) {
+    for (auto&& [idx, version_result_fut] : folly::enumerate(version_result_futs)) {
         metadata_futures.emplace_back(
-                get_metadata_async(std::move(opt_index_key_fut), stream_ids[idx], version_queries[idx])
+                get_metadata_async(std::move(version_result_fut), stream_ids[idx], version_queries[idx])
         );
     }
 

@@ -584,16 +584,16 @@ class LazyDataFrame(QueryBuilder):
     # Polars is not installed
     def _collect_schema(self) -> "pl.Schema":
         """Resolve the source once and derive its schema from the loaded index."""
-        # _get_info also accepts an already-loaded index.
-        # Repeated schema calls therefore keep the same version
-        dit = self.lib._nvs._get_info(
-            self.read_request.symbol,
-            self.read_request.as_of,
-            iterate_snapshots_if_tombstoned=False,
-            include_index_segment=True,
-        )
-
+        # An index loaded by an earlier schema call is reused as is.
+        # Repeated schema calls therefore keep the same version and read nothing
         if not isinstance(self.read_request.as_of, _PreloadedIndexQuery):
+            dit = self.lib._nvs._get_info(
+                self.read_request.symbol,
+                self.read_request.as_of,
+                iterate_snapshots_if_tombstoned=False,
+                include_index_segment=True,
+            )
+
             # Replace the original selector with the resolved index.
             # ReadRequest is immutable, so create a replacement request
             self.read_request = self.read_request._replace(

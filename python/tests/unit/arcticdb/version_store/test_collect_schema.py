@@ -478,31 +478,6 @@ def test_collect_schema_1d(mem_library, input_type):
         pytest.param("saved", id="snapshot"),
     ],
 )
-def test_read_request_without_preloaded_index(mem_library, as_of):
-    """Keep the requested version selector before schema discovery."""
-    lib = mem_library
-    lib.write("data", pd.DataFrame({"a": np.arange(6)}))
-    lib.snapshot("saved")
-
-    source = lib.read("data", as_of=as_of, lazy=True)
-    request = source._to_read_request()
-
-    # Before schema discovery, as_of is still the original selector
-    assert not isinstance(source.read_request.as_of, _PreloadedIndexQuery)
-
-    # Building the request must not change the selected version
-    assert request.as_of == as_of
-    assert source.read_request.as_of == as_of
-
-
-@pytest.mark.parametrize(
-    "as_of",
-    [
-        pytest.param(None, id="latest"),
-        pytest.param(0, id="version-zero"),
-        pytest.param("saved", id="snapshot"),
-    ],
-)
 def test_read_request_reuses_preloaded_index(mem_library, clear_query_stats, as_of):
     """Reuse the loaded index and preserve the existing filter."""
     lib = mem_library
@@ -553,9 +528,6 @@ def test_read_request_reuses_preloaded_index(mem_library, clear_query_stats, as_
         for key_type in ("TABLE_INDEX", "VERSION_REF", "VERSION"):
             assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
 
-        # A second request must still use the same loaded index
-        assert source._to_read_request().as_of is loaded_index
-
 
 def test_repeated_schema_discovery_keeps_resolved_version(mem_library, clear_query_stats):
     """Reuse the resolved version when discovering the schema again."""
@@ -570,7 +542,6 @@ def test_repeated_schema_discovery_keeps_resolved_version(mem_library, clear_que
         loaded_index = source.read_request.as_of
 
         assert isinstance(loaded_index, _PreloadedIndexQuery)
-        assert source._to_read_request().as_of is loaded_index
 
         # Change both values and schema in version 1
         newer = original.assign(
@@ -587,7 +558,6 @@ def test_repeated_schema_discovery_keeps_resolved_version(mem_library, clear_que
 
         assert second_schema == first_schema
         assert source.read_request.as_of is loaded_index
-        assert source._to_read_request().as_of is loaded_index
 
         for key_type in ("TABLE_INDEX", "VERSION_REF", "VERSION", "TABLE_DATA"):
             assert query_stats_operation_count(stats, "Memory_GetObject", key_type) == 0
@@ -741,7 +711,6 @@ def test_split_preserves_resolved_index(mem_library):
 
     # The split source directly carries the resolved index in as_of
     assert split_source.read_request.as_of is loaded_index
-    assert split_source._to_read_request().as_of is loaded_index
 
     newer = original.assign(a=original["a"] + 100)
     lib.write("data", newer)

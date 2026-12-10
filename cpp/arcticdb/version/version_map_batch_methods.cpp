@@ -202,7 +202,7 @@ static folly::Future<VersionEntryOrSnapshot> set_up_version_future(
     }
 }
 
-std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
+std::vector<folly::Future<VersionQueryResult>> batch_get_versions_async(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
         const std::vector<StreamId>& symbols, const std::vector<pipelines::VersionQuery>& version_queries
 ) {
@@ -243,7 +243,7 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
     ankerl::unordered_dense::map<StreamId, SplitterType> snapshot_futures;
     ankerl::unordered_dense::map<StreamId, SplitterType> version_futures;
 
-    std::vector<folly::Future<std::optional<AtomKey>>> output;
+    std::vector<folly::Future<VersionQueryResult>> output;
     output.reserve(symbols.size());
     for (const auto& symbol : folly::enumerate(symbols)) {
         auto version_query = version_queries[symbol.index];
@@ -256,8 +256,8 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
                     *symbol
             );
 
-            // The version is already known, return its actual key without IO
-            output.emplace_back(folly::makeFuture(std::optional<AtomKey>{(*preloaded)->index_key_}));
+            // The index is already loaded, so hand it back without IO
+            output.emplace_back(folly::makeFuture(VersionQueryResult{*preloaded}));
             continue;
         }
 
@@ -308,6 +308,12 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
                                                                : std::nullopt;
                                              }
                                      );
+                                 })
+                                 .thenValueInline([](std::optional<AtomKey>&& opt_index_key) -> VersionQueryResult {
+                                     if (opt_index_key) {
+                                         return std::move(*opt_index_key);
+                                     }
+                                     return std::monostate{};
                                  }));
     }
     return output;
