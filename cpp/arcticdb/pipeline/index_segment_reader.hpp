@@ -10,7 +10,6 @@
 
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
-#include <folly/futures/Future.h>
 
 namespace arcticdb::pipelines {
 struct ReadQuery;
@@ -114,10 +113,6 @@ struct IndexSegmentIterator {
 };
 
 index::IndexSegmentReader get_index_reader(const AtomKey& prev_index, const std::shared_ptr<Store>& store);
-
-folly::Future<IndexSegmentReader> async_get_index_reader(
-        const AtomKey& prev_index, const std::shared_ptr<Store>& store
-);
 
 IndexRange get_index_segment_range(const AtomKey& prev_index, const std::shared_ptr<Store>& store);
 

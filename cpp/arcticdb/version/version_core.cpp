@@ -140,6 +140,14 @@ static void set_frame_offset_and_bucketize_dynamic(InputFrame& frame, const Time
     frame.set_bucketize_dynamic(existing_tsd.column_groups());
 }
 
+static folly::Future<index::IndexSegmentReader> async_get_index_reader(
+        const AtomKey& prev_index, const std::shared_ptr<Store>& store
+) {
+    return store->read(prev_index).thenValueInline([](std::pair<VariantKey, SegmentInMemory>&& key_seg) {
+        return index::IndexSegmentReader{std::move(key_seg.second)};
+    });
+}
+
 // Performs checks and returs the TimeseriesDescriptor as a result of an append
 static TimeseriesDescriptor prepare_append(
         InputFrame& frame, const TimeseriesDescriptor& existing_tsd,
@@ -204,7 +212,7 @@ folly::Future<AtomKey> async_append_impl(
     ARCTICDB_DEBUG(
             log::version(), "append stream_id: {} , version_id: {}", frame->desc().id(), update_info.next_version_id_
     );
-    return index::async_get_index_reader(*(update_info.previous_index_key_), store)
+    return async_get_index_reader(*(update_info.previous_index_key_), store)
             // This future will complete on the IO executor
             .thenValueInline([store, update_info, frame, options, validate_index](
                                      index::IndexSegmentReader&& index_segment_reader
@@ -1147,7 +1155,7 @@ folly::Future<AtomKey> async_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const UpdateQuery& query,
         const std::shared_ptr<InputFrame>& frame, const WriteOptions& options, bool dynamic_schema
 ) {
-    return index::async_get_index_reader(*(update_info.previous_index_key_), store)
+    return async_get_index_reader(*(update_info.previous_index_key_), store)
             // This future will complete on the IO executor
             .thenValueInline([store, update_info, query, frame, options, dynamic_schema](
                                      index::IndexSegmentReader&& index_segment_reader
