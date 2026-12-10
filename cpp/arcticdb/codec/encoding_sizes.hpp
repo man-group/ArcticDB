@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/util/preconditions.hpp>

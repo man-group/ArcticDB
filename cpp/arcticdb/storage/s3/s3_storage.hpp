@@ -17,7 +17,8 @@
 #include <arcticdb/storage/s3/s3_retry_strategy.hpp>
 #include <arcticdb/storage/s3/s3_settings.hpp>
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
+#include <arcticdb/entity/protobufs/s3_storage.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <cstdlib>
 #include <sstream>

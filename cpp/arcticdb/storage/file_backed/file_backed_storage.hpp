@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/entity/protobufs/file_storage.hpp>
 #include <arcticdb/storage/storage.hpp>
 
 #include <filesystem>

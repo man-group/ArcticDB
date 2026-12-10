@@ -10,7 +10,8 @@
 
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/common.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
+#include <arcticdb/entity/protobufs/lmdb_storage.hpp>
 #include <string>
 
 namespace arcticdb {

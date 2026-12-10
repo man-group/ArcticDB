@@ -9,7 +9,7 @@
 #pragma once
 
 #include <arcticdb/entity/field_collection.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/protobufs/descriptors.hpp>
 
 namespace arcticdb {
 
