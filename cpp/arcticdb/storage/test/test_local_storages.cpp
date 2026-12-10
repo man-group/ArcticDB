@@ -9,11 +9,10 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/codec/codec.hpp>
+#include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 
-#include <filesystem>
-#include <stdexcept>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
