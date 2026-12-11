@@ -11,7 +11,7 @@
 #include "column_store/memory_segment.hpp"
 #include <arcticdb/entity/index_range.hpp>
 
-#include <arcticdb/async/task_scheduler.hpp>
+#include <arcticdb/async/base_task.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <folly/futures/Future.h>
@@ -101,44 +101,6 @@ folly::Future<SliceAndKey> async_rewrite_partial_segment(
 std::vector<SliceAndKey> flatten_and_fix_rows(
         const std::array<std::vector<SliceAndKey>, 5>& groups, size_t& global_count
 );
-
-template<typename T>
-requires std::is_same_v<T, SliceAndKey> || std::is_same_v<T, std::vector<SliceAndKey>>
-folly::SemiFuture<std::vector<T>> rollback_on_quota_exceeded(
-        std::vector<folly::Try<T>>&& try_slices,
-        folly::Function<folly::Future<folly::Unit>(std::vector<T>&&)>&& remove_future
-) {
-    std::vector<T> succeeded;
-    std::optional<folly::exception_wrapper> exception;
-    bool has_quota_limit_exceeded = false;
-    succeeded.reserve(try_slices.size());
-    for (auto& try_slice : try_slices) {
-        if (try_slice.hasException()) {
-            if (!exception.has_value()) {
-                exception = try_slice.exception();
-            }
-
-            has_quota_limit_exceeded = has_quota_limit_exceeded ||
-                                       try_slice.exception().template is_compatible_with<QuotaExceededException>();
-        } else if (try_slice.hasValue()) {
-            succeeded.emplace_back(std::move(try_slice.value()));
-        }
-    }
-
-    if (has_quota_limit_exceeded) {
-        return std::move(remove_future)(std::move(succeeded)).via(&async::cpu_executor()).thenValue([](auto&&) {
-            return folly::makeSemiFuture<std::vector<T>>(
-                    QuotaExceededException("Quota has been exceeded. Orphaned keys have been deleted.")
-            );
-        });
-    }
-
-    if (exception.has_value()) {
-        exception->throw_exception();
-    }
-
-    return succeeded;
-}
 
 folly::SemiFuture<std::vector<SliceAndKey>> rollback_slices_on_quota_exceeded(
         std::vector<folly::Try<SliceAndKey>>&& try_slices, const std::shared_ptr<stream::StreamSink>& sink
