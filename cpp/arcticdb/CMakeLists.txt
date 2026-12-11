@@ -571,6 +571,7 @@ set(arcticdb_srcs
         pipeline/pipeline_utils.cpp
         pipeline/query.cpp
         pipeline/read_frame.cpp
+        pipeline/read_options.cpp
         pipeline/read_pipeline.cpp
         pipeline/read_query.hpp
         pipeline/read_query.cpp
