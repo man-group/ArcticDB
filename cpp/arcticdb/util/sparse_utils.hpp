@@ -8,16 +8,13 @@
 
 #pragma once
 
+#include <arcticdb/util/bitset.hpp>
 #include <arcticdb/util/offset_string.hpp>
 #include <arcticdb/util/preprocess.hpp>
-#include <arcticdb/util/type_handler.hpp>
-#include <arcticdb/util/bitset.hpp>
 #include <arcticdb/util/constants.hpp>
 #include <arcticdb/util/type_traits.hpp>
-#include <arcticdb/column_store/column_data.hpp>
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/pipeline/value.hpp>
-#include <fmt/ranges.h>
 
 #include <bitmagic/bmserial.h>
 
@@ -139,18 +136,5 @@ inline util::BitMagic deserialize_bytes_to_bitmap(const std::uint8_t*& input, si
 }
 
 util::BitMagic truncate_sparse_map(const util::BitMagic& input_sparse_map, size_t start_row, size_t end_row);
-
-inline void dump_bitvector(const util::BitMagic& bv) {
-    auto en = bv.first();
-    auto en_end = bv.end();
-
-    std::vector<uint32_t> vals;
-    while (en < en_end) {
-        auto idx = *en;
-        vals.push_back(idx);
-        ++en;
-    }
-    ARCTICDB_DEBUG(log::version(), "Bit vector values {}", vals);
-}
 
 } // namespace arcticdb::util

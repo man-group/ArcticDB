@@ -43,6 +43,7 @@
 #include <arcticdb/util/decode_path_data.hpp>
 #include <arcticdb/util/format_date.hpp>
 #include <arcticdb/processing/clause_merge_update.hpp>
+#include <arcticdb/util/type_handler.hpp>
 #include <functional>
 #include <iterator>
 #include <optional>
