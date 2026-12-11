@@ -84,14 +84,11 @@ LibraryManager::LibraryManager(const std::shared_ptr<storage::Library>& library)
     open_libraries_(ConfigsMap::instance()->get_int("LibraryManager.CacheSize", 100)) {}
 
 void LibraryManager::write_library_config(
-        const py::object& lib_cfg, const LibraryPath& path, const StorageOverride& storage_override, const bool validate
+        arcticdb::proto::storage::LibraryConfig& lib_cfg, const LibraryPath& path,
+        const StorageOverride& storage_override, const bool validate
 ) const {
-    arcticdb::proto::storage::LibraryConfig lib_cfg_proto;
-    python_util::pb_from_python(lib_cfg, lib_cfg_proto);
-
-    apply_storage_override(storage_override, lib_cfg_proto, false);
-
-    write_library_config_internal(lib_cfg_proto, path, validate);
+    apply_storage_override(storage_override, lib_cfg, false);
+    write_library_config_internal(lib_cfg, path, validate);
 }
 
 void LibraryManager::write_library_config_internal(
@@ -185,16 +182,14 @@ void LibraryManager::modify_library_option(
     write_library_config_internal(config, path, false);
 }
 
-py::object LibraryManager::get_library_config(const LibraryPath& path, const StorageOverride& storage_override) const {
-    arcticdb::proto::storage::LibraryConfig config = get_config_internal(path, {storage_override});
-
-    return arcticdb::python_util::pb_to_python(config);
+arcticdb::proto::storage::LibraryConfig LibraryManager::get_library_config(
+        const LibraryPath& path, const StorageOverride& storage_override
+) const {
+    return get_config_internal(path, {storage_override});
 }
 
-py::object LibraryManager::get_unaltered_library_config(const LibraryPath& path) const {
-    arcticdb::proto::storage::LibraryConfig config = get_config_internal(path, std::nullopt);
-
-    return arcticdb::python_util::pb_to_python(config);
+arcticdb::proto::storage::LibraryConfig LibraryManager::get_unaltered_library_config(const LibraryPath& path) const {
+    return get_config_internal(path, std::nullopt);
 }
 
 bool LibraryManager::is_library_config_ok(const LibraryPath& path, bool throw_on_failure) const {
