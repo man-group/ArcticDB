@@ -723,6 +723,7 @@ std::shared_ptr<SegmentInMemoryImpl> SegmentInMemoryImpl::filter(
         metadata.CopyFrom(*metadata_);
         output->set_metadata(std::move(metadata));
     }
+    output->set_timeseries_descriptor(*tsd_);
     return output;
 }
 
