@@ -12,7 +12,6 @@
 #include <functional>
 #include <ranges>
 #include <string_view>
-#include <optional>
 #include <arcticdb/storage/library_path.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
