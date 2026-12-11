@@ -80,7 +80,7 @@ void StreamingReadGenerator::fetch_next_slice() {
                                 store, index_information_copy, read_query_copy, *read_options, handler_data
                         );
                     }
-            ).thenValueInline([read_options = read_options_](auto&& read_version_output) {
+            ).thenValueInline([read_options = read_options_](ReadVersionOutput&& read_version_output) {
                 // TODO 13346982120: Only do the norm metadata conversion once, instead of once per slice
                 // This also results in user metadata being passed from C++ to Python repeatedly
                 // Retain the norm meta as well as the frame, as for Arrow output it is converted to match the frame
@@ -143,8 +143,7 @@ void StreamingReadGenerator::ensure_index_information() {
     validate_versioned_item(opt_versioned_item);
     // Do not assign directly to index_information_ in case any of the validation fails
     auto index_information = fetch_index_and_column_stats(store_, *opt_versioned_item, *read_query_).get();
-    // TODO 13346982120: Does ISR have to consume the index segment?
-    index::IndexSegmentReader isr{index_information->index_.second.clone()};
+    const index::IndexSegmentReader isr{index_information->index_.second};
     validate_data_format_and_query(isr);
     std::vector<FilterQuery<index::IndexSegmentReader>> queries;
     build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);

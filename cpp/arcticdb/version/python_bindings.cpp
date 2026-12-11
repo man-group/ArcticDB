@@ -220,7 +220,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(
                     "read_result",
                     [&](StreamingReadGenerator& self) {
-                        auto read_result = [&self]() {
+                        auto read_result = [&self] {
                             py::gil_scoped_release release_gil;
                             return self.read_result();
                         }();
