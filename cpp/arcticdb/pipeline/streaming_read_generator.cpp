@@ -12,6 +12,26 @@
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/version/version_core.hpp>
 
+namespace {
+
+arcticdb::SegmentInMemory filter_index_segment(
+        arcticdb::SegmentInMemory&& full_index_segment, const arcticdb::ReadQuery& read_query, const bool dynamic_schema
+) {
+    std::vector<arcticdb::FilterQuery<arcticdb::index::IndexSegmentReader>> queries;
+    build_row_read_query_filters(
+            read_query, dynamic_schema, full_index_segment.index_descriptor().column_groups(), queries
+    );
+    std::optional<arcticdb::CombinedQuery<arcticdb::index::IndexSegmentReader>> query_bitmap =
+            arcticdb::combine_filter_functions(queries);
+    if (!query_bitmap.has_value()) {
+        return std::move(full_index_segment);
+    }
+    const arcticdb::index::IndexSegmentReader isr{std::move(full_index_segment)};
+    arcticdb::util::BitSet flagged_rows = *(*query_bitmap)(isr);
+    return isr.seg().filter(std::move(flagged_rows), true);
+}
+} // namespace
+
 namespace arcticdb::version_store {
 StreamingReadGenerator::StreamingReadGenerator(
         std::shared_ptr<Store> store, std::shared_ptr<VersionMap> version_map, bool dynamic_schema,
@@ -139,19 +159,18 @@ void StreamingReadGenerator::ensure_index_information() {
         return;
     }
     log::version().debug("StreamingReadGenerator: fetching index key for {}", stream_id_);
-    auto opt_versioned_item = get_version_to_read(store_, version_map_, stream_id_, version_query_);
+    const auto opt_versioned_item = get_version_to_read(store_, version_map_, stream_id_, version_query_);
     validate_versioned_item(opt_versioned_item);
     // Do not assign directly to index_information_ in case any of the validation fails
-    auto index_information = fetch_index_and_column_stats(store_, *opt_versioned_item, *read_query_).get();
+    std::shared_ptr<IndexInformation> index_information =
+            fetch_index_and_column_stats(store_, *opt_versioned_item, *read_query_).get();
+    index_information->index_.second =
+            filter_index_segment(std::move(index_information->index_.second), *read_query_, dynamic_schema_);
     const index::IndexSegmentReader isr{index_information->index_.second};
-    validate_data_format_and_query(isr);
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries;
-    build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);
-    auto slice_and_keys = filter_index(isr, combine_filter_functions(queries));
     // All index keys are currently ordered by column slice and then row slice, this makes us future-proof to swapping
     // that order (e.g. to facilitate binary searching the start/end index/row)
     std::unordered_set<RowRange> unique_row_ranges;
-    for (const auto& slice_and_key : slice_and_keys) {
+    for (const auto& slice_and_key : isr) {
         auto slice_row_range = slice_and_key.slice().rows();
         if (unique_row_ranges.insert(slice_row_range).second) {
             util::variant_match(

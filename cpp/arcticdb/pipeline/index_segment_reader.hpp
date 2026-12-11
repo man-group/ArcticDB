@@ -21,7 +21,8 @@ namespace arcticdb::pipelines::index {
 struct IndexSegmentIterator;
 
 struct IndexSegmentReader {
-    const SegmentInMemory& seg() const { return seg_; }
+    const SegmentInMemory& seg() const& { return seg_; }
+    SegmentInMemory seg() && { return std::move(seg_); }
 
     friend void swap(IndexSegmentReader& left, IndexSegmentReader& right) noexcept {
         using std::swap;
