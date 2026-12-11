@@ -12,3 +12,17 @@ endif()
 # are absent from the conda-forge lmdb package even at 0.9.35.
 # The resulting 'lmdb' STATIC target is linked on both vcpkg and conda paths.
 add_subdirectory(lmdbcxx)
+
+# conda-forge's mimalloc is a DLL whose redirect module replaces malloc for the whole process. Conda builds compile a
+# static copy instead, used only through arcticdb_ext's explicit mi_* calls.
+if(ARCTICDB_MIMALLOC_ENABLED AND ARCTICDB_USING_CONDA)
+    set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    block()
+        # /Zi would write every mimalloc object's debug info to one .pdb, which breaks parallel and sccache builds
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+        add_subdirectory(mimalloc EXCLUDE_FROM_ALL)
+    endblock()
+endif()

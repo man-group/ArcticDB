@@ -50,11 +50,27 @@ void* raw_realloc(void* p, size_t size) {
 }
 } // namespace
 
-uint8_t* allocate_detachable_memory(size_t size) { return get_detachable_allocator().allocate(size); }
+// With mimalloc, detachable memory comes from it directly rather than through std::allocator, which on conda builds
+// would leave the numpy and Arrow output buffers on the CRT heap
+uint8_t* allocate_detachable_memory(size_t size) {
+#ifdef ARCTICDB_USE_MIMALLOC
+    // Throws std::bad_alloc like std::allocator, where mi_malloc would return nullptr
+    return static_cast<uint8_t*>(mi_new(size));
+#else
+    return std::allocator<uint8_t>().allocate(size);
+#endif
+}
 
-void free_detachable_memory(uint8_t* ptr, size_t size) { get_detachable_allocator().deallocate(ptr, size); }
+void free_detachable_memory(uint8_t* ptr, size_t size) {
+#ifdef ARCTICDB_USE_MIMALLOC
+    (void)size;
+    raw_free(ptr);
+#else
+    std::allocator<uint8_t>().deallocate(ptr, size);
+#endif
+}
 
-std::allocator<uint8_t> get_detachable_allocator() { return std::allocator<uint8_t>(); }
+DetachableAllocator<uint8_t> get_detachable_allocator() { return {}; }
 
 bool use_slab_allocator() {
     static const bool use_it = ConfigsMap::instance()->get_int("Allocator.UseSlabAllocator", 1);
