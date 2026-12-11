@@ -13,6 +13,8 @@
 #include <arcticdb/python/python_to_tensor_frame.hpp>
 #include <arcticdb/python/python_types.hpp>
 
+#include <pybind11/pytypes.h>
+
 namespace arcticdb {
 
 TimeseriesDescriptor make_timeseries_descriptor(
@@ -247,6 +249,20 @@ static std::variant<position_t, convert::StringEncodingError> add_py_string_to_p
     }
 }
 
+static util::BitSet scan_object_type_to_sparse(const PyObject* const* ptr, size_t rows_to_write) {
+    util::BitSet bitset;
+    auto scan_ptr = ptr;
+    pybind11::none none;
+    util::BitSet::bulk_insert_iterator inserter(bitset);
+    for (size_t idx = 0; idx < rows_to_write; ++idx, ++scan_ptr) {
+        if (*scan_ptr != none.ptr())
+            inserter = bv_size(idx);
+    }
+    inserter.flush();
+    bitset.resize(bv_size(rows_to_write));
+    return bitset;
+}
+
 template<typename TagType, typename RawType>
 static void set_bool_object_type(
         SegmentInMemory& seg, const entity::NativeTensor& tensor, size_t col, size_t rows_to_write, size_t row
@@ -261,7 +277,7 @@ static void set_bool_object_type(
     if (!c_style)
         ptr_data = flatten_tensor<PyObject*>(flattened_buffer, rows_to_write, tensor, row);
 
-    util::BitSet bitset = util::scan_object_type_to_sparse(ptr_data, rows_to_write);
+    util::BitSet bitset = scan_object_type_to_sparse(ptr_data, rows_to_write);
 
     const auto num_values = bitset.count();
     auto bool_buffer = ChunkedBuffer::presized(num_values * sizeof(uint8_t));
@@ -283,7 +299,7 @@ static std::optional<convert::StringEncodingError> set_array_type(
     auto data = const_cast<void*>(tensor.data());
     const auto ptr_data = reinterpret_cast<PyObject**>(data) + row;
 
-    util::BitSet values_bitset = util::scan_object_type_to_sparse(ptr_data, rows_to_write);
+    util::BitSet values_bitset = scan_object_type_to_sparse(ptr_data, rows_to_write);
     util::check(
             !values_bitset.empty(),
             "Empty bit set means empty colum and should be processed by the empty column code path."

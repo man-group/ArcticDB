@@ -7,23 +7,8 @@
  */
 
 #include <arcticdb/util/sparse_utils.hpp>
-#include <pybind11/pytypes.h>
 
 namespace arcticdb::util {
-
-util::BitSet scan_object_type_to_sparse(const PyObject* const* ptr, size_t rows_to_write) {
-    util::BitSet bitset;
-    auto scan_ptr = ptr;
-    pybind11::none none;
-    util::BitSet::bulk_insert_iterator inserter(bitset);
-    for (size_t idx = 0; idx < rows_to_write; ++idx, ++scan_ptr) {
-        if (*scan_ptr != none.ptr())
-            inserter = bv_size(idx);
-    }
-    inserter.flush();
-    bitset.resize(bv_size(rows_to_write));
-    return bitset;
-}
 
 util::BitMagic truncate_sparse_map(const util::BitMagic& input_sparse_map, size_t start_row, size_t end_row) {
     // The output sparse map is the slice [start_row, end_row) of the input sparse map
