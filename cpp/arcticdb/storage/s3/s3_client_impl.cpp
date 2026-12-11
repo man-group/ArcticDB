@@ -23,7 +23,6 @@
 #include <aws/s3/model/HeadObjectRequest.h>
 #include <aws/s3/model/Delete.h>
 #include <aws/s3/model/ObjectIdentifier.h>
-#include <aws/core/Aws.h>
 #include <aws/core/utils/HashingUtils.h>
 
 #include <boost/interprocess/streams/bufferstream.hpp>
@@ -33,8 +32,6 @@
 #undef GetMessage
 
 namespace arcticdb::storage {
-
-using namespace object_store_utils;
 
 namespace s3 {
 

@@ -21,7 +21,6 @@
 
 #include <arcticdb/log/log.hpp>
 
-#include <aws/core/Aws.h>
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 #ifndef WIN32
 #include <aws/core/http/HttpClientFactory.h>
