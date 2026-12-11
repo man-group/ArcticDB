@@ -196,7 +196,8 @@ std::optional<std::string> LibraryTool::inspect_env_variable(std::string name) {
 }
 
 py::object LibraryTool::read_unaltered_lib_cfg(const storage::LibraryManager& lib_manager, std::string lib_name) {
-    return lib_manager.get_unaltered_library_config(storage::LibraryPath{lib_name, '.'});
+    auto config = lib_manager.get_unaltered_library_config(storage::LibraryPath{lib_name, '.'});
+    return arcticdb::python_util::pb_to_python(config);
 }
 
 } // namespace arcticdb::toolbox::apy

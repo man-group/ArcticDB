@@ -125,11 +125,14 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
             .def(
                     "write_library_config",
                     [](const LibraryManager& library_manager,
-                       py::object& lib_cfg,
+                       py::object& py_lib_cfg,
                        std::string_view library_path,
                        const StorageOverride& storage_override,
                        const bool validate) {
                         LibraryPath lib_path{library_path, '.'};
+                        arcticdb::proto::storage::LibraryConfig lib_cfg;
+                        python_util::pb_from_python(py_lib_cfg, lib_cfg);
+
                         return library_manager.write_library_config(lib_cfg, lib_path, storage_override, validate);
                     },
                     py::arg("lib_cfg"),
@@ -157,7 +160,9 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
                     [](const LibraryManager& library_manager,
                        std::string_view library_path,
                        const StorageOverride& storage_override) {
-                        return library_manager.get_library_config(LibraryPath{library_path, '.'}, storage_override);
+                        auto config =
+                                library_manager.get_library_config(LibraryPath{library_path, '.'}, storage_override);
+                        return arcticdb::python_util::pb_to_python(config);
                     },
                     py::arg("library_path"),
                     py::arg("override") = StorageOverride{}

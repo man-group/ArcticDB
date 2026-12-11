@@ -15,10 +15,6 @@
 #include <arcticdb/util/lru_cache.hpp>
 #include <arcticdb/entity/protobufs/storage.hpp>
 
-#include <pybind11/pybind11.h>
-
-namespace py = pybind11;
-
 namespace arcticdb::storage {
 enum class ModifiableLibraryOption {
     DEDUP = 1,
@@ -49,7 +45,8 @@ class LibraryManager {
     ARCTICDB_NO_MOVE_OR_COPY(LibraryManager)
 
     void write_library_config(
-            const py::object& lib_cfg, const LibraryPath& path, const StorageOverride& storage_override, bool validate
+            arcticdb::proto::storage::LibraryConfig& lib_cfg, const LibraryPath& path,
+            const StorageOverride& storage_override, bool validate
     ) const;
 
     void modify_library_option(
@@ -57,13 +54,13 @@ class LibraryManager {
             LibraryOptionValue new_value
     ) const;
 
-    [[nodiscard]] py::object get_library_config(
+    [[nodiscard]] arcticdb::proto::storage::LibraryConfig get_library_config(
             const LibraryPath& path, const StorageOverride& storage_override = StorageOverride{}
     ) const;
 
     // [get_unaltered_library_config] should be used solely for tests and debugging. Hence, it's separated from
     // [get_library_config] instead of making the [storage_override] optional.
-    [[nodiscard]] py::object get_unaltered_library_config(const LibraryPath& path) const;
+    [[nodiscard]] arcticdb::proto::storage::LibraryConfig get_unaltered_library_config(const LibraryPath& path) const;
 
     [[nodiscard]] bool is_library_config_ok(const LibraryPath& path, bool throw_on_failure) const;
 
