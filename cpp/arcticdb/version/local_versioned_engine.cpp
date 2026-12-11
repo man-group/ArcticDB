@@ -29,6 +29,9 @@
 #include <arcticdb/util/lossless_cast.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <pipeline/column_stats_filter.hpp>
+#include <arcticdb/python/python_to_tensor_frame.hpp>
+
+#include <pybind11/gil.h>
 
 namespace {
 using namespace arcticdb;

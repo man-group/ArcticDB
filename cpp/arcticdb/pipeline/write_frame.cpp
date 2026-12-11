@@ -20,6 +20,7 @@
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/async/tasks.hpp>
 #include <arcticdb/util/format_date.hpp>
+#include <arcticdb/python/string_encoding_error.hpp>
 
 #include <ankerl/unordered_dense.h>
 

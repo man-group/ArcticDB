@@ -10,6 +10,7 @@
 
 #include <arcticdb/arrow/arrow_c_interface.hpp>
 #include <arcticdb/python/gil_lock.hpp>
+#include <arcticdb/python/string_encoding_error.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/entity/native_tensor.hpp>
 #include <pybind11/numpy.h>
@@ -76,23 +77,6 @@ struct ARCTICDB_VISIBILITY_HIDDEN PyStringWrapper {
         if (obj_)
             Py_DECREF(obj_);
     }
-};
-
-struct ARCTICDB_VISIBILITY_HIDDEN StringEncodingError {
-    StringEncodingError() = default;
-    explicit StringEncodingError(std::string_view error_message) : error_message_(error_message) {}
-
-    [[noreturn]] void raise(std::string_view column_name, size_t offset_in_frame = 0) {
-        user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
-                "String encoding failed in column '{}', row {}, error '{}'",
-                column_name,
-                row_index_in_slice_ + offset_in_frame,
-                error_message_
-        );
-    }
-
-    size_t row_index_in_slice_ = 0UL;
-    std::string error_message_;
 };
 
 std::variant<StringEncodingError, PyStringWrapper> pystring_to_buffer(PyObject* obj, bool is_owned);
