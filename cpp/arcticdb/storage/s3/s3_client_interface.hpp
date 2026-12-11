@@ -10,22 +10,11 @@
 
 #include <aws/s3/S3Errors.h>
 
-#include <arcticdb/util/preconditions.hpp>
-#include <arcticdb/util/pb_util.hpp>
-#include <arcticdb/log/log.hpp>
-#include <arcticdb/util/buffer_pool.hpp>
+#include <arcticdb/codec/segment.hpp>
 
-#include <arcticdb/storage/object_store_utils.hpp>
-#include <arcticdb/storage/storage_utils.hpp>
-#include <arcticdb/storage/mock/storage_mock_client.hpp>
-#include <arcticdb/entity/serialized_key.hpp>
-#include <arcticdb/util/exponential_backoff.hpp>
-#include <arcticdb/util/configs_map.hpp>
-#include <arcticdb/util/composite.hpp>
+#include <folly/futures/Future.h>
 
 namespace arcticdb::storage {
-
-using namespace object_store_utils;
 
 namespace s3 {
 

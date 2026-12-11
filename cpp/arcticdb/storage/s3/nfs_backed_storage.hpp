@@ -13,6 +13,7 @@
 #include <arcticdb/entity/protobufs/nfs_backed_storage.hpp>
 #include <arcticdb/storage/s3/s3_api.hpp>
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
+#include <arcticdb/util/pb_util.hpp>
 
 namespace arcticdb::storage::nfs_backed {
 

@@ -16,8 +16,6 @@
 
 namespace arcticdb::storage {
 
-using namespace object_store_utils;
-
 namespace s3 {
 
 namespace {

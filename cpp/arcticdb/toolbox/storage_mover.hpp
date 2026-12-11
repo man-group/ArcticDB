@@ -6,7 +6,7 @@
 #include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/entity/protobufs/utils.hpp>
 #include <arcticdb/stream/stream_source.hpp>
-#include <arcticdb/storage/storage_utils.hpp>
+#include <arcticdb/storage/store_utils.hpp>
 #include <arcticdb/version/snapshot.hpp>
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/version/symbol_list.hpp>

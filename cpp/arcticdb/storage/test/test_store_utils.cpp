@@ -8,7 +8,7 @@
 
 #include <gtest/gtest.h>
 
-#include <arcticdb/storage/storage_utils.hpp>
+#include <arcticdb/storage/store_utils.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
