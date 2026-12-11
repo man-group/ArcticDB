@@ -338,6 +338,16 @@ SegmentInMemoryImpl::SegmentInMemoryImpl(
     on_descriptor_change(desc, expected_column_size, allocation_type, allow_sparse, block_config_per_column);
 }
 
+SegmentInMemoryImpl::SegmentInMemoryImpl(
+        StreamDescriptor&& desc, size_t expected_column_size, AllocationType allocation_type, Sparsity allow_sparse,
+        const std::optional<BlockConfigPerColumn>& block_config_per_column
+) :
+    descriptor_(std::make_shared<StreamDescriptor>(std::move(desc))),
+    string_pool_(std::make_shared<StringPool>()),
+    allow_sparse_(allow_sparse) {
+    create_columns(0, expected_column_size, allocation_type, allow_sparse, block_config_per_column);
+}
+
 SegmentInMemoryImpl::~SegmentInMemoryImpl() {
     ARCTICDB_TRACE(log::version(), "Destroying segment in memory");
     if (from_disk_.value_) {
@@ -723,7 +733,8 @@ std::shared_ptr<SegmentInMemoryImpl> SegmentInMemoryImpl::filter(
         metadata.CopyFrom(*metadata_);
         output->set_metadata(std::move(metadata));
     }
-    output->set_timeseries_descriptor(*tsd_);
+    if (tsd_)
+        output->set_timeseries_descriptor(tsd_->clone());
     return output;
 }
 
@@ -1101,6 +1112,8 @@ void SegmentInMemoryImpl::sort(size_t idx) {
 }
 
 void SegmentInMemoryImpl::set_timeseries_descriptor(const TimeseriesDescriptor& tsd) { tsd_ = tsd; }
+
+void SegmentInMemoryImpl::set_timeseries_descriptor(TimeseriesDescriptor&& tsd) { tsd_ = std::move(tsd); }
 
 void SegmentInMemoryImpl::reset_timeseries_descriptor() { tsd_.reset(); }
 

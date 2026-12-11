@@ -159,6 +159,8 @@ class SegmentInMemory {
 
     void set_timeseries_descriptor(const TimeseriesDescriptor& tsd);
 
+    void set_timeseries_descriptor(TimeseriesDescriptor&& tsd);
+
     void reset_timeseries_descriptor();
 
     void calculate_statistics();

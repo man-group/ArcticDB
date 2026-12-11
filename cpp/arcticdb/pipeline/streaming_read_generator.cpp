@@ -23,11 +23,17 @@ arcticdb::SegmentInMemory filter_index_segment(
     );
     std::optional<arcticdb::CombinedQuery<arcticdb::index::IndexSegmentReader>> query_bitmap =
             arcticdb::combine_filter_functions(queries);
-    if (!query_bitmap.has_value()) {
+    if (!query_bitmap.has_value() || full_index_segment.row_count() == 0) {
         return std::move(full_index_segment);
     }
-    const arcticdb::index::IndexSegmentReader isr{std::move(full_index_segment)};
+    arcticdb::index::IndexSegmentReader isr{std::move(full_index_segment)};
     arcticdb::util::BitSet flagged_rows = *(*query_bitmap)(isr);
+    if (flagged_rows.count() == 0) {
+        arcticdb::SegmentInMemory index_segment = std::move(isr).seg();
+        arcticdb::SegmentInMemory empty_index{std::move(index_segment.descriptor())};
+        empty_index.set_timeseries_descriptor(std::move(index_segment.mutable_index_descriptor()));
+        return empty_index;
+    }
     return isr.seg().filter(std::move(flagged_rows), true);
 }
 } // namespace
@@ -164,6 +170,7 @@ void StreamingReadGenerator::ensure_index_information() {
     // Do not assign directly to index_information_ in case any of the validation fails
     std::shared_ptr<IndexInformation> index_information =
             fetch_index_and_column_stats(store_, *opt_versioned_item, *read_query_).get();
+    validate_data_format_and_query(index::IndexSegmentReader{index_information->index_.second});
     index_information->index_.second =
             filter_index_segment(std::move(index_information->index_.second), *read_query_, dynamic_schema_);
     const index::IndexSegmentReader isr{index_information->index_.second};

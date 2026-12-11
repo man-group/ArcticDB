@@ -143,6 +143,11 @@ void SegmentInMemory::set_timeseries_descriptor(const TimeseriesDescriptor& tsd)
     impl_->set_timeseries_descriptor(tsd);
 }
 
+void SegmentInMemory::set_timeseries_descriptor(TimeseriesDescriptor&& tsd) {
+    util::check(!tsd.proto_is_null(), "Got null timeseries descriptor in set_timeseries_descriptor");
+    impl_->set_timeseries_descriptor(std::move(tsd));
+}
+
 void SegmentInMemory::reset_timeseries_descriptor() { impl_->reset_timeseries_descriptor(); }
 
 void SegmentInMemory::calculate_statistics() { impl_->calculate_statistics(); }

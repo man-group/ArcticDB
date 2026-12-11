@@ -278,6 +278,11 @@ class SegmentInMemoryImpl {
             Sparsity allow_sparse, const std::optional<BlockConfigPerColumn>& block_config_per_column
     );
 
+    SegmentInMemoryImpl(
+            StreamDescriptor&& desc, size_t expected_column_size, AllocationType allocation_type, Sparsity allow_sparse,
+            const std::optional<BlockConfigPerColumn>& block_config_per_column
+    );
+
     ~SegmentInMemoryImpl();
 
     iterator begin();
@@ -537,6 +542,8 @@ class SegmentInMemoryImpl {
     bool has_index_descriptor() const;
 
     void set_timeseries_descriptor(const TimeseriesDescriptor& tsd);
+
+    void set_timeseries_descriptor(TimeseriesDescriptor&& tsd);
 
     void reset_timeseries_descriptor();
 
