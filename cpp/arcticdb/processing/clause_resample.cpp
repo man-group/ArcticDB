@@ -10,6 +10,8 @@
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/test/random_throw.hpp>
 
+#include <fmt/ranges.h>
+
 namespace arcticdb {
 
 namespace ranges = std::ranges;

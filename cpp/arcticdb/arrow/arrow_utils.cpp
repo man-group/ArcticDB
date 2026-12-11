@@ -11,6 +11,7 @@
 #include <arcticdb/column_store/block.hpp>
 #include <arcticdb/column_store/column.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
+#include <arcticdb/pipeline/output_config.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <fmt/format.h>
