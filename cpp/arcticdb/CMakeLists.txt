@@ -1373,7 +1373,9 @@ if(${TEST})
                 ${arcticdb_core_link_target}
                 GTest::gtest
                 GTest::gmock
+                -Wl,--push-state,--no-as-needed
                 Python::Python # + pybind11::pybind11 (transitively included) = pybind11::embed, but latter is sometimes not found...
+                -Wl,--pop-state
                 util # TODO: find out where we lost the transitive link to it
                 )
         if(NOT APPLE)
