@@ -48,6 +48,7 @@
 #include <azure/core.hpp>
 #include <azure/storage/blobs.hpp>
 
+#include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/storage/azure/azure_client_impl.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/storage/azure/azure_client_interface.hpp>
@@ -167,7 +168,7 @@ void RealAzureClient::delete_blobs(const std::vector<std::string>& blob_names, u
     auto batch = container_client.CreateBatch();
 
     for (auto& blob_name : blob_names) {
-        ARCTICDB_RUNTIME_DEBUG(log::storage(), "Removing azure blob with key {}", blob_names);
+        ARCTICDB_RUNTIME_DEBUG(log::storage(), "Removing azure blob with key {}", blob_name);
         batch.DeleteBlob(blob_name);
     }
 
