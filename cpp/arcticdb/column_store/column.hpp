@@ -88,6 +88,8 @@ struct ExtraBufferContainer {
     bool has_buffer(size_t offset, ExtraBufferType type) const;
 };
 
+class Column;
+
 template<typename T>
 JiveTable create_jive_table(const Column& col);
 

@@ -10,6 +10,7 @@
 
 #include <string>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <arcticdb/entity/types.hpp>
 #include <pybind11/pybind11.h>

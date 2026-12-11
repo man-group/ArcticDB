@@ -22,6 +22,8 @@
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/variant.hpp>
 
+#include <fmt/ranges.h>
+
 #include <iterator>
 #include <optional>
 #include <ranges>

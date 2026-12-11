@@ -10,6 +10,8 @@
 #include <arcticdb/pipeline/pipeline_utils.hpp>
 #include <arcticdb/arrow/arrow_schema_utils.hpp>
 #include <arcticdb/util/decode_path_data.hpp>
+#include <arcticdb/util/memory_tracing.hpp>
+#include <arcticdb/util/type_handler.hpp>
 
 #include <sparrow/record_batch.hpp>
 

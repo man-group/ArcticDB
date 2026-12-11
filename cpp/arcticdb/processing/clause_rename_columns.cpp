@@ -10,6 +10,8 @@
 #include <arcticdb/processing/clause.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
+#include <fmt/ranges.h>
+
 namespace arcticdb {
 
 RenameColumnsClause::RenameColumnsClause(

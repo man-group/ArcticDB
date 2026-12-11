@@ -15,6 +15,10 @@
 #include <folly/futures/Future.h>
 #include <memory>
 
+namespace arcticdb {
+struct DecodePathData;
+}
+
 namespace arcticdb::pipelines {
 
 struct ReadQuery;
