@@ -19,7 +19,6 @@
 #include <arcticdb/util/collection_utils.hpp>
 
 #include <folly/executors/ThreadPoolExecutor.h>
-#include <folly/system/ThreadName.h>
 #include <arcticdb/log/log.hpp>
 #include <spdlog/sinks/base_sink.h>
 
@@ -31,14 +30,10 @@
 #include <thread>
 #include <vector>
 
-#include <arcticdb/storage/s3/s3_storage.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
-#include <arcticdb/storage/mock/s3_mock_client.hpp>
-#include <arcticdb/storage/s3/detail-inl.hpp>
 #include <arcticdb/storage/mock/storage_mock_client.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/key_utils.hpp>
-#include <aws/core/Aws.h>
 #include <spdlog/logger.h>
 
 using namespace arcticdb;

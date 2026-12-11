@@ -18,13 +18,10 @@
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
 #include <arcticdb/storage/object_store_utils.hpp>
 #include <arcticdb/storage/storage_options.hpp>
-#include <arcticdb/entity/serialized_key.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/storage/s3/s3_client_impl.hpp>
 #include <arcticdb/storage/mock/s3_mock_client.hpp>
 #include <arcticdb/storage/s3/detail-inl.hpp>
-
-#undef GetMessage
 
 namespace arcticdb::storage {
 

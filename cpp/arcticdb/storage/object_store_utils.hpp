@@ -9,7 +9,6 @@
 #pragma once
 
 #include <string_view>
-#include <optional>
 #include <arcticdb/storage/library_path.hpp>
 #include <fmt/format.h>
 #include <arcticdb/entity/variant_key.hpp>

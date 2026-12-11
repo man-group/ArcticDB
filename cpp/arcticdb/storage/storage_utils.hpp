@@ -9,7 +9,6 @@
 #pragma once
 
 #include <arcticdb/entity/types.hpp>
-#include <arcticdb/storage/store.hpp>
 
 namespace arcticdb {
 
@@ -19,15 +18,5 @@ inline auto stream_id_prefix_matcher(const std::string& prefix) {
                                   std::get<std::string>(id).compare(0u, prefix.size(), prefix) == 0);
     };
 }
-
-std::vector<VariantKey> filter_keys_on_existence(
-        const std::vector<VariantKey>& keys, const std::shared_ptr<Store>& store, bool pred
-);
-void filter_keys_on_existence(std::vector<AtomKey>& keys, const std::shared_ptr<Store>& store, bool pred);
-
-AtomKey copy_index_key_recursively(
-        const std::shared_ptr<Store>& source_store, const std::shared_ptr<Store>& target_store,
-        const AtomKey& index_key, std::optional<VersionId> new_version_id
-);
 
 } // namespace arcticdb

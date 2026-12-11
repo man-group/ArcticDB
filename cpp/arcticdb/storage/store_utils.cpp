@@ -1,5 +1,5 @@
 #include <arcticdb/async/task_scheduler.hpp>
-#include <arcticdb/storage/storage_utils.hpp>
+#include <arcticdb/storage/store_utils.hpp>
 #include <arcticdb/pipeline/index_writer.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>

@@ -13,8 +13,6 @@
 
 namespace arcticdb::storage {
 
-using namespace object_store_utils;
-
 namespace s3 {
 
 std::optional<Aws::S3::S3Error> has_object_failure_trigger(

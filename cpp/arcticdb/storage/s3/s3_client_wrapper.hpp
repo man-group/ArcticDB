@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/storage/mock/storage_mock_client.hpp>
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
 
 #include <map>

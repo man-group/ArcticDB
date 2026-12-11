@@ -401,8 +401,9 @@ set(arcticdb_srcs
         storage/storage_options.hpp
         storage/storage.hpp
         storage/storage_override.hpp
-        storage/store.hpp
         storage/storage_utils.hpp
+        storage/store.hpp
+        storage/store_utils.hpp
         stream/aggregator.hpp
         stream/aggregator-inl.hpp
         stream/incompletes.hpp
@@ -628,7 +629,7 @@ set(arcticdb_srcs
         storage/python_bindings_common.cpp
         storage/storage.cpp
         storage/storage_factory.cpp
-        storage/storage_utils.cpp
+        storage/store_utils.cpp
         stream/aggregator.cpp
         stream/incompletes.cpp
         stream/index.cpp
@@ -1277,7 +1278,7 @@ if(${TEST})
             storage/test/test_azure_transport.cpp
             storage/test/test_path_validation.cpp
             storage/test/test_storage_operations.cpp
-            storage/test/test_storage_utils.cpp
+            storage/test/test_store_utils.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
             stream/test/test_protobuf_mappings.cpp

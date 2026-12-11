@@ -19,12 +19,8 @@
 #include <arcticdb/storage/library_index.hpp>
 #include <arcticdb/util/test/config_common.hpp>
 
-#include <arcticdb/storage/s3/s3_api.hpp>
-#include <arcticdb/storage/s3/s3_storage.hpp>
-#include <arcticdb/storage/s3/detail-inl.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
 #include <arcticdb/storage/mock/storage_mock_client.hpp>
-#include <aws/core/Aws.h>
 
 using namespace arcticdb;
 using namespace lock;

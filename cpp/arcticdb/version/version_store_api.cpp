@@ -10,7 +10,7 @@
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/version/version_map.hpp>
-#include <arcticdb/storage/storage_utils.hpp>
+#include <arcticdb/storage/store_utils.hpp>
 #include <arcticdb/util/ranges_from_future.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/entity/descriptor_item.hpp>

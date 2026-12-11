@@ -9,14 +9,13 @@
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
 #include <arcticdb/storage/mock/s3_mock_client.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 #include <aws/s3/S3Errors.h>
 
 #include <algorithm>
 
 namespace arcticdb::storage {
-
-using namespace object_store_utils;
 
 namespace s3 {
 

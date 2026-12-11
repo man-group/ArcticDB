@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <aws/sts/STSClient.h>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/log/log.hpp>
@@ -20,11 +19,16 @@
 #include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/entity/protobufs/s3_storage.hpp>
 #include <arcticdb/util/configs_map.hpp>
+#include <arcticdb/util/pb_util.hpp>
+
 #include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
+
 #include <aws/core/auth/AWSCredentials.h>
+#include <aws/sts/STSClient.h>
+#include <folly/container/Enumerate.h>
 
 namespace arcticdb::storage::s3 {
 

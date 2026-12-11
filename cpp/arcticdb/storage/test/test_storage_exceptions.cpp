@@ -10,6 +10,7 @@
 
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/storage/storage.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/lmdb/lmdb_storage.hpp>
 #include <arcticdb/storage/mock/lmdb_mock_client.hpp>
 #include <arcticdb/storage/memory/memory_storage.hpp>
