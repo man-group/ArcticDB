@@ -151,6 +151,13 @@ static auto get_test_scenarios_single_thread(std::vector<TestScenario> test_scen
     return test_scenarios;
 }
 
+// reattach_instance leaks the old scheduler. Its threads are joined first so none are left running at process exit,
+// where folly aborts if a pool thread reads its notification socket after the socket is closed.
+static void replace_task_scheduler() {
+    async::TaskScheduler::instance()->join();
+    async::TaskScheduler::reattach_instance();
+}
+
 class RollbackOnQuotaExceeded : public ::testing::TestWithParam<TestScenario> {
   protected:
     void SetUp() override {
@@ -163,7 +170,7 @@ class RollbackOnQuotaExceeded : public ::testing::TestWithParam<TestScenario> {
                     {{"VersionStore.NumCPUThreads", 1}, {"VersionStore.NumIOThreads", 1}}
             };
             scoped_config_ = std::make_unique<ScopedConfig>(std::move(configs));
-            async::TaskScheduler::instance()->reattach_instance();
+            replace_task_scheduler();
         }
         proto::storage::VersionStoreConfig version_store_cfg;
         version_store_cfg.mutable_write_options()->set_column_group_size(100);
@@ -175,8 +182,9 @@ class RollbackOnQuotaExceeded : public ::testing::TestWithParam<TestScenario> {
 
     void TearDown() override {
         StorageFailureSimulator::instance()->reset();
+        version_store_.reset();
         scoped_config_.reset();
-        async::TaskScheduler::instance()->reattach_instance();
+        replace_task_scheduler();
     }
 
     std::unique_ptr<version_store::PythonVersionStore> version_store_;
@@ -197,7 +205,7 @@ class RollbackOnQuotaExceededUpdateOrAppend : public RollbackOnQuotaExceeded {
                     {{"VersionStore.NumCPUThreads", 1}, {"VersionStore.NumIOThreads", 1}}
             };
             scoped_config_ = std::make_unique<ScopedConfig>(std::move(configs));
-            async::TaskScheduler::instance()->reattach_instance();
+            replace_task_scheduler();
         }
         auto [version_store, _] = python_version_store_in_memory(version_store_cfg);
         version_store_ = std::make_unique<version_store::PythonVersionStore>(std::move(version_store));
