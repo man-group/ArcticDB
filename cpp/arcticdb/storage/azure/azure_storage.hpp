@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <arcticdb/entity/protobufs/azure_storage.hpp>
+#include <arcticdb/entity/protobufs/storage.hpp>
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/azure/azure_client_interface.hpp>
 #include <arcticdb/entity/protobufs/azure_storage.hpp>
