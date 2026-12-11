@@ -2,6 +2,7 @@
 
 #include <arcticdb/pipeline/read_frame.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
+#include <arcticdb/stream/index.hpp>
 
 TEST(OutputFrame, AllocateChunked) {
     using namespace arcticdb;
