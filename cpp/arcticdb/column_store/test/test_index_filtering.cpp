@@ -91,9 +91,7 @@ TEST(IndexFilter, Static) {
     ReadQuery read_query{};
     read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
 
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, false, false
-    );
+    auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
     pipeline_context->slice_and_keys_ = filter_index(isr, combine_filter_functions(queries));
     ASSERT_EQ(pipeline_context->slice_and_keys_[0].key_, slice_and_keys[2].key_);
@@ -125,8 +123,7 @@ TEST(IndexFilter, Dynamic) {
     ReadQuery read_query{};
     read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
 
-    auto queries =
-            get_column_bitset_and_query_functions<index::IndexSegmentReader>(read_query, pipeline_context, true, false);
+    auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, true, false);
 
     pipeline_context->slice_and_keys_ = filter_index(isr, combine_filter_functions(queries));
     ASSERT_EQ(pipeline_context->slice_and_keys_[0].key(), slice_and_keys[2].key());
@@ -158,9 +155,7 @@ TEST(IndexFilter, StaticMulticolumn) {
     ReadQuery read_query{};
     read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
 
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, false, false
-    );
+    auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
     pipeline_context->slice_and_keys_ = filter_index(isr, combine_filter_functions(queries));
     ASSERT_EQ(pipeline_context->slice_and_keys_[0].key_, slice_and_keys[2].key_);
@@ -196,9 +191,7 @@ TEST(IndexFilter, MultiColumnSelectAll) {
     ReadQuery read_query{};
     read_query.row_filter = IndexRange{NumericIndex{0}, NumericIndex{100}};
 
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, false, false
-    );
+    auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
     pipeline_context->slice_and_keys_ = filter_index(isr, combine_filter_functions(queries));
     ASSERT_EQ(pipeline_context->slice_and_keys_, slice_and_keys);
@@ -230,9 +223,7 @@ TEST(IndexFilter, StaticMulticolumnFilterColumns) {
     read_query.row_filter = IndexRange{NumericIndex{25}, NumericIndex{65}};
     read_query.columns = std::vector<std::string>{"col_10", "col_91"};
 
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, false, false
-    );
+    auto queries = get_column_bitset_and_query_functions(read_query, pipeline_context, false, false);
 
     pipeline_context->slice_and_keys_ = filter_index(isr, combine_filter_functions(queries));
     ASSERT_EQ(pipeline_context->slice_and_keys_[0].key_, slice_and_keys[12].key_);

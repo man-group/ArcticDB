@@ -76,15 +76,12 @@ struct VersionQuery {
     }
 };
 
-template<typename ContainerType>
-using FilterQuery =
-        folly::Function<std::unique_ptr<util::BitSet>(const ContainerType&, std::unique_ptr<util::BitSet>&&)>;
+using FilterQuery = folly::Function<
+        std::unique_ptr<util::BitSet>(const index::IndexSegmentReader&, std::unique_ptr<util::BitSet>&&)>;
 
-template<typename ContainerType>
-using CombinedQuery = folly::Function<std::unique_ptr<util::BitSet>(const ContainerType&)>;
+using CombinedQuery = folly::Function<std::unique_ptr<util::BitSet>(const index::IndexSegmentReader&)>;
 
-inline FilterQuery<index::IndexSegmentReader> create_static_col_filter(std::shared_ptr<PipelineContext> pipeline_context
-) {
+inline FilterQuery create_static_col_filter(std::shared_ptr<PipelineContext> pipeline_context) {
     return [pipeline = std::move(pipeline_context
             )](const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input) mutable {
         auto res = std::make_unique<util::BitSet>(static_cast<util::BitSetSizeType>(isr.size()));
@@ -118,9 +115,7 @@ inline FilterQuery<index::IndexSegmentReader> create_static_col_filter(std::shar
     };
 }
 
-inline FilterQuery<index::IndexSegmentReader> create_dynamic_col_filter(
-        std::shared_ptr<PipelineContext> pipeline_context
-) {
+inline FilterQuery create_dynamic_col_filter(std::shared_ptr<PipelineContext> pipeline_context) {
     return [pipeline = std::move(pipeline_context
             )](const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input) mutable {
         auto res = std::make_unique<util::BitSet>(
@@ -182,9 +177,12 @@ inline FilterQuery<index::IndexSegmentReader> create_dynamic_col_filter(
 RowRange slice_row_range_at(const std::vector<SliceAndKey>& sk, std::size_t row);
 RowRange slice_row_range_at(const index::IndexSegmentReader& isr, std::size_t row);
 
-template<typename ContainerType>
-inline FilterQuery<ContainerType> create_row_filter(RowRange&& range) {
-    return [rg = std::move(range)](const ContainerType& container, std::unique_ptr<util::BitSet>&& input) mutable {
+bool is_slice_in_row_range(const RowRange& slice_row_range, const RowRange& row_filter);
+bool is_slice_in_index_range(IndexRange slice_index_range, const IndexRange& index_filter, bool is_read_operation);
+
+inline FilterQuery create_row_filter(RowRange&& range) {
+    return [rg = std::move(range
+            )](const index::IndexSegmentReader& container, std::unique_ptr<util::BitSet>&& input) mutable {
         auto res = std::make_unique<util::BitSet>(static_cast<util::BitSetSizeType>(container.size()));
         for (std::size_t r = 0, end = container.size(); r < end; ++r) {
             bool included = is_slice_in_row_range(slice_row_range_at(container, r), rg);
@@ -200,34 +198,29 @@ inline FilterQuery<ContainerType> create_row_filter(RowRange&& range) {
     };
 }
 
-bool is_slice_in_row_range(const RowRange& slice_row_range, const RowRange& row_filter);
-bool is_slice_in_index_range(IndexRange slice_index_range, const IndexRange& index_filter, bool is_read_operation);
-
 template<typename ContainerType, typename IdxType>
 std::unique_ptr<util::BitSet> build_bitset_for_index(
         const ContainerType& container, IndexRange rg, bool dynamic_schema, bool column_groups, bool is_read_operation,
         std::unique_ptr<util::BitSet>&& input
 );
 
-template<typename ContainerType>
-inline FilterQuery<ContainerType> create_index_filter(
+inline FilterQuery create_index_filter(
         const IndexRange& range, bool dynamic_schema, bool column_groups, bool is_read_operation
 ) {
-    static_assert(std::is_same_v<ContainerType, index::IndexSegmentReader>);
     return [rg = range, dynamic_schema, column_groups, is_read_operation](
-                   const ContainerType& container, std::unique_ptr<util::BitSet>&& input
+                   const index::IndexSegmentReader& container, std::unique_ptr<util::BitSet>&& input
            ) mutable {
         auto maybe_index_type =
-                container.seg().template scalar_at<uint8_t>(0u, util::lossless_cast<size_t>(index::Fields::index_type));
+                container.seg().scalar_at<uint8_t>(0u, util::lossless_cast<size_t>(index::Fields::index_type));
         const auto index_type = IndexDescriptor::Type(maybe_index_type.value());
         switch (index_type) {
         case IndexDescriptorImpl::Type::TIMESTAMP: {
-            return build_bitset_for_index<ContainerType, stream::TimeseriesIndex>(
+            return build_bitset_for_index<index::IndexSegmentReader, stream::TimeseriesIndex>(
                     container, rg, dynamic_schema, column_groups, is_read_operation, std::move(input)
             );
         }
         case IndexDescriptorImpl::Type::STRING: {
-            return build_bitset_for_index<ContainerType, stream::TableIndex>(
+            return build_bitset_for_index<index::IndexSegmentReader, stream::TableIndex>(
                     container, rg, dynamic_schema, column_groups, is_read_operation, std::move(input)
             );
         }
@@ -237,31 +230,26 @@ inline FilterQuery<ContainerType> create_index_filter(
     };
 }
 
-template<typename ContainerType>
 inline void build_row_read_query_filters(
-        const FilterRange& range, bool dynamic_schema, bool column_groups,
-        std::vector<FilterQuery<ContainerType>>& queries
+        const FilterRange& range, bool dynamic_schema, bool column_groups, std::vector<FilterQuery>& queries
 ) {
     util::variant_match(
             range,
             [&](const RowRange& row_range) {
-                queries.emplace_back(create_row_filter<ContainerType>(RowRange{row_range.first, row_range.second}));
+                queries.emplace_back(create_row_filter(RowRange{row_range.first, row_range.second}));
             },
             [&](const IndexRange& index_range) {
                 if (index_range.specified_) {
-                    queries.emplace_back(
-                            create_index_filter<ContainerType>(index_range, dynamic_schema, column_groups, true)
-                    );
+                    queries.emplace_back(create_index_filter(index_range, dynamic_schema, column_groups, true));
                 }
             },
             [](const auto&) {}
     );
 }
 
-template<typename ContainerType>
-void build_col_read_query_filters(
+inline void build_col_read_query_filters(
         std::shared_ptr<PipelineContext> pipeline_context, bool dynamic_schema, bool column_groups,
-        std::vector<FilterQuery<ContainerType>>& queries
+        std::vector<FilterQuery>& queries
 ) {
     if (pipeline_context->only_index_columns_selected() && pipeline_context->overall_column_bitset_->count() > 0) {
         auto query = [pipeline = std::move(pipeline_context
@@ -294,13 +282,12 @@ void build_col_read_query_filters(
     }
 }
 
-template<typename ContainerType>
-inline std::vector<FilterQuery<ContainerType>> build_read_query_filters(
+inline std::vector<FilterQuery> build_read_query_filters(
         const std::shared_ptr<PipelineContext>& pipeline_context, const FilterRange& range, bool dynamic_schema,
         bool column_groups
 ) {
     using namespace arcticdb::pipelines;
-    std::vector<FilterQuery<ContainerType>> queries;
+    std::vector<FilterQuery> queries;
 
     build_row_read_query_filters(range, dynamic_schema, column_groups, queries);
     build_col_read_query_filters(pipeline_context, dynamic_schema, column_groups, queries);
@@ -312,15 +299,14 @@ struct UpdateQuery {
     FilterRange row_filter; // no filter by default
 };
 
-template<typename ContainerType>
-inline std::vector<FilterQuery<ContainerType>> build_update_query_filters(
+inline std::vector<FilterQuery> build_update_query_filters(
         const FilterRange& range, const stream::Index& index, const IndexRange& index_range, bool dynamic_schema,
         bool column_groups
 ) {
     // If a range was supplied, construct a query based on the type of the supplied range, otherwise create a query
     // based on the index type of the incoming update frame. All three types must match, i.e. the index type of the
     // frame to be appended to, the type of the frame being appended, and the specified range, if supplied.
-    std::vector<FilterQuery<ContainerType>> queries;
+    std::vector<FilterQuery> queries;
     util::variant_match(
             range,
             [&](const RowRange& row_range) {
@@ -328,39 +314,38 @@ inline std::vector<FilterQuery<ContainerType>> build_update_query_filters(
                         std::holds_alternative<stream::RowCountIndex>(index),
                         "Cannot partition by row count when a timeseries-indexed frame was supplied"
                 );
-                queries.emplace_back(create_row_filter<ContainerType>(RowRange{row_range.first, row_range.second}));
+                queries.emplace_back(create_row_filter(RowRange{row_range.first, row_range.second}));
             },
             [&](const IndexRange& index_range) {
                 util::check(
                         std::holds_alternative<stream::TimeseriesIndex>(index),
                         "Cannot partition by time when a rowcount-indexed frame was supplied"
                 );
-                queries.emplace_back(create_index_filter<ContainerType>(
-                        IndexRange{index_range}, dynamic_schema, column_groups, false
-                ));
+                queries.emplace_back(create_index_filter(IndexRange{index_range}, dynamic_schema, column_groups, false)
+                );
             },
             [&](const auto&) {
                 util::variant_match(
                         index,
                         [&](const stream::TimeseriesIndex&) {
-                            queries.emplace_back(create_index_filter<ContainerType>(
-                                    IndexRange{index_range}, dynamic_schema, column_groups, false
-                            ));
+                            queries.emplace_back(
+                                    create_index_filter(IndexRange{index_range}, dynamic_schema, column_groups, false)
+                            );
                         },
                         [&](const IndexRange& index_range) {
                             util::check(
                                     std::holds_alternative<stream::TimeseriesIndex>(index),
                                     "Cannot partition by time when a rowcount-indexed frame was supplied"
                             );
-                            queries.emplace_back(create_index_filter<ContainerType>(
-                                    IndexRange{index_range}, dynamic_schema, column_groups, false
-                            ));
+                            queries.emplace_back(
+                                    create_index_filter(IndexRange{index_range}, dynamic_schema, column_groups, false)
+                            );
                         },
                         [&](const auto&) {
                             util::variant_match(
                                     index,
                                     [&](const stream::TimeseriesIndex&) {
-                                        queries.emplace_back(create_index_filter<ContainerType>(
+                                        queries.emplace_back(create_index_filter(
                                                 IndexRange{index_range}, dynamic_schema, column_groups, false
                                         ));
                                     },
@@ -369,7 +354,7 @@ inline std::vector<FilterQuery<ContainerType>> build_update_query_filters(
                                                 std::get<NumericId>(index_range.start_),
                                                 std::get<NumericIndex>(index_range.end_)
                                         };
-                                        queries.emplace_back(create_row_filter<ContainerType>(std::move(row_range)));
+                                        queries.emplace_back(create_row_filter(std::move(row_range)));
                                     },
                                     [&](const auto&) {}
                             );

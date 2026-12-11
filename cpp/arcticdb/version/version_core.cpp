@@ -1000,7 +1000,7 @@ VersionedItem delete_range_impl(
             "Delete in range will not work as expected with a non-timeseries index"
     );
 
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries = build_update_query_filters<index::IndexSegmentReader>(
+    std::vector<FilterQuery> queries = build_update_query_filters(
             query.row_filter, index, index_range, dynamic_schema, index_segment_reader.bucketize_dynamic()
     );
     auto combined = combine_filter_functions(queries);
@@ -1094,7 +1094,7 @@ static std::shared_ptr<std::vector<SliceAndKey>> get_keys_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, const InputFrame& frame, const UpdateQuery& query,
         bool dynamic_schema
 ) {
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries = build_update_query_filters<index::IndexSegmentReader>(
+    std::vector<FilterQuery> queries = build_update_query_filters(
             query.row_filter, frame.index, frame.index_range, dynamic_schema, index_segment_reader.bucketize_dynamic()
     );
     return std::make_shared<std::vector<SliceAndKey>>(
@@ -1738,9 +1738,8 @@ static void read_indexed_keys_to_pipeline(
     pipeline_context->set_on_disk_descriptor(tsd.as_stream_descriptor());
 
     const bool dynamic_schema = opt_false(read_options.dynamic_schema());
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, dynamic_schema, bucketize_dynamic
-    );
+    auto queries =
+            get_column_bitset_and_query_functions(read_query, pipeline_context, dynamic_schema, bucketize_dynamic);
 
     if (index_information.column_stats_.has_value()) {
         auto& [data, query_metadata] = *index_information.column_stats_;
