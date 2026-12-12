@@ -25,6 +25,7 @@
 #include <arcticdb/version/snapshot.hpp>
 #include <arcticdb/storage/file/file_store.hpp>
 #include <arcticdb/version/version_functions.hpp>
+#include <arcticdb/codec/default_codecs.hpp>
 
 #include <spdlog/common.h>
 
@@ -1554,6 +1555,7 @@ void write_dataframe_to_file(
     ARCTICDB_SAMPLE(WriteDataframeToFile, 0)
     auto frame =
             convert::py_input_item_to_frame(stream_id, item, norm, user_meta, false, pipelines::SortednessScan::SKIP);
+    py::gil_scoped_release release_gil;
     write_dataframe_to_file_internal(
             stream_id, frame, path, WriteOptions{}, codec::default_lz4_codec(), EncodingVersion::V2
     );
@@ -1564,7 +1566,7 @@ ReadResult read_dataframe_from_file(
         const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
 ) {
 
-    auto release_gil = std::make_unique<py::gil_scoped_release>();
+    py::gil_scoped_release release_gil;
     auto opt_version_and_frame = read_dataframe_from_file_internal(
             stream_id, path, read_query, read_options, codec::default_lz4_codec(), handler_data
     );
