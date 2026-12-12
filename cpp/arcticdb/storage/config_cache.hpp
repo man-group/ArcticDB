@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <arcticdb/entity/protobufs/s3_storage.hpp>
+#include <arcticdb/entity/protobufs/gcp_storage.hpp>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/library.hpp>
