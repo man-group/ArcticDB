@@ -7,9 +7,7 @@
  */
 
 #pragma once
-#include <arcticdb/storage/storage_factory.hpp>
 #include <arcticdb/log/log.hpp>
-#include <arcticdb/util/hash.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/entity/key.hpp>
@@ -17,11 +15,7 @@
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/storage/storages.hpp>
 #include <arcticdb/storage/failure_simulation.hpp>
-#include <arcticdb/storage/single_file_storage.hpp>
 #include <arcticdb/entity/protobufs/storage.hpp>
-#include <arcticdb/util/composite.hpp>
-
-#include <boost/core/noncopyable.hpp>
 
 #ifdef _WIN32
 // Windows #defines DELETE in winnt.h which clashes with OpenMode.DELETE
@@ -146,10 +140,6 @@ class Library {
         storages_->remove(std::move(variant_key), opts);
     }
 
-    [[nodiscard]] std::optional<std::shared_ptr<SingleFileStorage>> get_single_file_storage() const {
-        return storages_->get_single_file_storage();
-    }
-
     bool fast_delete() { return storages_->fast_delete(); }
 
     void cleanup() { storages_->cleanup(); }
@@ -202,13 +192,5 @@ class Library {
     LibraryDescriptor::VariantStoreConfig config_;
     bool storage_fallthrough_ = false;
 };
-
-// for testing only
-inline std::shared_ptr<Library> create_library(
-        const LibraryPath& library_path, OpenMode mode,
-        const std::vector<arcticdb::proto::storage::VariantStorage>& storage_configs
-) {
-    return std::make_shared<Library>(library_path, create_storages(library_path, mode, storage_configs));
-}
 
 } // namespace arcticdb::storage
