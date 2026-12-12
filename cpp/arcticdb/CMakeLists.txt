@@ -645,6 +645,7 @@ set(arcticdb_srcs
         storage/python_bindings_common.cpp
         storage/storage.cpp
         storage/storage_factory.cpp
+        storage/storages.cpp
         storage/store_utils.cpp
         stream/aggregator.cpp
         stream/incompletes.cpp
