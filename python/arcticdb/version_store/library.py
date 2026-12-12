@@ -1644,6 +1644,11 @@ class Library:
         VersionedItem
             Structure containing metadata and version number of the written symbol in the store.
 
+        Raises
+        ------
+        UserInputException
+            If the start of date_range is after its end.
+
         Examples
         --------
 
@@ -1745,6 +1750,8 @@ class Library:
             When duplicate symbols appear in payload.
         ArcticUnsupportedDataTypeException
             If data that is not of NormalizableType appears in any of the payloads.
+        UserInputException
+            If the start of any payload's date_range is after its end. No symbol is updated.
 
         Examples
         ------
