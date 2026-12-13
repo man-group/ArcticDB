@@ -8,39 +8,59 @@
 
 #pragma once
 
-#include <cstddef>
-#include <ostream>
+#include <gtest/gtest-printers.h>
 
-#include <arcticdb/util/hash.hpp>  // TODO: ref_key needs hash to be included. Did I break that?
-#include <arcticdb/entity/ref_key.hpp>
-#include <arcticdb/entity/variant_key.hpp>
+#include <iosfwd>
+#include <string>
+#include <variant>
+
+#include <arcticdb/entity/primitive_types.hpp>
 
 namespace arcticdb {
+enum class FailureType : int;
 class SegmentInMemory;
+
+using StringId = std::string;
+using VariantId = std::variant<NumericId, StringId, UnsignedId>;
+
+namespace entity {
+class AtomKeyImpl;
+class RefKey;
+using VariantKey = std::variant<AtomKeyImpl, RefKey>;
+} // namespace entity
 
 namespace pipelines {
 struct RowRange;
 struct ColRange;
-}
-}
+} // namespace pipelines
+} // namespace arcticdb
 
-#define MAKE_GTEST_FMT_DECL(our_type, fstr)                                                                                 \
+namespace testing::internal {
+
+#define MAKE_GTEST_FMT_DECL(our_type)                                                                                  \
     namespace testing::internal {                                                                                      \
-    void PrintTo(const our_type& val, ::std::ostream* os); \
+    template<>                                                                                                         \
+    class UniversalPrinter<our_type> {                                                                                 \
+      public:                                                                                                          \
+        static void Print(const our_type& val, ::std::ostream* os);                                                    \
+    };                                                                                                                 \
     }
 
 #define MAKE_GTEST_FMT(our_type, fstr)                                                                                 \
-    namespace testing::internal {                                                                                      \
-    void PrintTo(const our_type& val, ::std::ostream* os) { fmt::print(*os, fstr, val); } \
+    void testing::internal::UniversalPrinter<our_type>::Print(const our_type& val, ::std::ostream* os) {               \
+        fmt::print(*os, fstr, val);                                                                                    \
     }
 
-MAKE_GTEST_FMT_DECL(arcticdb::entity::RefKey, "{}")
-MAKE_GTEST_FMT_DECL(arcticdb::entity::AtomKeyImpl, "{}")
-MAKE_GTEST_FMT_DECL(arcticdb::entity::VariantKey, "VariantKey({})")
-MAKE_GTEST_FMT_DECL(arcticdb::VariantId, "VariantId({})")
-MAKE_GTEST_FMT_DECL(arcticdb::SegmentInMemory, "{}")
-MAKE_GTEST_FMT_DECL(arcticdb::pipelines::RowRange, "{}")
-MAKE_GTEST_FMT_DECL(arcticdb::pipelines::ColRange, "{}")
+} // namespace testing::internal
+
+MAKE_GTEST_FMT_DECL(arcticdb::entity::RefKey)
+MAKE_GTEST_FMT_DECL(arcticdb::entity::AtomKeyImpl)
+MAKE_GTEST_FMT_DECL(arcticdb::entity::VariantKey)
+MAKE_GTEST_FMT_DECL(arcticdb::VariantId)
+MAKE_GTEST_FMT_DECL(arcticdb::SegmentInMemory)
+MAKE_GTEST_FMT_DECL(arcticdb::pipelines::RowRange)
+MAKE_GTEST_FMT_DECL(arcticdb::pipelines::ColRange)
+MAKE_GTEST_FMT_DECL(arcticdb::FailureType)
 
 // FUTURE (C++20): with capabilities, we can write a generic PrintTo that covers all fmt::format-able types that is
 // not ambiguous with the built-in
