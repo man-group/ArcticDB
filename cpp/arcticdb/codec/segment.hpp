@@ -9,10 +9,13 @@
 #pragma once
 
 #include <arcticdb/codec/segment_header.hpp>
-#include <arcticdb/entity/protobufs/encoding.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/util/variant_buffer.hpp>
 #include <any>
+
+namespace arcticc::pb2::encoding_pb2 {
+class SegmentHeader;
+}
 
 namespace arcticdb {
 
@@ -24,10 +27,10 @@ struct SegmentCompressedSize {
     size_t body_size_ = 0U;
 };
 
-SegmentCompressedSize compressed(const arcticdb::proto::encoding::SegmentHeader& seg_hdr);
+SegmentCompressedSize compressed(const arcticc::pb2::encoding_pb2::SegmentHeader& seg_hdr);
 } // namespace segment_size
 
-arcticdb::proto::encoding::SegmentHeader generate_v1_header(const SegmentHeader& header, const StreamDescriptor& desc);
+arcticc::pb2::encoding_pb2::SegmentHeader generate_v1_header(const SegmentHeader& header, const StreamDescriptor& desc);
 
 static constexpr uint16_t HEADER_VERSION_V1 = 1;
 static constexpr uint16_t HEADER_VERSION_V2 = 2;
@@ -42,49 +45,22 @@ void set_body_fields(SegmentHeader& seg_hdr, const uint8_t* src);
  */
 class Segment {
   public:
-    Segment() = default;
+    Segment();
 
     Segment(SegmentHeader&& header, std::shared_ptr<Buffer> buffer, std::shared_ptr<SegmentDescriptorImpl> data,
-            std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size) :
-        header_(std::move(header)),
-        buffer_(std::move(buffer)),
-        desc_(std::move(data), std::move(fields), std::move(stream_id)),
-        size_(size) {}
+            std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size);
 
     Segment(SegmentHeader&& header, BufferView buffer, std::shared_ptr<SegmentDescriptorImpl> data,
-            std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size) :
-        header_(std::move(header)),
-        buffer_(buffer),
-        desc_(std::move(data), std::move(fields), std::move(stream_id)),
-        size_(size) {}
+            std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size);
 
     Segment(SegmentHeader&& header, VariantBuffer&& buffer, std::shared_ptr<SegmentDescriptorImpl> data,
-            std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size) :
-        header_(std::move(header)),
-        buffer_(std::move(buffer)),
-        desc_(std::move(data), std::move(fields), std::move(stream_id)),
-        size_(size) {}
+            std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size);
 
-    Segment(Segment&& that) noexcept {
-        using std::swap;
-        swap(header_, that.header_);
-        swap(desc_, that.desc_);
-        swap(keepalive_, that.keepalive_);
-        swap(size_, that.size_);
-        buffer_.move_buffer(std::move(that.buffer_));
-    }
+    Segment(Segment&& that) noexcept;
 
-    Segment& operator=(Segment&& that) noexcept {
-        using std::swap;
-        swap(header_, that.header_);
-        swap(desc_, that.desc_);
-        swap(keepalive_, that.keepalive_);
-        swap(size_, that.size_);
-        buffer_.move_buffer(std::move(that.buffer_));
-        return *this;
-    }
+    Segment& operator=(Segment&& that) noexcept;
 
-    ~Segment() = default;
+    ~Segment();
 
     static Segment from_buffer(const std::shared_ptr<Buffer>& buf);
 
@@ -109,7 +85,7 @@ class Segment {
         return *size_;
     }
 
-    const arcticdb::proto::encoding::SegmentHeader& generate_header_proto();
+    const arcticc::pb2::encoding_pb2::SegmentHeader& generate_header_proto();
 
     [[nodiscard]] size_t proto_size() {
         util::check(static_cast<bool>(proto_), "Proto has not been generated");
@@ -175,17 +151,9 @@ class Segment {
 
   private:
     Segment(SegmentHeader&& header, std::shared_ptr<Buffer> buffer, std::shared_ptr<SegmentDescriptorImpl> data,
-            std::shared_ptr<FieldCollection> fields, StreamId stream_id) :
-        header_(std::move(header)),
-        buffer_(std::move(buffer)),
-        desc_(std::move(data), std::move(fields), std::move(stream_id)) {}
+            std::shared_ptr<FieldCollection> fields, StreamId stream_id);
 
-    Segment(SegmentHeader&& header, VariantBuffer&& buffer, StreamDescriptor&& desc,
-            const std::optional<size_t>& size) :
-        header_(std::move(header)),
-        buffer_(std::move(buffer)),
-        desc_(std::move(desc)),
-        size_(size) {}
+    Segment(SegmentHeader&& header, VariantBuffer&& buffer, StreamDescriptor&& desc, const std::optional<size_t>& size);
 
     std::tuple<uint8_t*, size_t, std::unique_ptr<Buffer>> serialize_v1_header_to_buffer(size_t total_hdr_size);
     std::pair<uint8_t*, size_t> serialize_v1_header_in_place(size_t total_header_size);
@@ -197,7 +165,7 @@ class Segment {
     VariantBuffer buffer_;
     StreamDescriptor desc_;
     std::any keepalive_;
-    std::unique_ptr<arcticdb::proto::encoding::SegmentHeader> proto_;
+    std::unique_ptr<arcticc::pb2::encoding_pb2::SegmentHeader> proto_;
     size_t proto_size_ = 0UL;
     std::optional<size_t> size_;
 };
