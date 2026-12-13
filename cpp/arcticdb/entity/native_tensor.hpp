@@ -13,9 +13,10 @@
 #include <arcticdb/util/magic_num.hpp>
 #include <arcticdb/util/type_traits.hpp>
 
-// for std::accumulate
-#include <numeric>
+#include <algorithm>
+#include <numeric> // for std::accumulate
 #include <span>
+#include <utility>
 
 namespace arcticdb::entity {
 
