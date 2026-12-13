@@ -12,5 +12,8 @@
 - Tests in `TestUpdateWithDateRange` (`python/tests/unit/arcticdb/version_store/test_update.py`), parametrised over
   batch/non-batch: reversed range, reversed range with `upsert` on a missing symbol, ranges reversed only as UTC
   instants across timezones, and a single-point range that must still succeed.
+- `test_arrow_writes.py`: removed the `start_gt_end` case from `DATE_RANGE_BOUNDS`; it only checked Arrow/pandas
+  parity for the old silent behaviour. Replaced by `test_update_with_reversed_date_range_raises` (PyArrow/Polars input,
+  naive and tz-aware), asserting `UserInputException` and that no version is written.
 - `Raises` sections added to the `update` / `update_batch` docstrings.
 - Possible follow-up: `delete(date_range=...)` has no ordering check either.

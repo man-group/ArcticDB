@@ -1312,8 +1312,31 @@ DATE_RANGE_BOUNDS = [
     pytest.param("2025-01-03", "2025-01-03 12:00:00", id="exact_left_boundary"),
     pytest.param("2025-01-03 12:00:00", "2025-01-04 23:00:00", id="exact_right_boundary"),
     pytest.param("2025-01-03 06:00:00", "2025-01-03 18:00:00", id="intraday"),
-    pytest.param("2025-01-04", "2025-01-03", id="start_gt_end"),
 ]
+
+
+@pytest.mark.parametrize("index_tz", [None, "Etc/UTC", "America/New_York"])
+def test_update_with_reversed_date_range_raises(in_memory_version_store_arrow, index_tz, arrow_output_format):
+    lib = in_memory_version_store_arrow
+    sym = "test_update_with_reversed_date_range_raises"
+    ts_type = pa.timestamp("ns", tz=index_tz)
+    write_table = pa.table(
+        {
+            "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=6, tz=index_tz), type=ts_type),
+            "col0": pa.array(list(range(6)), pa.int64()),
+        }
+    )
+    lib.write(sym, to_format(write_table, arrow_output_format), index_column=True)
+    update_table = pa.table(
+        {
+            "ts": pa.Array.from_pandas(pd.date_range("2025-01-03", periods=2, tz=index_tz), type=ts_type),
+            "col0": pa.array([100, 101], pa.int64()),
+        }
+    )
+    date_range = (pd.Timestamp("2025-01-04", tz=index_tz), pd.Timestamp("2025-01-03", tz=index_tz))
+    with pytest.raises(UserInputException):
+        lib.update(sym, to_format(update_table, arrow_output_format), date_range=date_range)
+    assert len(lib.list_versions(sym)) == 1
 
 
 @pytest.mark.parametrize("start, end", DATE_RANGE_BOUNDS)
