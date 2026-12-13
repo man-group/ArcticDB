@@ -316,25 +316,22 @@ inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&
 // 1: key is the column name to aggregate, value is the aggregation operator. Output column name will be the same as
 // input column name 2: key is the column name to output, value is a pair where the first element is the input column
 // name, and the second element is the aggregation operator These 2 styles can be mixed and matched
-inline std::vector<NamedAggregator> named_aggregators_from_dict(
-        std::unordered_map<std::string, std::variant<std::string, std::pair<std::string, std::string>>>&& aggregations
-) {
+// Iterates the Python dict directly so the aggregators, and therefore the output columns, follow its insertion order
+inline std::vector<NamedAggregator> named_aggregators_from_dict(const py::dict& aggregations) {
     std::vector<NamedAggregator> named_aggregators;
     named_aggregators.reserve(aggregations.size());
-    for (auto& [output_column_name, var_agg_named_agg] : aggregations) {
-        util::variant_match(
-                std::move(var_agg_named_agg),
-                [&](std::string&& agg_operator) {
-                    named_aggregators.emplace_back(std::move(agg_operator), output_column_name, output_column_name);
-                },
-                [&](std::pair<std::string, std::string>&& input_col_and_agg) {
-                    named_aggregators.emplace_back(
-                            std::move(input_col_and_agg.second),
-                            std::move(input_col_and_agg.first),
-                            std::move(output_column_name)
-                    );
-                }
-        );
+    for (const auto& [key, value] : aggregations) {
+        auto output_column_name = key.cast<std::string>();
+        if (py::isinstance<py::str>(value)) {
+            named_aggregators.emplace_back(value.cast<std::string>(), output_column_name, output_column_name);
+        } else {
+            const auto input_col_and_agg = value.cast<py::tuple>();
+            named_aggregators.emplace_back(
+                    input_col_and_agg[1].cast<std::string>(),
+                    input_col_and_agg[0].cast<std::string>(),
+                    output_column_name
+            );
+        }
     }
     return named_aggregators;
 }

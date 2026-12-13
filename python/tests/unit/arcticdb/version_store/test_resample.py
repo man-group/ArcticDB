@@ -1529,3 +1529,22 @@ class TestResampleDynamicSchema:
             label="left",
             expected_types=expected_types,
         )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_resampling_output_column_order_matches_aggregation_dict(lmdb_version_store_v1, any_output_format, reverse):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    sym = "test_resampling_output_column_order_matches_aggregation_dict"
+    idx = pd.date_range("2024-01-01", periods=240, freq="min")
+    df = pd.DataFrame({"a": np.arange(240, dtype=np.float64), "b": np.arange(240, dtype=np.int64)}, index=idx)
+    lib.write(sym, df)
+    items = [(f"{col}_{agg}", (col, agg)) for agg in ALL_AGGREGATIONS for col in ("b", "a")]
+    if reverse:
+        items.reverse()
+    aggregations = dict(items)
+    q = QueryBuilder().resample("1h").agg(aggregations)
+    received = lib.read(sym, query_builder=q).data
+    assert list(received.columns) == list(aggregations)
+    expected = df.resample("1h").agg(None, **aggregations)
+    assert_frame_equal(expected, received, check_dtype=False)
