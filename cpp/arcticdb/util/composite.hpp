@@ -16,6 +16,7 @@
 #include <folly/container/Enumerate.h>
 #include <boost/iterator/iterator_facade.hpp>
 
+#include <algorithm>
 #include <variant>
 #include <vector>
 #include <numeric>
