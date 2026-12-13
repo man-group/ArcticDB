@@ -10,6 +10,7 @@
 #include <arcticdb/entity/protobuf_mappings.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/entity/timeseries_descriptor.hpp>
+#include <arcticdb/entity/types_proto.hpp>
 
 namespace arcticdb {
 

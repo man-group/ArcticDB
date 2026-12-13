@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/entity/frame_schema.hpp>
 #include <arcticdb/entity/output_format.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/util/preprocess.hpp>

@@ -10,6 +10,7 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include <arcticdb/entity/frame_schema.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/util/string_utils.hpp>
 
