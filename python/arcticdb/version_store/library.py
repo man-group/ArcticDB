@@ -2862,6 +2862,13 @@ class Library:
             Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
             library configuration (defaults to False).
 
+        Raises
+        ------
+        ArcticInvalidApiUsageException
+            If date_range is None.
+        UserInputException
+            If the start of date_range is after its end.
+
         Examples
         --------
         >>> df = pd.DataFrame({"column": [5, 6, 7, 8]}, index=pd.date_range(start="1/1/2018", end="1/4/2018"))

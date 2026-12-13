@@ -3480,6 +3480,11 @@ class NativeVersionStore:
             least one snapshot).
         prune_previous_versions : `Optional[bool]`, default=False
             Remove previous versions from version list. Uses library default if left as None.
+
+        Raises
+        ------
+        UserInputException
+            If the start of date_range is after its end.
         """
         self._validate_kwargs(
             "delete",
@@ -3499,8 +3504,11 @@ class NativeVersionStore:
                 prune_previous_version = resolve_defaults(
                     "prune_previous_version", proto_cfg, global_default=False, **kwargs
                 )
+            start, end = normalize_dt_range_to_ts(date_range)
+            if start > end:
+                raise UserInputException(f"delete date_range start ({start}) must not be after its end ({end})")
             update_query = _PythonVersionStoreUpdateQuery()
-            update_query.row_filter = _normalize_dt_range(date_range)
+            update_query.row_filter = _IndexRange(start.value, end.value)
             self.version_store.delete_range(symbol, update_query, dynamic_schema, prune_previous_version)
 
         else:
