@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/entity/frame_schema.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 
 namespace arcticdb::pipelines::index {

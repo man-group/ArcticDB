@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/entity/protobufs/encoding.hpp>
+#include <arcticdb/entity/types_proto.hpp>
 #include <arcticdb/codec/segment.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/stream/protobuf_mappings.hpp>
@@ -148,6 +150,20 @@ struct DeserializedSegmentData {
     StreamId stream_id_;
 };
 
+static FieldCollection field_collection_from_proto(
+        const google::protobuf::RepeatedPtrField<arcticdb::proto::descriptors::StreamDescriptor_FieldDescriptor>& fields
+) {
+    std::size_t total_data_bytes = 0;
+    for (const auto& field : fields)
+        total_data_bytes += Field::calc_size(field.name());
+
+    FieldCollection output(fields.size(), total_data_bytes);
+    for (const auto& field : fields)
+        output.add_field(type_desc_from_proto(field.type_desc()), field.name());
+
+    return output;
+}
+
 static DeserializedSegmentData decode_header_and_fields(const uint8_t*& src, bool copy_data) {
     util::check(src != nullptr, "Got null data ptr from segment");
     auto* fixed_hdr = reinterpret_cast<const FixedHeader*>(src);
@@ -233,6 +249,71 @@ void set_body_fields(SegmentHeader& seg_hdr, const uint8_t* src) {
         seg_hdr.set_body_fields(std::move(encoded_fields));
     }
 }
+
+Segment::Segment() = default;
+Segment::~Segment() = default;
+
+Segment::Segment(
+        SegmentHeader&& header, std::shared_ptr<Buffer> buffer, std::shared_ptr<SegmentDescriptorImpl> data,
+        std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size
+) :
+    header_(std::move(header)),
+    buffer_(std::move(buffer)),
+    desc_(std::move(data), std::move(fields), std::move(stream_id)),
+    size_(size) {}
+
+Segment::Segment(
+        SegmentHeader&& header, BufferView buffer, std::shared_ptr<SegmentDescriptorImpl> data,
+        std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size
+) :
+    header_(std::move(header)),
+    buffer_(buffer),
+    desc_(std::move(data), std::move(fields), std::move(stream_id)),
+    size_(size) {}
+
+Segment::Segment(
+        SegmentHeader&& header, VariantBuffer&& buffer, std::shared_ptr<SegmentDescriptorImpl> data,
+        std::shared_ptr<FieldCollection> fields, StreamId stream_id, size_t size
+) :
+    header_(std::move(header)),
+    buffer_(std::move(buffer)),
+    desc_(std::move(data), std::move(fields), std::move(stream_id)),
+    size_(size) {}
+
+Segment::Segment(Segment&& that) noexcept {
+    using std::swap;
+    swap(header_, that.header_);
+    swap(desc_, that.desc_);
+    swap(keepalive_, that.keepalive_);
+    swap(size_, that.size_);
+    buffer_.move_buffer(std::move(that.buffer_));
+}
+
+Segment& Segment::operator=(Segment&& that) noexcept {
+    using std::swap;
+    swap(header_, that.header_);
+    swap(desc_, that.desc_);
+    swap(keepalive_, that.keepalive_);
+    swap(size_, that.size_);
+    buffer_.move_buffer(std::move(that.buffer_));
+    return *this;
+}
+
+Segment::Segment(
+        SegmentHeader&& header, std::shared_ptr<Buffer> buffer, std::shared_ptr<SegmentDescriptorImpl> data,
+        std::shared_ptr<FieldCollection> fields, StreamId stream_id
+) :
+    header_(std::move(header)),
+    buffer_(std::move(buffer)),
+    desc_(std::move(data), std::move(fields), std::move(stream_id)) {}
+
+Segment::Segment(
+        SegmentHeader&& header, VariantBuffer&& buffer, StreamDescriptor&& desc, const std::optional<size_t>& size
+) :
+    header_(std::move(header)),
+    buffer_(std::move(buffer)),
+    desc_(std::move(desc)),
+    size_(size) {}
 
 Segment Segment::from_bytes(const std::uint8_t* src, std::size_t readable_size, bool copy_data /* = false */) {
     ARCTICDB_SAMPLE(SegmentFromBytes, 0)

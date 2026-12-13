@@ -267,33 +267,7 @@ struct EncodedFieldImpl : public EncodedField {
 
     [[nodiscard]] EncodedBlockCollection values() const { return {*this, false}; }
 
-    void validate() const {
-        size_t shapes_count = 0;
-        for (const auto& shape : shapes()) {
-            util::check(shape.is_shape_, "Expected shape to have is_shape_set");
-            util::check(shape.codecs_[0].codec_ != Codec::UNKNOWN, "Unknown shape codec");
-            ++shapes_count;
-        }
-        util::check(
-                shapes_count == static_cast<size_t>(shapes_size()),
-                "Shape size mismatch: {} != {}",
-                shapes_count,
-                shapes_size()
-        );
-
-        size_t values_count = 0;
-        for (const auto& value : values()) {
-            util::check(!value.is_shape_, "Value has is_shape set");
-            util::check(value.codec().codec_type() != Codec::UNKNOWN, "Unknown codec in block {}", values_count);
-            ++values_count;
-        }
-        util::check(
-                values_count == static_cast<size_t>(values_size()),
-                "Shape size mismatch: {} != {}",
-                values_count,
-                values_size()
-        );
-    }
+    void validate() const;
 
     EncodedBlock* add_shapes() {
         auto block = new (blocks() + (shapes_count_ * size_t{2})) EncodedBlock{true};

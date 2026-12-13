@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/entity/field_collection.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 
