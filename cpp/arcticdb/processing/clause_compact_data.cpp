@@ -21,7 +21,7 @@
 
 namespace arcticdb {
 
-CompactDataClause::CompactDataClause(uint64_t rows_per_segment, std::shared_ptr<InputFrame> frame) :
+CompactDataClause::CompactDataClause(uint64_t rows_per_segment, std::shared_ptr<pipelines::InputFrame> frame) :
     rows_per_segment_(rows_per_segment) {
     if (frame && frame->num_rows > 0) {
         frame_ = std::move(frame);
@@ -33,8 +33,8 @@ CompactDataClause::CompactDataClause(uint64_t rows_per_segment, std::shared_ptr<
     clause_info_.can_combine_with_column_selection_ = false;
 }
 
-bool CompactDataClause::row_ranges_all_acceptable_lengths(const std::set<RowRange>& row_ranges) const {
-    return std::ranges::all_of(row_ranges, [this](const RowRange& row_range) {
+bool CompactDataClause::row_ranges_all_acceptable_lengths(const std::set<pipelines::RowRange>& row_ranges) const {
+    return std::ranges::all_of(row_ranges, [this](const pipelines::RowRange& row_range) {
         return min_rows_per_segment_ <= row_range.diff() && row_range.diff() <= max_rows_per_segment_;
     });
 }
@@ -46,7 +46,8 @@ bool CompactDataClause::row_ranges_all_acceptable_lengths(const std::set<RowRang
 // The output ranges will then either:
 // - Discarded from the set of segments to process if they are in the input ranges, as they do not need to change
 // - Passed to process to be combined/split as appropriate
-std::set<RowRange> CompactDataClause::structure_row_ranges(const std::set<RowRange>& row_ranges) const {
+std::set<pipelines::RowRange> CompactDataClause::structure_row_ranges(const std::set<pipelines::RowRange>& row_ranges
+) const {
     if (row_ranges.empty()) {
         return {};
     }
@@ -54,8 +55,8 @@ std::set<RowRange> CompactDataClause::structure_row_ranges(const std::set<RowRan
     // If possible, keep adding more to get as close as possible to rows_per_segment_
     // If it is necessary to get above min_rows_per_segment_ in a slice, we may have to exceed max_rows_per_segment_
     // In this case, CompactDataClause::process will split into multiple row slices
-    std::set<RowRange> res;
-    RowRange current = *row_ranges.cbegin();
+    std::set<pipelines::RowRange> res;
+    pipelines::RowRange current = *row_ranges.cbegin();
     for (auto row_range = std::next(row_ranges.cbegin()); row_range != row_ranges.cend(); ++row_range) {
         const bool current_below_min_rows_per_segment = current.diff() < min_rows_per_segment_;
         const bool below_rows_per_segment_with_this_slice = current.diff() + row_range->diff() <= rows_per_segment_;
@@ -99,7 +100,7 @@ std::vector<std::vector<size_t>> CompactDataClause::structure_for_processing(std
 ) {
     log::version().debug("CompactDataClause structuring {} data keys for processing", ranges_and_keys.size());
     // Extract the unique row ranges
-    std::set<RowRange> row_ranges;
+    std::set<pipelines::RowRange> row_ranges;
     for (const auto& range_and_key : ranges_and_keys) {
         row_ranges.insert(range_and_key.row_range());
     }
@@ -184,9 +185,10 @@ std::vector<std::vector<EntityId>> CompactDataClause::structure_for_processing(s
 std::vector<EntityId> CompactDataClause::process(std::vector<EntityId>&& entity_ids) const {
     auto input_segment_count = entity_ids.size();
     util::check(input_segment_count != 0, "Unexpected empty entity_ids in CompactDataClause::process");
-    auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-            *component_manager_, entity_ids
-    );
+    auto proc = gather_entities<
+            std::shared_ptr<SegmentInMemory>,
+            std::shared_ptr<pipelines::RowRange>,
+            std::shared_ptr<pipelines::ColRange>>(*component_manager_, entity_ids);
     auto col_range_start = proc.col_ranges_->front()->first;
     log::version().debug(
             "CompactDataClause processing {} segments with starting column {} and with row ranges spanning [{:d}, "
@@ -207,15 +209,17 @@ std::vector<EntityId> CompactDataClause::process(std::vector<EntityId>&& entity_
     segments = reslicer.reslice_segments(std::move(segments));
 
     std::vector<std::shared_ptr<SegmentInMemory>> segment_ptrs = util::extract_to_pointers(std::move(segments));
-    std::vector<std::shared_ptr<RowRange>> row_ranges;
-    std::vector<std::shared_ptr<ColRange>> col_ranges;
+    std::vector<std::shared_ptr<pipelines::RowRange>> row_ranges;
+    std::vector<std::shared_ptr<pipelines::ColRange>> col_ranges;
     auto row_range_start = proc.row_ranges_->front()->first;
     const auto index_field_count = segment_ptrs.front()->descriptor().index().field_count();
     for (const auto& segment : segment_ptrs) {
-        col_ranges.emplace_back(std::make_shared<ColRange>(
+        col_ranges.emplace_back(std::make_shared<pipelines::ColRange>(
                 col_range_start, col_range_start + segment->num_columns() - index_field_count
         ));
-        row_ranges.emplace_back(std::make_shared<RowRange>(row_range_start, row_range_start + segment->row_count()));
+        row_ranges.emplace_back(
+                std::make_shared<pipelines::RowRange>(row_range_start, row_range_start + segment->row_count())
+        );
         row_range_start += segment->row_count();
     }
     proc.set_segments(std::move(segment_ptrs));
@@ -258,15 +262,15 @@ void CompactDataClause::add_segment_from_frame(
     //   parallelised if we do it later
     // - If no compaction of existing data is needed, there is no obvious set of entity ids to call
     //   CompactDataClause::process with to slice+write the frame
-    const SpecificSlicer slicer{
-            {RowRange{frame_->offset, frame_->offset + (row_count - total_rows_without_frame)}},
-            {ColRange{
+    const pipelines::SpecificSlicer slicer{
+            {pipelines::RowRange{frame_->offset, frame_->offset + (row_count - total_rows_without_frame)}},
+            {pipelines::ColRange{
                     col_range_start, dynamic_schema_ ? frame_->desc().field_count() : proc.col_ranges_->front()->second
             }}
     };
     // There is a check in SpecificSlicer that exactly 1 slice will be produced in this case
     auto frame_slice = slicer(*frame_)[0];
-    WriteToSegmentTask write_to_segment_task{frame_, std::move(frame_slice)};
+    pipelines::WriteToSegmentTask write_to_segment_task{frame_, std::move(frame_slice)};
     segments.emplace_back(std::get<SegmentInMemory>(write_to_segment_task()));
 }
 

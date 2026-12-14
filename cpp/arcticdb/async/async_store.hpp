@@ -471,7 +471,7 @@ class AsyncStore : public Store {
             const auto key = ranges_and_key.key_;
             return read_compressed(key, storage::ReadKeyOpts{})
                     .thenValueInline([ranges_and_key](storage::KeySegmentPair&& key_segment) mutable {
-                        return SegmentAndSlice{std::move(ranges_and_key), key_segment.segment_ptr()};
+                        return pipelines::SegmentAndSlice{std::move(ranges_and_key), key_segment.segment_ptr()};
                     });
         };
     }
@@ -485,7 +485,7 @@ class AsyncStore : public Store {
         return res;
     }
 
-    SliceAndKey write_if_new(std::pair<DeDupLookupResult, FrameSlice>&& item) {
+    SliceAndKey write_if_new(std::pair<DeDupLookupResult, pipelines::FrameSlice>&& item) {
         auto [dedup_lookup, slice] = std::move(item);
         return util::variant_match(
                 std::move(dedup_lookup),
@@ -507,14 +507,16 @@ class AsyncStore : public Store {
                     auto key_seg = EncodeAtomTask{
                             std::move(key), ClockType::nanos_since_epoch(), std::move(seg), codec_, encoding_version_
                     }();
-                    return std::pair<storage::KeySegmentPair, FrameSlice>(std::move(key_seg), std::move(slice));
+                    return std::pair<storage::KeySegmentPair, pipelines::FrameSlice>(
+                            std::move(key_seg), std::move(slice)
+                    );
                 })
                 .thenValue([de_dup_map](auto&& ks) -> std::pair<DeDupLookupResult, pipelines::FrameSlice> {
                     auto& [key_seg, slice] = ks;
                     return std::pair{lookup_match_in_dedup_map(de_dup_map, key_seg), std::move(slice)};
                 })
                 .via(&async::io_executor())
-                .thenValue([this](std::pair<DeDupLookupResult, FrameSlice>&& item) {
+                .thenValue([this](std::pair<DeDupLookupResult, pipelines::FrameSlice>&& item) {
                     return write_if_new(std::move(item));
                 });
     }

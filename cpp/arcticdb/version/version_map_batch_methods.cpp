@@ -18,7 +18,7 @@ StreamVersionData::StreamVersionData(const pipelines::VersionQuery& version_quer
 void StreamVersionData::react(const pipelines::VersionQuery& version_query) {
     util::variant_match(
             version_query.content_,
-            [](const std::shared_ptr<PreloadedIndexQuery>&) {
+            [](const std::shared_ptr<pipelines::PreloadedIndexQuery>&) {
                 util::raise_rte("_collect_schema() not yet supported with batch methods");
             },
             [this](const auto& query) { do_react(query); }
@@ -222,7 +222,7 @@ std::vector<folly::Future<VersionQueryResult>> batch_get_versions_async(
 
         // Preloaded indexes need no version-map lookup.
         // Do not include them in ordinary lookup strategies or counts
-        if (std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(version_query.content_)) {
+        if (std::holds_alternative<std::shared_ptr<pipelines::PreloadedIndexQuery>>(version_query.content_)) {
             continue;
         }
 
@@ -250,7 +250,8 @@ std::vector<folly::Future<VersionQueryResult>> batch_get_versions_async(
     for (const auto& symbol : folly::enumerate(symbols)) {
         auto version_query = version_queries[symbol.index];
 
-        if (const auto* preloaded = std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+        if (const auto* preloaded =
+                    std::get_if<std::shared_ptr<pipelines::PreloadedIndexQuery>>(&version_query.content_)) {
             util::check(*preloaded != nullptr, "Missing preloaded index for symbol {}", *symbol);
             util::check(
                     (*preloaded)->index_key_.id() == *symbol,

@@ -51,8 +51,8 @@ std::vector<EntityId> RenameColumnsClause::process(std::vector<EntityId>&& entit
     );
     auto [segments, row_ranges, col_ranges, atom_keys] = component_manager_->get_components_and_decrement_refcount<
             std::shared_ptr<Segment>,
-            std::shared_ptr<RowRange>,
-            std::shared_ptr<ColRange>,
+            std::shared_ptr<pipelines::RowRange>,
+            std::shared_ptr<pipelines::ColRange>,
             std::shared_ptr<AtomKey>>(entity_ids);
     auto& segment = segments.at(0);
     // Renaming columns without decoding with V2 is much more complicated than with V1, and no data is written with this

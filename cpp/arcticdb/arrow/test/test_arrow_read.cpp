@@ -410,7 +410,7 @@ TEST_F(ArrowReadStore, ReadTruncatedAtBothEndsAcrossSegments) {
     read_options.set_output_config(ArrowOutputConfig{});
     for (bool use_date_range : {true, false}) {
         SCOPED_TRACE(fmt::format("use_date_range {}", use_date_range));
-        auto read_query = std::make_shared<ReadQuery>();
+        auto read_query = std::make_shared<pipelines::ReadQuery>();
         if (use_date_range)
             read_query->index_range = IndexRange(timestamp(kFirstRow), timestamp(kLastRow));
         else

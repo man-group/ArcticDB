@@ -388,9 +388,11 @@ std::vector<ColumnStatsValues> ColumnStatsData::values_for_column(
     return result;
 }
 
-FilterQuery create_column_stats_filter(ColumnStatsData&& column_stats_data, ExpressionContext&& expression_context) {
+pipelines::FilterQuery create_column_stats_filter(
+        ColumnStatsData&& column_stats_data, ExpressionContext&& expression_context
+) {
     return [column_stats_data = std::move(column_stats_data), expression_context = std::move(expression_context)](
-                   const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input
+                   const pipelines::index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input
            ) mutable {
         using namespace pipelines::index;
 
@@ -412,7 +414,7 @@ FilterQuery create_column_stats_filter(ColumnStatsData&& column_stats_data, Expr
                 continue;
             }
             total_count++;
-            row_indices.emplace_back(column_stats_data.find_row(slice_row_range_at(isr, row)));
+            row_indices.emplace_back(column_stats_data.find_row(pipelines::slice_row_range_at(isr, row)));
         }
         util::check(row_indices.size() == isr.size(), "Expected row_indices.size() == isr.size()");
 
@@ -536,7 +538,7 @@ namespace {
 // This is a single RowRange spanning all the row ranges that survived build_row_read_query_filters,
 // narrowed by a DateRangeClause if the query had one. Empty if nothing survived.
 pipelines::RowRange row_window_of_interest(
-        const index::IndexSegmentReader& isr, const util::BitSet& surviving,
+        const pipelines::index::IndexSegmentReader& isr, const util::BitSet& surviving,
         const std::optional<std::pair<timestamp, timestamp>>& date_range
 ) {
     using namespace pipelines;
@@ -544,7 +546,7 @@ pipelines::RowRange row_window_of_interest(
     auto extend_to = [&window, &isr](size_t row) {
         const auto slice_row_range = slice_row_range_at(isr, row);
         if (window.has_value()) {
-            window = RowRange{
+            window = pipelines::RowRange{
                     std::min(window->first, slice_row_range.first), std::max(window->second, slice_row_range.second)
             };
         } else {
@@ -579,7 +581,7 @@ pipelines::RowRange row_window_of_interest(
 }
 } // namespace
 
-FilterQuery create_column_stats_filter(
+pipelines::FilterQuery create_column_stats_filter(
         std::shared_ptr<Segment> column_stats_compressed, const TimeseriesDescriptor& tsd,
         ColumnStatsQueryMetadata&& query_metadata
 ) {
@@ -590,7 +592,7 @@ FilterQuery create_column_stats_filter(
     return [column_stats_compressed = std::move(column_stats_compressed),
             tsd,
             query_metadata = std::move(query_metadata
-            )](const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input) mutable {
+            )](const pipelines::index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input) mutable {
         std::unique_ptr<util::BitSet> surviving;
         if (input) {
             surviving = std::move(input);

@@ -12,6 +12,7 @@
 #include <arcticdb/processing/clause.hpp>
 
 using namespace arcticdb;
+using namespace arcticdb::pipelines;
 
 // First element is the input, second element is the expected output
 class CompactDataStructureRowRangesFixture
