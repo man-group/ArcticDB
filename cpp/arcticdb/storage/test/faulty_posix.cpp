@@ -24,7 +24,7 @@ namespace arcticdb::storage::file_backed {
 template<typename ResultType>
 ResultType FaultyPosix::propagate_fault_if_exists(SyscallId syscall_id, ResultType true_syscall_result) const {
     std::unique_lock lock(data_mutex_);
-    if (auto itr = faults_.find(syscall_id); itr != faults_.end() && itr->second.empty()) {
+    if (auto itr = faults_.find(syscall_id); itr != faults_.end() && !itr->second.empty()) {
         std::queue<std::optional<PosixError>>& fault_sequence = itr->second;
         const std::optional<PosixError> maybe_error = fault_sequence.front();
         if (!maybe_error)

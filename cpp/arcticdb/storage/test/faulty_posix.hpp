@@ -61,7 +61,7 @@ class FaultyPosix : public PosixInterface {
 
   private:
     // Need to protect class members since APIs will potentially be called from folly futures.
-    std::mutex data_mutex_;
+    mutable std::mutex data_mutex_;
     mutable std::unordered_map<SyscallId, std::queue<std::optional<PosixError>>> faults_;
     mutable std::unordered_set<int> open_file_descriptors_;
     mutable std::unordered_set<int> stale_file_descriptors_;
