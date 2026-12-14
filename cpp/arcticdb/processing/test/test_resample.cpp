@@ -15,6 +15,7 @@
 #include <arcticdb/processing/clause_resample.hpp>
 
 using namespace arcticdb;
+using namespace arcticdb::pipelines;
 
 static auto generate_bucket_boundaries(std::vector<timestamp>&& bucket_boundaries) {
     return [bucket_boundaries = std::move(bucket_boundaries)](

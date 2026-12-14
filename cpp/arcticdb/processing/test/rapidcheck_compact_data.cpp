@@ -17,6 +17,7 @@
 #include <arcticdb/util/collection_utils.hpp>
 
 using namespace arcticdb;
+using namespace arcticdb::pipelines;
 
 class CompactDataFixture : public ::testing::Test {
   protected:

@@ -9,6 +9,7 @@
 #pragma once
 #include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/version/merge_options.hpp>
+#include <arcticdb/util/string_utils.hpp>
 
 #include <optional>
 #include <vector>
@@ -116,7 +117,7 @@ struct MergeUpdateClause {
     /// overlaps with it. The interval is closed in the start and open in the end: [start, end). The key is the row
     /// range rather than the timestamp range because overlapping-window groups can share a timestamp range when
     /// boundary index values repeat.
-    ankerl::unordered_dense::map<RowRange, std::pair<size_t, size_t>> source_start_end_for_row_range_;
+    ankerl::unordered_dense::map<pipelines::RowRange, std::pair<size_t, size_t>> source_start_end_for_row_range_;
     std::pair<size_t, size_t> get_source_start_end(std::span<const ProcessingUnit> row_slice) const;
 
     [[nodiscard]] bool must_structure_by_time_slice() const;

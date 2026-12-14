@@ -23,13 +23,14 @@
 #include <arcticdb/version/version_tasks.hpp>
 
 namespace arcticdb::version_store {
+
 class StreamingReadGenerator {
   public:
     StreamingReadGenerator(
             std::shared_ptr<Store> store, std::shared_ptr<VersionMap> version_map, bool dynamic_schema,
-            const StreamId& stream_id, const VersionQuery& version_query, std::shared_ptr<ReadQuery> read_query,
-            const ReadOptions& read_options, std::optional<uint64_t> prefetch_rows,
-            std::shared_ptr<std::any> handler_data
+            const StreamId& stream_id, const pipelines::VersionQuery& version_query,
+            std::shared_ptr<pipelines::ReadQuery> read_query, const ReadOptions& read_options,
+            std::optional<uint64_t> prefetch_rows, std::shared_ptr<std::any> handler_data
     );
 
     ARCTICDB_MOVE_ONLY_DEFAULT(StreamingReadGenerator);
@@ -40,7 +41,7 @@ class StreamingReadGenerator {
 
   private:
     struct RowSlice {
-        RowRange row_range_;
+        pipelines::RowRange row_range_;
         timestamp start_index_;
         timestamp end_index_;
         std::optional<folly::Future<ReadResult>> opt_read_result_fut_;
@@ -61,8 +62,8 @@ class StreamingReadGenerator {
     std::shared_ptr<VersionMap> version_map_;
     bool dynamic_schema_;
     StreamId stream_id_;
-    VersionQuery version_query_;
-    std::shared_ptr<ReadQuery> read_query_;
+    pipelines::VersionQuery version_query_;
+    std::shared_ptr<pipelines::ReadQuery> read_query_;
     std::shared_ptr<ReadOptions> read_options_;
     std::optional<uint64_t> prefetch_rows_;
     std::shared_ptr<std::any> handler_data_;

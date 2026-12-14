@@ -105,7 +105,7 @@ std::vector<ProcessingUnit> split_by_row_slice(ProcessingUnit&& proc) {
             output.emplace_back(std::move(proc_tmp));
         }
     } else {
-        std::map<RowRange, ProcessingUnit> output_map;
+        std::map<pipelines::RowRange, ProcessingUnit> output_map;
         for (auto [idx, row_range_ptr] : folly::enumerate(*input.row_ranges_)) {
             if (auto it = output_map.find(*row_range_ptr); it != output_map.end()) {
                 it->second.segments_->emplace_back(input.segments_->at(idx));

@@ -15,6 +15,7 @@
 #include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 using namespace arcticdb;
+using namespace arcticdb::pipelines;
 
 namespace {
 

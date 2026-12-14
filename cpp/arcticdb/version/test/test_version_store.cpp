@@ -32,6 +32,12 @@
 #include <optional>
 #include <thread>
 
+using namespace arcticdb;
+using namespace arcticdb::storage;
+using namespace arcticdb::stream;
+using namespace arcticdb::pipelines;
+using namespace arcticdb::version_store;
+
 struct VersionStoreTest : arcticdb::TestStore {
   protected:
     std::string get_name() override { return "test.version_store"; }
@@ -43,11 +49,6 @@ static auto write_version_frame(
         const std::optional<arcticdb::entity::AtomKey>& previous_key = std::nullopt, bool prune_previous = false,
         const std::shared_ptr<arcticdb::DeDupMap>& de_dup_map = std::make_shared<arcticdb::DeDupMap>()
 ) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     SlicingPolicy slicing = FixedSlicer{};
     IndexPartialKey pk{stream_id, v_id};
     auto wrapper = get_test_simple_frame(stream_id, rows, start_val);
@@ -62,11 +63,6 @@ static auto write_version_frame(
 }
 
 TEST(PythonVersionStore, FreesMemory) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     {
         auto version_store = get_test_engine<version_store::PythonVersionStore>();
         write_version_frame({"test_versioned_engine_write"}, 0, version_store, 10);
@@ -76,11 +72,6 @@ TEST(PythonVersionStore, FreesMemory) {
 }
 
 TEST(PythonVersionStore, DeleteDatabase) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     auto [version_store, mock_store] = python_version_store_in_memory();
 
     write_version_frame({"test_versioned_engine_delete"}, 0, version_store, 50, true);
@@ -91,11 +82,6 @@ TEST(PythonVersionStore, DeleteDatabase) {
 }
 
 TEST(PythonVersionStore, WriteWithPruneVersions) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     auto [version_store, mock_store] = python_version_store_in_memory();
 
     write_version_frame({"test_versioned_engine_delete"}, 0, version_store, 30, true);
@@ -105,11 +91,6 @@ TEST(PythonVersionStore, WriteWithPruneVersions) {
 }
 
 TEST(PythonVersionStore, DeleteAllVersions) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     auto [version_store, mock_store] = python_version_store_in_memory();
 
     StreamId stream_id{"test_versioned_engine_delete_sym"};
@@ -227,11 +208,6 @@ TEST(PythonVersionStore, DeleteSnapshotWithoutGil) {
 }
 
 TEST(PythonVersionStore, IterationVsRefWrite) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     auto [version_store, mock_store] = python_version_store_in_memory();
 
     std::string stream_id("test_iter_vs_ref");
@@ -278,12 +254,6 @@ TEST(PythonVersionStore, IterationVsRefWrite) {
 }
 
 TEST_F(VersionStoreTest, SortMerge) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-    using namespace arcticdb::version_store;
-
     size_t count = 0;
 
     std::vector<SegmentToInputFrameAdapter> data;
@@ -324,11 +294,6 @@ TEST_F(VersionStoreTest, SortMerge) {
 }
 
 TEST_F(VersionStoreTest, CompactIncompleteDynamicSchema) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     arcticdb::proto::storage::VersionStoreConfig cfg;
     cfg.CopyFrom(test_store_->cfg());
     cfg.mutable_write_options()->set_dynamic_schema(true);
@@ -408,11 +373,6 @@ TEST_F(VersionStoreTest, CompactIncompleteDynamicSchema) {
 }
 
 TEST_F(VersionStoreTest, CompactIncompleteStaticSchemaIndexed) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     size_t count = 0;
 
     std::vector<SegmentToInputFrameAdapter> data;
@@ -493,11 +453,6 @@ TEST_F(VersionStoreTest, CompactIncompleteStaticSchemaIndexed) {
 }
 
 TEST_F(VersionStoreTest, CompactIncompleteStaticSchemaRowCountIndex) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     size_t count = 0;
 
     std::vector<SegmentToInputFrameAdapter> data;
@@ -564,11 +519,6 @@ TEST_F(VersionStoreTest, CompactIncompleteStaticSchemaRowCountIndex) {
 }
 
 TEST_F(VersionStoreTest, GetIncompleteSymbols) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     std::string stream_id1{"thing1"};
     auto wrapper1 = get_test_simple_frame(stream_id1, 15, 2);
     auto& frame1 = wrapper1.frame_;
@@ -590,11 +540,6 @@ TEST_F(VersionStoreTest, GetIncompleteSymbols) {
 }
 
 TEST_F(VersionStoreTest, StressBatchWrite) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     std::vector<StreamId> symbols;
     std::vector<TestTensorFrame> wrappers;
     std::vector<std::shared_ptr<pipelines::InputFrame>> frames;
@@ -616,11 +561,6 @@ TEST_F(VersionStoreTest, StressBatchWrite) {
 }
 
 TEST_F(VersionStoreTest, StressBatchReadUncompressed) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     std::vector<StreamId> symbols;
     for (int i = 0; i < 10; ++i) {
         auto symbol = fmt::format("symbol_{}", i);
@@ -677,10 +617,6 @@ TEST_F(VersionStoreTest, StressBatchReadUncompressed) {
                         .build(id, KeyType::TABLE_INDEX);
 
 TEST(VersionStore, TestReadTimestampAt) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
     PilotedClock::reset();
 
     StreamId id{"test"};
@@ -709,11 +645,6 @@ TEST(VersionStore, TestReadTimestampAt) {
 }
 
 TEST(VersionStore, TestReadTimestampAtInequality) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     StreamId id{"test"};
 
@@ -728,11 +659,6 @@ TEST(VersionStore, TestReadTimestampAtInequality) {
 }
 
 TEST(VersionStore, AppendRefKeyOptimisation) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     ScopedConfig reload_interval("VersionMap.ReloadInterval", 0);
 
     PilotedClock::reset();
@@ -803,11 +729,6 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
 }
 
 TEST(VersionStore, UpdateWithin) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     ScopedConfig reload_interval("VersionMap.ReloadInterval", 0);
 
     PilotedClock::reset();
@@ -849,11 +770,6 @@ TEST(VersionStore, UpdateWithin) {
 }
 
 TEST(VersionStore, UpdateBefore) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("update_schema");
     auto version_store = get_test_engine();
@@ -894,11 +810,6 @@ TEST(VersionStore, UpdateBefore) {
 }
 
 TEST(VersionStore, UpdateAfter) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("update_schema");
     auto version_store = get_test_engine();
@@ -939,11 +850,6 @@ TEST(VersionStore, UpdateAfter) {
 }
 
 TEST(VersionStore, UpdateIntersectBefore) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("update_schema");
     auto version_store = get_test_engine();
@@ -984,11 +890,6 @@ TEST(VersionStore, UpdateIntersectBefore) {
 }
 
 TEST(VersionStore, UpdateIntersectAfter) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("update_schema");
     auto version_store = get_test_engine();
@@ -1029,11 +930,6 @@ TEST(VersionStore, UpdateIntersectAfter) {
 }
 
 TEST(VersionStore, UpdateWithinSchemaChange) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("update_schema");
     auto version_store = get_test_engine();
@@ -1092,11 +988,6 @@ TEST(VersionStore, UpdateWithinSchemaChange) {
 }
 
 TEST(VersionStore, UpdateWithinTypeAndSchemaChange) {
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("update_schema");
     arcticdb::proto::storage::VersionStoreConfig version_store_cfg;
@@ -1157,12 +1048,6 @@ TEST(VersionStore, UpdateWithinTypeAndSchemaChange) {
 }
 
 TEST(VersionStore, TestWriteAppendMapHead) {
-
-    using namespace arcticdb;
-    using namespace arcticdb::storage;
-    using namespace arcticdb::stream;
-    using namespace arcticdb::pipelines;
-
     PilotedClock::reset();
     const StreamId symbol("append");
     auto version_store = get_test_engine();
@@ -1192,11 +1077,9 @@ TEST(VersionStore, TestWriteAppendMapHead) {
     ASSERT_EQ(total_rows, num_rows);
 }
 
-using DeleteIncompleteKeysOnExit = VersionStoreTest;
+using DeleteIncompleteKeysOnExitTest = VersionStoreTest;
 
-TEST_F(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
-    using namespace arcticdb;
-
+TEST_F(DeleteIncompleteKeysOnExitTest, TestDeleteIncompleteKeysOnExit) {
     auto version_store = *test_store_;
     auto store = version_store._test_get_store();
     std::string stream_id{"sym"};
@@ -1286,7 +1169,6 @@ DeleteTreesStatsFixture make_three_version_fixture(const std::string& library_na
 } // namespace
 
 TEST(DeleteTreesResponsiblyStats, CountsConsideredAndDeleted) {
-    using namespace arcticdb;
     auto f = make_three_version_fixture("dtr_stats_basic");
 
     version_store::PreDeleteChecks checks{false, false, false, false, {}};
@@ -1306,7 +1188,6 @@ TEST(DeleteTreesResponsiblyStats, CountsConsideredAndDeleted) {
 }
 
 TEST(DeleteTreesResponsiblyStats, CountsKeysProtectedBySnapshots) {
-    using namespace arcticdb;
     auto f = make_three_version_fixture("dtr_stats_snap");
 
     MasterSnapshotMap snap_map;
@@ -1327,7 +1208,6 @@ TEST(DeleteTreesResponsiblyStats, CountsKeysProtectedBySnapshots) {
 }
 
 TEST(DeleteTreesResponsiblyStats, DryRunReportsCountsButDoesNotDelete) {
-    using namespace arcticdb;
     auto f = make_three_version_fixture("dtr_stats_dry");
 
     version_store::PreDeleteChecks checks{false, false, false, false, {}};
@@ -1351,9 +1231,6 @@ TEST(DeleteTreesResponsiblyStats, DryRunReportsCountsButDoesNotDelete) {
 }
 
 TEST(DeleteTreesResponsiblyStats, IndexKeyWithMultipleDataKeys) {
-    using namespace arcticdb;
-    using namespace arcticdb::pipelines;
-
     auto pvs = get_test_engine<version_store::PythonVersionStore>({}, "dtr_stats_multi_data");
     auto store = pvs._test_get_store();
     auto version_map = pvs._test_get_version_map();
@@ -1380,9 +1257,6 @@ TEST(DeleteTreesResponsiblyStats, IndexKeyWithMultipleDataKeys) {
 }
 
 TEST(DeleteTreesResponsiblyStats, DataKeysConsideredCountsBeforeExclusion) {
-    using namespace arcticdb;
-    using namespace arcticdb::pipelines;
-
     auto pvs = get_test_engine<version_store::PythonVersionStore>({}, "store");
     auto store = pvs._test_get_store();
     auto version_map = pvs._test_get_version_map();

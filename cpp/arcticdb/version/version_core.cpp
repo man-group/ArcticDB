@@ -3970,7 +3970,7 @@ size_t n_segments_live_during_compaction() {
 }
 
 std::vector<FutureOrSplitter> split_futures(
-        std::vector<folly::Future<SegmentAndSlice>>&& segment_and_slice_futures,
+        std::vector<folly::Future<pipelines::SegmentAndSlice>>&& segment_and_slice_futures,
         std::vector<EntityFetchCount>& segment_fetch_counts
 ) {
     auto res = util::reserve_vector<FutureOrSplitter>(segment_and_slice_futures.size());

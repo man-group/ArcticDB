@@ -68,7 +68,7 @@ struct ProcessingConfig {
 // Used when restructuring segments inbetween clauses with differing ProcessingStructures
 struct RangesAndEntity {
     explicit RangesAndEntity(
-            EntityId id, std::shared_ptr<RowRange> row_range, std::shared_ptr<ColRange> col_range,
+            EntityId id, std::shared_ptr<pipelines::RowRange> row_range, std::shared_ptr<pipelines::ColRange> col_range,
             std::optional<TimestampRange>&& timestamp_range = std::nullopt
     ) :
         id_(id),
@@ -77,9 +77,9 @@ struct RangesAndEntity {
         timestamp_range_(std::move(timestamp_range)) {}
     ARCTICDB_MOVE_COPY_DEFAULT(RangesAndEntity)
 
-    [[nodiscard]] const RowRange& row_range() const { return *row_range_; }
+    [[nodiscard]] const pipelines::RowRange& row_range() const { return *row_range_; }
 
-    [[nodiscard]] const ColRange& col_range() const { return *col_range_; }
+    [[nodiscard]] const pipelines::ColRange& col_range() const { return *col_range_; }
 
     [[nodiscard]] timestamp start_time() const { return timestamp_range_->first; }
 
@@ -93,8 +93,8 @@ struct RangesAndEntity {
     bool operator!=(const RangesAndEntity& right) const { return !(*this == right); }
 
     EntityId id_;
-    std::shared_ptr<RowRange> row_range_;
-    std::shared_ptr<ColRange> col_range_;
+    std::shared_ptr<pipelines::RowRange> row_range_;
+    std::shared_ptr<pipelines::ColRange> col_range_;
     std::optional<TimestampRange> timestamp_range_;
 };
 
@@ -174,9 +174,9 @@ ProcessingUnit gather_entities(ComponentManager& component_manager, const std::v
                 auto component = std::move(std::get<std::vector<Args>>(components));
                 if constexpr (std::is_same_v<Args, std::shared_ptr<SegmentInMemory>>) {
                     res.set_segments(std::move(component));
-                } else if constexpr (std::is_same_v<Args, std::shared_ptr<RowRange>>) {
+                } else if constexpr (std::is_same_v<Args, std::shared_ptr<pipelines::RowRange>>) {
                     res.set_row_ranges(std::move(component));
-                } else if constexpr (std::is_same_v<Args, std::shared_ptr<ColRange>>) {
+                } else if constexpr (std::is_same_v<Args, std::shared_ptr<pipelines::ColRange>>) {
                     res.set_col_ranges(std::move(component));
                 } else if constexpr (std::is_same_v<Args, std::shared_ptr<AtomKey>>) {
                     res.set_atom_keys(std::move(component));

@@ -119,7 +119,7 @@ TEST(Async, DeDupTest) {
 
     std::vector<folly::Future<arcticdb::pipelines::SliceAndKey>> slice_key_futures;
     for (auto& [key, segment] : key_segments) {
-        auto input = std::make_tuple<stream::PartialKey, SegmentInMemory, FrameSlice>(
+        auto input = std::make_tuple<stream::PartialKey, SegmentInMemory, pipelines::FrameSlice>(
                 std::move(key), std::move(segment), {}
         );
         auto fut = folly::makeFuture(std::move(input));

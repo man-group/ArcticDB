@@ -63,8 +63,8 @@ struct ProcessingUnit {
             std::optional<pipelines::ColRange>&& col_range = std::nullopt
     ) {
         auto segment_in_memory = std::move(seg);
-        auto rows = row_range.value_or(RowRange(0, segment_in_memory.row_count()));
-        auto cols = col_range.value_or(ColRange(
+        auto rows = row_range.value_or(pipelines::RowRange(0, segment_in_memory.row_count()));
+        auto cols = col_range.value_or(pipelines::ColRange(
                 0,
                 segment_in_memory.is_null() ? 0
                                             : segment_in_memory.descriptor().field_count() -

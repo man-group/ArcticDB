@@ -24,7 +24,7 @@ void write_dataframe_to_file_internal(
 );
 
 version_store::ReadVersionOutput read_dataframe_from_file_internal(
-        const StreamId& stream_id, const std::string& path, const std::shared_ptr<ReadQuery>& read_query,
+        const StreamId& stream_id, const std::string& path, const std::shared_ptr<pipelines::ReadQuery>& read_query,
         const ReadOptions& read_options, const arcticdb::proto::encoding::VariantCodec& codec_opts,
         std::shared_ptr<std::any> handler_data
 );

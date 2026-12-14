@@ -9,18 +9,20 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <shared_mutex>
 
 #include <entt/entity/registry.hpp>
 
-#include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/entity/performance_tracing.hpp>
+#include <arcticdb/util/bitset.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/preconditions.hpp>
+#include <arcticdb/util/type_traits.hpp>
 #include <folly/container/Enumerate.h>
 
 namespace arcticdb {
 
-using namespace pipelines;
 using EntityId = entt::entity;
 using EntityFetchCount = uint64_t;
 using bucket_id = uint8_t;

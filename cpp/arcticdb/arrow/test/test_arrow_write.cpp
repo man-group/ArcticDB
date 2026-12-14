@@ -511,12 +511,13 @@ TEST(ArrowWriteMemoryLifetime, InputFrameKeepsBufferAlive) {
     ASSERT_EQ(counter.num_deallocations, num_record_batches);
 
     // Read back and verify
-    auto read_query = std::make_shared<ReadQuery>();
+    auto read_query = std::make_shared<pipelines::ReadQuery>();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
-    auto read_result =
-            engine.read_dataframe_version_internal(symbol, VersionQuery{}, read_query, ReadOptions{}, handler_data);
+    auto read_result = engine.read_dataframe_version_internal(
+            symbol, pipelines::VersionQuery{}, read_query, ReadOptions{}, handler_data
+    );
     const auto& seg = read_result.root_.frame_and_descriptor_.frame_;
     constexpr auto num_rows = num_record_batches * num_rows_per_record_batch;
     ASSERT_EQ(seg.row_count(), num_rows);

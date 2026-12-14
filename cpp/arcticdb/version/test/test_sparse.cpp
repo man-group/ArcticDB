@@ -27,6 +27,8 @@
 #include <arcticdb/util/test/gtest_utils.hpp>
 #include <arcticdb/version/test/store_fixture.hpp>
 
+using namespace arcticdb::pipelines;
+
 struct SparseTestStore : arcticdb::TestStore {
   protected:
     std::string get_name() override { return "test.sparse"; }
