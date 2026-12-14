@@ -27,7 +27,7 @@ from arcticdb.exceptions import (
     UserInputException,
     UnsortedDataException,
 )
-from arcticdb.options import ArrowOutputStringFormat
+from arcticdb.options import ArrowOutputStringFormat, OutputFormat
 from arcticdb.util.arrow import cast_string_columns
 from arcticdb.util.test import (
     assert_frame_equal,
@@ -2721,3 +2721,15 @@ def test_groupby_keeps_arrow_column_metadata(in_memory_version_store_arrow, grou
         q = QueryBuilder().groupby("group").agg({"time": "max"})
     received = lib.read("sym", query_builder=q).data
     assert received.schema.field("time").type == timestamp_type
+
+
+@pytest.mark.parametrize("clause", ["groupby", "resample"])
+def test_count_of_timezone_aware_column_reads_as_pandas(in_memory_version_store_arrow, clause):
+    lib = in_memory_version_store_arrow
+    timestamp_type = pa.timestamp("ns", "America/New_York")
+    times = pa.array(pd.date_range("2025-01-01", periods=3, tz="America/New_York"), timestamp_type)
+    table = pa.table({"index": times, "group": pa.array(["a", "b", "a"]), "time": times})
+    lib.write("sym", table, index_column=True)
+    q = QueryBuilder().groupby("group") if clause == "groupby" else QueryBuilder().resample("1D")
+    received = lib.read("sym", query_builder=q.agg({"time": "count"}), output_format=OutputFormat.PANDAS).data
+    assert received["time"].dtype == np.uint64

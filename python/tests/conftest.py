@@ -1914,17 +1914,6 @@ def old_venv(request, tmp_path_factory):
         yield old_venv
 
 
-@pytest.fixture(scope="session", params=[pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK)])
-def venv_7_0_0(request, tmp_path_factory):
-    """A venv with ArcticDB 7.0.0, the last release before Arrow writes recorded their source format."""
-    venvs_dir = tmp_path_factory.mktemp("venvs")
-    venv_dir = venvs_dir / request.param
-    requirements_file = os.path.join(os.path.dirname(__file__), "compat", f"requirements-{request.param}.txt")
-
-    with Venv(venv_dir, requirements_file, request.param) as venv:
-        yield venv
-
-
 @pytest.fixture(scope="session")
 def latest_venv(tmp_path_factory):
     """A venv with the latest released ArcticDB. Unparametrized, unlike ``old_venv``, so tests

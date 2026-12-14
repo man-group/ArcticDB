@@ -1072,13 +1072,12 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Get back the descriptor of a list of symbols.")
             .def(
                     "restore_version",
-                    [&](PythonVersionStore& v, StreamId sid, const VersionQuery& version_query, const ReadOptions&) {
+                    [&](PythonVersionStore& v, const StreamId& sid, const VersionQuery& version_query) {
                         auto [vit, tsd] = v.restore_version(sid, version_query);
                         const auto& tsd_proto = tsd.proto();
                         ReadResult res{
                                 vit,
                                 PandasOutputFrame{SegmentInMemory{tsd.as_stream_descriptor()}},
-                                OutputFormat::PANDAS,
                                 tsd_proto.normalization(),
                                 tsd_proto.user_meta(),
                                 tsd_proto.multi_key_meta(),
@@ -1219,8 +1218,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                     "batch_restore_version",
                     [&](PythonVersionStore& v,
                         const std::vector<StreamId>& ids,
-                        const std::vector<VersionQuery>& version_queries,
-                        const ReadOptions&) {
+                        const std::vector<VersionQuery>& version_queries) {
                         auto results = v.batch_restore_version(ids, version_queries);
                         std::vector<std::variant<ReadResult, DataError>> output;
                         output.reserve(results.size());
@@ -1229,7 +1227,6 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                             ReadResult res{
                                     vit,
                                     PandasOutputFrame{SegmentInMemory{tsd.as_stream_descriptor()}},
-                                    OutputFormat::PANDAS,
                                     tsd_proto.normalization(),
                                     tsd_proto.user_meta(),
                                     tsd_proto.multi_key_meta(),

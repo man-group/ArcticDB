@@ -257,16 +257,10 @@ def _localize_arrow_timestamp_columns(df, arrow_meta, stored_column_names, num_i
         if position < num_index_levels_in_columns:
             continue
         tz = arrow_column_timezone(arrow_meta, stored_name)
-        if tz is None:
-            continue
         label = df.columns[position]
-        check(
-            is_datetime64_dtype(df[label]),
-            "Column '{}' has timezone '{}' in its Arrow metadata but was read as {}",
-            stored_name,
-            tz,
-            df[label].dtype,
-        )
+        # Processing can leave a timezone on a column it turned into another type, e.g. a count of a timestamp column
+        if tz is None or not is_datetime64_dtype(df[label]):
+            continue
         df[label] = df[label].dt.tz_localize("UTC").dt.tz_convert(tz)
 
 

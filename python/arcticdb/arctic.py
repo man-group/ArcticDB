@@ -39,6 +39,7 @@ from arcticdb.options import (
     ModifiableLibraryOption,
     OutputFormat,
     RuntimeOptions,
+    parse_output_format,
 )
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.version_store.library import Library
@@ -143,7 +144,7 @@ class Arctic:
         # A copy, so that the library's options do not change the Arctic instance's defaults or other libraries
         runtime_options = copy.copy(self._runtime_options)
         # UNSPECIFIED defers to the Arctic instance's output format
-        if output_format is not None and output_format.upper() != OutputFormat.UNSPECIFIED:
+        if output_format is not None and parse_output_format(output_format) != OutputFormat.UNSPECIFIED:
             runtime_options.set_output_format(output_format=output_format)
         if arrow_string_format_default is not None:
             runtime_options.set_arrow_string_format_default(arrow_string_format_default=arrow_string_format_default)

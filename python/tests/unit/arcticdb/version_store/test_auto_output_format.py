@@ -6,6 +6,8 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import sys
+
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -15,6 +17,9 @@ from polars.testing import assert_frame_equal as polars_assert_frame_equal
 from polars.testing import assert_series_equal as polars_assert_series_equal
 
 from arcticdb import QueryBuilder, concat
+import arcticdb.options
+import arcticdb.version_store._store
+from arcticdb import Arctic
 from arcticdb.options import (
     OUTPUT_FORMAT_ENV_VAR,
     ArrowOutputStringFormat,
@@ -132,6 +137,58 @@ def test_invalid_env_var_raises(lmdb_library, monkeypatch):
         lmdb_library.read("sym")
 
 
+@pytest.mark.parametrize("where", ["read", "arctic", "create_library"])
+def test_invalid_output_format_raises(lmdb_storage, lib_name, where):
+    with pytest.raises(ValueError, match="numpy"):
+        if where == "arctic":
+            Arctic(lmdb_storage.arctic_uri, output_format="numpy")
+        elif where == "create_library":
+            lmdb_storage.create_arctic().create_library(lib_name, output_format="numpy")
+        else:
+            lib = lmdb_storage.create_arctic().create_library(lib_name)
+            lib.write("sym", pandas_df())
+            lib.read("sym", output_format="numpy")
+
+
+def test_output_format_str_is_its_value():
+    assert str(OutputFormat.PYARROW) == "PYARROW"
+    assert f"{OutputFormat.AUTO}" == "AUTO"
+
+
+def test_auto_without_pyarrow_reads_as_pandas(lmdb_library, monkeypatch):
+    lmdb_library.write("sym", pandas_df())
+    monkeypatch.setattr(arcticdb.options, "_PYARROW_AVAILABLE", False)
+    assert resolve_output_format() == OutputFormat.PANDAS
+    assert_frame_equal(pandas_df(), lmdb_library.read("sym").data)
+
+
+def test_auto_without_polars_returns_polars_data_as_pyarrow(lmdb_library, monkeypatch):
+    lmdb_library.write("sym", polars_df())
+    monkeypatch.setattr(arcticdb.version_store._store, "_POLARS_AVAILABLE", False)
+    assert lmdb_library.read("sym").data.equals(polars_df().to_arrow())
+
+
+def test_auto_small_string_request_is_large_for_polars_data(lmdb_library):
+    lmdb_library.write("polars", polars_df())
+    lmdb_library.write("pyarrow", pa.table({"b": pa.array(["x", "y"], pa.large_string())}))
+    polars_result, pyarrow_result = (
+        lmdb_library.read(sym, arrow_string_format_default=ArrowOutputStringFormat.SMALL_STRING).data
+        for sym in ["polars", "pyarrow"]
+    )
+    assert polars_result.schema["b"] == pl.String
+    assert pyarrow_result.schema.field("b").type == pa.string()
+
+
+def test_auto_small_string_request_is_large_for_streamed_pandas_data(lmdb_library):
+    lmdb_library.write("sym", pandas_df())
+    slices = list(
+        lmdb_library.read_streaming_experimental(
+            "sym", arrow_string_format_default=ArrowOutputStringFormat.SMALL_STRING
+        )
+    )
+    assert slices and all(row_slice.schema["b"] == pl.String for row_slice in slices)
+
+
 def test_resolve_output_format_never_returns_unspecified():
     assert resolve_output_format() == OutputFormat.AUTO
     assert resolve_output_format(None, OutputFormat.UNSPECIFIED) == OutputFormat.AUTO
@@ -234,6 +291,20 @@ def test_groupby_returns_write_format(lmdb_library, data, expected_type):
     q = QueryBuilder().groupby("b").agg({"a": "sum"})
     assert type(lmdb_library.read("sym", query_builder=q).data) is expected_type
     assert type(lmdb_library.read_batch(["sym"], query_builder=q)[0].data) is expected_type
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_recursively_normalized_arrow_first_counts_pandas_nan_references(lmdb_library_factory, batch):
+    lib = lmdb_library_factory(LibraryOptions(recursive_normalizers=True))
+    strings = pd.DataFrame({"s": pd.Series(["x", np.nan, "y", np.nan, np.nan, np.nan], dtype=object)})
+    lib.write("sym", {"a": pa.table({"x": [1, 2]}), "b": strings})
+    received = lib.read_batch(["sym"])[0].data if batch else lib.read("sym").data
+    assert_frame_equal(strings, received["b"])
+    values = received["b"]["s"].to_numpy()
+    nan = values[1]
+    nan_cells = sum(value is nan for value in values)
+    # Every cell holds a reference to the shared NaN object, plus the local variable and getrefcount's argument
+    assert sys.getrefcount(nan) >= nan_cells + 2
 
 
 def test_recursively_normalized_leaves_return_each_write_format(lmdb_library_factory):

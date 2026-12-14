@@ -274,11 +274,10 @@ inline py::list node_results_to_python_list(std::vector<NodeReadResult>&& node_r
 inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&& r, std::any* const handler) {
     auto ret = std::move(r);
     py::list lst;
-    bool any_pandas = false;
     for (auto& res : ret) {
         util::variant_match(
                 res,
-                [&lst, &any_pandas](ReadResult& read_result) {
+                [&lst](ReadResult& read_result) {
                     auto pynorm = pb_to_python(read_result.norm_meta);
                     util::check(
                             std::holds_alternative<proto::descriptors::UserDefinedMetadata>(read_result.user_meta),
@@ -297,14 +296,13 @@ inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&
                             std::move(node_results),
                             read_result.sorted
                     ));
-                    any_pandas |= read_result.output_format == OutputFormat::PANDAS;
                 },
                 [&lst](DataError& data_error) { lst.append(data_error); }
         );
     }
-    // With OutputFormat.AUTO a batch can mix formats. Its handler data is shared, so is applied once.
-    if (handler && any_pandas) {
-        apply_global_refcounts(*handler, OutputFormat::PANDAS);
+    // The handler data is shared by every symbol in the batch, so its refcounts are applied once
+    if (handler) {
+        apply_global_refcounts(*handler);
     }
     return lst;
 }

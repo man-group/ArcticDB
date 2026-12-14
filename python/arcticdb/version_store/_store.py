@@ -80,11 +80,10 @@ from arcticdb_ext.version_store import PythonVersionStoreBatchReadOptions as _Py
 from arcticdb_ext.version_store import PythonVersionStoreVersionQuery as _PythonVersionStoreVersionQuery
 from arcticdb_ext.version_store import DataError, KeyNotFoundInStageResultInfo
 from arcticdb_ext.version_store import sorted_value_name, PreloadedIndexQuery as _PreloadedIndexQuery
-from arcticdb_ext.version_store import ArrowOutputFrame, InternalOutputFormat, MergeAction, _modify_schema
+from arcticdb_ext.version_store import ArrowOutputFrame, MergeAction, _modify_schema
 from arcticdb.options import (
     RuntimeOptions,
     OutputFormat,
-    output_format_to_internal,
     resolve_output_format,
     ArrowOutputStringFormat,
     arrow_output_string_format_to_internal,
@@ -1640,8 +1639,7 @@ class NativeVersionStore:
             else:
                 read_result = ReadResult(*read_results[i])
                 read_query = read_queries[i]
-                read_options = batch_read_options.at(i)
-                vitem = self._post_process_dataframe(read_result, read_query, read_options, implement_read_index)
+                vitem = self._post_process_dataframe(read_result, read_query, implement_read_index)
                 versioned_items.append(vitem)
         return versioned_items
 
@@ -2288,8 +2286,7 @@ class NativeVersionStore:
         self._raise_if_duplicate_symbols_in_batch(symbols)
         _check_batch_kwargs(NativeVersionStore.batch_restore_version, NativeVersionStore.restore_version, kwargs)
         version_queries = self._get_version_queries(len(symbols), as_ofs, **kwargs)
-        read_options = self._get_read_options(**kwargs)
-        raw_results = self.version_store.batch_restore_version(symbols, version_queries, read_options)
+        raw_results = self.version_store.batch_restore_version(symbols, version_queries)
         read_results = [ReadResult(*r) for r in raw_results]
         metadatas = [denormalize_user_metadata(read_result.udm, self._normalizer) for read_result in read_results]
 
@@ -2442,46 +2439,50 @@ class NativeVersionStore:
         read_options.set_set_tz(resolve_defaults("set_tz", proto_cfg, global_default=False, **kwargs))
         read_options.set_allow_sparse(resolve_defaults("allow_sparse", proto_cfg, global_default=False, **kwargs))
         read_options.set_incompletes(resolve_defaults("incomplete", proto_cfg, global_default=False, **kwargs))
-        auto_format = output_format == OutputFormat.AUTO
-        if auto_format or output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
-            arrow_output_config = ArrowOutputConfig(
-                (
-                    InternalArrowOutputFormat.POLARS
-                    if output_format.lower() == OutputFormat.POLARS.lower()
-                    else InternalArrowOutputFormat.PYARROW
-                ),
-                arrow_output_string_format_to_internal(
-                    self.resolve_runtime_defaults(
-                        "arrow_string_format_default",
-                        proto_cfg,
-                        global_default=ArrowOutputStringFormat.UNSPECIFIED,
-                        **kwargs,
-                    ),
-                    output_format,
-                ),
-                {
-                    key: arrow_output_string_format_to_internal(value, output_format)
-                    for key, value in resolve_defaults(
-                        "arrow_string_format_per_column", proto_cfg, global_default={}, **kwargs
-                    ).items()
-                },
+        if output_format == OutputFormat.PANDAS:
+            output_config = self._pandas_output_config()
+        elif output_format == OutputFormat.AUTO:
+            output_config = AutoOutputConfig(
+                pandas=self._pandas_output_config(), arrow=self._arrow_output_config(output_format, proto_cfg, **kwargs)
             )
-        if auto_format or output_format_to_internal(output_format) == InternalOutputFormat.PANDAS:
-            if _use_pyarrow_strings_in_pandas():
-                string_format = InternalPandasStringFormat.ARROW_LARGE_STRING
-            elif _use_python_strings_in_pandas():
-                string_format = InternalPandasStringFormat.OBJECT_WITH_NANS_ONLY
-            else:
-                string_format = InternalPandasStringFormat.OBJECT
-            pandas_output_config = PandasOutputConfig(default_string_format=string_format)
-        if auto_format:
-            output_config = AutoOutputConfig(pandas=pandas_output_config, arrow=arrow_output_config)
-        elif output_format_to_internal(output_format) == InternalOutputFormat.ARROW:
-            output_config = arrow_output_config
         else:
-            output_config = pandas_output_config
+            output_config = self._arrow_output_config(output_format, proto_cfg, **kwargs)
         read_options.set_output_config(output_config)
         return read_options
+
+    def _arrow_output_config(self, resolved_format: OutputFormat, proto_cfg, **kwargs) -> ArrowOutputConfig:
+        return ArrowOutputConfig(
+            (
+                InternalArrowOutputFormat.POLARS
+                if resolved_format == OutputFormat.POLARS
+                else InternalArrowOutputFormat.PYARROW
+            ),
+            arrow_output_string_format_to_internal(
+                self.resolve_runtime_defaults(
+                    "arrow_string_format_default",
+                    proto_cfg,
+                    global_default=ArrowOutputStringFormat.UNSPECIFIED,
+                    **kwargs,
+                ),
+                resolved_format,
+            ),
+            {
+                key: arrow_output_string_format_to_internal(value, resolved_format)
+                for key, value in resolve_defaults(
+                    "arrow_string_format_per_column", proto_cfg, global_default={}, **kwargs
+                ).items()
+            },
+        )
+
+    @staticmethod
+    def _pandas_output_config() -> PandasOutputConfig:
+        if _use_pyarrow_strings_in_pandas():
+            string_format = InternalPandasStringFormat.ARROW_LARGE_STRING
+        elif _use_python_strings_in_pandas():
+            string_format = InternalPandasStringFormat.OBJECT_WITH_NANS_ONLY
+        else:
+            string_format = InternalPandasStringFormat.OBJECT
+        return PandasOutputConfig(default_string_format=string_format)
 
     def _resolve_output_format(self, streaming_read=False, **kwargs) -> OutputFormat:
         library_output_format = None if self._runtime_options is None else self._runtime_options.output_format
@@ -2673,7 +2674,7 @@ class NativeVersionStore:
         )
 
         read_result = self._read_dataframe(symbol, version_query, read_query, read_options)
-        return self._post_process_dataframe(read_result, read_query, read_options, implement_read_index)
+        return self._post_process_dataframe(read_result, read_query, implement_read_index)
 
     def read_streaming_experimental(
         self,
@@ -2942,7 +2943,7 @@ class NativeVersionStore:
             **kwargs,
         )
         read_result = self._read_dataframe(symbol, version_query, read_query, read_options)
-        return self._post_process_dataframe(read_result, read_query, read_options, implement_read_index, head=n)
+        return self._post_process_dataframe(read_result, read_query, implement_read_index, head=n)
 
     def tail(
         self, symbol: str, n: int = 5, as_of: VersionQueryInput = None, columns: Optional[List[str]] = None, **kwargs
@@ -2977,7 +2978,7 @@ class NativeVersionStore:
             **kwargs,
         )
         read_result = self._read_dataframe(symbol, version_query, read_query, read_options)
-        return self._post_process_dataframe(read_result, read_query, read_options, implement_read_index, tail=n)
+        return self._post_process_dataframe(read_result, read_query, implement_read_index, tail=n)
 
     def _read_dataframe(self, symbol, version_query, read_query, read_options):
         return ReadResult(*self.version_store.read_dataframe_version(symbol, version_query, read_query, read_options))
@@ -3011,9 +3012,7 @@ class NativeVersionStore:
             source_symbol, target_symbol, udm, version_query, read_query, read_options, prune_previous_versions
         )
 
-    def _post_process_dataframe(
-        self, read_result, read_query, read_options, implement_read_index=False, head=None, tail=None
-    ):
+    def _post_process_dataframe(self, read_result, read_query, implement_read_index=False, head=None, tail=None):
         # Range filters for arrow are processed inside C++ layer. So we skip the post-processing in this case.
         if not isinstance(read_result.frame_data, ArrowOutputFrame):
             index_type = read_result.norm.df.common.WhichOneof("index_type")
@@ -3151,8 +3150,7 @@ class NativeVersionStore:
         self._validate_kwargs("restore_version", self._valid_read_kwargs, kwargs)
 
         version_query = self._get_version_query(as_of, **kwargs)
-        read_options = self._get_read_options(**kwargs)
-        read_result = ReadResult(*self.version_store.restore_version(symbol, version_query, read_options))
+        read_result = ReadResult(*self.version_store.restore_version(symbol, version_query))
         meta = denormalize_user_metadata(read_result.udm, self._normalizer)
 
         return VersionedItem(

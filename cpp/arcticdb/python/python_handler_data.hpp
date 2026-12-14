@@ -106,11 +106,12 @@ struct PythonHandlerData {
     PyObject* py_nan_;
 };
 
-inline void apply_global_refcounts(std::any& handler_data, OutputFormat output_format) {
-    if (output_format == OutputFormat::PANDAS) {
-        PythonHandlerData& python_handler_data = std::any_cast<PythonHandlerData&>(handler_data);
-        python_handler_data.apply_nan_refcount();
-        python_handler_data.apply_none_refcount();
+/// Applies the refcounts of the None and NaN objects the read's pandas columns reference. A no-op when there are none,
+/// e.g. for Arrow output, so it is safe for every read that used PythonHandlerData.
+inline void apply_global_refcounts(std::any& handler_data) {
+    if (auto* python_handler_data = std::any_cast<PythonHandlerData>(&handler_data)) {
+        python_handler_data->apply_nan_refcount();
+        python_handler_data->apply_none_refcount();
     }
 }
 

@@ -69,8 +69,11 @@ def test_compat_write_read(old_venv_and_arctic_uri, lib_name, any_output_format)
             assert_frame_equal_with_arrow(read_df, df_2)
 
 
-def test_arrow_written_without_source_format_reads_as_polars(venv_7_0_0, arctic_uri, lib_name):
-    with CompatLibrary(venv_7_0_0, arctic_uri, lib_name) as compat:
+@pytest.mark.parametrize("old_venv", [pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK)], indirect=True)
+def test_compat_arrow_source_format(old_venv_and_arctic_uri, lib_name):
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
+        # 7.0.0 did not record the source format, so its Arrow writes read back as Polars
         compat.old_lib.execute(
             [
                 "import polars as pl",
@@ -85,6 +88,20 @@ def test_arrow_written_without_source_format_reads_as_polars(venv_7_0_0, arctic_
             polars_assert_frame_equal(curr.lib.read("polars").data, expected)
             polars_assert_frame_equal(curr.lib.read("pyarrow").data, expected)
             assert type(curr.lib.read("chunked_array").data) is pl.Series
+            curr.lib.write("current_polars", expected)
+            curr.lib.write("current_pyarrow", expected.to_arrow())
+
+        # 7.0.0 ignores the source format the current version records
+        compat.old_lib.execute(
+            [
+                "import polars as pl",
+                "import pyarrow as pa",
+                "from polars.testing import assert_frame_equal",
+                "expected = pl.DataFrame({'a': [1, 2, 3]})",
+                "assert_frame_equal(lib.read('current_polars', output_format='polars').data, expected)",
+                "assert lib.read('current_pyarrow', output_format='pyarrow').data.equals(expected.to_arrow())",
+            ]
+        )
 
 
 def test_modify_old_library_option_with_current(old_venv_and_arctic_uri, lib_name):

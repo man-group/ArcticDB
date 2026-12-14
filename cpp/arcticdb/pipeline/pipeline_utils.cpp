@@ -64,7 +64,6 @@ ReadResult create_python_read_result(
             return pipelines::PandasOutputFrame{frame_and_descriptor.frame_};
         }
     };
-    const auto output_format = read_options.output_format_for_frame(result.desc_.proto().normalization());
     auto python_frame = get_python_frame(result);
     util::print_total_mem_usage(__FILE__, __LINE__, __FUNCTION__);
 
@@ -97,7 +96,6 @@ ReadResult create_python_read_result(
     }
     return {version,
             std::move(python_frame),
-            output_format,
             desc_proto.normalization(),
             metadata,
             desc_proto.multi_key_meta(),

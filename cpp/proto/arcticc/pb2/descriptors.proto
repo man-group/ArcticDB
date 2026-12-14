@@ -256,9 +256,11 @@ message NormalizationMetadata {
         optional string polars_series_name = 4;
 
         // Set when the data also has a pandas provenance: pandas data combined with Arrow data, or the other way
-        // round. Unset for Arrow-only data.
+        // round. Unset for Arrow-only data without processing. The processing pipeline's `modify_schema` can assign
+        // pandas metadata in some cases, like `groupby`.
         // Mirrors the original pandas input_type.
-        // There is some data duplication. E.g. timezones, series name can be stored both in the arrow and pandas metadata. They are kept in line on construction.
+        // There is some data duplication. E.g. timezones, series name can be stored both in the arrow and pandas
+        // metadata. They are kept in line on construction (except after groupby, monday ref 18197986461).
         oneof pandas_input_type {
             PandasDataFrame df = 5;
             PandasDataFrame series = 6;

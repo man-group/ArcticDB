@@ -35,14 +35,7 @@ ReadResult StreamingReadGenerator::read_result() {
     ensure_index_information();
     VersionedItem versioned_item{to_atom(index_information_->index_.first)};
     const auto& tsd = index_information_->index_.second.index_descriptor();
-    return {versioned_item,
-            ArrowOutputFrame{},
-            read_options_->output_format_for_frame(tsd.normalization()),
-            tsd.normalization(),
-            tsd.user_metadata(),
-            {},
-            {},
-            tsd.sorted()};
+    return {versioned_item, ArrowOutputFrame{}, tsd.normalization(), tsd.user_metadata(), {}, {}, tsd.sorted()};
 }
 
 void StreamingReadGenerator::fetch_next_slice() {

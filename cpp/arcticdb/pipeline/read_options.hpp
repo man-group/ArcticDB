@@ -15,6 +15,8 @@
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/optional_defaults.hpp>
 #include <arcticdb/util/variant.hpp>
+#include <algorithm>
+#include <ranges>
 #include <string_view>
 
 namespace arcticdb {
@@ -85,12 +87,6 @@ class ReadOptions {
             return output_config_for_frame(norm_meta);
         }
         return auto_arrow_config(*auto_config, ArrowOutputFormat::POLARS);
-    }
-
-    [[nodiscard]] OutputFormat output_format_for_frame(const proto::descriptors::NormalizationMetadata& norm_meta
-    ) const {
-        return std::holds_alternative<ArrowOutputConfig>(output_config_for_frame(norm_meta)) ? OutputFormat::ARROW
-                                                                                             : OutputFormat::PANDAS;
     }
 
     [[nodiscard]] OutputFormat output_format_for_column_type(const entity::TypeDescriptor& type) const {
@@ -183,6 +179,16 @@ class ReadOptions {
     static ArrowOutputConfig auto_arrow_config(const AutoOutputConfig& auto_config, ArrowOutputFormat output_format) {
         auto arrow = auto_config.arrow_;
         arrow.output_format = output_format;
+        if (output_format == ArrowOutputFormat::POLARS) {
+            // Polars doesn't support SMALL_STRING, which an AUTO read can request for its PyArrow-written symbols
+            const auto to_large = [](ArrowOutputStringFormat& format) {
+                if (format == ArrowOutputStringFormat::SMALL_STRING) {
+                    format = ArrowOutputStringFormat::LARGE_STRING;
+                }
+            };
+            to_large(arrow.default_string_format_);
+            std::ranges::for_each(arrow.per_column_string_format_ | std::views::values, to_large);
+        }
         return arrow;
     }
 

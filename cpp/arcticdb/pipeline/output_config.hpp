@@ -28,8 +28,8 @@ struct PandasOutputConfig {
 };
 
 struct ArrowOutputConfig {
-    // Needed only for ArrowOutputStringFormat::UNSPECIFIED, as Polars doesn't support SMALL_STRING. When unspecified,
-    // data written as small string will get read back into large string if Polars is the output format
+    // The Arrow library the frame is output as. Polars doesn't support SMALL_STRING, so for Polars data written as
+    // small string is read back as large string
     ArrowOutputFormat output_format = ArrowOutputFormat::PYARROW;
     ArrowOutputStringFormat default_string_format_ = ArrowOutputStringFormat::UNSPECIFIED;
     std::unordered_map<std::string, ArrowOutputStringFormat> per_column_string_format_ = {};
