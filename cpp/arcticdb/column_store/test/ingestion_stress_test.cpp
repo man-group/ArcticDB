@@ -19,6 +19,7 @@
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/processing/clause_resample.hpp>
 
 using namespace arcticdb;
 namespace as = arcticdb::stream;

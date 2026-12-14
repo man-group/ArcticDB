@@ -10,9 +10,9 @@
 
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/util/error_code.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
+#include <arcticdb/processing/clause_resample.hpp>
 
 using namespace arcticdb;
 
