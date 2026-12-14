@@ -7,7 +7,7 @@
  */
 
 #include <arcticdb/pipeline/write_frame.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_merge_update.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/util/offset_string.hpp>
@@ -393,8 +393,6 @@ std::vector<std::shared_ptr<Column>> merge(
         // This works with the transposed matching. Each target row has an optional source row
         // that updates it. There's a bitmap of matched source rows. If source[i] == 1 the source row is matched.
         // Otherwise it's not and must be inserted.
-        //
-        // TODO: The transposed matching turns out to be easier to work with. Compute only that.
         //
         // 1. Iterate over all target rows with the current index value in order. If the strategy requires update and
         // the target row is matched place the source value in the output. Otherwise place the target value in the
