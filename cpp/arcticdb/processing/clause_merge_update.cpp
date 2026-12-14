@@ -44,6 +44,22 @@ struct TargetRange {
     size_t end_row_in_last_row_slice{};
 };
 
+/// Whether value, one of the representations merge-update uses for a column of type TDT, denotes a missing entry.
+/// TDT is always the type of the column itself. value can be the raw type stored in the column or the MatchKeyType
+/// match key.
+template<util::scalar_type_descriptor_tag TDT>
+constexpr bool is_na(const typename TDT::RawType value) {
+    if constexpr (is_floating_point_type(TDT::data_type())) {
+        return std::isnan(value);
+    } else if constexpr (is_time_type(TDT::data_type())) {
+        return value == NaT;
+    } else if constexpr (is_sequence_type(TDT::data_type())) {
+        return !is_a_string(value);
+    } else {
+        return false;
+    }
+}
+
 /// Keep only the row slice groups listed in row_slices_to_keep, then compact ranges_and_keys to the entities still
 /// referenced and renumber the entries in offsets to their new positions.
 /// @param row_slices_to_keep Indices into offsets of the groups to retain; must be sorted and unique.
@@ -590,7 +606,7 @@ std::shared_ptr<Column> update_sparse(
     return new_column;
 }
 
-RowRange get_row_range(std::span<const ProcessingUnit> row_slice) {
+pipelines::RowRange get_row_range(std::span<const ProcessingUnit> row_slice) {
     return {row_slice.front().row_ranges_->front()->first, row_slice.back().row_ranges_->back()->second};
 }
 
@@ -712,7 +728,7 @@ void set_upsert_ranges(
     // they don't account for insertion). Setting all resulting row ranges to the same values means: "The data that
     // was originally in range row_range must be replaced by the concatenation of all new row ranges that have
     // row_range set"
-    const auto row_range = std::make_shared<RowRange>(
+    const auto row_range = std::make_shared<pipelines::RowRange>(
             input_row_slices.front().row_ranges_->front()->first + target_range.start_row_in_first_row_slice,
             input_row_slices.back().row_ranges_->back()->first + target_range.end_row_in_last_row_slice
     );
@@ -888,7 +904,9 @@ struct HashedRows {
 /// Mixes the hash of each value of column in rows into hashes. If combine is false the hash of the value replaces the
 /// hash. All NA values hash the same and the rows holding them are set in na_rows, if given.
 template<util::scalar_type_descriptor_tag TDT>
-void hash_column(const ColumnWithStrings& column, const RowRange rows, const bool combine, HashedRows& hashed_rows) {
+void hash_column(
+        const ColumnWithStrings& column, const pipelines::RowRange rows, const bool combine, HashedRows& hashed_rows
+) {
     const auto mix = [&](size_t i, uint64_t hash) {
         hashed_rows.hashes[i] = combine ? folly::hash::hash_combine(hashed_rows.hashes[i], hash) : hash;
     };
@@ -933,7 +951,9 @@ void hash_column(const ColumnWithStrings& column, const RowRange rows, const boo
     }
 }
 
-void hash_rows(const std::span<const ColumnWithSparseIndex> columns, const RowRange rows, HashedRows& hashed_rows) {
+void hash_rows(
+        const std::span<const ColumnWithSparseIndex> columns, const pipelines::RowRange rows, HashedRows& hashed_rows
+) {
     hashed_rows.hashes.resize(rows.diff());
     if (hashed_rows.na_rows) {
         *hashed_rows.na_rows = util::BitSet(static_cast<util::BitSetSizeType>(rows.diff()));
@@ -985,10 +1005,10 @@ std::vector<ColumnWithSparseIndex> target_columns_to_match(
             if (field_index < index_field_count) {
                 return {row_slice.segments_->front().get(), field_index};
             }
-            const auto col_slice =
-                    std::ranges::find_if(*row_slice.col_ranges_, [&](const std::shared_ptr<ColRange>& range) {
-                        return range->contains(field_index);
-                    });
+            const auto col_slice = std::ranges::find_if(
+                    *row_slice.col_ranges_,
+                    [&](const std::shared_ptr<pipelines::ColRange>& range) { return range->contains(field_index); }
+            );
             internal::check<ErrorCode::E_ASSERTION_FAILURE>(
                     col_slice != row_slice.col_ranges_->end(), "Dynamic schema is not supported yet"
             );
@@ -1016,8 +1036,8 @@ std::vector<ColumnWithSparseIndex> target_columns_to_match(
     return columns;
 }
 
-RowRange target_rows_in_source_index_range(
-        const ProcessingUnit& row_slice, const RowRange rows, const std::span<const timestamp> source_index
+pipelines::RowRange target_rows_in_source_index_range(
+        const ProcessingUnit& row_slice, const pipelines::RowRange rows, const std::span<const timestamp> source_index
 ) {
     if (rows.empty()) {
         return rows;
@@ -1062,7 +1082,7 @@ using namespace pipelines;
 struct HashedSource {
     HashedSource(
             const SegmentInMemory& source, const std::span<const size_t> on_field_indices, const bool match_na,
-            const RowRange rows
+            const pipelines::RowRange rows
     ) :
         rows_(rows),
         columns_(source_columns_to_match(source, on_field_indices)),
@@ -1081,7 +1101,7 @@ struct HashedSource {
     }
     ARCTICDB_NO_MOVE_OR_COPY(HashedSource)
 
-    RowRange rows_;
+    pipelines::RowRange rows_;
     /// The columns to match, the comparator of map_ refers to them
     std::vector<ColumnWithSparseIndex> columns_;
     /// Maps each distinct row to all absolute source rows with the same values
@@ -1118,7 +1138,7 @@ std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing(std
         );
         // Every processing unit matches against the whole source, so it is hashed once for all of them
         row_range_hashed_source_ = std::make_shared<const HashedSource>(
-                source_, on_field_indices_, strategy_.match_na, RowRange{0, source_row_count()}
+                source_, on_field_indices_, strategy_.match_na, pipelines::RowRange{0, source_row_count()}
         );
         return structure_by_row_slice(ranges_and_keys);
     }
@@ -1171,7 +1191,7 @@ std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing_log
         const std::pair<size_t, size_t> source_row_range = {
                 source_range_start - source_index.begin(), source_range_end - source_index.begin()
         };
-        const RowRange row_range{
+        const pipelines::RowRange row_range{
                 ranges_and_keys[offsets[row_slice_group].front()].row_range().first,
                 ranges_and_keys[offsets[row_slice_group].back()].row_range().second
         };
@@ -1195,7 +1215,7 @@ std::vector<EntityId> MergeUpdateClause::process(std::vector<EntityId>&& entity_
     }
     auto proc = gather_entities<
             std::shared_ptr<SegmentInMemory>,
-            std::shared_ptr<RowRange>,
+            std::shared_ptr<pipelines::RowRange>,
             std::shared_ptr<ColRange>,
             std::shared_ptr<AtomKey>,
             EntityFetchCount>(*component_manager_, std::move(entity_ids));
@@ -1208,7 +1228,7 @@ std::vector<EntityId> MergeUpdateClause::process(std::vector<EntityId>&& entity_
                 source_,
                 on_field_indices_,
                 strategy_.match_na,
-                RowRange{source_start_end.first, source_start_end.second}
+                pipelines::RowRange{source_start_end.first, source_start_end.second}
         );
     }
     const HashedSource& hashed_source = datetime_hashed_source ? *datetime_hashed_source : *row_range_hashed_source_;
@@ -1686,7 +1706,7 @@ MergeUpdateClause::MatchRecord::MatchRecord(
         const std::span<const size_t> on_field_indices, const MergeStrategy& strategy,
         const std::optional<std::span<const timestamp>> source_index
 ) {
-    const RowRange source_rows = hashed_source.rows_;
+    const pipelines::RowRange source_rows = hashed_source.rows_;
     const auto& source_map = hashed_source.map_;
     matched_source_rows_.resize(source_rows.diff());
     source_row_to_update_target_.resize(row_slices.size());
@@ -1704,9 +1724,10 @@ MergeUpdateClause::MatchRecord::MatchRecord(
         const size_t begin = is_first ? target_range.start_row_in_first_row_slice : 0;
         const size_t end = is_last ? target_range.end_row_in_last_row_slice
                                    : static_cast<size_t>(row_slice.segments_->front()->row_count());
-        const RowRange target_rows = source_index && !source_index->empty() && (is_first || is_last)
-                                             ? target_rows_in_source_index_range(row_slice, {begin, end}, *source_index)
-                                             : RowRange{begin, end};
+        const pipelines::RowRange target_rows =
+                source_index && !source_index->empty() && (is_first || is_last)
+                        ? target_rows_in_source_index_range(row_slice, {begin, end}, *source_index)
+                        : pipelines::RowRange{begin, end};
         if (target_rows.empty()) {
             continue;
         }

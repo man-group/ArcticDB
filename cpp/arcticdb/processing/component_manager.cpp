@@ -8,6 +8,8 @@
 
 #include <atomic>
 
+#include <arcticdb/codec/segment.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 
 namespace arcticdb {

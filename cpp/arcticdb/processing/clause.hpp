@@ -282,10 +282,10 @@ struct PartitionClause {
         if (entity_ids.empty()) {
             return {};
         }
-        auto proc =
-                gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-                        *component_manager_, std::move(entity_ids)
-                );
+        auto proc = gather_entities<
+                std::shared_ptr<SegmentInMemory>,
+                std::shared_ptr<pipelines::RowRange>,
+                std::shared_ptr<pipelines::ColRange>>(*component_manager_, std::move(entity_ids));
         std::vector<ProcessingUnit> partitioned_procs = partition_processing_segment<GrouperType, BucketizerType>(
                 proc, ColumnName(grouping_column_), processing_config_.dynamic_schema_
         );
@@ -719,14 +719,14 @@ struct ConcatClause {
 struct WriteClause {
     ClauseInfo clause_info_;
     std::shared_ptr<ComponentManager> component_manager_;
-    IndexPartialKey index_partial_key_;
+    pipelines::IndexPartialKey index_partial_key_;
     std::shared_ptr<DeDupMap> dedup_map_;
     std::shared_ptr<Store> store_;
     bool encode_;
 
     WriteClause(
-            const IndexPartialKey& index_partial_key, std::shared_ptr<DeDupMap> dedup_map, std::shared_ptr<Store> store,
-            ProcessingStructure input_processing_structure, const bool encode
+            const pipelines::IndexPartialKey& index_partial_key, std::shared_ptr<DeDupMap> dedup_map,
+            std::shared_ptr<Store> store, ProcessingStructure input_processing_structure, const bool encode
     );
     ARCTICDB_MOVE_COPY_DEFAULT(WriteClause)
 
@@ -751,26 +751,10 @@ struct WriteClause {
     [[nodiscard]] std::string to_string() const;
 
   private:
-    stream::PartialKey create_partial_key(const SegmentInMemory& segment, const RowRange& row_range) const;
+    stream::PartialKey create_partial_key(const SegmentInMemory& segment, const pipelines::RowRange& row_range) const;
     void process_uncompressed(const std::vector<EntityId>& entity_ids) const;
     void process_compressed(const std::vector<EntityId>& entity_ids) const;
 };
-
-/// Whether value, one of the representations merge-update uses for a column of type TDT, denotes a missing entry.
-/// TDT is always the type of the column itself. value can be the raw type stored in the column or the MatchKeyType
-/// match key.
-template<util::scalar_type_descriptor_tag TDT>
-constexpr bool is_na(const typename TDT::RawType value) {
-    if constexpr (is_floating_point_type(TDT::data_type())) {
-        return std::isnan(value);
-    } else if constexpr (is_time_type(TDT::data_type())) {
-        return value == NaT;
-    } else if constexpr (is_sequence_type(TDT::data_type())) {
-        return !is_a_string(value);
-    } else {
-        return false;
-    }
-}
 
 struct CompactDataClause {
     /*
@@ -786,12 +770,15 @@ struct CompactDataClause {
     ClauseInfo clause_info_;
     std::shared_ptr<ComponentManager> component_manager_;
     uint64_t rows_per_segment_;
-    std::shared_ptr<InputFrame> frame_;
+    std::shared_ptr<pipelines::InputFrame> frame_;
     uint64_t min_rows_per_segment_;
     uint64_t max_rows_per_segment_;
     bool dynamic_schema_;
 
-    CompactDataClause(uint64_t rows_per_segment, std::shared_ptr<InputFrame> frame = std::shared_ptr<InputFrame>());
+    CompactDataClause(
+            uint64_t rows_per_segment,
+            std::shared_ptr<pipelines::InputFrame> frame = std::shared_ptr<pipelines::InputFrame>()
+    );
     ARCTICDB_MOVE_COPY_DEFAULT(CompactDataClause)
 
     [[nodiscard]] std::vector<std::vector<size_t>> structure_for_processing(std::vector<RangesAndKey>& ranges_and_keys);
@@ -814,9 +801,10 @@ struct CompactDataClause {
 
     [[nodiscard]] std::string to_string() const;
 
-    [[nodiscard]] bool row_ranges_all_acceptable_lengths(const std::set<RowRange>& row_ranges) const;
+    [[nodiscard]] bool row_ranges_all_acceptable_lengths(const std::set<pipelines::RowRange>& row_ranges) const;
 
-    [[nodiscard]] std::set<RowRange> structure_row_ranges(const std::set<RowRange>& row_ranges) const;
+    [[nodiscard]] std::set<pipelines::RowRange> structure_row_ranges(const std::set<pipelines::RowRange>& row_ranges
+    ) const;
 
   private:
     void add_segment_from_frame(

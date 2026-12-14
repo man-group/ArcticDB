@@ -25,7 +25,7 @@ PyObject** fill_with_none_or_nan(
     return ptr_dest + num_rows;
 }
 
-py::tuple extract_pandas_columns(PandasOutputFrame& pandas_output_frame) {
+py::tuple extract_pandas_columns(pipelines::PandasOutputFrame& pandas_output_frame) {
     auto frame = pandas_output_frame.release_frame();
     const size_t field_count = frame.fields().size();
     const size_t index_field_count = frame.descriptor().index().field_count();

@@ -24,7 +24,7 @@
 namespace arcticdb {
 
 static size_t max_data_size(
-        const std::vector<std::tuple<PartialKey, SegmentInMemory, FrameSlice>>& items,
+        const std::vector<std::tuple<PartialKey, SegmentInMemory, pipelines::FrameSlice>>& items,
         const arcticdb::proto::encoding::VariantCodec& codec_opts, EncodingVersion encoding_version
 ) {
     auto max_file_size = 0UL;
@@ -70,7 +70,7 @@ void write_dataframe_to_file_internal(
                                    [frame, key = std::move(partial_key)](auto&& slice) {
                                        return async::submit_cpu_task(pipelines::WriteToSegmentTask(frame, slice, key));
                                    },
-                                   write_window_size()
+                                   pipelines::write_window_size()
                            ))
                     .via(&async::io_executor());
     auto segments = std::move(key_seg_futs).get();
@@ -101,10 +101,10 @@ void write_dataframe_to_file_internal(
                            ))
                     .via(&async::io_executor())
                     .thenValue([&frame, stream_id, store](auto&& slice_and_keys) {
-                        return index::write_index(
+                        return pipelines::index::write_index(
                                 frame,
                                 std::forward<decltype(slice_and_keys)>(slice_and_keys),
-                                IndexPartialKey{stream_id, VersionId{0}},
+                                pipelines::IndexPartialKey{stream_id, VersionId{0}},
                                 store
                         );
                     });
@@ -118,7 +118,7 @@ void write_dataframe_to_file_internal(
 }
 
 version_store::ReadVersionOutput read_dataframe_from_file_internal(
-        const StreamId& stream_id, const std::string& path, const std::shared_ptr<ReadQuery>& read_query,
+        const StreamId& stream_id, const std::string& path, const std::shared_ptr<pipelines::ReadQuery>& read_query,
         const ReadOptions& read_options, const arcticdb::proto::encoding::VariantCodec& codec_opts,
         std::shared_ptr<std::any> handler_data
 ) {

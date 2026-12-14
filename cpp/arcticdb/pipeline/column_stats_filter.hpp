@@ -133,7 +133,9 @@ struct ColumnStatsQueryMetadata {
  * @param expression_context The expression to apply column stats to
  * @return A filter query that can be used with filter_index()
  */
-FilterQuery create_column_stats_filter(ColumnStatsData&& column_stats_data, ExpressionContext&& expression_context);
+pipelines::FilterQuery create_column_stats_filter(
+        ColumnStatsData&& column_stats_data, ExpressionContext&& expression_context
+);
 
 /**
  * Create a column stats filter from compressed column stats bytes.
@@ -143,7 +145,7 @@ FilterQuery create_column_stats_filter(ColumnStatsData&& column_stats_data, Expr
  *
  * Precondition: query_metadata.should_try_column_stats_read() == true.
  */
-FilterQuery create_column_stats_filter(
+pipelines::FilterQuery create_column_stats_filter(
         std::shared_ptr<Segment> column_stats_compressed, const TimeseriesDescriptor& tsd,
         ColumnStatsQueryMetadata&& query_metadata
 );

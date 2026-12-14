@@ -8,9 +8,12 @@
 
 #include <gtest/gtest.h>
 
+#include <arcticdb/entity/atom_key.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 
 using namespace arcticdb;
+using namespace arcticdb::entity;
 using namespace arcticdb::pipelines;
 
 TEST(ComponentManager, Simple) {
@@ -57,7 +60,7 @@ TEST(ComponentManager, Simple) {
             std::shared_ptr<SegmentInMemory>,
             std::shared_ptr<RowRange>,
             std::shared_ptr<ColRange>,
-            std::shared_ptr<AtomKey>,
+            std::shared_ptr<entity::AtomKey>,
             EntityFetchCount>({ids[1]});
 }
 

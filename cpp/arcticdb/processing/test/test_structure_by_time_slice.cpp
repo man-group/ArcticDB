@@ -2,6 +2,7 @@
 #include <arcticdb/processing/clause.hpp>
 
 using namespace arcticdb;
+using namespace arcticdb::pipelines;
 using namespace std::ranges;
 namespace {
 std::vector<RangesAndKey> generate_ranges_and_keys(

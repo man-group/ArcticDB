@@ -16,6 +16,8 @@
 
 #include <random>
 
+using namespace arcticdb::pipelines;
+
 template<typename T>
 static void segment_scalar_assert_all_values_equal(
         const arcticdb::ProcessingUnit& proc_unit, const arcticdb::ColumnName& name,

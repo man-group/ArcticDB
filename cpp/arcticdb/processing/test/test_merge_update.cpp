@@ -17,6 +17,7 @@
 #include <random>
 
 using namespace arcticdb;
+using namespace arcticdb::pipelines;
 using namespace std::ranges;
 
 namespace {
