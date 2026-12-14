@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/stream/index.hpp>
 
