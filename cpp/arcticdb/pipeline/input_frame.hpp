@@ -8,16 +8,18 @@
 
 #pragma once
 
-#include "column_store/column.hpp"
-#include "entity/stream_descriptor.hpp"
-#include <arcticdb/arrow/arrow_c_interface.hpp>
-#include <arcticdb/column_store/memory_segment.hpp>
+#include <arcticdb/arrow/sparrow_fwd.hpp>
 #include <arcticdb/entity/native_tensor.hpp>
-#include <arcticdb/stream/index.hpp>
+#include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/entity/index_range.hpp>
+#include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/type_traits.hpp>
+
+namespace arcticdb {
+class Column;
+}
 
 namespace arcticdb::pipelines {
 
