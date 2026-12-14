@@ -8,6 +8,7 @@
 
 #include <sparrow/record_batch.hpp>
 
+#include <arcticdb/column_store/column.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
