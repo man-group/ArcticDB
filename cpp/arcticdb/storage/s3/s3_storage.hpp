@@ -17,6 +17,7 @@
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/util/configs_map.hpp>
+#include <atomic>
 #include <cstdlib>
 #include <sstream>
 #include <string>
@@ -39,7 +40,7 @@ class S3Storage : public Storage, AsyncStorage {
 
     AsyncStorage* async_api() override { return this; }
 
-    bool supports_object_size_calculation() const final;
+    [[nodiscard]] bool supports_object_metadata_listing() const final;
 
     std::optional<size_t> max_delete_batch_size() const override;
 
@@ -68,10 +69,13 @@ class S3Storage : public Storage, AsyncStorage {
 
     void do_remove(std::span<VariantKey> variant_keys, RemoveOpts opts) override;
 
-    void do_visit_object_sizes(KeyType key_type, const std::string& prefix, const ObjectSizesVisitor& visitor) final;
+    void do_visit_object_metadata(KeyType key_type, const ObjectMetadataVisitor& visitor, const std::string& prefix)
+            final;
 
     bool do_iterate_type_until_match(KeyType key_type, const IterateTypePredicate& visitor, const std::string& prefix)
             final;
+
+    bool list_objects(KeyType key_type, const ObjectMetadataPredicate& visitor, const std::string& prefix);
 
     bool do_key_exists(const VariantKey& key) final;
 
@@ -99,7 +103,7 @@ class S3Storage : public Storage, AsyncStorage {
     // Directory (aka express) buckets in AWS only support ListObjectsV2 requests with prefixes ending in a '/'
     // delimiter. Until we have proper feature detection, just cache if this is the case after the first failed listing
     // operation with a prefix that does not end in a '/'
-    bool directory_bucket_{false};
+    std::atomic<bool> directory_bucket_{false};
 };
 
 class GCPXMLStorage : public S3Storage {

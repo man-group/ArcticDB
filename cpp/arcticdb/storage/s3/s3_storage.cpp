@@ -129,49 +129,34 @@ void GCPXMLStorage::do_remove(VariantKey&& variant_key, RemoveOpts) {
     detail::do_remove_no_batching_impl(keys, root_folder_, bucket_name_, client(), FlatBucketizer{});
 }
 
-static IterateTypePredicate prefix_matching_visitor(const IterateTypePredicate& visitor, const std::string& prefix) {
-    return [&](VariantKey&& key) { return detail::visit_if_prefix_matches(visitor, prefix, std::move(key)); };
+bool S3Storage::list_objects(KeyType key_type, const ObjectMetadataPredicate& visitor, const std::string& prefix) {
+    auto path_info = detail::calculate_path_info(
+            root_folder_, key_type, true, prefix, FlatBucketizer::bucketize_length(key_type)
+    );
+    const bool was_directory_bucket = directory_bucket_.load(std::memory_order_relaxed);
+    detail::Visitor list_visitor{
+            visitor,
+            prefix,
+            was_directory_bucket ? detail::PrefixFilterMode::InMemory
+                                 : detail::PrefixFilterMode::FallbackOnInvalidRequest
+    };
+    const bool res = detail::do_list_objects_impl(key_type, bucket_name_, client(), path_info, list_visitor);
+    if (!was_directory_bucket && list_visitor.prefix_filter_mode_ == detail::PrefixFilterMode::InMemory) {
+        directory_bucket_.store(true, std::memory_order_relaxed);
+    }
+    return res;
 }
 
 bool S3Storage::do_iterate_type_until_match(
         KeyType key_type, const IterateTypePredicate& visitor, const std::string& prefix
 ) {
-    auto path_info = s3::detail::calculate_path_info(
-            root_folder_, key_type, true, prefix, FlatBucketizer::bucketize_length(key_type)
-    );
-    const IterateTypePredicate primary_visitor = directory_bucket_ ? prefix_matching_visitor(visitor, prefix) : visitor;
-    const std::optional<IterateTypePredicate> fallback_visitor =
-            directory_bucket_ ? std::optional<IterateTypePredicate>() : prefix_matching_visitor(visitor, prefix);
-    detail::Visitor<IterateTypePredicate> final_visitor{primary_visitor, fallback_visitor};
-    auto res = detail::do_iterate_type_impl(key_type, bucket_name_, client(), path_info, final_visitor);
-    if (final_visitor.directory_bucket_) {
-        directory_bucket_ = final_visitor.directory_bucket_;
-    }
-    return res;
+    return list_objects(key_type, detail::adapt_iterate_predicate(visitor), prefix);
 }
 
-static ObjectSizesVisitor prefix_matching_object_sizes_visitor(
-        const ObjectSizesVisitor& visitor, const std::string& prefix
+void S3Storage::do_visit_object_metadata(
+        KeyType key_type, const ObjectMetadataVisitor& visitor, const std::string& prefix
 ) {
-    return [&](const VariantKey& key, CompressedSize size) {
-        detail::object_sizes_visit_if_prefix_matches(visitor, prefix, key, size);
-    };
-}
-
-void S3Storage::do_visit_object_sizes(KeyType key_type, const std::string& prefix, const ObjectSizesVisitor& visitor) {
-    auto path_info = s3::detail::calculate_path_info(
-            root_folder_, key_type, true, prefix, FlatBucketizer::bucketize_length(key_type)
-    );
-    const ObjectSizesVisitor primary_visitor =
-            directory_bucket_ ? prefix_matching_object_sizes_visitor(visitor, prefix) : visitor;
-    const std::optional<ObjectSizesVisitor> fallback_visitor =
-            directory_bucket_ ? std::optional<ObjectSizesVisitor>()
-                              : prefix_matching_object_sizes_visitor(visitor, prefix);
-    detail::Visitor<ObjectSizesVisitor> final_visitor{primary_visitor, fallback_visitor};
-    detail::do_visit_object_sizes_for_type_impl(key_type, bucket_name_, client(), path_info, final_visitor);
-    if (final_visitor.directory_bucket_) {
-        directory_bucket_ = final_visitor.directory_bucket_;
-    }
+    list_objects(key_type, detail::adapt_metadata_visitor(visitor), prefix);
 }
 
 bool S3Storage::do_key_exists(const VariantKey& key) {
@@ -278,7 +263,7 @@ S3Storage::S3Storage(const LibraryPath& library_path, OpenMode mode, const S3Set
     ARCTICDB_DEBUG(log::storage(), "Opened S3 backed storage at {}", root_folder_);
 }
 
-bool S3Storage::supports_object_size_calculation() const { return true; }
+bool S3Storage::supports_object_metadata_listing() const { return true; }
 
 GCPXMLStorage::GCPXMLStorage(
         const arcticdb::storage::LibraryPath& lib, arcticdb::storage::OpenMode mode,
