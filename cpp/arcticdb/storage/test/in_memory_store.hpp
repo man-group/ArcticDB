@@ -370,12 +370,14 @@ class InMemoryStore : public Store {
     folly::Future<pipelines::SliceAndKey>
     async_write(folly::Future<std::tuple<PartialKey, SegmentInMemory, pipelines::FrameSlice>>&& input_fut, const std::shared_ptr<DeDupMap>&)
             override {
-        return std::move(input_fut).thenValue([this](auto&& input) {
-            auto [pk, seg, slice] = std::move(input);
-            auto key = get_key(pk.key_type, 0, pk.stream_id, pk.start_index, pk.end_index);
-            add_segment(key, std::move(seg));
-            return SliceAndKey{std::move(slice), std::move(key)};
-        });
+        return std::move(input_fut).thenValue(
+                [this](std::tuple<PartialKey, SegmentInMemory, pipelines::FrameSlice>&& input) {
+                    auto [pk, seg, slice] = std::move(input);
+                    auto key = get_key(pk.key_type, 0, pk.stream_id, pk.start_index, pk.end_index);
+                    add_segment(key, std::move(seg));
+                    return SliceAndKey{std::move(slice), std::move(key)};
+                }
+        );
     }
 
     folly::Future<pipelines::SliceAndKey>
