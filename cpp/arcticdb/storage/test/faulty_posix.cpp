@@ -22,9 +22,10 @@
 namespace arcticdb::storage::file_backed {
 
 template<typename ResultType>
-ResultType FaultyPosix::propagate_fault_if_exists(SyscallId syscall_id, ResultType true_syscall_result) {
+ResultType FaultyPosix::propagate_fault_if_exists(SyscallId syscall_id, ResultType true_syscall_result) const {
     std::unique_lock lock(data_mutex_);
-    if (std::queue<std::optional<PosixError>>& fault_sequence = faults_[syscall_id]; !fault_sequence.empty()) {
+    if (auto itr = faults_.find(syscall_id); itr != faults_.end() && itr->second.empty()) {
+        std::queue<std::optional<PosixError>>& fault_sequence = itr->second;
         const std::optional<PosixError> maybe_error = fault_sequence.front();
         if (!maybe_error)
             return true_syscall_result;
@@ -41,7 +42,7 @@ ResultType FaultyPosix::propagate_fault_if_exists(SyscallId syscall_id, ResultTy
     return true_syscall_result;
 }
 
-int FaultyPosix::open(const char* pathname, int flags, mode_t mode) {
+int FaultyPosix::open(const char* pathname, int flags, mode_t mode) const {
     int fault_res = propagate_fault_if_exists(SyscallId::OPEN, 0);
     if (fault_res != 0)
         return fault_res;
@@ -53,7 +54,7 @@ int FaultyPosix::open(const char* pathname, int flags, mode_t mode) {
     return res;
 }
 
-int FaultyPosix::openat(int dirfd, const char* pathname, int flags, mode_t mode) {
+int FaultyPosix::openat(int dirfd, const char* pathname, int flags, mode_t mode) const {
     int fault_res = propagate_fault_if_exists(SyscallId::OPEN, 0);
     if (fault_res != 0)
         return fault_res;
@@ -64,7 +65,7 @@ int FaultyPosix::openat(int dirfd, const char* pathname, int flags, mode_t mode)
     return res;
 }
 
-int FaultyPosix::close(int fd) {
+int FaultyPosix::close(int fd) const {
     int res = ::close(fd);
     auto open_fd_itr = open_file_descriptors_.find(fd);
     auto stale_fd_itr = stale_file_descriptors_.find(fd);
@@ -77,80 +78,80 @@ int FaultyPosix::close(int fd) {
     return propagate_fault_if_exists(SyscallId::CLOSE, res);
 }
 
-ssize_t FaultyPosix::write(int fd, const void* buf, size_t count) {
+ssize_t FaultyPosix::write(int fd, const void* buf, size_t count) const {
     // Force buffered I/O by pretending the user supplied a maximum of 100 bytes of data.
     count = std::min(count, size_t{100});
     ssize_t res = ::write(fd, buf, count);
     return propagate_fault_if_exists(SyscallId::WRITE, res);
 }
 
-ssize_t FaultyPosix::read(int fd, void* buf, size_t count) {
+ssize_t FaultyPosix::read(int fd, void* buf, size_t count) const {
     // Force buffered I/O by pretending the user requested a maximum of 100 bytes of data.
     count = std::min(count, size_t{100});
     ssize_t res = ::read(fd, buf, count);
     return propagate_fault_if_exists(SyscallId::READ, res);
 }
 
-int FaultyPosix::fsync(int fd) {
+int FaultyPosix::fsync(int fd) const {
     int res = ::fsync(fd);
     return propagate_fault_if_exists(SyscallId::SYNC, res);
 }
 
-int FaultyPosix::rename(const char* oldpath, const char* newpath) {
+int FaultyPosix::rename(const char* oldpath, const char* newpath) const {
     int res = ::rename(oldpath, newpath);
     return propagate_fault_if_exists(SyscallId::RENAME, res);
 }
 
-int FaultyPosix::renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) {
+int FaultyPosix::renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) const {
     int res = ::renameat(olddirfd, oldpath, newdirfd, newpath);
     return propagate_fault_if_exists(SyscallId::RENAME, res);
 }
 
-int FaultyPosix::link(const char* oldpath, const char* newpath) {
+int FaultyPosix::link(const char* oldpath, const char* newpath) const {
     int res = ::link(oldpath, newpath);
     return propagate_fault_if_exists(SyscallId::LINK, res);
 }
 
-int FaultyPosix::mkdir(const char* pathname, mode_t mode) {
+int FaultyPosix::mkdir(const char* pathname, mode_t mode) const {
     int res = ::mkdir(pathname, mode);
     return propagate_fault_if_exists(SyscallId::MKDIR, res);
 }
 
-int FaultyPosix::mkdirat(int fd, const char* pathname, mode_t mode) {
+int FaultyPosix::mkdirat(int fd, const char* pathname, mode_t mode) const {
     int res = ::mkdirat(fd, pathname, mode);
     return propagate_fault_if_exists(SyscallId::MKDIR, res);
 }
 
-int FaultyPosix::stat(const char* pathname, struct stat* statbuf) {
+int FaultyPosix::stat(const char* pathname, struct stat* statbuf) const {
     int res = ::stat(pathname, statbuf);
     return propagate_fault_if_exists(SyscallId::STAT, res);
 }
 
-int FaultyPosix::fstat(int fd, struct stat* statbuf) {
+int FaultyPosix::fstat(int fd, struct stat* statbuf) const {
     int res = ::fstat(fd, statbuf);
     return propagate_fault_if_exists(SyscallId::STAT, res);
 }
 
-int FaultyPosix::unlink(const char* pathname) {
+int FaultyPosix::unlink(const char* pathname) const {
     int res = ::unlink(pathname);
     return propagate_fault_if_exists(SyscallId::UNLINK, res);
 }
 
-int FaultyPosix::unlinkat(int dirfd, const char* pathname, int flags) {
+int FaultyPosix::unlinkat(int dirfd, const char* pathname, int flags) const {
     int res = ::unlinkat(dirfd, pathname, flags);
     return propagate_fault_if_exists(SyscallId::UNLINK, res);
 }
 
-DIR* FaultyPosix::opendir(const char* name) { return ::opendir(name); }
-struct dirent* FaultyPosix::readdir(DIR* dirp) { return ::readdir(dirp); }
-int FaultyPosix::closedir(DIR* dirp) { return ::closedir(dirp); }
+DIR* FaultyPosix::opendir(const char* name) const { return ::opendir(name); }
+struct dirent* FaultyPosix::readdir(DIR* dirp) const { return ::readdir(dirp); }
+int FaultyPosix::closedir(DIR* dirp) const { return ::closedir(dirp); }
 
 void FaultyPosix::inject_fault(SyscallId syscall, std::optional<PosixError> maybe_error) {
     std::unique_lock lock(data_mutex_);
     faults_[syscall].push(maybe_error);
 }
 
-void FaultyPosix::set_all_open_fds_to_stale() {
+void FaultyPosix::set_all_open_fds_to_stale() const {
     stale_file_descriptors_.insert(open_file_descriptors_.begin(), open_file_descriptors_.end());
     open_file_descriptors_.clear();
 }

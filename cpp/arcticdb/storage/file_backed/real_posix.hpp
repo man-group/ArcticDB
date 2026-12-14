@@ -14,24 +14,24 @@ namespace arcticdb::storage::file_backed {
 
 class RealPosix : public PosixInterface {
   public:
-    int open(const char* pathname, int flags, mode_t mode) override;
-    int openat(int dirfd, const char* pathname, int flags, mode_t mode) override;
-    int close(int fd) override;
-    ssize_t write(int fd, const void* buf, size_t count) override;
-    ssize_t read(int fd, void* buf, size_t count) override;
-    int fsync(int fd) override;
-    int rename(const char* oldpath, const char* newpath) override;
-    int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) override;
-    int link(const char* oldpath, const char* newpath) override;
-    int mkdir(const char* pathname, mode_t mode) override;
-    int mkdirat(int fd, const char* pathname, mode_t mode) override;
-    int stat(const char* pathname, struct stat* statbuf) override;
-    int fstat(int fd, struct stat* statbuf) override;
-    DIR* opendir(const char* name) override;
-    struct dirent* readdir(DIR* dirp) override;
-    int closedir(DIR* dirp) override;
-    int unlink(const char* pathname) override;
-    int unlinkat(int dirfd, const char* pathname, int flags) override;
+    int open(const char* pathname, int flags, mode_t mode) const override;
+    int openat(int dirfd, const char* pathname, int flags, mode_t mode) const override;
+    int close(int fd) const override;
+    ssize_t write(int fd, const void* buf, size_t count) const override;
+    ssize_t read(int fd, void* buf, size_t count) const override;
+    int fsync(int fd) const override;
+    int rename(const char* oldpath, const char* newpath) const override;
+    int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) const override;
+    int link(const char* oldpath, const char* newpath) const override;
+    int mkdir(const char* pathname, mode_t mode) const override;
+    int mkdirat(int fd, const char* pathname, mode_t mode) const override;
+    int stat(const char* pathname, struct stat* statbuf) const override;
+    int fstat(int fd, struct stat* statbuf) const override;
+    DIR* opendir(const char* name) const override;
+    struct dirent* readdir(DIR* dirp) const override;
+    int closedir(DIR* dirp) const override;
+    int unlink(const char* pathname) const override;
+    int unlinkat(int dirfd, const char* pathname, int flags) const override;
 };
 
 } // namespace arcticdb::storage::file_backed

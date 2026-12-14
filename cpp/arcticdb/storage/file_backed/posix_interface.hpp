@@ -21,25 +21,25 @@ namespace arcticdb::storage::file_backed {
 class PosixInterface {
   public:
     virtual ~PosixInterface();
-    [[nodiscard]] virtual int open(const char* pathname, int flags, mode_t mode) = 0;
-    [[nodiscard]] virtual int openat(int dirfd, const char* pathname, int flags, mode_t mode) = 0;
-    [[nodiscard]] virtual int close(int fd) = 0;
+    [[nodiscard]] virtual int open(const char* pathname, int flags, mode_t mode) const = 0;
+    [[nodiscard]] virtual int openat(int dirfd, const char* pathname, int flags, mode_t mode) const = 0;
+    [[nodiscard]] virtual int close(int fd) const = 0;
     // Wow so I can feed 64 bits of buffer size but the function can only signal 63 bits of bytes written? Cool.
-    [[nodiscard]] virtual ssize_t write(int fd, const void* buf, size_t count) = 0;
-    [[nodiscard]] virtual ssize_t read(int fd, void* buf, size_t count) = 0;
-    [[nodiscard]] virtual int fsync(int fd) = 0;
-    [[nodiscard]] virtual int rename(const char* oldpath, const char* newpath) = 0;
-    [[nodiscard]] virtual int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) = 0;
-    [[nodiscard]] virtual int link(const char* oldpath, const char* newpath) = 0;
-    [[nodiscard]] virtual int mkdir(const char* pathname, mode_t mode) = 0;
-    [[nodiscard]] virtual int mkdirat(int fd, const char* pathname, mode_t mode) = 0;
-    [[nodiscard]] virtual int stat(const char* pathname, struct stat* statbuf) = 0;
-    [[nodiscard]] virtual int fstat(int fd, struct stat* statbuf) = 0;
-    [[nodiscard]] virtual DIR* opendir(const char* name) = 0;
-    [[nodiscard]] virtual struct dirent* readdir(DIR* dirp) = 0;
-    [[nodiscard]] virtual int closedir(DIR* dirp) = 0;
-    [[nodiscard]] virtual int unlink(const char* pathname) = 0;
-    [[nodiscard]] virtual int unlinkat(int dirfd, const char* pathname, int flags) = 0;
+    [[nodiscard]] virtual ssize_t write(int fd, const void* buf, size_t count) const = 0;
+    [[nodiscard]] virtual ssize_t read(int fd, void* buf, size_t count) const = 0;
+    [[nodiscard]] virtual int fsync(int fd) const = 0;
+    [[nodiscard]] virtual int rename(const char* oldpath, const char* newpath) const = 0;
+    [[nodiscard]] virtual int renameat(int olddirfd, const char* oldpath, int newdirfd, const char* newpath) const = 0;
+    [[nodiscard]] virtual int link(const char* oldpath, const char* newpath) const = 0;
+    [[nodiscard]] virtual int mkdir(const char* pathname, mode_t mode) const = 0;
+    [[nodiscard]] virtual int mkdirat(int fd, const char* pathname, mode_t mode) const = 0;
+    [[nodiscard]] virtual int stat(const char* pathname, struct stat* statbuf) const = 0;
+    [[nodiscard]] virtual int fstat(int fd, struct stat* statbuf) const = 0;
+    [[nodiscard]] virtual DIR* opendir(const char* name) const = 0;
+    [[nodiscard]] virtual struct dirent* readdir(DIR* dirp) const = 0;
+    [[nodiscard]] virtual int closedir(DIR* dirp) const = 0;
+    [[nodiscard]] virtual int unlink(const char* pathname) const = 0;
+    [[nodiscard]] virtual int unlinkat(int dirfd, const char* pathname, int flags) const = 0;
 };
 
 } // namespace arcticdb::storage::file_backed

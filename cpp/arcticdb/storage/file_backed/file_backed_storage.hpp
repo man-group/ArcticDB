@@ -67,7 +67,7 @@ class FileBackedStorage final : public Storage {
     std::filesystem::path storage_dir_;
     // TODO: Need to collect the process umask and chmod newly created directories if needed.
     mode_t new_dir_mode_;
-    std::shared_ptr<PosixInterface> posix_;
+    const std::shared_ptr<PosixInterface> posix_;
 };
 
 } // namespace arcticdb::storage::file_backed
