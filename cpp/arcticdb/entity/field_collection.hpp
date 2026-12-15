@@ -176,7 +176,7 @@ class FieldCollection {
     }
 
     [[nodiscard]] std::optional<std::size_t> find_field(std::string_view view) const {
-        auto it = std::ranges::find_if(*this, [&](const auto& field) { return field.name() == view; });
+        auto it = std::ranges::find(*this, view, &Field::name);
 
         if (it == end())
             return std::nullopt;

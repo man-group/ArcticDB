@@ -538,15 +538,15 @@ static RowRange partial_rewrite_row_range(
 ) {
     using IndexTDT = TimeseriesIndex::TypeDescTag;
     const auto index_data = segment.column(0).data();
+    const auto index_end = index_data.cend<IndexTDT, IteratorType::ENUMERATED>();
     if (affected_end == AffectedSegmentPart::START) {
         const timestamp start = std::get<timestamp>(range.start_);
-        const auto bound = exponential_lower_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, start);
-        return {0, bound.current_block_data() == nullptr ? segment.row_count() : size_t(bound->idx())};
+        const auto bound = lower_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, start);
+        return {0, bound == index_end ? segment.row_count() : size_t(bound->idx())};
     } else {
         const timestamp end = std::get<timestamp>(range.inclusive_end());
-        const auto bound = exponential_upper_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, end);
-        return {bound.current_block_data() == nullptr ? segment.row_count() : size_t(bound->idx()), segment.row_count()
-        };
+        const auto bound = upper_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, end);
+        return {bound == index_end ? segment.row_count() : size_t(bound->idx()), segment.row_count()};
     }
 }
 

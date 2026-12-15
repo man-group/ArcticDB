@@ -456,7 +456,7 @@ static void resolve_problematic_symbols(
             symbols.emplace_back(symbol, reference_id, reference_pair.second, ActionType::DELETE);
         }
     }
-    std::ranges::sort(symbols, [](const auto& l, const auto& r) { return l.stream_id_ < r.stream_id_; });
+    std::ranges::sort(symbols, {}, &SymbolListEntry::stream_id_);
 }
 
 /// Merges journal entries (JournalEntryData map) with existing compacted or version-key symbols.

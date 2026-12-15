@@ -68,11 +68,8 @@ struct IndexSegmentReader {
 };
 
 struct IndexSegmentIterator
-    : public boost::iterator_facade<IndexSegmentIterator, SliceAndKey, boost::single_pass_traversal_tag, SliceAndKey> {
+    : public boost::iterator_facade<IndexSegmentIterator, SliceAndKey, boost::bidirectional_traversal_tag> {
   public:
-    // folly::enumerate converts the address of the element it stores to pointer, so this must be a raw pointer
-    using pointer = const SliceAndKey*;
-
     IndexSegmentIterator() = default;
 
     explicit IndexSegmentIterator(const IndexSegmentReader* reader) : reader_(reader) {}
@@ -84,16 +81,21 @@ struct IndexSegmentIterator
 
     void increment() { ++diff_; }
 
+    void decrement() { --diff_; }
+
     bool equal(const IndexSegmentIterator& other) const { return diff_ == other.diff_; }
 
-    SliceAndKey dereference() const { return reader_->row(diff_); }
+    SliceAndKey& dereference() const {
+        value_ = reader_->row(diff_);
+        return value_;
+    }
 
     const IndexSegmentReader* reader_ = nullptr;
     difference_type diff_ = 0;
+    mutable SliceAndKey value_;
 };
 
-static_assert(std::input_iterator<IndexSegmentIterator>);
-static_assert(!std::indirectly_writable<IndexSegmentIterator, SliceAndKey>);
+static_assert(std::bidirectional_iterator<IndexSegmentIterator>);
 
 index::IndexSegmentReader get_index_reader(const AtomKey& prev_index, const std::shared_ptr<Store>& store);
 

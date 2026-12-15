@@ -239,9 +239,7 @@ struct VersionMapEntry {
             return;
 
         // Sorting by creation_ts is safe from clock skew because we don't support parallel writes to the same symbol.
-        std::ranges::sort(keys_, [](const AtomKeyPacked& l, const AtomKeyPacked& r) {
-            return l.creation_ts() > r.creation_ts();
-        });
+        std::ranges::sort(keys_, std::greater{}, &AtomKeyPacked::creation_ts);
     }
 
     void clear() {
@@ -420,7 +418,7 @@ struct VersionMapEntry {
 
     void check_head() const {
         if (head_) {
-            auto it = std::ranges::find_if(keys_, [&](auto k) { return head_.value() == k; });
+            auto it = std::ranges::find(keys_, head_.value());
             util::check(
                     it == keys_.end(),
                     "Head should not be in the keys list as this is causing a duplication, head {}, keys {}",

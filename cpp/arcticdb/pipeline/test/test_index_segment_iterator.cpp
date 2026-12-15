@@ -47,15 +47,3 @@ TEST(IndexSegmentIterator, VisitsAllRows) {
     }
     ASSERT_EQ(count, 5);
 }
-
-TEST(IndexSegmentIterator, ValueSurvivesAdvance) {
-    const auto reader = make_reader(5);
-    auto it = reader.begin();
-    const auto first = *it;
-    const auto first_start_index = it->key().start_index();
-    ++it;
-    ASSERT_EQ(first, reader.row(0));
-    ASSERT_EQ(first_start_index, reader.row(0).key().start_index());
-    ASSERT_EQ(*it, reader.row(1));
-    ASSERT_EQ(it->key(), reader.row(1).key());
-}

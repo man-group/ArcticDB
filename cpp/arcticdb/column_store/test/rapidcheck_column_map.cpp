@@ -21,7 +21,7 @@ using namespace arcticdb;
 namespace {
 
 std::optional<size_t> test_find_column_index_by_name(const FieldCollection& frame_fields, std::string_view name) {
-    auto col_in_frame_it = std::ranges::find_if(frame_fields, [name](const Field& f) { return f.name() == name; });
+    auto col_in_frame_it = std::ranges::find(frame_fields, name, &Field::name);
 
     if (col_in_frame_it != frame_fields.end()) {
         return std::distance(frame_fields.begin(), col_in_frame_it);

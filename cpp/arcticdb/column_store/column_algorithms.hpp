@@ -521,7 +521,7 @@ ColumnData::ColumnDataIterator<TDT, IT, ID, true> lower_bound(
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
-    const SearchValue search_value = value;
+    const SearchValue& search_value = value;
     return search_detail::bound_search<TDT, IT, ID>(
             begin,
             end,
@@ -545,7 +545,7 @@ ColumnData::ColumnDataIterator<TDT, IT, ID, true> upper_bound(
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
-    const SearchValue search_value = value;
+    const SearchValue& search_value = value;
     return search_detail::bound_search<TDT, IT, ID>(
             begin,
             end,
@@ -555,6 +555,26 @@ ColumnData::ColumnDataIterator<TDT, IT, ID, true> upper_bound(
                 return std::upper_bound(lo, hi, v, comp);
             }
     );
+}
+
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
+        IteratorDensity ID = IteratorDensity::DENSE, typename Value, typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
+ColumnData::ColumnDataIterator<TDT, IT, ID, true> lower_bound(
+        const ColumnData& data, const Value& value, Comp comp = {}
+) {
+    return lower_bound<TDT, IT, ID>(data.cbegin<TDT, IT, ID>(), data.cend<TDT, IT, ID>(), value, comp);
+}
+
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
+        IteratorDensity ID = IteratorDensity::DENSE, typename Value, typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
+ColumnData::ColumnDataIterator<TDT, IT, ID, true> upper_bound(
+        const ColumnData& data, const Value& value, Comp comp = {}
+) {
+    return upper_bound<TDT, IT, ID>(data.cbegin<TDT, IT, ID>(), data.cend<TDT, IT, ID>(), value, comp);
 }
 
 // Exponential (galloping) lower_bound finds the same answer as lower_bound but first does an exponential scan
@@ -571,7 +591,7 @@ ColumnData::ColumnDataIterator<TDT, IT, ID, true> exponential_lower_bound(
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
-    const SearchValue search_value = value;
+    const SearchValue& search_value = value;
     if (begin == end) {
         return begin;
     }
@@ -608,7 +628,7 @@ ColumnData::ColumnDataIterator<TDT, IT, ID, true> exponential_upper_bound(
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
-    const SearchValue search_value = value;
+    const SearchValue& search_value = value;
     if (begin == end) {
         return begin;
     }

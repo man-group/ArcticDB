@@ -55,9 +55,7 @@ std::vector<AtomKey> backwards_compat_get_all_symbol_list_keys(const std::shared
         output.push_back(atom_key);
     });
 
-    std::ranges::sort(output, [](const AtomKey& left, const AtomKey& right) {
-        return left.creation_ts() < right.creation_ts();
-    });
+    std::ranges::sort(output, {}, &AtomKey::creation_ts);
     return output;
 }
 

@@ -542,16 +542,22 @@ struct ColumnData {
     template<
             util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
             IteratorDensity density = IteratorDensity::DENSE>
-    std::ranges::subrange<ColumnDataIterator<TDT, type, density, false>> subrange() {
+    std::ranges::subrange<ColumnDataIterator<TDT, type, density, false>> subrange() & {
         return {begin<TDT, type, density>(), end<TDT, type, density>()};
     }
 
     template<
             util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
             IteratorDensity density = IteratorDensity::DENSE>
-    std::ranges::subrange<ColumnDataIterator<TDT, type, density, true>> subrange() const {
+    std::ranges::subrange<ColumnDataIterator<TDT, type, density, true>> subrange() const& {
         return {cbegin<TDT, type, density>(), cend<TDT, type, density>()};
     }
+
+    // The iterators point to this ColumnData, so a subrange of a temporary would dangle
+    template<
+            util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
+            IteratorDensity density = IteratorDensity::DENSE>
+    void subrange() const&& = delete;
 
     [[nodiscard]] TypeDescriptor type() const { return type_; }
 

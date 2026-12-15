@@ -676,7 +676,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     );
 
     auto all_index_keys = entry_deleted->get_indexes(true);
-    auto it = std::ranges::find_if(all_index_keys, [&](const auto& k) { return k.version_id() == version_id; });
+    auto it = std::ranges::find(all_index_keys, version_id, &AtomKeyPacked::version_id);
     ASSERT_TRUE(it != std::end(all_index_keys));
 
     // Test that v1 is not visible when only undeleted versions are queried
@@ -689,7 +689,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     );
 
     all_index_keys = entry_undeleted->get_indexes(true);
-    it = std::ranges::find_if(all_index_keys, [&](const auto& k) { return k.version_id() == version_id; });
+    it = std::ranges::find(all_index_keys, version_id, &AtomKeyPacked::version_id);
     ASSERT_TRUE(it == std::end(all_index_keys));
 }
 

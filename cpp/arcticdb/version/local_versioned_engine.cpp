@@ -391,7 +391,7 @@ std::optional<VersionedItem> version_at_time_to_read(
     if (!index_key && std::get<TimestampVersionQuery>(version_query.content_).iterate_snapshots_if_tombstoned) {
         auto index_keys = get_index_keys_in_snapshots(store, stream_id);
         auto vector_index_keys = std::vector<AtomKey>(index_keys.begin(), index_keys.end());
-        std::ranges::sort(vector_index_keys, [](auto& k1, auto& k2) { return k1.creation_ts() > k2.creation_ts(); });
+        std::ranges::sort(vector_index_keys, std::greater{}, &AtomKey::creation_ts);
         index_key = get_index_key_from_time(as_of, vector_index_keys);
     }
 
