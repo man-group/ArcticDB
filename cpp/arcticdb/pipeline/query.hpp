@@ -235,9 +235,7 @@ inline void build_row_read_query_filters(
 ) {
     if (query.index_range.has_value()) {
         if (query.index_range->specified_) {
-            queries.emplace_back(
-                    create_index_filter<ContainerType>(*query.index_range, dynamic_schema, column_groups, true)
-            );
+            queries.emplace_back(create_index_filter(*query.index_range, dynamic_schema, column_groups, true));
         }
     }
     util::variant_match(
@@ -302,8 +300,8 @@ struct UpdateQuery {
 };
 
 inline std::vector<FilterQuery> build_update_query_filters(
-        const std::optional<IndexRange>& range, const stream::Index& index, const IndexRange& index_range, bool dynamic_schema,
-        bool column_groups
+        const std::optional<IndexRange>& range, const stream::Index& index, const IndexRange& index_range,
+        bool dynamic_schema, bool column_groups
 ) {
     // If a range was supplied, construct a query based on the type of the supplied range, otherwise create a query
     // based on the index type of the incoming update frame. All three types must match, i.e. the index type of the
@@ -319,18 +317,18 @@ inline std::vector<FilterQuery> build_update_query_filters(
         util::variant_match(
                 index,
                 [&](const stream::TimeseriesIndex&) {
-                    queries.emplace_back(create_index_filter(
-                            IndexRange{index_range}, dynamic_schema, column_groups, false
-                    ));
+                    queries.emplace_back(
+                            create_index_filter(IndexRange{index_range}, dynamic_schema, column_groups, false)
+                    );
                 },
                 [&](const IndexRange& index_range) {
                     util::check(
                             std::holds_alternative<stream::TimeseriesIndex>(index),
                             "Cannot partition by time when a rowcount-indexed frame was supplied"
                     );
-                    queries.emplace_back(create_index_filter(
-                            IndexRange{index_range}, dynamic_schema, column_groups, false
-                    ));
+                    queries.emplace_back(
+                            create_index_filter(IndexRange{index_range}, dynamic_schema, column_groups, false)
+                    );
                 },
                 [&](const auto&) {
                     util::variant_match(

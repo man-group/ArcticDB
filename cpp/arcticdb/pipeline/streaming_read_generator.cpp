@@ -146,7 +146,7 @@ void StreamingReadGenerator::ensure_index_information() {
     // TODO 13346982120: Does ISR have to consume the index segment?
     index::IndexSegmentReader isr{index_information->index_.second.clone()};
     validate_data_format_and_query(isr);
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries;
+    std::vector<FilterQuery> queries;
     build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);
     auto slice_and_keys = filter_index(isr, combine_filter_functions(queries));
     // All index keys are currently ordered by column slice and then row slice, this makes us future-proof to swapping
