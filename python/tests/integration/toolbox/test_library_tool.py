@@ -312,7 +312,7 @@ def test_overwrite_append_data(lmdb_version_store_v1):
     with pytest.raises(SchemaException, match="no common type for column 'col'"):
         lib.read(sym, incomplete=True, date_range=(pd.Timestamp(0), pd.Timestamp(2030, 1, 1)))
     with pytest.raises(SchemaException, match="no common type for column 'col'"):
-        lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+        lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
 
     # We change the last append data key to string and verify it's now a string
     backout_segment = lib_tool.update_append_data_column_type(append_keys[0], "col", str)
@@ -346,7 +346,7 @@ def test_overwrite_append_data(lmdb_version_store_v1):
     assert_frame_equal(entire_symbol, get_df(15, 0, np.int64))
 
     # And test that compaction now works with the new types
-    lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+    lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
     assert read_append_data_keys_from_ref(sym) == []
     assert_frame_equal(lib.read(sym).data, get_df(15, 0, np.int64))
 
@@ -360,7 +360,7 @@ def test_overwrite_append_data(lmdb_version_store_v1):
     with pytest.raises(SchemaException):
         lib.read(sym, incomplete=True, date_range=(pd.Timestamp(0), pd.Timestamp(2030, 1, 1)))
     with pytest.raises(SchemaException):
-        lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+        lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
 
     # And fix all append data keys
     for key in append_keys:
@@ -372,7 +372,7 @@ def test_overwrite_append_data(lmdb_version_store_v1):
     # And we can now read and compact
     entire_symbol = lib.read(sym, incomplete=True, date_range=(pd.Timestamp(0), pd.Timestamp(2030, 1, 1))).data
     assert_frame_equal(entire_symbol, get_df(18, 0, np.int64))
-    lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+    lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
     assert read_append_data_keys_from_ref(sym) == []
     assert_frame_equal(lib.read(sym).data, get_df(18, 0, np.int64))
 

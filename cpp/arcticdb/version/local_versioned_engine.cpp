@@ -1398,30 +1398,43 @@ void LocalVersionedEngine::add_to_symbol_list_on_compaction(
     }
 }
 
-std::variant<VersionedItem, CompactionError> LocalVersionedEngine::compact_incomplete_dynamic(
-        const StreamId& stream_id, const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
+VersionedItem LocalVersionedEngine::compact_incompletes(
+        const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
+        const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
         const CompactIncompleteParameters& parameters
 ) {
-    log::version().debug("Compacting incomplete symbol {} with options {}", stream_id, parameters);
+    log::version().debug("Compacting {} incomplete entries for symbol {} with options {}", incompletes.size(), stream_id, parameters);
 
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     if (update_info.previous_index_key_) {
         ARCTICDB_DEBUG(log::version(), "Found previous version for symbol {}", stream_id);
     } else {
         ARCTICDB_DEBUG(log::version(), "No previous version found for symbol {}", stream_id);
-    };
+    }
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->stream_id_ = stream_id;
     pipeline_context->version_id_ = update_info.next_version_id_;
-    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters);
-
-    auto versioned_item_or_error = compact_incomplete_impl(
-            store_, stream_id, user_meta, update_info, parameters, write_options_, pipeline_context
-    );
-    if (std::holds_alternative<CompactionError>(versioned_item_or_error)) {
-        return versioned_item_or_error;
+    std::optional<std::vector<StageResult>> staged_for_cleanup;
+    if (parameters.delete_staged_data_on_failure_) {
+        std::vector<AtomKey> keys;
+        keys.reserve(incompletes.size());
+        for (const auto& entry : incompletes) {
+            keys.emplace_back(entry.key());
+        }
+        staged_for_cleanup = std::vector{StageResult{std::move(keys)}};
     }
-    auto versioned_item = std::get<VersionedItem>(versioned_item_or_error);
+    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters, staged_for_cleanup);
+
+    auto versioned_item = compact_incomplete_impl(
+            store_,
+            stream_id,
+            std::move(incompletes),
+            user_meta,
+            update_info,
+            parameters,
+            write_options_,
+            pipeline_context
+    );
     ARCTICDB_DEBUG(log::version(), "Finished compact_incomplete_impl for symbol {}", stream_id);
 
     write_version_and_prune_previous(
@@ -1435,6 +1448,37 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::compact_incom
     delete_incomplete_keys(*pipeline_context, *store());
 
     return versioned_item;
+}
+
+std::variant<std::vector<AppendMapEntry>, CompactionError> LocalVersionedEngine::find_incompletes(
+        const StreamId& stream_id, const std::optional<std::vector<StageResult>>& stage_results
+) {
+    if (stage_results) {
+        return get_incomplete_segments_using_stage_results(store_, *stage_results, false);
+    }
+    return get_incomplete(store_, stream_id, std::nullopt, 0, true, false);
+}
+
+std::variant<VersionedItem, CompactionError> LocalVersionedEngine::find_and_compact_incompletes(
+        const StreamId& stream_id, const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
+        const CompactIncompleteParameters& parameters, const std::optional<std::vector<StageResult>>& stage_results
+) {
+    log::version().debug("Compacting incomplete symbol {} with options {}", stream_id, parameters);
+
+    auto pipeline_context = std::make_shared<PipelineContext>();
+    pipeline_context->stream_id_ = stream_id;
+    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters, stage_results);
+
+    auto found = find_incompletes(stream_id, stage_results);
+    if (std::holds_alternative<CompactionError>(found)) {
+        return std::get<CompactionError>(found);
+    }
+
+    if (delete_keys_on_failure)
+        delete_keys_on_failure->release();
+    return compact_incompletes(
+            stream_id, std::move(std::get<std::vector<AppendMapEntry>>(found)), user_meta, parameters
+    );
 }
 
 CompactDataInfo LocalVersionedEngine::compact_data_explain_plan_internal(
@@ -2486,7 +2530,7 @@ std::pair<std::optional<VariantKey>, std::optional<google::protobuf::Any>> Local
 
 std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_internal(
         const StreamId& stream_id, const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
-        const CompactIncompleteParameters& parameters
+        const CompactIncompleteParameters& parameters, const std::optional<std::vector<StageResult>>& stage_results
 ) {
     log::version().debug("Sort merge for symbol {} with options {}", stream_id, parameters);
 
@@ -2500,10 +2544,11 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_in
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->stream_id_ = stream_id;
     pipeline_context->version_id_ = update_info.next_version_id_;
-    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters);
+    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters, stage_results);
 
-    auto sort_merge_result =
-            sort_merge_impl(store_, stream_id, user_meta, update_info, parameters, write_options_, pipeline_context);
+    auto sort_merge_result = sort_merge_impl(
+            store_, stream_id, user_meta, update_info, parameters, stage_results, write_options_, pipeline_context
+    );
     ARCTICDB_DEBUG(log::version(), "Finished sort_merge_impl for symbol {}", stream_id);
     if (std::holds_alternative<CompactionError>(sort_merge_result)) {
         return sort_merge_result;

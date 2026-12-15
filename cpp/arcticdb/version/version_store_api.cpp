@@ -956,7 +956,7 @@ static void validate_stage_results(
 }
 
 std::variant<VersionedItem, CompactionError> PythonVersionStore::compact_incomplete(
-        const StreamId& stream_id, bool append, bool convert_int_to_float, bool via_iteration /*= true */,
+        const StreamId& stream_id, bool append, bool convert_int_to_float,
         const std::optional<py::object>& user_meta /* = std::nullopt */, bool prune_previous_versions,
         bool validate_index, bool delete_staged_data_on_failure,
         const std::optional<std::vector<StageResult>>& stage_results
@@ -973,15 +973,13 @@ std::variant<VersionedItem, CompactionError> PythonVersionStore::compact_incompl
             .prune_previous_versions_ = prune_previous_versions,
             .append_ = append,
             .convert_int_to_float_ = convert_int_to_float,
-            .via_iteration_ = via_iteration,
             .sparsify_ = false,
             .validate_index_ = validate_index,
-            .delete_staged_data_on_failure_ = delete_staged_data_on_failure,
-            .stage_results = stage_results
+            .delete_staged_data_on_failure_ = delete_staged_data_on_failure
     };
 
     py::gil_scoped_release release_gil;
-    return compact_incomplete_dynamic(stream_id, meta, params);
+    return find_and_compact_incompletes(stream_id, meta, params, stage_results);
 }
 
 std::variant<VersionedItem, CompactionError> PythonVersionStore::sort_merge(
@@ -1000,14 +998,12 @@ std::variant<VersionedItem, CompactionError> PythonVersionStore::sort_merge(
             .prune_previous_versions_ = prune_previous_versions,
             .append_ = append,
             .convert_int_to_float_ = false,
-            .via_iteration_ = true,
             .sparsify_ = false,
-            .delete_staged_data_on_failure_ = delete_staged_data_on_failure,
-            .stage_results = stage_results
+            .delete_staged_data_on_failure_ = delete_staged_data_on_failure
     };
 
     py::gil_scoped_release release_gil;
-    return sort_merge_internal(stream_id, meta, params);
+    return sort_merge_internal(stream_id, meta, params, stage_results);
 }
 
 StageResult PythonVersionStore::write_parallel(

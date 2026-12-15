@@ -76,7 +76,7 @@ def test_read_incomplete_no_warning(s3_store_factory, sym, get_stderr):
     write_df = pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([1, 2, 3]))
     lib_tool.append_incomplete(symbol, write_df)
     # Need to compact so that the APPEND_REF points to a non-existent APPEND_DATA (intentionally)
-    lib.compact_incomplete(symbol, True, False, False)
+    lib.compact_incomplete(symbol, True, False)
     set_log_level("DEBUG")
 
     try:

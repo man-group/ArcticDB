@@ -274,7 +274,8 @@ class LocalVersionedEngine : public VersionedEngine {
     std::variant<VersionedItem, CompactionError> sort_merge_internal(
             const StreamId& stream_id,
             const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
-            const CompactIncompleteParameters& parameters
+            const CompactIncompleteParameters& parameters,
+            const std::optional<std::vector<StageResult>>& stage_results = std::nullopt
     );
 
     folly::Future<std::vector<AtomKey>> batch_write_internal(
@@ -454,15 +455,22 @@ class LocalVersionedEngine : public VersionedEngine {
             const std::vector<StreamId>& stream_ids
     ) override;
 
+    VersionedItem compact_incompletes(
+            const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
+            const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
+            const CompactIncompleteParameters& parameters
+    ) override;
+
   protected:
     template<class ClockType = util::SysClock>
     explicit LocalVersionedEngine(const std::shared_ptr<Store>& store, const ClockType& = ClockType{});
 
-    std::variant<VersionedItem, CompactionError> compact_incomplete_dynamic(
+    std::variant<VersionedItem, CompactionError> find_and_compact_incompletes(
             const StreamId& stream_id,
             const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
-            const CompactIncompleteParameters& parameters
-    ) override;
+            const CompactIncompleteParameters& parameters,
+            const std::optional<std::vector<StageResult>>& stage_results = std::nullopt
+    );
 
     /**
      * Take tombstoned indexes that have been pruned in the version map and perform the actual deletion
@@ -497,6 +505,9 @@ class LocalVersionedEngine : public VersionedEngine {
     void initialize(const std::shared_ptr<storage::Library>& library);
     void add_to_symbol_list_on_compaction(
             const StreamId& stream_id, const CompactIncompleteParameters& parameters, const UpdateInfo& update_info
+    );
+    std::variant<std::vector<AppendMapEntry>, CompactionError> find_incompletes(
+            const StreamId& stream_id, const std::optional<std::vector<StageResult>>& stage_results
     );
 
     // Per-symbol modification pipelines shared by the single-symbol and batch entry points. Each takes the resolved
