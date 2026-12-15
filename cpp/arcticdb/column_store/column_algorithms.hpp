@@ -19,7 +19,7 @@ namespace arcticdb {
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, typename input_tdt::DataTypeTag::raw_type>
-static void for_each(const Column& input_column, functor&& f) {
+void for_each(const Column& input_column, functor&& f) {
     auto input_data = input_column.data();
     std::for_each(input_data.cbegin<input_tdt>(), input_data.cend<input_tdt>(), std::forward<functor>(f));
 }
@@ -27,7 +27,7 @@ static void for_each(const Column& input_column, functor&& f) {
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, typename input_tdt::DataTypeTag::raw_type&>
-static void for_each(Column& input_column, functor&& f) {
+void for_each(Column& input_column, functor&& f) {
     auto input_data = input_column.data();
     std::for_each(input_data.begin<input_tdt>(), input_data.end<input_tdt>(), std::forward<functor>(f));
 }
@@ -35,14 +35,14 @@ static void for_each(Column& input_column, functor&& f) {
 // Thin wrapper around std::for_each that is marked flatten to force-inline callees.
 // Useful when running hot lambdas over large data.
 template<typename Iterator, typename functor>
-ARCTICDB_FLATTEN static void for_each_flattened(Iterator begin, Iterator end, functor&& f) {
+ARCTICDB_FLATTEN void for_each_flattened(Iterator begin, Iterator end, functor&& f) {
     std::for_each(begin, end, std::forward<functor>(f));
 }
 
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, ColumnData::Enumeration<typename input_tdt::DataTypeTag::raw_type>>
-static void for_each_enumerated(const Column& input_column, functor&& f) {
+void for_each_enumerated(const Column& input_column, functor&& f) {
     auto input_data = input_column.data();
     if (input_column.is_sparse()) {
         auto begin = input_data.cbegin<input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
@@ -60,7 +60,7 @@ static void for_each_enumerated(const Column& input_column, functor&& f) {
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, ColumnData::Enumeration<typename input_tdt::DataTypeTag::raw_type>>
-static void for_each_enumerated_flattened(
+void for_each_enumerated_flattened(
         const Column& input_column, functor&& f, std::optional<size_t> start_idx = std::nullopt,
         std::optional<size_t> end_idx = std::nullopt
 ) {
@@ -110,7 +110,7 @@ template<typename input_tdt, typename output_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<
                  typename output_tdt::DataTypeTag::raw_type, functor, typename input_tdt::DataTypeTag::raw_type>
-static void transform(const Column& input_column, Column& output_column, functor&& f) {
+void transform(const Column& input_column, Column& output_column, functor&& f) {
     auto input_data = input_column.data();
     initialise_output_column(input_column, output_column);
     auto output_data = output_column.data();
@@ -128,9 +128,7 @@ requires util::instantiation_of<left_input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<
                  typename output_tdt::DataTypeTag::raw_type, functor, typename left_input_tdt::DataTypeTag::raw_type,
                  typename right_input_tdt::DataTypeTag::raw_type>
-static void transform(
-        const Column& left_input_column, const Column& right_input_column, Column& output_column, functor&& f
-) {
+void transform(const Column& left_input_column, const Column& right_input_column, Column& output_column, functor&& f) {
     auto left_input_data = left_input_column.data();
     auto right_input_data = right_input_column.data();
     initialise_output_column(left_input_column, right_input_column, output_column);
@@ -191,9 +189,7 @@ static void transform(
 
 template<typename input_tdt, std::predicate<typename input_tdt::DataTypeTag::raw_type> functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag>
-static void transform(
-        const Column& input_column, util::BitSet& output_bitset, bool sparse_missing_value_output, functor&& f
-) {
+void transform(const Column& input_column, util::BitSet& output_bitset, bool sparse_missing_value_output, functor&& f) {
     if (input_column.is_sparse()) {
         initialise_output_bitset(input_column, sparse_missing_value_output, output_bitset);
     } else {
@@ -218,7 +214,7 @@ template<
                 functor>
 requires util::instantiation_of<left_input_tdt, TypeDescriptorTag> &&
          util::instantiation_of<right_input_tdt, TypeDescriptorTag>
-static void transform(
+void transform(
         const Column& left_input_column, const Column& right_input_column, util::BitSet& output_bitset,
         bool sparse_missing_value_output, functor&& f
 ) {
