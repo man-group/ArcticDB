@@ -60,11 +60,32 @@ TEST(BitMagic, DensifyAndExpand) {
     memset(sparse_buffer.data(), 0, sparse_buffer.bytes());
 
     // Now expand it back
-    arcticdb::util::expand_dense_buffer_and_promote_type<float>(bv, dense_buffer.data(), sparse_buffer.data());
+    arcticdb::util::expand_dense_buffer_and_promote_type<float>(
+            bv, dense_buffer.data(), n_dense, sparse_buffer.data(), SPARSE_ELEMENTS
+    );
     auto* sparse_array = reinterpret_cast<float*>(sparse_buffer.data());
 
     for (auto& data : sample_data) {
         GTEST_ASSERT_EQ(data, *sparse_array);
         ++sparse_array;
     }
+}
+
+TEST(BitMagic, HasBitBlock) {
+    using arcticdb::has_bit_block;
+    constexpr size_t block_bits = bm::gap_max_bits;
+    arcticdb::util::BitSet bv;
+    EXPECT_FALSE(has_bit_block(bv, 3 * block_bits));
+
+    // Long runs are full and GAP blocks
+    bv.set_range(0, block_bits + 99);
+    bv.optimize();
+    EXPECT_FALSE(has_bit_block(bv, 3 * block_bits));
+
+    // Every third bit of the third block makes it a bit block, which only counts if it is before the end
+    for (size_t pos = 2 * block_bits; pos < 3 * block_bits; pos += 3)
+        bv.set(bm::id_t(pos));
+    EXPECT_FALSE(has_bit_block(bv, 2 * block_bits));
+    EXPECT_TRUE(has_bit_block(bv, 2 * block_bits + 1));
+    EXPECT_TRUE(has_bit_block(bv, 3 * block_bits));
 }

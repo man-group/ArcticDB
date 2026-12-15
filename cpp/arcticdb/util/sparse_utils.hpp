@@ -22,6 +22,8 @@
 
 #include <bitmagic/bmserial.h>
 
+#include <bit>
+
 namespace arcticdb::util {
 
 template<typename RawType>
@@ -59,16 +61,66 @@ void densify_buffer_using_bitmap(
     }
 }
 
-/// Expand packed source-type values to their bitmap positions in the expanded_ptr, casting to DestType.
-template<typename SrcType, typename DestType = SrcType>
-void expand_dense_buffer_and_promote_type(const BitMagic& bv, const uint8_t* dense_ptr, uint8_t* expanded_ptr) {
-    util::check(dense_ptr != expanded_ptr, "Expansion of dense buffer is not safe inline");
-    auto src = reinterpret_cast<const SrcType*>(dense_ptr);
-    auto dst = reinterpret_cast<DestType*>(expanded_ptr);
+namespace detail {
+// Writes the next dense values to the positions it is given, by for_each_set_word or by a BitMagic visit
+// (bm::for_each_bit, which calls add_bits and add_range and needs them to return int; add_word is ours). The state is
+// copied into __restrict locals so that 8-bit stores, which may alias anything, don't stop the copy loop vectorising.
+template<typename SrcType, typename DestType>
+struct ExpandVisitor {
+    const SrcType* src;
+    DestType* dst;
     size_t dense_pos = 0;
-    for (auto en = bv.first(), en_end = bv.end(); en != en_end; ++en, ++dense_pos) {
-        dst[*en] = static_cast<DestType>(src[dense_pos]);
+
+    int add_bits(size_t first, const unsigned char* bits, unsigned n) {
+        const unsigned char* __restrict offsets = bits;
+        const SrcType* __restrict from = src + dense_pos;
+        DestType* __restrict to = dst + first;
+        for (unsigned i = 0; i < n; ++i)
+            // The cast is the requested type promotion, also for signed char sources.
+            // NOLINTNEXTLINE(bugprone-signed-char-misuse)
+            to[offsets[i]] = static_cast<DestType>(from[i]);
+        dense_pos += n;
+        return 0;
     }
+
+    void add_word(size_t first, uint64_t word) {
+        const SrcType* __restrict from = src + dense_pos;
+        DestType* __restrict to = dst + first;
+        size_t i = 0;
+        for (; word != 0; word &= word - 1)
+            // NOLINTNEXTLINE(bugprone-signed-char-misuse)
+            to[std::countr_zero(word)] = static_cast<DestType>(from[i++]);
+        dense_pos += i;
+    }
+
+    int add_range(size_t first, size_t n) {
+        const SrcType* __restrict from = src + dense_pos;
+        DestType* __restrict to = dst + first;
+        for (size_t i = 0; i < n; ++i)
+            // NOLINTNEXTLINE(bugprone-signed-char-misuse)
+            to[i] = static_cast<DestType>(from[i]);
+        dense_pos += n;
+        return 0;
+    }
+};
+} // namespace detail
+
+/// Expand num_values packed source-type values to their bitmap positions in the expanded_ptr, casting to DestType.
+/// No bitmap position is at or after num_rows.
+template<typename SrcType, typename DestType = SrcType>
+void expand_dense_buffer_and_promote_type(
+        const BitMagic& bv, const uint8_t* dense_ptr, size_t num_values, uint8_t* expanded_ptr, size_t num_rows
+) {
+    util::check(dense_ptr != expanded_ptr, "Expansion of dense buffer is not safe inline");
+    detail::ExpandVisitor<SrcType, DestType> visitor{
+            reinterpret_cast<const SrcType*>(dense_ptr), reinterpret_cast<DestType*>(expanded_ptr)
+    };
+    // Below about 1 in 8 set bits, BitMagic's decoder of bit blocks into positions beats walking every word. Without
+    // bit blocks both walks make the same calls, and BitMagic's is faster on short GAP runs.
+    if (num_values * 8 < num_rows || !has_bit_block(bv, num_rows))
+        bm::for_each_bit(bv, visitor);
+    else
+        for_each_set_word(bv, num_rows, visitor);
 }
 
 template<typename TagType>

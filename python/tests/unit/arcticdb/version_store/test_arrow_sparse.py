@@ -18,7 +18,7 @@ import polars as pl
 from polars.testing import assert_frame_equal as polars_assert_frame_equal
 
 from arcticdb import concat
-from arcticdb.options import LibraryOptions, OutputFormat
+from arcticdb.options import ArrowOutputStringFormat, LibraryOptions, OutputFormat
 from arcticdb.util.hypothesis import use_of_function_scoped_fixtures_in_hypothesis_checked
 from arcticdb.util.arrow import convert_arrow_to_pandas_for_tests
 from arcticdb.util.test import arrow_string_read, assert_frame_equal, assert_frame_equal_with_arrow_for_sparse
@@ -166,6 +166,33 @@ def test_sparse_arrow_read_ends_inside_later_segment(
         last_chunk = received.column(name).chunks[-1]
         assert last_chunk.null_count == 0, name
         assert last_chunk.buffers()[0] is None, name
+
+
+@pytest.mark.parametrize(
+    "values, rows_per_segment, first_row, last_row",
+    [
+        ([None, False], 1, 1, 1),
+        ([True, None, False], 1, 2, 2),
+        ([None, None, False, False], 1, 1, 1),
+        ([None, None, False, False], 1, 1, 3),
+        ([None, True, False], 2, 2, 2),
+        ([True] * 8 + [None, False], 9, 9, 9),
+    ],
+)
+@pytest.mark.parametrize("dynamic_schema", [True, False])
+def test_bool_arrow_date_range_drops_whole_segment(
+    in_memory_store_factory, values, rows_per_segment, first_row, last_row, dynamic_schema
+):
+    # Starting 1ns after the previous segment's last row still selects that segment, as reads treat its index key's
+    # exclusive end (last row + 1ns) as inclusive, and the read then drops all of its rows
+    lib = in_memory_store_factory(segment_row_size=rows_per_segment, dynamic_schema=dynamic_schema)
+    sym = "test_bool_arrow_date_range_drops_whole_segment"
+    dates = pd.date_range("2025-01-06", periods=len(values), freq="s")
+    table = pa.table({"ts": pa.array(dates, pa.timestamp("ns")), "b": pa.array(values, pa.bool_())})
+    lib.write(sym, table, index_column=True)
+    date_range = (dates[first_row - 1] + pd.Timedelta(1, "ns"), dates[last_row])
+    received = lib.read(sym, output_format=OutputFormat.PYARROW, date_range=date_range).data
+    assert received.column("b").to_pylist() == values[first_row : last_row + 1]
 
 
 @use_of_function_scoped_fixtures_in_hypothesis_checked
@@ -1147,3 +1174,59 @@ def test_sparse_arrow_sort_and_finalize_staged_data(arrow_library, values, mask)
         received = lib.read(sym, output_format="pandas").data
         expected = df.sort_index()
         assert_frame_equal(received, expected)
+
+
+BITMAGIC_BLOCK_ROWS = 65_536
+# Longer than two BitMagic blocks
+MANY_ROWS = 150_003
+# Shorter than MANY_ROWS, so the read spans two segments
+MANY_ROWS_SEGMENT_SIZE = 140_000
+# A long run of nulls, giving GAP blocks
+NULL_RUN = slice(80_000, 100_000)
+
+
+@pytest.mark.parametrize("null_fraction", [0.0, 0.05, 0.5, 0.95, 0.999, 1.0])
+@pytest.mark.parametrize(
+    "row_range",
+    [
+        None,
+        (1, MANY_ROWS - 3),  # Starts after the first row, ends before the last, spans both segments
+        (63, BITMAGIC_BLOCK_ROWS + 65),  # Spans the first block boundary, unaligned to words
+        (0, BITMAGIC_BLOCK_ROWS),  # Ends exactly on the first block boundary
+        (70_000, 70_001),  # One row
+        (MANY_ROWS - 1_000, MANY_ROWS),  # The tail, in the second segment
+    ],
+)
+def test_sparse_arrow_many_rows(
+    in_memory_store_factory, any_arrow_string_format, arrow_output_format, null_fraction, row_range
+):
+    # Sparse columns of several types, each several BitMagic blocks long, read back whole or in part
+    if any_arrow_string_format == ArrowOutputStringFormat.SMALL_STRING and arrow_output_format == OutputFormat.POLARS:
+        pytest.skip("Polars output does not support SMALL_STRING")
+    lib = in_memory_store_factory(segment_row_size=MANY_ROWS_SEGMENT_SIZE)
+    lib.set_arrow_string_format_default(any_arrow_string_format)
+    rng = np.random.default_rng(42)
+    mask = rng.random(MANY_ROWS) < null_fraction
+    mask[NULL_RUN] = null_fraction > 0
+    # Each column's nulls are shifted by a different amount, so their blocks start at different offsets
+    table = pa.table(
+        {
+            "int_col": pa.array(rng.integers(-1000, 1000, MANY_ROWS), pa.int64(), mask=mask),
+            "uint8_col": pa.array(rng.integers(0, 200, MANY_ROWS), pa.uint8(), mask=np.roll(mask, 1)),
+            "float_col": pa.array(rng.random(MANY_ROWS), pa.float32(), mask=np.roll(mask, 7)),
+            "str_col": pa.array(
+                [f"id{v:03}" for v in rng.integers(0, 100, MANY_ROWS)], pa.large_string(), mask=np.roll(mask, 64)
+            ),
+        }
+    )
+    sym = "test_sparse_arrow_many_rows"
+    lib.write(sym, table)
+    received = lib.read(sym, row_range=row_range, output_format=arrow_output_format).data
+    expected = table if row_range is None else table.slice(row_range[0], row_range[1] - row_range[0])
+    if arrow_output_format == OutputFormat.POLARS:
+        polars_assert_frame_equal(pl.from_arrow(expected), received, check_dtypes=False)
+    else:
+        received = undictionarify_table(received)
+        assert received.num_rows == expected.num_rows
+        for name in expected.column_names:
+            assert received.column(name).cast(expected.schema.field(name).type).equals(expected.column(name)), name
