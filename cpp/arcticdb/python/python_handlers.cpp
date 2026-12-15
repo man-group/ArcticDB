@@ -16,6 +16,8 @@
 #include <arcticdb/python/python_strings.hpp>
 #include <arcticdb/python/python_utils.hpp>
 
+#include <pybind11/numpy.h>
+
 namespace arcticdb {
 
 static void fill_missing(

@@ -5,6 +5,7 @@
 #include <arcticdb/arrow/arrow_utils.hpp>
 #include <arcticdb/arrow/arrow_c_interface.hpp>
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 #include <string>
 

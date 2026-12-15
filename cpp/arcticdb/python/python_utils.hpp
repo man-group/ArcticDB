@@ -10,87 +10,14 @@
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include <arcticdb/column_store/row_ref.hpp>
-#include <arcticdb/column_store/string_pool.hpp>
-#include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/util/preconditions.hpp>
-#include <arcticdb/util/variant.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
-#include <arcticdb/python/tensor_to_py_array.hpp>
-#include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb::python_util {
 
 namespace py = pybind11;
-
-class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
-    PYBIND11_OBJECT_DEFAULT(PyRowRef, py::tuple, PyTuple_Check)
-
-    explicit PyRowRef(const RowRef& row_ref) : py::tuple(row_ref.col_count()), row_ref_(row_ref) {
-        // tuple is still mutable while ref count is 1
-        py::list res;
-        auto& segment = row_ref_.segment();
-        segment.check_magic();
-        auto row_pos = static_cast<position_t>(row_ref_.row_pos());
-        for (size_t col = 0; col < segment.num_columns(); ++col) {
-            visit_field(segment.column_descriptor(col), [this, &segment, &col, row_pos](auto impl) {
-                using T = std::decay_t<decltype(impl)>;
-                using RawType = typename T::DataTypeTag::raw_type;
-                if constexpr (T::DimensionTag::value == Dimension::Dim0) {
-                    if constexpr (T::DataTypeTag::data_type == DataType::ASCII_DYNAMIC64 ||
-                                  T::DataTypeTag::data_type == DataType::ASCII_FIXED64) {
-                        set_col(col, segment.string_at(row_pos, col).value());
-                    } else {
-                        set_col(col, segment.scalar_at<RawType>(row_pos, col).value()); // TODO handle sparse
-                    }
-                } else {
-                    // TODO handle utf too
-                    if (T::DataTypeTag::data_type == DataType::ASCII_FIXED64) {
-                        auto str_arr = segment.string_array_at(row_pos, col).value();
-                        set_col(col, py::array(from_string_array(str_arr)));
-                    } else if (T::DataTypeTag::data_type == DataType::ASCII_DYNAMIC64) {
-                        auto string_refs = segment.tensor_at<entity::position_t>(row_pos, col).value();
-                        auto output = util::reserve_vector<std::string_view>(string_refs.size());
-                        for (ssize_t i = 0; i < string_refs.size(); ++i)
-                            output.emplace_back(view_at(string_refs.at(i)));
-
-                        set_col(col, output);
-                    } else {
-                        auto opt_tensor = segment.tensor_at<RawType>(row_pos, col);
-                        if (opt_tensor.has_value()) {
-                            set_col(col, to_py_array(*opt_tensor));
-                        }
-                    }
-                }
-            });
-        }
-    }
-
-  private:
-    std::string_view view_at(entity::position_t o) { return row_ref_.segment().string_pool().get_view(o); }
-
-    static py::buffer_info from_string_array(const Column::StringArrayData& data) {
-        std::vector<ssize_t> shapes{data.num_strings_};
-        std::vector<ssize_t> strides{data.string_size_};
-
-        return py::buffer_info{
-                (void*)data.data_,
-                data.string_size_,
-                std::string(fmt::format("{}{}", data.string_size_, 's')),
-                ssize_t(Dimension::Dim1),
-                shapes,
-                strides
-        };
-    }
-    template<class O>
-    void set_col(std::size_t col, O&& o) const {
-        (*this)[col] = std::forward<O>(o);
-    }
-
-    RowRef row_ref_;
-};
 
 enum class IncrementRefCount { ON, OFF };
 
