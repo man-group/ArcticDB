@@ -22,7 +22,7 @@ SegmentInMemory build_column_stats_segment(
 std::vector<ColumnStatsRow> decode_column_stats_segment(const SegmentInMemory& segment);
 
 // User facing types - eg users are only allowed to create min and max together, not one or the other
-enum class ColumnStatType { MINMAX };
+enum class ColumnStatType : uint8_t { MINMAX };
 
 static const char* const start_row_column_name = "start_row";
 static constexpr size_t start_row_column_offset = 0;
@@ -42,7 +42,7 @@ struct NameAndStatTypes {
 // explanation of the header versioning scheme.
 static constexpr uint32_t CURRENT_COLUMN_STATS_HEADER_VERSION = 1;
 
-enum class ColumnStatsHeaderVersionMismatchAction { Warn, Raise };
+enum class ColumnStatsHeaderVersionMismatchAction : uint8_t { Warn, Raise };
 
 void validate_column_stats_header_version(
         const arcticc::pb2::column_stats_pb2::ColumnStatsHeader& header, ColumnStatsHeaderVersionMismatchAction action

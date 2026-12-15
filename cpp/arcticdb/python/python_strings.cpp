@@ -15,6 +15,8 @@
 #include <arcticdb/python/python_types.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 
+#include <cstdint>
+
 namespace arcticdb {
 
 struct UnicodeFromUnicodeCreator {
@@ -212,7 +214,7 @@ static void process_string_views_for_type(
         );
 }
 
-enum class PyStringConstructor { Unicode_FromUnicode, Unicode_FromStringAndSize, Bytes_FromStringAndSize };
+enum class PyStringConstructor : uint8_t { Unicode_FromUnicode, Unicode_FromStringAndSize, Bytes_FromStringAndSize };
 
 static inline PyStringConstructor get_string_constructor(bool has_type_conversion, bool is_utf) {
     if (is_utf) {

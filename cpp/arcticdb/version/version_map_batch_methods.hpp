@@ -15,6 +15,8 @@
 #include <arcticdb/version/snapshot.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
+#include <cstdint>
+
 namespace arcticdb {
 
 struct SymbolStatus {
@@ -28,7 +30,11 @@ struct SymbolStatus {
         timestamp_(ts) {}
 };
 
-enum class BatchGetVersionOption { LIVE_AND_TOMBSTONED_VER_REF_IN_OTHER_SNAPSHOT, ALL_VER_FOUND_IN_STORAGE, COUNT };
+enum class BatchGetVersionOption : uint8_t {
+    LIVE_AND_TOMBSTONED_VER_REF_IN_OTHER_SNAPSHOT,
+    ALL_VER_FOUND_IN_STORAGE,
+    COUNT
+};
 
 inline std::optional<std::string> collect_futures_exceptions(auto&& futures) {
     std::optional<std::string> all_exceptions;

@@ -20,6 +20,8 @@
 #include <arcticdb/column_store/row_ref.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
+#include <cstdint>
+
 namespace py = pybind11;
 
 namespace arcticdb::python_util {
@@ -91,7 +93,7 @@ class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
     RowRef row_ref_;
 };
 
-enum class IncrementRefCount { ON, OFF };
+enum class IncrementRefCount : uint8_t { ON, OFF };
 
 PyObject** fill_with_none_or_nan(
         PyObject** ptr_dest, size_t num_rows, PythonHandlerData& handler_data, PandasMissingValue value,

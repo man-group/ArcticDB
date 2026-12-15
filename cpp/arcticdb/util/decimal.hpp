@@ -63,7 +63,7 @@ class Decimal {
   private:
     void push_chunk(std::string_view);
 
-    enum { LEAST_SIGNIFICANT_WORD_INDEX = 0, MOST_SIGNIFICANT_WORD_INDEX = 1 };
+    enum : uint8_t { LEAST_SIGNIFICANT_WORD_INDEX = 0, MOST_SIGNIFICANT_WORD_INDEX = 1 };
     std::array<uint64_t, 2> data_;
 };
 } // namespace util

@@ -64,7 +64,7 @@ struct ObjectSizes {
     std::atomic_uint64_t scan_duration_ns_;
 };
 
-enum class SupportsAtomicWrites {
+enum class SupportsAtomicWrites : uint8_t {
     NO,
     YES,
     // There can be no way to differentiate whether a storage supports atomic writes only from its config.

@@ -79,7 +79,7 @@ folly::Future<entity::AtomKey> append_frame(
         TimeseriesDescriptor&& merged_tsd
 );
 
-enum class AffectedSegmentPart { START, END };
+enum class AffectedSegmentPart : uint8_t { START, END };
 
 folly::Future<SliceAndKey> async_rewrite_partial_segment(
         const SliceAndKey& existing, const IndexRange& index_range, VersionId version_id,

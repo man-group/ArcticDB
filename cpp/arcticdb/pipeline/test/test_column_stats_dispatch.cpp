@@ -547,7 +547,7 @@ INSTANTIATE_TEST_SUITE_P(
         )
 );
 
-enum class ComparisonValueType { NA, REAL };
+enum class ComparisonValueType : uint8_t { NA, REAL };
 
 const Value nat_value = Value(NaT, DataType::NANOSECONDS_UTC64);
 
