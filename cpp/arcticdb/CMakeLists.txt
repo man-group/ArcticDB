@@ -339,6 +339,9 @@ set(arcticdb_srcs
         processing/bucketizer.hpp
         processing/clause.hpp
         processing/clause_utils.hpp
+        processing/clause_merge_update.hpp
+        processing/clause_resample.hpp
+        processing/named_aggregator.hpp
         processing/schema_combine.hpp
         processing/expression_context.hpp
         processing/expression_node.hpp

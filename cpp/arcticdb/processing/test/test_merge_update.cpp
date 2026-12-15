@@ -6,9 +6,9 @@
  * will be governed by the Apache License, version 2.0.
  */
 #include <gtest/gtest.h>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_merge_update.hpp>
 #include <arcticdb/processing/schema_combine.hpp>
-#include <stream/test/stream_test_common.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
 #include <arcticdb/util/test/input_frame_utils.hpp>
