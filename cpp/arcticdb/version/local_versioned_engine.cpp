@@ -762,7 +762,7 @@ VersionedItem LocalVersionedEngine::sort_index(
 
     auto index = index_type_from_descriptor(index_segment_reader.tsd().as_stream_descriptor());
     bool bucketize_dynamic = index_segment_reader.bucketize_dynamic();
-    auto& tsd = index_segment_reader.mutable_tsd();
+    auto tsd = index_segment_reader.tsd();
     auto time_series = make_timeseries_descriptor(
             total_rows,
             StreamDescriptor{tsd.as_stream_descriptor()},

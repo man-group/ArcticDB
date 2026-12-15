@@ -54,7 +54,7 @@ static AtomKey write_table_index_tree_from_source_to_target(
         index::IndexWriter<IndexType> writer(
                 target_store,
                 {index_key.id(), new_version_id.value_or(index_key.version_id())},
-                std::move(index_segment_reader.mutable_tsd()),
+                index_segment_reader.tsd(),
                 /*key_type =*/std::nullopt,
                 /*sync =*/true
         );

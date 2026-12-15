@@ -112,6 +112,8 @@ const std::optional<util::BitSet>& PipelineContextRow::get_selected_columns() co
 
 void PipelineContext::set_tsd(TimeseriesDescriptor&& tsd) { tsd_.emplace(std::move(tsd)); }
 
+void PipelineContext::set_tsd(const TimeseriesDescriptor& tsd) { tsd_.emplace(tsd); }
+
 const TimeseriesDescriptor& PipelineContext::tsd() const {
     util::check(tsd_.has_value(), "No TSD defined");
     return *tsd_;

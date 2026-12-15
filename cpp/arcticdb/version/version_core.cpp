@@ -1746,7 +1746,7 @@ static void read_indexed_keys_to_pipeline(
     }
     // tsd_ carries the existing version's normalization and user metadata (and, for the compact path, its descriptor,
     // total rows and sorted state). The normalization metadata is read back via pipeline_context->normalization().
-    pipeline_context->set_tsd(std::move(index_segment_reader.mutable_tsd()));
+    pipeline_context->set_tsd(index_segment_reader.tsd());
     check_can_perform_processing(pipeline_context, read_query);
     ARCTICDB_DEBUG(
             log::version(),

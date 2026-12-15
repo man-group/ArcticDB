@@ -144,7 +144,7 @@ void StreamingReadGenerator::ensure_index_information() {
     // Do not assign directly to index_information_ in case any of the validation fails
     auto index_information = fetch_index_and_column_stats(store_, *opt_versioned_item, *read_query_).get();
     // TODO 13346982120: Does ISR have to consume the index segment?
-    index::IndexSegmentReader isr{index_information->index_.second.clone()};
+    const index::IndexSegmentReader isr{index_information->index_.second};
     validate_data_format_and_query(isr);
     std::vector<FilterQuery> queries;
     build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);
