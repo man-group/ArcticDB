@@ -128,9 +128,7 @@ requires util::instantiation_of<left_input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<
                  typename output_tdt::DataTypeTag::raw_type, functor, typename left_input_tdt::DataTypeTag::raw_type,
                  typename right_input_tdt::DataTypeTag::raw_type>
-void transform(
-        const Column& left_input_column, const Column& right_input_column, Column& output_column, functor&& f
-) {
+void transform(const Column& left_input_column, const Column& right_input_column, Column& output_column, functor&& f) {
     auto left_input_data = left_input_column.data();
     auto right_input_data = right_input_column.data();
     initialise_output_column(left_input_column, right_input_column, output_column);
@@ -200,9 +198,7 @@ void transform(
 
 template<typename input_tdt, std::predicate<typename input_tdt::DataTypeTag::raw_type> functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag>
-void transform(
-        const Column& input_column, util::BitSet& output_bitset, bool sparse_missing_value_output, functor&& f
-) {
+void transform(const Column& input_column, util::BitSet& output_bitset, bool sparse_missing_value_output, functor&& f) {
     if (input_column.is_sparse()) {
         initialise_output_bitset(input_column, sparse_missing_value_output, output_bitset);
     } else {
