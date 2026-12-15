@@ -4,22 +4,22 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-from typing import Optional, Union, List, Dict, Any
-import pandas as pd
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from arcticdb.supported_types import ExplicitlySupportedDates
+import pandas as pd
 from arcticdb_ext.codec import decode_segment
 from arcticdb_ext.storage import KeyType
 from arcticdb_ext.stream import SegmentInMemory
 from arcticdb_ext.tools import LibraryTool as LibraryToolImpl
-from arcticdb_ext.version_store import AtomKey, RefKey
+from arcticdb_ext.version_store import AtomKey, DataError, RefKey, Slicing
+
+from arcticdb.supported_types import ExplicitlySupportedDates
+from arcticdb.toolbox.storage_lock import StorageLock
 from arcticdb.version_store._normalization import (
     denormalize_dataframe,
-    normalize_dataframe,
     denormalize_user_metadata,
+    normalize_dataframe,
 )
-from arcticdb_ext.version_store import Slicing
-from arcticdb.toolbox.storage_lock import StorageLock
 
 VariantKey = Union[AtomKey, RefKey]
 VersionQueryInput = Union[int, str, ExplicitlySupportedDates, None]
@@ -253,3 +253,40 @@ class LibraryTool(LibraryToolImpl):
 
     def write_segment_in_memory(self, symbol: str, segment: SegmentInMemory, slicing: Slicing):
         self._nvs.version_store._test_write_versioned_segment(symbol, segment, False, slicing)
+
+    def batch_dedup_ratios(self, symbols: Sequence[str]) -> List[Union[List[Tuple[int, float]], DataError]]:
+        """
+        For each (symbol, version) pair, report amount of cells in the dataframe, which is shared with
+        earlier versions. The amounts are floats in the range 0 to 1. 0 indicates no data segments are
+        shared, 1 indicates the version consists entirely of segments shared with earlier versions.
+        Versions, which are deleted but kept alive by snapshots, are included in the calculation.
+
+        The calculation uses the segments' row and column sizes as a proxy for size on disk, which does
+        not take into account compression or variable-length encodings such as strings.
+
+        Examples
+        --------
+
+        >>> ac = Arctic(...)
+        >>> lib = ac.create_library(
+        >>>     "user.dedup_test",
+        >>>     library_options=arcticdb.options.LibraryOptions(dedup=True, rows_per_segment=10)
+        >>> )
+        >>> lib.write("symbol", pd.Series(np.arange(10), index=pd.date_range("2020-01-01", periods=10)))
+        >>> lib.write("symbol", pd.Series(np.arange(20), index=pd.date_range("2020-01-01", periods=20)))
+        >>> lib._dev_tools.library_tool().batch_dedup_ratios(["symbol"])
+
+        Outputs: [[(0, 0.0), (1, 0.5)]]
+
+        Parameters
+        ----------
+        symbols : Sequence[str]
+            The symbols to measure.
+
+        Returns
+        -------
+        list[list[tuple[int, float]] | DataError]
+            Same length as `symbols` argument. Each element is either a propagated exception or a list
+            of tuples (version_number, de-duplication measurement).
+        """
+        return self._nvs.version_store.batch_dedup_ratios(symbols)

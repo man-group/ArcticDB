@@ -130,9 +130,9 @@ struct ColumnData {
         ssize_t idx_{0};
         RawType* ptr_{nullptr};
 
-        [[nodiscard]] inline ssize_t idx() const { return idx_; }
+        [[nodiscard]] ssize_t idx() const { return idx_; }
 
-        inline RawType& value() {
+        RawType& value() {
             ARCTICDB_DEBUG_CHECK(
                     ErrorCode::E_ASSERTION_FAILURE,
                     ptr_ != nullptr,
@@ -141,7 +141,7 @@ struct ColumnData {
             return *ptr_;
         };
 
-        inline const RawType& value() const {
+        const RawType& value() const {
             ARCTICDB_DEBUG_CHECK(
                     ErrorCode::E_ASSERTION_FAILURE,
                     ptr_ != nullptr,

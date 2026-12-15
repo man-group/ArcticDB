@@ -20,8 +20,6 @@
 
 namespace arcticdb {
 
-namespace ranges = std::ranges;
-
 void MinMaxAggregatorData::aggregate(const ColumnWithStrings& input_column) {
     details::visit_type(input_column.column_->type().data_type(), [&](auto col_tag) {
         using type_info = ScalarTypeInfo<decltype(col_tag)>;

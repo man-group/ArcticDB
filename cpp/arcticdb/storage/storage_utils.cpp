@@ -3,6 +3,7 @@
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
 #include <arcticdb/async/tasks.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <folly/futures/Future.h>
 
 namespace arcticdb {
@@ -38,7 +39,7 @@ void filter_keys_on_existence(std::vector<AtomKey>& keys, const std::shared_ptr<
     keys.erase(keys_itr, keys.end());
 }
 
-AtomKey write_table_index_tree_from_source_to_target(
+static AtomKey write_table_index_tree_from_source_to_target(
         const std::shared_ptr<Store>& source_store, const std::shared_ptr<Store>& target_store,
         const AtomKey& index_key, std::optional<VersionId> new_version_id
 ) {
@@ -98,13 +99,13 @@ AtomKey write_table_index_tree_from_source_to_target(
     });
 }
 
-AtomKey copy_multi_key_from_source_to_target(
+static AtomKey copy_multi_key_from_source_to_target(
         const std::shared_ptr<Store>& source_store, const std::shared_ptr<Store>& target_store,
         const AtomKey& index_key, std::optional<VersionId> new_version_id
 ) {
     using namespace arcticdb::stream;
     auto [_, index_seg] = source_store->read_sync(index_key);
-    std::vector<AtomKey> keys;
+    auto keys = util::reserve_vector<AtomKey>(index_seg.row_count());
     for (size_t idx = 0; idx < index_seg.row_count(); idx++) {
         keys.push_back(stream::read_key_row(index_seg, static_cast<ssize_t>(idx)));
     }

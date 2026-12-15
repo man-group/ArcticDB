@@ -65,6 +65,9 @@ struct CompactIncompleteParameters {
     bool prune_previous_versions_;
     bool append_;
     bool convert_int_to_float_;
+    // How staged segments are found. True lists every APPEND_DATA key of the symbol, including stage() writes.
+    // False follows the linked list of incomplete segments from the APPEND_REF head, which only tick streaming writes.
+    // False also keeps the pre-7.0.0 rule of not rejecting a mismatched index timezone.
     bool via_iteration_;
     bool sparsify_;
     bool validate_index_{true}; // Default value as unused in sort_merge
@@ -76,6 +79,9 @@ struct CompactIncompleteParameters {
 
 struct ReadIncompletesFlags {
     bool convert_int_to_float{false};
+    // How staged segments are found. True lists every APPEND_DATA key of the symbol, including stage() writes.
+    // False follows the linked list of incomplete segments from the APPEND_REF head, which only tick streaming writes.
+    // False also keeps the pre-7.0.0 rule of not rejecting a mismatched index timezone.
     bool via_iteration{false};
     bool sparsify{false};
     bool dynamic_schema{false};

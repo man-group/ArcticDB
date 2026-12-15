@@ -12,7 +12,7 @@ RC_GTEST_PROP(LRUCacheTest, BehavesCorrectly, (const std::vector<int>& keys)) {
     using namespace arcticdb;
     const size_t capacity = 10;
     arcticdb::LRUCache<int, int> cache(capacity);
-    auto values = keys;
+    const auto& values = keys;
 
     RC_PRE(!keys.empty());
 

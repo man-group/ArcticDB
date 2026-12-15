@@ -10,7 +10,7 @@
 #include <arcticdb/entity/native_tensor.hpp>
 #include <arcticdb/util/flatten_utils.hpp>
 
-auto get_f_tensor(size_t num_rows) {
+static auto get_f_tensor(size_t num_rows) {
     using namespace arcticdb::entity;
     using data_t = uint32_t;
     auto data = std::make_shared<std::vector<data_t>>(num_rows);
@@ -42,7 +42,7 @@ auto get_f_tensor(size_t num_rows) {
     return std::make_pair(data, tensor);
 }
 
-auto get_c_tensor(size_t num_rows) {
+static auto get_c_tensor(size_t num_rows) {
     using namespace arcticdb::entity;
     using data_t = uint32_t;
     auto data = std::make_shared<std::vector<data_t>>(num_rows);
@@ -161,7 +161,7 @@ TEST(RowMajorTensor, SubDivide) {
     }
 }
 
-auto get_sparse_array(size_t num_rows) {
+static auto get_sparse_array(size_t num_rows) {
     using namespace arcticdb::entity;
     using data_t = uint32_t;
     auto data = std::make_shared<std::vector<data_t>>(num_rows * 2);
@@ -169,7 +169,7 @@ auto get_sparse_array(size_t num_rows) {
     const std::array<shape_t, 2> shapes = {100u, 0u};
 
     for (auto i = 0u; i < num_rows; ++i) {
-        (*data)[i * 2] = i;
+        (*data)[i * size_t{2}] = i;
     }
 
     const ssize_t nbytes = num_rows * sizeof(data_t);
@@ -235,16 +235,16 @@ TEST(SparseArray, SubDivide) {
     }
 }
 
-auto get_sparse_array_funky_strides() {
+static auto get_sparse_array_funky_strides() {
     using namespace arcticdb::entity;
     const auto num_rows = 100u;
     using data_t = uint32_t;
-    auto data = std::make_shared<std::vector<uint8_t>>(num_rows * 19 * sizeof(data_t));
+    auto data = std::make_shared<std::vector<uint8_t>>(num_rows * size_t{19} * sizeof(data_t));
     const std::array<stride_t, 2> strides = {19u, 0u};
     const std::array<shape_t, 2> shapes = {100u, 0u};
 
     for (auto i = 0u; i < num_rows; ++i) {
-        *reinterpret_cast<data_t*>(&(*data)[i * 19]) = i;
+        *reinterpret_cast<data_t*>(&(*data)[i * size_t{19}]) = i;
     }
 
     const ssize_t nbytes = num_rows * sizeof(data_t);
@@ -310,7 +310,7 @@ TEST(SparseArrayFunkyStrides, SubDivide) {
     }
 }
 
-auto get_sparse_array_uneven(size_t num_rows) {
+static auto get_sparse_array_uneven(size_t num_rows) {
     using namespace arcticdb::entity;
     using data_t = uint32_t;
     auto data = std::make_shared<std::vector<data_t>>(num_rows * 2);
@@ -318,7 +318,7 @@ auto get_sparse_array_uneven(size_t num_rows) {
     const std::array<shape_t, 2> shapes = {109u, 0u};
 
     for (auto i = 0u; i < num_rows; ++i) {
-        (*data)[i * 2] = i;
+        (*data)[i * size_t{2}] = i;
     }
 
     const auto nbytes = static_cast<ssize_t>(num_rows * sizeof(data_t));

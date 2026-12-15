@@ -864,7 +864,6 @@ def test_default_library_config(mem_storage, lib_name):
     assert write_options.use_tombstones == True
     assert write_options.fast_tombstone_all == True
     assert write_options.prune_previous_version == False
-    assert write_options.pickle_on_failure == False
     assert write_options.snapshot_dedup == False
     assert write_options.delayed_deletes == False
 
@@ -1816,7 +1815,18 @@ def test_empty_snapshot_name_never_ok(arctic_library_v1):
     assert not arctic_library.list_snapshots()
 
 
-@pytest.mark.parametrize("snap", [chr(32), chr(33), chr(125), chr(126), "fine", "l" * 254])
+# The file backend rejects some characters and cannot fit long names within NAME_MAX.
+@pytest.mark.parametrize(
+    "snap",
+    [
+        chr(32),
+        pytest.param(chr(33), marks=pytest.mark.skip_fixture_params(["file"])),
+        chr(125),
+        chr(126),
+        "fine",
+        pytest.param("l" * 254, marks=pytest.mark.skip_fixture_params(["file"])),
+    ],
+)
 def test_ok_chars_snapshots(arctic_library_v1, snap):
     arctic_library = arctic_library_v1
     df = sample_dataframe()

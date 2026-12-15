@@ -16,6 +16,7 @@
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb {
 
@@ -354,20 +355,6 @@ TEST(VersionMap, TombstoneAllTwice) {
     // Don't need a check condition, checking validation
 }
 
-void write_old_style_journal_entry(const AtomKey& key, std::shared_ptr<StreamSink> store) {
-    IndexAggregator<RowCountIndex> journal_agg(key.id(), [&](auto&& segment) {
-        store->write(KeyType::VERSION_JOURNAL,
-                     key.version_id(),
-                     key.id(),
-                     IndexValue(NumericIndex{0}),
-                     IndexValue(NumericIndex{0}),
-                     std::move(segment))
-                .wait();
-    });
-    journal_agg.add_key(key);
-    journal_agg.commit();
-}
-
 TEST(VersionMap, GetNextVersionInEntry) {
     using namespace arcticdb;
 
@@ -508,7 +495,7 @@ TEST(VersionMap, FixRefKey) {
     ASSERT_EQ(result, expected);
 }
 
-AtomKey atom_key_with_version(const StreamId& id, VersionId version_id, timestamp ts) {
+static AtomKey atom_key_with_version(const StreamId& id, VersionId version_id, timestamp ts) {
     return atom_key_builder()
             .version_id(version_id)
             .creation_ts(ts)
@@ -681,7 +668,7 @@ struct VersionChainOperation {
 /**
  * @param operations write operations with their specified version_id in this order.
  */
-std::shared_ptr<VersionMapEntry> write_versions(
+static std::shared_ptr<VersionMapEntry> write_versions(
         const std::shared_ptr<InMemoryStore>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& id,
         const std::vector<VersionChainOperation>& operations
 ) {
@@ -717,7 +704,7 @@ std::shared_ptr<VersionMapEntry> write_versions(
 }
 
 // Produces the following version chain: v0 <- tombstone_all <- v1 <- v2 <- tombstone
-void write_alternating_deleted_undeleted(
+static void write_alternating_deleted_undeleted(
         std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, StreamId id
 ) {
     using Type = VersionChainOperation::Type;
@@ -729,11 +716,11 @@ void write_alternating_deleted_undeleted(
     );
 }
 
-std::shared_ptr<VersionMapEntry> write_versions(
+static std::shared_ptr<VersionMapEntry> write_versions(
         std::shared_ptr<InMemoryStore> store, std::shared_ptr<VersionMap> version_map, StreamId id,
         int number_of_versions
 ) {
-    std::vector<VersionChainOperation> version_chain;
+    auto version_chain = util::reserve_vector<VersionChainOperation>(number_of_versions);
     for (int i = 0; i < number_of_versions; i++) {
         version_chain.emplace_back(VersionChainOperation::Type::WRITE, i);
     }
@@ -802,9 +789,10 @@ TEST(VersionMap, FollowingVersionChainWithCaching) {
     // We create an empty version map after populating the versions
     version_map = std::make_shared<VersionMap>();
 
+    const auto* caller_name = __FUNCTION__;
     auto check_loads_versions = [&](LoadStrategy load_strategy, uint32_t should_load_any, uint32_t should_load_undeleted
                                 ) {
-        auto loaded = version_map->check_reload(store, id, load_strategy, __FUNCTION__);
+        auto loaded = version_map->check_reload(store, id, load_strategy, caller_name);
         ASSERT_EQ(loaded->get_indexes(true).size(), should_load_any);
         ASSERT_EQ(loaded->get_indexes(false).size(), should_load_undeleted);
     };
@@ -976,10 +964,11 @@ TEST(VersionMap, HasCachedEntry) {
     };
     write_versions(store, version_map, id, version_chain);
 
+    const auto* caller_name = __FUNCTION__;
     auto check_caching = [&](LoadStrategy to_load, LoadStrategy to_check_if_cached, bool expected_outcome) {
         auto clean_version_map = std::make_shared<VersionMap>();
         // Load to_load inside the clean version map cache
-        clean_version_map->check_reload(store, id, to_load, __FUNCTION__);
+        clean_version_map->check_reload(store, id, to_load, caller_name);
         // Check whether to_check_if_cached is being cached by to_load
         ASSERT_EQ(clean_version_map->has_cached_entry(id, to_check_if_cached), expected_outcome);
     };
@@ -1109,11 +1098,12 @@ TEST(VersionMap, CacheInvalidationWithTombstoneAllAfterLoad) {
     std::shared_ptr<VersionMap> version_map;
     std::shared_ptr<InMemoryStore> store;
 
+    const auto* caller_name = __FUNCTION__;
     auto validate_load_strategy = [&](const LoadStrategy& load_strategy, bool should_be_cached, int expected_cached = -1
                                   ) {
         if (should_be_cached) {
             // Store is nullptr as we shouldn't go to storage
-            auto entry = version_map->check_reload(nullptr, id, load_strategy, __FUNCTION__);
+            auto entry = version_map->check_reload(nullptr, id, load_strategy, caller_name);
             ASSERT_EQ(
                     std::ranges::count_if(
                             entry->keys_, [](const auto& key) { return key.type() == KeyType::TABLE_INDEX; }
@@ -1579,9 +1569,9 @@ TEST(VersionMap, DowntoCacheHitAfterFromTimeWithTombstoneAll) {
 
 TEST_F(VersionMapStore, StressTestWrite) {
     using namespace arcticdb;
-    std::vector<AtomKey> keys;
     const size_t num_tests = 999;
     StreamId id{"test"};
+    auto keys = util::reserve_vector<AtomKey>(num_tests);
     for (auto i = 0ULL; i < num_tests; ++i) {
         keys.emplace_back(atom_key_builder()
                                   .version_id(i)
@@ -1601,7 +1591,7 @@ TEST_F(VersionMapStore, StressTestWrite) {
         previous_key = key;
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << timer.display_all() << std::endl;
+    GTEST_COUT << timer.display_all() << '\n';
 }
 
 } // namespace arcticdb

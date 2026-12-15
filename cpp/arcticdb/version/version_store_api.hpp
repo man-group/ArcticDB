@@ -280,8 +280,6 @@ class PythonVersionStore : public LocalVersionedEngine {
     void _compact_version_map(const StreamId& id);
     void compact_library(size_t batch_size);
 
-    void fix_symbol_trees(const std::vector<StreamId>& symbols);
-
     std::unordered_map<VersionId, bool> get_all_tombstoned_versions(const StreamId& stream_id);
 
     std::vector<SliceAndKey> list_incompletes(const StreamId& stream_id);
@@ -308,6 +306,10 @@ class PythonVersionStore : public LocalVersionedEngine {
     VersionedItem rename_columns_arrow_compat(
             const StreamId& stream_id, const std::optional<std::vector<std::string>>& index_columns,
             const bool prune_previous_versions
+    );
+
+    std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> batch_dedup_ratios(
+            const std::vector<StreamId>& stream_ids
     );
 
   private:

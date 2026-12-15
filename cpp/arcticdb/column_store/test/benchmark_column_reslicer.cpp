@@ -10,6 +10,7 @@
 
 #include <benchmark/benchmark.h>
 #include <arcticdb/column_store/column_reslicer.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 using namespace arcticdb;
 
@@ -151,7 +152,7 @@ static void BM_column_reslicer_combine_dense_strings(benchmark::State& state) {
     auto total_rows = static_cast<uint64_t>(num_input_columns * rows_per_input_column);
     std::vector<std::shared_ptr<Column>> columns;
     std::vector<std::shared_ptr<StringPool>> input_string_pools;
-    std::vector<std::string> unique_strings;
+    auto unique_strings = util::reserve_vector<std::string>(unique_string_count);
     for (auto idx = 0; idx < unique_string_count; ++idx) {
         unique_strings.emplace_back(std::to_string(idx));
     }
@@ -190,7 +191,7 @@ static void BM_column_reslicer_split_dense_strings(benchmark::State& state) {
     auto num_input_rows = static_cast<uint64_t>(state.range(0));
     auto num_output_columns = state.range(1);
     auto unique_string_count = state.range(2);
-    std::vector<std::string> unique_strings;
+    auto unique_strings = util::reserve_vector<std::string>(unique_string_count);
     for (auto idx = 0; idx < unique_string_count; ++idx) {
         unique_strings.emplace_back(std::to_string(idx));
     }

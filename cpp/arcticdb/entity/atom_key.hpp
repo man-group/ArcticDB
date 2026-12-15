@@ -376,7 +376,7 @@ struct formatter<arcticdb::entity::AtomKeyPacked> {
 namespace std {
 template<>
 struct hash<arcticdb::entity::AtomKeyImpl> {
-    inline arcticdb::HashedValue operator()(const arcticdb::entity::AtomKeyImpl& k) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::entity::AtomKeyImpl& k) const noexcept {
         return k.get_cached_hash();
     }
 };

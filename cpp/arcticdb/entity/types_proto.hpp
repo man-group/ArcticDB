@@ -46,10 +46,6 @@ arcticdb::proto::descriptors::StreamDescriptor_FieldDescriptor field_proto(
         DataType dt, Dimension dim, std::string_view name
 );
 
-arcticdb::proto::descriptors::StreamDescriptor_FieldDescriptor field_proto(
-        DataType dt, Dimension dim, std::string_view name
-);
-
 const char* index_type_to_str(IndexDescriptor::Type type);
 
 void set_id(arcticdb::proto::descriptors::StreamDescriptor& pb_desc, StreamId id);

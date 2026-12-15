@@ -6,13 +6,14 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <aws/core/auth/AWSCredentialsProviderChain.h>
+#ifdef __linux__
 
-namespace arcticdb::storage::s3 {
+#include <arcticdb/storage/file_backed/posix_interface.hpp>
 
-class MyAWSCredentialsProviderChain : public Aws::Auth::AWSCredentialsProviderChain {
-  public:
-    MyAWSCredentialsProviderChain();
-};
+namespace arcticdb::storage::file_backed {
 
-} // namespace arcticdb::storage::s3
+PosixInterface::~PosixInterface() = default;
+
+}
+
+#endif

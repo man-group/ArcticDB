@@ -591,7 +591,7 @@ class ChunkedBufferImpl {
 
     [[nodiscard]] size_t last_offset() const { return block_offsets_.empty() ? 0 : block_offsets_.back(); }
 
-    inline void assert_size(size_t bytes) const {
+    void assert_size(size_t bytes) const {
         util::check(bytes <= bytes_, "Expected allocation size {} smaller than actual allocation {}", bytes, bytes_);
     }
 

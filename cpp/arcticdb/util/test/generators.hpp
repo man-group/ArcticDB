@@ -423,7 +423,7 @@ inline auto python_version_store_in_memory(storage::LibraryDescriptor::VariantSt
     return std::make_tuple(std::move(pvs), replace_store);
 }
 
-inline constexpr ssize_t to_tensor_dim(Dimension dim) { return static_cast<int>(dim) + 1; }
+constexpr ssize_t to_tensor_dim(Dimension dim) { return static_cast<int>(dim) + 1; }
 
 inline NativeTensor tensor_from_column(const Column& column) {
     return column.type().visit_tag([&column](auto&& tag) {

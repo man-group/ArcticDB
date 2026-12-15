@@ -33,7 +33,7 @@ std::optional<util::BitSet> check_and_mark_slices(
     bool is_first = true;
     size_t count = 0u;
     std::set<RowRange> row_ranges;
-    for (auto [opt_seg, slice, key] : slice_and_keys) {
+    for (const auto& [opt_seg, slice, key] : slice_and_keys) {
         is_first = row_ranges.insert(slice.row_range).second;
         if (return_bitset) {
             output.value()[output->size()] = is_first || (incompletes_after && count >= *incompletes_after);

@@ -8,6 +8,7 @@
 
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/util/storage_lock.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <gtest/gtest.h>
 #include <folly/executors/FutureExecutor.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
@@ -77,14 +78,14 @@ TEST(StorageLock, MetadataSegmentBackwardCompatible) {
     // unchanged, so old clients can still read new locks.
     store->write_sync(KeyType::LOCK, name, lock_segment(name, 12345u, make_meta("payload")));
     auto kv = store->read_sync(RefKey{name, KeyType::LOCK}, storage::ReadKeyOpts{});
-    ASSERT_EQ(kv.second.template scalar_at<timestamp>(0, 0).value(), 12345);
+    ASSERT_EQ(kv.second.template scalar_at<timestamp>(0, 0u).value(), 12345);
     ASSERT_TRUE(kv.second.metadata() != nullptr);
 
     // An old-format segment (today's lock_segment output) carries no metadata, so new code reads old locks and
     // reports no metadata.
     store->write_sync(KeyType::LOCK, name, lock_segment(name, 999u));
     auto kv2 = store->read_sync(RefKey{name, KeyType::LOCK}, storage::ReadKeyOpts{});
-    ASSERT_EQ(kv2.second.template scalar_at<timestamp>(0, 0).value(), 999);
+    ASSERT_EQ(kv2.second.template scalar_at<timestamp>(0, 0u).value(), 999);
     ASSERT_TRUE(kv2.second.metadata() == nullptr);
 }
 
@@ -313,7 +314,7 @@ TEST(StorageLock, Timeouts) {
     ASSERT_TRUE(lock_data->timedout_);
 }
 
-int count_occurrences(std::string search, std::string pattern) {
+static int count_occurrences(std::string search, std::string pattern) {
     if (search.size() < pattern.size())
         return false;
     int count = 0;
@@ -346,7 +347,7 @@ TEST(StorageLock, ForceReleaseLock) {
     testing::internal::CaptureStdout();
     std::vector<Future<Unit>> futures;
     for (auto i = size_t{0}; i < 4; ++i) {
-        futures.emplace_back(exec.addFuture(ForceReleaseLockTask{lock_data, 10 * 1000}));
+        futures.emplace_back(exec.addFuture(ForceReleaseLockTask{lock_data, size_t{10} * 1000}));
     }
 
     collect(futures).get();
@@ -395,7 +396,7 @@ TEST(StorageLock, OptimisticForceReleaseLock) {
     testing::internal::CaptureStdout();
     std::vector<Future<Unit>> futures;
     for (auto i = size_t{0}; i < 4; ++i) {
-        futures.emplace_back(exec.addFuture(OptimisticForceReleaseLockTask{lock_data, 10 * 1000, 100}));
+        futures.emplace_back(exec.addFuture(OptimisticForceReleaseLockTask{lock_data, size_t{10} * 1000, 100}));
     }
 
     collect(futures).get();
@@ -408,8 +409,8 @@ TEST(StorageLock, OptimisticForceReleaseLock) {
     std::string stderr_str = testing::internal::GetCapturedStderr();
     std::string expected = "more than TTL";
 
-    std::cout << stdout_str << std::endl;
-    std::cout << stderr_str << std::endl;
+    std::cout << stdout_str << '\n';
+    std::cout << stderr_str << '\n';
 
     ASSERT_EQ(count_occurrences("abab", "ab"), 2u);
     // If a lock is preempted, then it will still print the warning about having overridden the
@@ -444,7 +445,7 @@ TEST(StorageLock, ConcurrentWritesWithRetrying) {
     auto lock_data = std::make_shared<LockData>(1);
     lock_data->store_ = std::make_shared<InMemoryStore>();
     FutureExecutor<CPUThreadPoolExecutor> exec{num_writers};
-    std::vector<Future<Unit>> futures;
+    auto futures = util::reserve_vector<Future<Unit>>(num_writers);
     for (size_t i = 0; i < num_writers; ++i) {
         futures.emplace_back(exec.addFuture(LockTaskWithRetry(lock_data, 3000)));
     }

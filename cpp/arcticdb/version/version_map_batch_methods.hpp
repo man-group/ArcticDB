@@ -13,6 +13,7 @@
 #include <arcticdb/version/version_store_objects.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/version/snapshot.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb {
 
@@ -167,7 +168,9 @@ batch_get_latest_undeleted_and_latest_versions_async(
         const std::vector<StreamId>& stream_ids
 ) {
     ARCTICDB_SAMPLE(BatchGetLatestUndeletedVersionAndNextVersionId, 0)
-    std::vector<folly::Future<std::pair<std::optional<AtomKey>, std::optional<AtomKey>>>> vector_fut;
+    auto vector_fut = util::reserve_vector<folly::Future<std::pair<std::optional<AtomKey>, std::optional<AtomKey>>>>(
+            stream_ids.size()
+    );
     for (auto& stream_id : stream_ids) {
         vector_fut.push_back(async::submit_io_task(CheckReloadTask{
                                                            store,

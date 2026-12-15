@@ -12,8 +12,6 @@
 #include <arcticdb/pipeline/pandas_output_frame.hpp>
 #include <arcticdb/arrow/arrow_c_interface.hpp>
 
-namespace py = pybind11;
-
 namespace arcticdb::version_store {
 
 void register_version_store_common_bindings(py::module& version, BindingScope scope) {

@@ -60,11 +60,14 @@ struct ARCTICDB_VISIBILITY_HIDDEN PyStringWrapper {
 
     ARCTICDB_NO_COPY(PyStringWrapper)
 
-    PyStringWrapper(PyStringWrapper&& other) : buffer_(other.buffer_), length_(other.length_), obj_(other.obj_) {
+    PyStringWrapper(PyStringWrapper&& other) noexcept :
+        buffer_(other.buffer_),
+        length_(other.length_),
+        obj_(other.obj_) {
         other.obj_ = nullptr;
     }
 
-    PyStringWrapper& operator=(PyStringWrapper&& other) {
+    PyStringWrapper& operator=(PyStringWrapper&& other) noexcept {
         buffer_ = other.buffer_;
         length_ = other.length_;
         obj_ = other.obj_;

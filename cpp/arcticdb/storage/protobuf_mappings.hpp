@@ -18,6 +18,7 @@
 #include <arcticdb/storage/lmdb/lmdb_storage.hpp>
 #include <arcticdb/storage/mongo/mongo_storage.hpp>
 #include <arcticdb/util/pb_util.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 #include <vector>
 #include <arcticdb/storage/common.hpp>
@@ -33,7 +34,7 @@ inline arcticdb::proto::storage::LibraryPath encode_library_path(const storage::
 }
 
 inline arcticdb::storage::LibraryPath decode_library_path(const arcticdb::proto::storage::LibraryPath& protobuf_path) {
-    std::vector<std::string> parts;
+    auto parts = util::reserve_vector<std::string>(protobuf_path.parts_size());
     for (auto i = 0; i < protobuf_path.parts_size(); ++i)
         parts.push_back(protobuf_path.parts(i));
 

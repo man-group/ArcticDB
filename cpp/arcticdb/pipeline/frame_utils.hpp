@@ -55,15 +55,8 @@ inline size_t get_max_string_size(
     return max_length;
 }
 
-TimeseriesDescriptor make_timeseries_descriptor(
-        size_t total_rows, const StreamDescriptor& desc,
-        const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,
-        std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>&& um, std::optional<AtomKey>&& next_key,
-        bool bucketize_dynamic
-);
-
-// The overload above returns a TSD that shares a std::shared_ptr<FieldCollection> with the input StreamDescriptor,
-// which is error-prone. However, it is sometimes the desired behaviour, so needs to still be available.
+// The returned TSD shares a std::shared_ptr<FieldCollection> with the input StreamDescriptor, which is error-prone.
+// However, it is sometimes the desired behaviour.
 TimeseriesDescriptor make_timeseries_descriptor(
         size_t total_rows, const StreamDescriptor& desc,
         const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,

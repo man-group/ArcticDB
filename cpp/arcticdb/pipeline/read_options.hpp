@@ -12,13 +12,10 @@
 #include <arcticdb/entity/output_format.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/pipeline/output_config.hpp>
+#include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/optional_defaults.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <string_view>
-
-namespace arcticdb::stream {
-std::optional<std::string_view> demangled_name(std::string_view name);
-}
 
 namespace arcticdb {
 

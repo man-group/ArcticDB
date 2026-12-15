@@ -61,8 +61,8 @@ std::vector<RangesAndKey> generate_ranges_and_keys(
             if (source_descriptor.index().type() == IndexDescriptor::Type::ROWCOUNT) {
                 return {0, 0};
             }
-            return {*segments[i].scalar_at<timestamp>(0, 0),
-                    *segments[i].scalar_at<timestamp>(segments[i].row_count() - 1, 0)};
+            return {*segments[i].scalar_at<timestamp>(0, 0u),
+                    *segments[i].scalar_at<timestamp>(segments[i].row_count() - 1, 0u)};
         }();
         ranges_and_keys.emplace_back(
                 row_ranges[i],
@@ -112,7 +112,7 @@ MergeUpdateClause create_clause(
 ) {
     auto strat = strategy;
     strat.match_na = match_na;
-    OutputSchema source_output_schema = schema_from_input_frame(input_frame);
+    FrameSchema source_output_schema = schema_from_input_frame(input_frame);
     auto frame = std::make_shared<InputFrame>(std::move(input_frame));
     // Same conversion as merge_update_impl. WriteToSegmentTask adds the index column itself.
     FrameSlice full_slice{
@@ -218,7 +218,7 @@ struct MergeUpdateClauseUpdateStrategyTestBase {
     std::vector<ColRange> col_ranges_;
 };
 
-std::vector<std::vector<EntityId>> structure_entities(
+static std::vector<std::vector<EntityId>> structure_entities(
         const std::span<const std::vector<size_t>> structure_indices, const std::vector<EntityId>& entities
 ) {
     std::vector<std::vector<EntityId>> structured_entities;
@@ -1808,7 +1808,9 @@ TEST_P(MergeUpdateClauseInsertAndUpdate, InsertAfterLastRow) {
             std::array<timestamp, 3>{111, 222, 333}
     );
     sort_by_rowslice(row_ranges, col_ranges, segments);
-    std::span last_row_slice{segments.begin() + (row_slice_count - 1) * col_slice_count, segments.end()};
+    std::span last_row_slice{
+            segments.begin() + (row_slice_count - std::ptrdiff_t{1}) * col_slice_count, segments.end()
+    };
     ASSERT_EQ(last_row_slice.size(), new_data_segments.size());
     for (size_t i = 0; i < new_data_segments.size(); ++i) {
         last_row_slice[i].append(new_data_segments[i]);
@@ -2097,7 +2099,7 @@ TEST_P(MergeUpdateClauseUpdateOffByOne, UpdateOffByOne) {
     constexpr static std::array fields{
             FieldRef{{DataType::INT64, Dimension::Dim0}, "a"}, FieldRef{{DataType::INT32, Dimension::Dim0}, "b"}
     };
-    constexpr static int index_step = 5;
+    constexpr static timestamp index_step = 5;
     constexpr static int rows_per_segment = 5;
     constexpr static int cols_per_segment = 1;
     constexpr static int num_rows = 27;

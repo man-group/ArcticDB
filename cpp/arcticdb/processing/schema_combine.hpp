@@ -43,6 +43,13 @@ enum class TypePromotionPolicy : uint8_t { STATIC, DYNAMIC, MOST_PERMISSIVE };
 //   RECONCILE_TO_UNNAMED - reconcile mismatched names to unnamed (concat).
 enum class RequiredNameMismatchPolicy : uint8_t { RAISE, RECONCILE_TO_UNNAMED };
 
+// How a mismatch in the timezone of a single-level DatetimeIndex is treated. Multi-index levels always raise or clear.
+//   RAISE_OR_CLEAR - raise under static schema, otherwise reconcile to timezone naive.
+//   KEEP_FIRST     - keep the timezone of the first schema, as before 7.0.0.
+// KEEP_FIRST was added as a temporary fix, so that reading staged tick streaming data whose compacted version has a
+// UTC index and whose staged segments have a naive one keeps working as it did before 7.0.0.
+enum class IndexTimezoneMismatchPolicy : uint8_t { RAISE_OR_CLEAR, KEEP_FIRST };
+
 enum NormalizationOperation : uint8_t {
     APPEND,
     UPDATE,
@@ -75,6 +82,7 @@ struct SchemaCombineOptions {
     // operation and stream_id only used for precise error messages
     NormalizationOperation operation;
     std::optional<StreamId> stream_id{};
+    IndexTimezoneMismatchPolicy index_timezone_mismatch{IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR};
 
     [[nodiscard]] std::string name() const;
 };
@@ -82,7 +90,8 @@ struct SchemaCombineOptions {
 // The options for combining schemas that all belong to one symbol: appending to it, updating it, or finalizing data
 // staged against it. Concatenation across symbols uses concat_options instead.
 SchemaCombineOptions within_symbol_combine_options(
-        bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id = std::nullopt
+        bool dynamic_schema, NormalizationOperation operation, std::optional<StreamId> stream_id = std::nullopt,
+        IndexTimezoneMismatchPolicy index_timezone_mismatch = IndexTimezoneMismatchPolicy::RAISE_OR_CLEAR
 );
 
 // Only the symbol-less forms the tests need; every production caller knows its symbol and passes it.
@@ -97,24 +106,24 @@ SchemaCombineOptions concat_options(JoinType join_type);
 
 // Combine schemas into one. Resolves differences according to SchemaCombineOptions. The first schema is the
 // base: its column order leads the output, and for append/update it is the existing symbol's schema.
-entity::OutputSchema combine_schema(std::span<const entity::OutputSchema> schemas, const SchemaCombineOptions& options);
+entity::FrameSchema combine_schema(std::span<const entity::FrameSchema> schemas, const SchemaCombineOptions& options);
 
 // Rename an incoming Arrow schema's multi-index levels to their stored names in an existing pandas schema. For example,
 // an incoming level 1 field "col" is renamed to "__idx__col" when that is the existing field's name. Only the incoming
 // schema is mutable, so this supports the pandas-existing, Arrow-incoming order used by append, update and
 // merge-update.
 void align_multi_index_names(
-        const entity::OutputSchema& existing, entity::StreamDescriptor& incoming,
+        const entity::FrameSchema& existing, entity::StreamDescriptor& incoming,
         proto::descriptors::NormalizationMetadata& incoming_norm
 );
 
 SortedValue deduce_sorted(SortedValue existing_frame, SortedValue input_frame);
 
 // Extracting a schema out of an existing tsd or an input frame.
-entity::OutputSchema schema_from_tsd(const TimeseriesDescriptor& tsd);
-entity::OutputSchema schema_from_input_frame(const pipelines::InputFrame& frame);
+entity::FrameSchema schema_from_tsd(const TimeseriesDescriptor& tsd);
+entity::FrameSchema schema_from_input_frame(const pipelines::InputFrame& frame);
 
 // Assemble the timeseries descriptor for an index key from a combined schema plus the row count
-TimeseriesDescriptor tsd_from_schema(entity::OutputSchema&& schema, size_t total_rows, pipelines::InputFrame& frame);
+TimeseriesDescriptor tsd_from_schema(entity::FrameSchema&& schema, size_t total_rows, pipelines::InputFrame& frame);
 
 } // namespace arcticdb

@@ -10,12 +10,13 @@
 #include <gmock/gmock-matchers.h>
 #include <arcticdb/processing/clause.hpp>
 #include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <folly/futures/Future.h>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/grouper.hpp>
 
 template<typename T>
-void segment_scalar_assert_all_values_equal(
+static void segment_scalar_assert_all_values_equal(
         const arcticdb::ProcessingUnit& proc_unit, const arcticdb::ColumnName& name,
         const std::unordered_set<T>& expected, size_t expected_row_count
 ) {
@@ -26,24 +27,6 @@ void segment_scalar_assert_all_values_equal(
     for (const auto& row : segment) {
         if (auto maybe_val = row.scalar_at<T>(column_index); maybe_val) {
             ASSERT_THAT(expected, testing::Contains(maybe_val.value()));
-            row_counter++;
-        }
-    }
-
-    ASSERT_EQ(expected_row_count, row_counter);
-}
-
-void segment_string_assert_all_values_equal(
-        const arcticdb::ProcessingUnit& proc_unit, const arcticdb::ColumnName& name, std::string_view expected,
-        size_t expected_row_count
-) {
-    auto segment = *proc_unit.segments_->front();
-    segment.init_column_map();
-    auto column_index = segment.column_index(name.value).value();
-    size_t row_counter = 0;
-    for (auto row : segment) {
-        if (auto maybe_val = row.string_at(column_index); maybe_val) {
-            ASSERT_EQ(maybe_val.value(), expected);
             row_counter++;
         }
     }
@@ -122,7 +105,7 @@ TEST(Clause, AggregationEmptyColumn) {
     ASSERT_TRUE(aggregated.segments_.has_value());
     const auto segments = aggregated.segments_.value();
     ASSERT_EQ(1, segments.size());
-    const auto segment = segments[0];
+    const auto& segment = segments[0];
 
     // Empty columns are not added to the segment.
     // Calls to modify_segment are adding the field and then the NullValueReducer will fill in with the correct values
@@ -135,7 +118,7 @@ TEST(Clause, AggregationEmptyColumn) {
 
 namespace aggregation_test {
 template<class T, class F>
-void check_column(arcticdb::SegmentInMemory segment, std::string_view column_name, std::size_t ugv, F&& f) {
+static void check_column(arcticdb::SegmentInMemory segment, std::string_view column_name, std::size_t ugv, F&& f) {
     const auto column_index = segment.column_index(column_name);
     ASSERT_TRUE(column_index.has_value());
     const auto& column = segment.column(*column_index);
@@ -375,7 +358,7 @@ TEST(Clause, Split) {
         desc.add_field(field->ref());
     }
     SegmentSinkWrapper seg_wrapper(symbol, TimeseriesIndex::default_index(), std::move(desc));
-    for (auto segment : res.segments_.value()) {
+    for (const auto& segment : res.segments_.value()) {
         pipelines::FrameSlice slice(*segment);
         seg_wrapper.aggregator_.add_segment(std::move(*segment), slice, false);
     }
@@ -398,7 +381,7 @@ TEST(Clause, Merge) {
     MergeClause merge_clause{TimeseriesIndex{"time"}, SparseColumnPolicy{}, stream_id, seg.descriptor(), false};
     merge_clause.set_component_manager(component_manager);
 
-    std::vector<SegmentInMemory> segs;
+    auto segs = util::reserve_vector<SegmentInMemory>(num_segs);
     for (auto x = 0u; x < num_segs; ++x) {
         segs.emplace_back(SegmentInMemory{seg.descriptor().clone(), num_rows / num_segs, AllocationType::DYNAMIC});
     }

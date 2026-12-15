@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/version/python_bindings.hpp>
 #include <arcticdb/util/error_code.hpp>
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
@@ -104,7 +105,7 @@ requires std::integral<T>
     }
 }
 
-std::vector<timestamp> generate_buckets(
+static std::vector<timestamp> generate_buckets(
         timestamp start, timestamp end, std::string_view rule, ResampleBoundary closed_boundary_arg, timestamp offset,
         const ResampleOrigin& origin
 ) {
@@ -128,7 +129,7 @@ std::vector<timestamp> generate_buckets(
 }
 
 template<ResampleBoundary closed_boundary>
-void declare_resample_clause(py::module& version) {
+static void declare_resample_clause(py::module& version) {
     const char* class_name =
             closed_boundary == ResampleBoundary::LEFT ? "ResampleClauseLeftClosed" : "ResampleClauseRightClosed";
     py::class_<ResampleClause<closed_boundary>, std::shared_ptr<ResampleClause<closed_boundary>>>(version, class_name)
@@ -890,6 +891,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  py::arg("continue_on_error") = true,
                  py::call_guard<SingleThreadMutexHolder>(),
                  "Delete everything. Don't use this unless you want to delete everything")
+            .def("batch_dedup_ratios",
+                 &PythonVersionStore::batch_dedup_ratios,
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
+                 "Report amount of data, whose segments are shared with earlier versions")
             .def("write_versioned_dataframe",
                  &PythonVersionStore::write_versioned_dataframe,
                  py::call_guard<SingleThreadMutexHolder>(),
@@ -979,10 +984,6 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  &PythonVersionStore::read_metadata,
                  py::call_guard<SingleThreadMutexHolder>(),
                  "Get back the metadata and version info for a symbol.")
-            .def("fix_symbol_trees",
-                 &PythonVersionStore::fix_symbol_trees,
-                 py::call_guard<SingleThreadMutexHolder>(),
-                 "Regenerate symbol tree by adding indexes from snapshots")
             .def("flush_version_map",
                  &PythonVersionStore::flush_version_map,
                  py::call_guard<SingleThreadMutexHolder>(),
