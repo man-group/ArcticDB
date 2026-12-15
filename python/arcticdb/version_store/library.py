@@ -354,7 +354,8 @@ class ReadRequest(NamedTuple):
     row_range: Optional[Tuple[Optional[int], Optional[int]]], default=none
         See `read` method.
     columns: Optional[List[str]], default=none
-        See `read` method.
+        Uses the same column selection rules as ``Library.read``, including how column order and missing names
+        are handled.
     query_builder: Optional[Querybuilder], default=none
         See `read` method.
     arrow_string_format_default: Optional[Union[ArrowOutputStringFormat, "pa.DataType"]], default=None
@@ -2161,7 +2162,12 @@ class Library:
             Only one of date_range or row_range can be provided.
 
         columns: List[str], default=None
-            Applicable only for Pandas data. Determines which columns to return data for. Special values:
+            Applicable only for Pandas data. Selects which columns to return. The returned column order
+            can differ from the order of the names supplied here. A successful read can omit names that do
+            not exist in the symbol. Check the returned DataFrame's columns if your code requires particular
+            names or ordering.
+
+            Special values:
             - ``None``: Return a dataframe containing all columns
             - ``[]``: Return a dataframe containing only the index columns
 
