@@ -136,6 +136,7 @@ static void transform(
     initialise_output_column(left_input_column, right_input_column, output_column);
     auto output_data = output_column.data();
     auto output_it = output_data.begin<output_tdt>();
+    auto&& op = std::forward<functor>(f);
 
     if (!left_input_column.is_sparse() && !right_input_column.is_sparse()) {
         // Both dense, compare both column iterators with end() to avoid going out-of-bounds
@@ -144,7 +145,7 @@ static void transform(
         auto right_itr = right_input_data.cbegin<right_input_tdt>();
         const auto right_end = right_input_data.cend<right_input_tdt>();
         for (; left_itr != left_end && right_itr != right_end; ++left_itr, ++right_itr) {
-            *output_it++ = std::forward<functor>(f)(*left_itr, *right_itr);
+            *output_it++ = op(*left_itr, *right_itr);
         }
     } else if (left_input_column.is_sparse() && right_input_column.is_sparse()) {
         auto left_it = left_input_data.cbegin<left_input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
@@ -158,7 +159,7 @@ static void transform(
             while (right_it->idx() != idx) {
                 ++right_it;
             }
-            *output_it++ = std::forward<functor>(f)(left_it->value(), right_it->value());
+            *output_it++ = op(left_it->value(), right_it->value());
         }
     } else if (left_input_column.is_sparse() && !right_input_column.is_sparse()) {
         // One sparse, one dense. Use the enumerating forward iterator over the sparse column as it is more
@@ -170,7 +171,7 @@ static void transform(
         for (auto left_it = left_input_data.cbegin<left_input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
              left_it != left_input_data_cend && left_it->idx() < right_column_row_count;
              ++left_it) {
-            *output_it++ = std::forward<functor>(f)(left_it->value(), right_accessor.at(left_it->idx()));
+            *output_it++ = op(left_it->value(), right_accessor.at(left_it->idx()));
         }
     } else if (!left_input_column.is_sparse() && right_input_column.is_sparse()) {
         // One sparse, one dense. Use the enumerating forward iterator over the sparse column as it is more
@@ -183,7 +184,7 @@ static void transform(
                      right_input_data.cbegin<right_input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
              right_it != right_input_data_cend && right_it->idx() < left_column_row_count;
              ++right_it) {
-            *output_it++ = std::forward<functor>(f)(left_accessor.at(right_it->idx()), right_it->value());
+            *output_it++ = op(left_accessor.at(right_it->idx()), right_it->value());
         }
     }
 }
