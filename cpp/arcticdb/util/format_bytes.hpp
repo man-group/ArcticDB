@@ -11,7 +11,7 @@
 #include <fmt/format.h>
 
 namespace arcticdb {
-constexpr char bytes_format[] = {' ', 'K', 'M', 'G', 'T', 'P', 'E', 'Z'};
+inline constexpr char bytes_format[] = {' ', 'K', 'M', 'G', 'T', 'P', 'E', 'Z'};
 
 inline std::string format_bytes(double num, char suffix = 'B') {
     for (auto unit : bytes_format) {
