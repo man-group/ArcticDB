@@ -14,6 +14,7 @@
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/named_aggregator.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/python/python_handler_data.hpp>

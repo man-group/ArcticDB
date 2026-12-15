@@ -215,18 +215,4 @@ void check_column_presence(
 
 void check_is_timeseries(const StreamDescriptor& stream_descriptor, std::string_view clause_name);
 
-struct NamedAggregator {
-    NamedAggregator(
-            const std::string& aggregation_operator, const std::string& input_column_name,
-            const std::string& output_column_name
-    ) :
-        aggregation_operator_(aggregation_operator),
-        input_column_name_(input_column_name),
-        output_column_name_(output_column_name) {}
-
-    std::string aggregation_operator_;
-    std::string input_column_name_;
-    std::string output_column_name_;
-};
-
 } // namespace arcticdb

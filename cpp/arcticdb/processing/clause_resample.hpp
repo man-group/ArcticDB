@@ -10,6 +10,7 @@
 #include <vector>
 #include <arcticdb/util/constants.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
+#include <arcticdb/processing/named_aggregator.hpp>
 
 namespace arcticdb {
 
