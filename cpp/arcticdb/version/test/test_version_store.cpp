@@ -202,10 +202,7 @@ TEST_F(VersionStoreTest, SortMerge) {
     }
 
     CompactIncompleteParameters params{
-            .prune_previous_versions_ = false,
-            .append_ = true,
-            .convert_int_to_float_ = false,
-            .sparsify_ = false
+            .prune_previous_versions_ = false, .append_ = true, .convert_int_to_float_ = false, .sparsify_ = false
     };
 
     test_store_->sort_merge_internal(symbol, std::nullopt, params);
@@ -1302,19 +1299,6 @@ TEST(DeleteTreesResponsiblyStats, DataKeysConsideredCountsBeforeExclusion) {
 }
 
 namespace {
-struct EnableQueryStatsRAII {
-    EnableQueryStatsRAII() {
-        auto qs = arcticdb::query_stats::QueryStats::instance();
-        qs->reset_stats();
-        qs->enable();
-    }
-    ~EnableQueryStatsRAII() {
-        auto qs = arcticdb::query_stats::QueryStats::instance();
-        qs->disable();
-        qs->reset_stats();
-    }
-};
-
 void append_typed_ts_segment(
         arcticdb::version_store::LocalVersionedEngine& engine, const arcticdb::StreamId& sym, uint64_t num_rows,
         arcticdb::timestamp start_val, arcticdb::DataType col_type = arcticdb::DataType::INT64
@@ -1339,10 +1323,7 @@ TEST(CompactIncompletes, CompactsUnsortedSubsetWithSingleGetPerKey) {
     StreamId sym{"sym"};
 
     CompactIncompleteParameters params{
-            .prune_previous_versions_ = false,
-            .append_ = true,
-            .convert_int_to_float_ = false,
-            .sparsify_ = true
+            .prune_previous_versions_ = false, .append_ = true, .convert_int_to_float_ = false, .sparsify_ = true
     };
 
     EXPECT_THROW(engine.compact_incompletes(sym, {}, std::nullopt, params), UserInputException);
@@ -1359,13 +1340,15 @@ TEST(CompactIncompletes, CompactsUnsortedSubsetWithSingleGetPerKey) {
     subset.push_back(std::move(all_entries[1]));
     subset.push_back(std::move(all_entries[2]));
 
-    {
-        EnableQueryStatsRAII query_stats_guard;
-        auto v0 = engine.compact_incompletes(sym, std::move(subset), std::nullopt, params);
-        ASSERT_EQ(v0.version(), 0u);
-        auto stats = query_stats::QueryStats::instance()->get_stats();
-        EXPECT_EQ(stats["storage_operations"]["Memory_GetObject"]["APPEND_DATA"]["count"], 2u);
-    }
+    auto qs = query_stats::QueryStats::instance();
+    qs->reset_stats();
+    qs->enable();
+    auto v0 = engine.compact_incompletes(sym, std::move(subset), std::nullopt, params);
+    qs->disable();
+    ASSERT_EQ(v0.version(), 0u);
+    auto stats = qs->get_stats();
+    qs->reset_stats();
+    EXPECT_EQ(stats["storage_operations"]["Memory_GetObject"]["APPEND_DATA"]["count"], 2u);
     EXPECT_EQ(find_append_data_keys(store), (std::unordered_set<AtomKey>{excluded_key}));
 
     std::vector<AppendMapEntry> remaining;

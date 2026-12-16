@@ -1808,34 +1808,18 @@ static bool add_incompletes_to_pipeline(
 }
 
 // Returns true if there are staged segments
-// When stage_results is present, only read keys represented by them.
-static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
+static bool read_incompletes_to_pipeline(
         const std::shared_ptr<Store>& store, std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::optional<std::vector<StageResult>>& stage_results, const ReadQuery& read_query,
-        const ReadOptions& read_options, const ReadIncompletesFlags& flags
+        const ReadQuery& read_query, const ReadOptions& read_options, const ReadIncompletesFlags& flags
 ) {
-    std::vector<AppendMapEntry> incompletes;
-    if (stage_results) {
-        util::check(
-                !read_query.has_row_filtering(),
-                "read_incompletes_to_pipeline with keys_to_read specified and a row filter is not supported"
-        );
-        auto res = get_incomplete_segments_using_stage_results(store, *stage_results, false);
-        if (std::holds_alternative<CompactionError>(res)) {
-            return std::get<CompactionError>(res);
-        }
-        incompletes = std::move(std::get<std::vector<AppendMapEntry>>(res));
-    } else {
-        incompletes = get_incomplete(
-                store,
-                pipeline_context->stream_id_,
-                read_query.index_range,
-                pipeline_context->last_row(),
-                flags.via_iteration,
-                false
-        );
-    }
-
+    auto incompletes = get_incomplete(
+            store,
+            pipeline_context->stream_id_,
+            read_query.index_range,
+            pipeline_context->last_row(),
+            flags.via_iteration,
+            false
+    );
     return add_incompletes_to_pipeline(pipeline_context, std::move(incompletes), read_query, read_options, flags);
 }
 
@@ -2611,11 +2595,10 @@ static SortedValue compute_sorted_status(const std::optional<SortedValue>& initi
     return staged_segments_sorted_status;
 }
 
-std::variant<VersionedItem, CompactionError> sort_merge_impl(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id,
+VersionedItem sort_merge_impl(
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
         const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,
-        const CompactIncompleteParameters& compaction_parameters,
-        const std::optional<std::vector<StageResult>>& stage_results, const WriteOptions& write_options,
+        const CompactIncompleteParameters& compaction_parameters, const WriteOptions& write_options,
         std::shared_ptr<PipelineContext>& pipeline_context
 ) {
     auto read_query = ReadQuery{};
@@ -2626,7 +2609,7 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
     validate_slicing_policy_for_compaction(compaction_parameters, update_info, pipeline_context, write_options);
     const auto num_versioned_rows = pipeline_context->total_rows_;
     const bool append_to_existing = compaction_parameters.append_ && update_info.previous_index_key_.has_value();
-    // Cache this before calling read_incompletes_to_pipeline as it changes the descriptor
+    // Cache this before calling add_incompletes_to_pipeline as it changes the descriptor
     const std::optional<SortedValue> initial_index_sorted_status =
             append_to_existing ? std::optional{pipeline_context->on_disk_descriptor().sorted()} : std::nullopt;
     const ReadIncompletesFlags read_incomplete_flags{
@@ -2636,16 +2619,9 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
             .dynamic_schema = write_options.dynamic_schema,
             .has_active_version = update_info.previous_index_key_.has_value()
     };
-    const auto read_incompletes_result = read_incompletes_to_pipeline(
-            store, pipeline_context, stage_results, read_query, ReadOptions{}, read_incomplete_flags
+    const bool has_incomplete_segments = add_incompletes_to_pipeline(
+            pipeline_context, std::move(incompletes), read_query, ReadOptions{}, read_incomplete_flags
     );
-
-    bool has_incomplete_segments;
-    if (std::holds_alternative<CompactionError>(read_incompletes_result)) {
-        return std::get<CompactionError>(read_incompletes_result);
-    } else {
-        has_incomplete_segments = std::get<bool>(read_incompletes_result);
-    }
 
     user_input::check<ErrorCode::E_NO_STAGED_SEGMENTS>(
             has_incomplete_segments, "Finalizing staged data is not allowed with empty staging area"
@@ -3080,9 +3056,7 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
             const ReadIncompletesFlags read_incompletes_flags{
                     .dynamic_schema = opt_false(read_options.dynamic_schema()), .has_active_version = has_active_version
             };
-            read_incompletes_to_pipeline(
-                    store, pipeline_context, std::nullopt, read_query, read_options, read_incompletes_flags
-            );
+            read_incompletes_to_pipeline(store, pipeline_context, read_query, read_options, read_incompletes_flags);
         }
     }
 

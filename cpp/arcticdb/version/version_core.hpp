@@ -132,11 +132,10 @@ folly::Future<std::shared_ptr<IndexInformation>> fetch_index_and_column_stats(
         const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadQuery& read_query
 );
 
-std::variant<VersionedItem, CompactionError> sort_merge_impl(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id,
+VersionedItem sort_merge_impl(
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
         const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,
-        const CompactIncompleteParameters& compaction_parameters,
-        const std::optional<std::vector<StageResult>>& stage_results, const WriteOptions& write_options,
+        const CompactIncompleteParameters& compaction_parameters, const WriteOptions& write_options,
         std::shared_ptr<PipelineContext>& pipeline_context
 );
 
