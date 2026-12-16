@@ -178,6 +178,11 @@ class LibraryOptions:
             ArcticDB version, including versions that predate this option, and a symbol may contain segments written
             with different codecs. Clients that predate this option ignore it and keep writing LZ4 to the library.
 
+            The codec of an existing library can be changed via ``Arctic.modify_library_option`` with
+            ``ModifiableLibraryOption.ZSTD_COMPRESSION_LEVEL``: 1-22 selects ZSTD at that level, 0 switches back to
+            LZ4. Only data written afterwards is affected, and processes that already have the library open keep
+            their codec until they open it again.
+
         compression_level: Optional[int], default None
             The compression level. Only valid with ``compression="zstd"``, where it must be between 1 and 22; higher
             levels compress better and write more slowly. Defaults to 3 for ZSTD.
