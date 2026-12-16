@@ -28,6 +28,7 @@ from arcticdb.options import (
     resolve_output_format,
 )
 from arcticdb.util.test import assert_frame_equal, assert_series_equal
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 from arcticdb.version_store.library import ReadRequest
 
 
@@ -293,6 +294,7 @@ def test_groupby_returns_write_format(lmdb_library, data, expected_type):
     assert type(lmdb_library.read_batch(["sym"], query_builder=q)[0].data) is expected_type
 
 
+@pytest.mark.skipif(_use_pyarrow_strings_in_pandas(), reason="NaN references only exist in object-dtype strings")
 @pytest.mark.parametrize("batch", [False, True])
 def test_recursively_normalized_arrow_first_counts_pandas_nan_references(lmdb_library_factory, batch):
     lib = lmdb_library_factory(LibraryOptions(recursive_normalizers=True))
