@@ -662,8 +662,8 @@ TEST(ColumnSearch, StringColumnWithStringPoolComparator) {
         return it.current_block_data() != nullptr ? static_cast<ssize_t>(it->idx()) : ssize_t(strings.size());
     };
     for (const std::string probe : {"a", "apple", "avocado", "banana", "cherry", "date", "grape", "zebra"}) {
-        const ssize_t expected_lb = std::lower_bound(strings.begin(), strings.end(), probe) - strings.begin();
-        const ssize_t expected_ub = std::upper_bound(strings.begin(), strings.end(), probe) - strings.begin();
+        const ssize_t expected_lb = std::ranges::lower_bound(strings, probe) - strings.begin();
+        const ssize_t expected_ub = std::ranges::upper_bound(strings, probe) - strings.begin();
         ASSERT_EQ(
                 res_idx(lower_bound<StringTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
                         begin, end, probe, comp
@@ -714,10 +714,8 @@ TEST(ColumnSearch, ExponentialBoundsWithCustomComparator) {
           int64_t{2},
           int64_t{1},
           int64_t{0}}) {
-        const ssize_t expected_lb =
-                std::lower_bound(values.begin(), values.end(), probe, std::greater<int64_t>{}) - values.begin();
-        const ssize_t expected_ub =
-                std::upper_bound(values.begin(), values.end(), probe, std::greater<int64_t>{}) - values.begin();
+        const ssize_t expected_lb = std::ranges::lower_bound(values, probe, std::greater<int64_t>{}) - values.begin();
+        const ssize_t expected_ub = std::ranges::upper_bound(values, probe, std::greater<int64_t>{}) - values.begin();
         ASSERT_EQ(
                 res_idx(exponential_lower_bound<SearchTDT, IteratorType::ENUMERATED, IteratorDensity::DENSE>(
                         begin, end, probe, std::greater<int64_t>{}
