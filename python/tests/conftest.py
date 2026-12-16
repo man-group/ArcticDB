@@ -1900,6 +1900,7 @@ def lmdb_or_in_memory_version_store_tiny_segment(request) -> Library:
         pytest.param("4.5.1", marks=VENV_COMPAT_TESTS_MARK),
         pytest.param("5.0.0", marks=VENV_COMPAT_TESTS_MARK),
         pytest.param("6.27.1", marks=VENV_COMPAT_TESTS_MARK),
+        pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK),
     ],  # TODO: Extend this list with other old versions
 )
 def old_venv(request, tmp_path_factory):

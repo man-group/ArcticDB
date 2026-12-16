@@ -3145,20 +3145,22 @@ static VersionedItem generate_result_versioned_item(const VersionIdentifier& ver
 ReadOptions modify_read_options_from_norm_meta(
         const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
 ) {
-    // TODO: Handle ndarray data when requesting ARROW output
-    if (norm_meta.has_np() && read_options.output_format_for_frame() == OutputFormat::PANDAS) {
-        // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as
-        // object
-        auto modified_read_options = read_options.clone();
-        modified_read_options.set_output_config(PandasOutputConfig{PandasStringFormat::OBJECT});
-        return modified_read_options;
-    } else if (read_options.output_format_for_frame() == OutputFormat::ARROW) {
-        auto modified_read_options = read_options.clone();
-        modify_arrow_output_config_from_norm_meta(norm_meta, modified_read_options.arrow_output_config());
-        return modified_read_options;
+    if (std::holds_alternative<PandasOutputConfig>(read_options.output_config()) && !norm_meta.has_np()) {
+        // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
+        return read_options;
     }
-    // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
-    return read_options;
+    // A copy, so that resolving it doesn't change the caller's ReadOptions
+    auto output_config = read_options.output_config_for_frame(norm_meta);
+    if (auto* arrow_output_config = std::get_if<ArrowOutputConfig>(&output_config)) {
+        modify_arrow_output_config_from_norm_meta(norm_meta, *arrow_output_config);
+    } else if (norm_meta.has_np()) {
+        // TODO: Handle ndarray data when requesting ARROW output
+        // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as object
+        output_config = PandasOutputConfig{PandasStringFormat::OBJECT};
+    }
+    auto modified_read_options = read_options.clone();
+    modified_read_options.set_output_config(std::move(output_config));
+    return modified_read_options;
 }
 
 static ReadOptions modify_read_options_from_norm_meta(const PipelineContext& context, const ReadOptions& read_options) {

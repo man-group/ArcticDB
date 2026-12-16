@@ -1,0 +1,8 @@
+arcticdb==7.0.0
+numpy
+pyarrow
+polars
+protobuf
+pytest
+pandas
+pytz

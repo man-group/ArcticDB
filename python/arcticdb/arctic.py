@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import copy
 import logging
 from typing import Any, List, Optional, Union
 
@@ -38,6 +39,7 @@ from arcticdb.options import (
     ModifiableLibraryOption,
     OutputFormat,
     RuntimeOptions,
+    parse_output_format,
 )
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.version_store.library import Library
@@ -68,7 +70,7 @@ class Arctic:
         self,
         uri: str,
         encoding_version: EncodingVersion = DEFAULT_ENCODING_VERSION,
-        output_format: Union[OutputFormat, str] = OutputFormat.PANDAS,
+        output_format: Union[OutputFormat, str] = OutputFormat.UNSPECIFIED,
         arrow_string_format_default: Union[
             ArrowOutputStringFormat, "pa.DataType"
         ] = ArrowOutputStringFormat.UNSPECIFIED,
@@ -89,7 +91,7 @@ class Arctic:
             When creating new libraries with this Arctic instance, the default encoding version to use.
             Can be overridden by specifying the encoding version in the LibraryOptions argument to create_library.
 
-        output_format: Union[OutputFormat, str], default = OutputFormat.PANDAS
+        output_format: Union[OutputFormat, str], default = OutputFormat.UNSPECIFIED
             Default output format for all read operations on libraries created from this `Arctic` instance.
             Can be overridden per library or per read operation.
             See `OutputFormat` documentation for details on available formats.
@@ -139,8 +141,10 @@ class Arctic:
 
         storage_override = self._library_adapter.get_storage_override()
 
-        runtime_options = self._runtime_options
-        if output_format is not None:
+        # A copy, so that the library's options do not change the Arctic instance's defaults or other libraries
+        runtime_options = copy.copy(self._runtime_options)
+        # UNSPECIFIED defers to the Arctic instance's output format
+        if output_format is not None and parse_output_format(output_format) != OutputFormat.UNSPECIFIED:
             runtime_options.set_output_format(output_format=output_format)
         if arrow_string_format_default is not None:
             runtime_options.set_arrow_string_format_default(arrow_string_format_default=arrow_string_format_default)
