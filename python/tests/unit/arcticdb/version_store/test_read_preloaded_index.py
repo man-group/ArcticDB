@@ -63,7 +63,7 @@ def test_preloaded_index_layout(
 
     lazy_df = lib.read("data", as_of=0, lazy=True)
     lazy_df._collect_schema()
-    preloaded = lazy_df._preloaded_index
+    preloaded = lazy_df.read_request.as_of
 
     newer = pd.DataFrame(
         {
@@ -118,7 +118,7 @@ def test_preloaded_index_no_shared_memory_with_layout(mem_library):
 
     lazy_df = lib.read("data", as_of=0, lazy=True)
     lazy_df._collect_schema()
-    preloaded = lazy_df._preloaded_index
+    preloaded = lazy_df.read_request.as_of
 
     expected = _layout_as_tuples(preloaded.get_layout())
     assert expected
@@ -138,4 +138,4 @@ def test_preloaded_index_layout_recursive_normalizers(mem_library):
     with pytest.raises(SchemaException):
         lazy_df._collect_schema()
     with pytest.raises(SchemaException):
-        lazy_df._preloaded_index.get_layout()
+        lazy_df.read_request.as_of.get_layout()
