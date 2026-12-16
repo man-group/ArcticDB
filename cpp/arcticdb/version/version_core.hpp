@@ -163,8 +163,8 @@ folly::Future<SymbolProcessingResult> read_and_process(
 class DeleteIncompleteKeysOnExit {
   public:
     DeleteIncompleteKeysOnExit(
-            std::shared_ptr<PipelineContext> pipeline_context, std::shared_ptr<Store> store,
-            std::optional<std::vector<StageResult>> stage_results
+            StreamId stream_id, std::shared_ptr<Store> store,
+            std::optional<std::vector<VariantKey>> keys_to_delete = std::nullopt
     );
 
     ARCTICDB_NO_MOVE_OR_COPY(DeleteIncompleteKeysOnExit)
@@ -174,18 +174,12 @@ class DeleteIncompleteKeysOnExit {
     void release() { released_ = true; }
 
   private:
-    std::shared_ptr<PipelineContext> context_;
+    StreamId stream_id_;
     std::shared_ptr<Store> store_;
     bool released_ = false;
-    std::optional<std::vector<StageResult>> stage_results_;
+    std::optional<std::vector<VariantKey>> keys_to_delete_;
 };
 void delete_incomplete_keys(PipelineContext& pipeline_context, Store& store);
-
-std::optional<DeleteIncompleteKeysOnExit> get_delete_keys_on_failure(
-        const std::shared_ptr<PipelineContext>& pipeline_context, const std::shared_ptr<Store>& store,
-        const CompactIncompleteParameters& parameters,
-        const std::optional<std::vector<StageResult>>& stage_results = std::nullopt
-);
 
 folly::Future<SegmentInMemory> prepare_output_frame(
         std::vector<SliceAndKey>&& items, const std::shared_ptr<PipelineContext>& pipeline_context,

@@ -2516,45 +2516,26 @@ void delete_incomplete_keys(PipelineContext& pipeline_context, Store& store) {
 }
 
 DeleteIncompleteKeysOnExit::DeleteIncompleteKeysOnExit(
-        std::shared_ptr<PipelineContext> pipeline_context, std::shared_ptr<Store> store,
-        std::optional<std::vector<StageResult>> stage_results
+        StreamId stream_id, std::shared_ptr<Store> store, std::optional<std::vector<VariantKey>> keys_to_delete
 ) :
-    context_(std::move(pipeline_context)),
+    stream_id_(std::move(stream_id)),
     store_(std::move(store)),
-    stage_results_(std::move(stage_results)) {}
+    keys_to_delete_(std::move(keys_to_delete)) {}
 
 DeleteIncompleteKeysOnExit::~DeleteIncompleteKeysOnExit() {
     if (released_)
         return;
 
     try {
-        if (context_->incompletes_after_) {
-            delete_incomplete_keys(*context_, *store_);
-        } else {
-            // If an exception is thrown before read_incompletes_to_pipeline the keys won't be placed inside the
-            // context thus they must be read manually.
-            if (stage_results_) {
-                delete_incomplete_keys_for_stage_results(store_, *stage_results_);
-            } else {
-                storage::RemoveOpts opts{.ignores_missing_key_ = true};
-                auto keys_to_delete = read_incomplete_keys_for_symbol(store_, context_->stream_id_, true);
-                store_->remove_keys(keys_to_delete, opts).get();
-            }
+        auto keys = keys_to_delete_ ? std::move(*keys_to_delete_)
+                                    : read_incomplete_keys_for_symbol(store_, stream_id_, true);
+        if (!keys.empty()) {
+            store_->remove_keys(keys, storage::RemoveOpts{.ignores_missing_key_ = true}).get();
         }
     } catch (const std::exception& e) {
         // Don't emit exceptions from destructor
         log::storage().error("Failed to delete staged segments: {}", e.what());
     }
-}
-
-std::optional<DeleteIncompleteKeysOnExit> get_delete_keys_on_failure(
-        const std::shared_ptr<PipelineContext>& pipeline_context, const std::shared_ptr<Store>& store,
-        const CompactIncompleteParameters& parameters, const std::optional<std::vector<StageResult>>& stage_results
-) {
-    if (parameters.delete_staged_data_on_failure_) {
-        return std::make_optional<DeleteIncompleteKeysOnExit>(pipeline_context, store, stage_results);
-    }
-    return std::nullopt;
 }
 
 static void read_indexed_keys_for_compaction(

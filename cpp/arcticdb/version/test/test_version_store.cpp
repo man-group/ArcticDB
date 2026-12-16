@@ -1084,8 +1084,6 @@ TEST(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
     auto version_store = *version_store_ptr;
     auto store = version_store._test_get_store();
     std::string stream_id{"sym"};
-    auto pipeline_context = std::make_shared<PipelineContext>();
-    pipeline_context->stream_id_ = stream_id;
     auto get_staged_keys = [store]() {
         std::unordered_set<AtomKey> res;
         store->iterate_type(KeyType::APPEND_DATA, [&](VariantKey&& found_key) { res.emplace(to_atom(found_key)); });
@@ -1111,29 +1109,24 @@ TEST(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
     const auto staged_keys = get_staged_keys();
     ASSERT_EQ(staged_keys.size(), 3);
 
-    auto stage_results = std::make_optional(std::vector{staged_result_3});
-
-    CompactIncompleteParameters params;
-    params.delete_staged_data_on_failure_ = true;
+    std::vector<VariantKey> keys_to_delete(staged_keys_3.begin(), staged_keys_3.end());
     {
-        auto delete_tombstone_keys_on_exit =
-                version_store::get_delete_keys_on_failure(pipeline_context, store, params, stage_results);
+        version_store::DeleteIncompleteKeysOnExit delete_tombstone_keys_on_exit(stream_id, store, keys_to_delete);
     }
 
-    // Doesn't touch the other keys when staged result is provided
+    // Doesn't touch the other keys when keys_to_delete is provided
     auto staged_keys_1_and_2 = std::unordered_set{staged_keys_1[0], staged_keys_2[0]};
     ASSERT_EQ(get_staged_keys(), staged_keys_1_and_2);
 
     // Providing a non-existent key is fine
     {
-        auto delete_tombstone_keys_on_exit =
-                version_store::get_delete_keys_on_failure(pipeline_context, store, params, stage_results);
+        version_store::DeleteIncompleteKeysOnExit delete_tombstone_keys_on_exit(stream_id, store, keys_to_delete);
     }
     ASSERT_EQ(get_staged_keys(), staged_keys_1_and_2);
 
-    // Providing no stage result deletes everything
+    // Providing no keys deletes everything
     {
-        auto delete_tombstone_keys_on_exit = version_store::get_delete_keys_on_failure(pipeline_context, store, params);
+        version_store::DeleteIncompleteKeysOnExit delete_tombstone_keys_on_exit(stream_id, store);
     }
     auto staged_keys_final = get_staged_keys();
     ASSERT_EQ(staged_keys_final.size(), 0);

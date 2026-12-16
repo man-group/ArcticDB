@@ -617,12 +617,20 @@ std::vector<VariantKey> read_incomplete_keys_for_symbol(
     return slice_and_key;
 }
 
+std::vector<VariantKey> extract_keys(const std::vector<AppendMapEntry>& incompletes) {
+    auto view = incompletes | std::views::transform(&AppendMapEntry::key);
+    return {view.begin(), view.end()};
+}
+
+std::vector<VariantKey> extract_keys(const std::vector<StageResult>& stage_results) {
+    auto view = stage_results | std::views::transform(&StageResult::staged_segments) | std::views::join;
+    return {view.begin(), view.end()};
+}
+
 void delete_incomplete_keys_for_stage_results(
         const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results
 ) {
-    auto keys_to_delete_view = stage_results | std::views::transform(&StageResult::staged_segments) | std::views::join;
-    std::vector<VariantKey> keys_to_delete(keys_to_delete_view.begin(), keys_to_delete_view.end());
-    store->remove_keys(keys_to_delete, storage::RemoveOpts{.ignores_missing_key_ = true}).get();
+    store->remove_keys(extract_keys(stage_results), storage::RemoveOpts{.ignores_missing_key_ = true}).get();
 }
 
 std::optional<int64_t> latest_incomplete_timestamp(const std::shared_ptr<Store>& store, const StreamId& stream_id) {

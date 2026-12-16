@@ -1407,6 +1407,11 @@ VersionedItem LocalVersionedEngine::compact_incompletes(
             "Compacting {} incomplete entries for symbol {} with options {}", incompletes.size(), stream_id, parameters
     );
 
+    auto delete_keys_on_failure =
+            parameters.delete_staged_data_on_failure_
+                    ? std::make_optional<DeleteIncompleteKeysOnExit>(stream_id, store(), extract_keys(incompletes))
+                    : std::nullopt;
+
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     if (update_info.previous_index_key_) {
         ARCTICDB_DEBUG(log::version(), "Found previous version for symbol {}", stream_id);
@@ -1416,16 +1421,6 @@ VersionedItem LocalVersionedEngine::compact_incompletes(
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->stream_id_ = stream_id;
     pipeline_context->version_id_ = update_info.next_version_id_;
-    std::optional<std::vector<StageResult>> staged_for_cleanup;
-    if (parameters.delete_staged_data_on_failure_) {
-        std::vector<AtomKey> keys;
-        keys.reserve(incompletes.size());
-        for (const auto& entry : incompletes) {
-            keys.emplace_back(entry.key());
-        }
-        staged_for_cleanup = std::vector{StageResult{std::move(keys)}};
-    }
-    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters, staged_for_cleanup);
 
     auto versioned_item = compact_incomplete_impl(
             store_,
@@ -1467,9 +1462,14 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::find_and_comp
 ) {
     log::version().debug("Compacting incomplete symbol {} with options {}", stream_id, parameters);
 
-    auto pipeline_context = std::make_shared<PipelineContext>();
-    pipeline_context->stream_id_ = stream_id;
-    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters, stage_results);
+    auto delete_keys_on_failure =
+            parameters.delete_staged_data_on_failure_
+                    ? std::make_optional<DeleteIncompleteKeysOnExit>(
+                              stream_id,
+                              store(),
+                              stage_results ? std::make_optional(extract_keys(*stage_results)) : std::nullopt
+                      )
+                    : std::nullopt;
 
     auto found = find_incompletes(stream_id, stage_results);
     if (std::holds_alternative<CompactionError>(found)) {
@@ -2536,6 +2536,25 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_in
 ) {
     log::version().debug("Sort merge for symbol {} with options {}", stream_id, parameters);
 
+    auto delete_keys_on_failure =
+            parameters.delete_staged_data_on_failure_
+                    ? std::make_optional<DeleteIncompleteKeysOnExit>(
+                              stream_id,
+                              store(),
+                              stage_results ? std::make_optional(extract_keys(*stage_results)) : std::nullopt
+                      )
+                    : std::nullopt;
+
+    auto found = find_incompletes(stream_id, stage_results);
+    if (std::holds_alternative<CompactionError>(found)) {
+        return std::get<CompactionError>(found);
+    }
+    auto& incompletes = std::get<std::vector<AppendMapEntry>>(found);
+    if (delete_keys_on_failure && !stage_results) {
+        delete_keys_on_failure->release();
+        delete_keys_on_failure.emplace(stream_id, store(), extract_keys(incompletes));
+    }
+
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     if (update_info.previous_index_key_) {
         ARCTICDB_DEBUG(log::version(), "Found previous version for symbol {}", stream_id);
@@ -2546,17 +2565,11 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_in
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->stream_id_ = stream_id;
     pipeline_context->version_id_ = update_info.next_version_id_;
-    auto delete_keys_on_failure = get_delete_keys_on_failure(pipeline_context, store(), parameters, stage_results);
-
-    auto found = find_incompletes(stream_id, stage_results);
-    if (std::holds_alternative<CompactionError>(found)) {
-        return std::get<CompactionError>(found);
-    }
 
     auto versioned_item = sort_merge_impl(
             store_,
             stream_id,
-            std::move(std::get<std::vector<AppendMapEntry>>(found)),
+            std::move(incompletes),
             user_meta,
             update_info,
             parameters,
