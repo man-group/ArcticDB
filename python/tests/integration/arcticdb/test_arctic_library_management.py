@@ -484,6 +484,23 @@ def test_zstd_library_reads_back_and_is_smaller_than_lz4(lmdb_storage, lib_name)
     assert zstd_bytes < lz4_bytes
 
 
+def test_zstd_library_update_and_append_round_trip(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    lib = ac.create_library(lib_name, LibraryOptions(compression="zstd", compression_level=5, rows_per_segment=1_000))
+    index = pd.date_range("2024-02-14", periods=10_000, freq="s")
+    df = pd.DataFrame({"x": range(10_000), "s": [f"v{i % 7}" for i in range(10_000)]}, index=index)
+    lib.write("sym", df)
+
+    update = pd.DataFrame({"x": range(-500, 0), "s": ["updated"] * 500}, index=index[4_000:4_500])
+    lib.update("sym", update)
+    appended_index = pd.date_range(index[-1] + pd.Timedelta("1s"), periods=2_000, freq="s")
+    append = pd.DataFrame({"x": range(10_000, 12_000), "s": ["appended"] * 2_000}, index=appended_index)
+    lib.append("sym", append)
+
+    expected = pd.concat([df.iloc[:4_000], update, df.iloc[4_500:], append])
+    pd.testing.assert_frame_equal(lib.read("sym").data, expected, check_freq=False)
+
+
 def test_get_library_create_if_missing_with_recursive_normalizers(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
     ac.create_library(lib_name, LibraryOptions(recursive_normalizers=True))
