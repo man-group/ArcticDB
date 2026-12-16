@@ -8,13 +8,16 @@
 
 #pragma once
 
+#include <ankerl/unordered_dense.h>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
+#include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/store.hpp>
+#include <folly/futures/Future.h>
 
 namespace arcticdb {
 
@@ -133,4 +136,30 @@ MasterSnapshotMap get_master_snapshots_map(
 MasterSnapshotMapAndKeys get_master_snapshots_map_and_keys_in_given_snapshot(
         std::shared_ptr<Store> store, const SnapshotVariantKey& given_snapshot
 );
+
+// Snapshot sync / change-detection primitives.
+struct SnapshotEntry {
+    entity::VariantKey key;
+    // Populated when the backing store supports Store::visit_object_metadata().
+    std::optional<storage::ObjectMetadata> metadata;
+};
+
+// Extracts all index keys (is_index_key_type) referenced by a decoded snapshot segment.
+[[nodiscard]] ankerl::unordered_dense::set<entity::AtomKey> extract_snapshot_index_keys(
+        const SegmentInMemory& snapshot_segment
+);
+
+// Finds all legacy KeyType::SNAPSHOT atom keys whose exact name matches `snap_name`.
+[[nodiscard]] std::vector<entity::VariantKey> find_legacy_snapshot_keys(
+        const std::shared_ptr<Store>& store, const SnapshotId& snap_name
+);
+
+// Lists SNAPSHOT_REF and legacy SNAPSHOT keys in parallel with ref-preferred deduplication
+// (a legacy atom key is omitted when a SNAPSHOT_REF with the same name exists), populating
+// per-object metadata (ETag, size, last_modified_ms) via visit_object_metadata() at zero extra
+// HTTP cost when Store::supports_object_metadata_listing() is true (std::nullopt otherwise).
+[[nodiscard]] folly::SemiFuture<std::vector<SnapshotEntry>> list_snapshot_keys_with_metadata(
+        const std::shared_ptr<Store>& store
+);
+
 } // namespace arcticdb
