@@ -48,6 +48,8 @@ struct PreloadedIndexQuery {
         index_seg_(std::move(index_seg)),
         column_stats_seg_(std::move(column_stats_seg)) {}
 
+    std::vector<FrameSlice> get_layout() const;
+
     // Key is just needed for constructing the VersionedItem to return
     const AtomKey index_key_;
     const SegmentInMemory index_seg_;

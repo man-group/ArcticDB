@@ -17,6 +17,21 @@ namespace arcticdb::pipelines {
 using namespace arcticdb::stream;
 using namespace arcticdb::pipelines::index;
 
+std::vector<FrameSlice> PreloadedIndexQuery::get_layout() const {
+    schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
+            index_key_.type() == entity::KeyType::TABLE_INDEX,
+            "get_layout() not supported with recursively normalized data"
+    );
+    // IndexSegmentReader owns its segment, so clone to keep index_seg_ reusable
+    IndexSegmentReader reader{index_seg_.clone()};
+    std::vector<FrameSlice> layout;
+    layout.reserve(reader.size());
+    for (const auto& entry : reader) {
+        layout.push_back(entry.slice());
+    }
+    return layout;
+}
+
 RowRange slice_row_range_at(const IndexSegmentReader& isr, std::size_t row) {
     auto start_row = isr.column(index::Fields::start_row).scalar_at<std::size_t>(row).value();
     auto end_row = isr.column(index::Fields::end_row).scalar_at<std::size_t>(row).value();
