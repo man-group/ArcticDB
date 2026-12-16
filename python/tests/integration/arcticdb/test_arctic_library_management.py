@@ -31,6 +31,7 @@ from arcticdb.storage_fixtures.api import (
     StorageFixtureFactory,
 )
 from arcticdb.version_store.library import WritePayload, ReadRequest, StagedDataFinalizeMethod, DeleteRequest
+from arcticdb.version_store.admin_tools import KeyType as AdminKeyType
 
 from tests.conftest import Marks
 from tests.util.mark import (
@@ -419,6 +420,68 @@ def test_library_options_prune_previous_versions_round_trip(lmdb_storage, lib_na
     options = ac[lib_name].options()
     assert options.prune_previous_versions is True
     assert options == LibraryOptions(prune_previous_versions=True, encoding_version=ac._encoding_version)
+
+
+def test_library_options_default_compression_is_lz4(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name)
+    lib = ac[lib_name]
+    assert lib.options().compression == "lz4"
+    assert lib.options().compression_level is None
+    assert not lib._nvs._lib_cfg.lib_desc.version.write_options.HasField("codec")
+
+
+def test_library_options_zstd_compression_round_trip(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    library_options = LibraryOptions(compression="zstd", compression_level=9)
+    ac.create_library(lib_name, library_options)
+    lib = ac[lib_name]
+    assert lib.options() == LibraryOptions(
+        compression="zstd", compression_level=9, encoding_version=ac._encoding_version
+    )
+    assert lib._nvs._lib_cfg.lib_desc.version.write_options.codec.zstd.level == 9
+
+
+def test_library_options_zstd_compression_default_level(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name, LibraryOptions(compression="zstd"))
+    assert ac[lib_name].options().compression_level == 3
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(compression="gzip"),
+        dict(compression="lz4", compression_level=1),
+        dict(compression="zstd", compression_level=0),
+        dict(compression="zstd", compression_level=23),
+    ],
+)
+def test_library_options_invalid_compression(kwargs):
+    with pytest.raises(ValueError):
+        LibraryOptions(**kwargs)
+
+
+def test_zstd_library_reads_back_and_is_smaller_than_lz4(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    lz4_lib = ac.create_library(f"{lib_name}_lz4")
+    zstd_lib = ac.create_library(f"{lib_name}_zstd", LibraryOptions(compression="zstd", compression_level=9))
+    n = 200_000
+    df = pd.DataFrame(
+        {
+            "price": (100 + (pd.Series(range(n)) % 1_000) / 100).astype("float64"),
+            "qty": (pd.Series(range(n)) % 50).astype("int32"),
+            "venue": pd.Series(["XEUR", "XETR", "XSTU", "XBER"] * (n // 4), dtype=object),
+        },
+        index=pd.date_range("2024-02-14 09:00", periods=n, freq="ms"),
+    )
+    lz4_lib.write("sym", df)
+    zstd_lib.write("sym", df)
+
+    pd.testing.assert_frame_equal(zstd_lib.read("sym").data, df, check_freq=False)
+    lz4_bytes = lz4_lib.admin_tools().get_sizes()[AdminKeyType.TABLE_DATA].bytes_compressed
+    zstd_bytes = zstd_lib.admin_tools().get_sizes()[AdminKeyType.TABLE_DATA].bytes_compressed
+    assert zstd_bytes < lz4_bytes
 
 
 def test_get_library_create_if_missing_with_recursive_normalizers(lmdb_storage, lib_name):
