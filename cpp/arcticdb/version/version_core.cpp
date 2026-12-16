@@ -23,6 +23,7 @@
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/pipeline/read_pipeline.hpp>
 #include <arcticdb/pipeline/column_stats_filter.hpp>
+#include <arcticdb/async/collect_futures.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/async/tasks.hpp>
 #include <arcticdb/util/name_validation.hpp>
@@ -241,19 +242,6 @@ FrameSchema select_columns(FrameSchema&& schema, const std::unordered_set<std::s
 }
 
 namespace {
-/// Like folly::collect, but completes only once every future has completed, rethrowing the first exception. Use when
-/// the tasks read memory owned by the caller (e.g. a Python source), which may be freed as soon as an exception
-/// propagates.
-template<typename T>
-folly::SemiFuture<std::vector<T>> collect_all_then_rethrow(std::vector<folly::Future<T>>&& futures) {
-    return folly::collectAll(std::move(futures)).deferValue([](std::vector<folly::Try<T>>&& tries) {
-        auto values = util::reserve_vector<T>(tries.size());
-        for (auto& t : tries) {
-            values.emplace_back(std::move(t).value());
-        }
-        return values;
-    });
-}
 
 bool is_before(const IndexRange& a, const IndexRange& b) { return a.start_ < b.start_; }
 
@@ -727,7 +715,7 @@ folly::SemiFuture<std::vector<SliceAndKey>> write_inserted_row_range_data(
             },
             write_window_size()
     );
-    return collect_all_then_rethrow(std::move(write_futures));
+    return async::collect_all_then_rethrow(std::move(write_futures));
 }
 
 std::vector<RangesAndKey> generate_ranges_and_keys(PipelineContext& pipeline_context) {
@@ -946,7 +934,7 @@ folly::Future<std::vector<EntityId>> read_modify_write_data_keys(
             );
         }
         return fail_fast ? folly::collect(std::move(write_segments_futures))
-                         : collect_all_then_rethrow(std::move(write_segments_futures));
+                         : async::collect_all_then_rethrow(std::move(write_segments_futures));
     });
 }
 
@@ -1526,7 +1514,7 @@ folly::Future<std::vector<EntityId>> schedule_remaining_iterations(
                             }
 
                             return (fail_fast ? folly::collect(std::move(work_futures))
-                                              : collect_all_then_rethrow(std::move(work_futures)))
+                                              : async::collect_all_then_rethrow(std::move(work_futures)))
                                     .via(&async::io_executor());
                         });
     }
@@ -1576,7 +1564,7 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
     // schedule_first_iteration, so a completing unit always admits the next one.
     admission->admit_initial_processing_units();
 
-    return (fail_fast ? folly::collect(std::move(*futures)) : collect_all_then_rethrow(std::move(*futures)))
+    return (fail_fast ? folly::collect(std::move(*futures)) : async::collect_all_then_rethrow(std::move(*futures)))
             .via(&async::io_executor())
             .thenValueInline([clauses, fail_fast](auto&& entity_ids_vec) {
                 remove_processed_clauses(*clauses);
