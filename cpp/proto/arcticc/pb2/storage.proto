@@ -11,6 +11,7 @@ package arcticc.pb2.storage_pb2;
 
 import "google/protobuf/any.proto";
 import "arcticc/pb2/utils.proto";
+import "arcticc/pb2/encoding.proto";
 
 message EnvironmentConfigsMap {
     map<string, EnvironmentConfig> env_by_id = 1;
@@ -70,6 +71,8 @@ message VersionStoreConfig {
         bool bucketize_dynamic = 57;
         uint32 max_num_buckets = 58;
         bool empty_types = 59;
+        // Codec for the segments written to this library. Unset means LZ4, the default.
+        arcticc.pb2.encoding_pb2.VariantCodec codec = 60;
 
         message SyncDisabled {
             bool enabled = 1;
