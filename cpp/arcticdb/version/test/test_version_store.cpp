@@ -1304,7 +1304,9 @@ void append_typed_ts_segment(
 
 std::unordered_set<arcticdb::AtomKey> find_append_data_keys(const std::shared_ptr<arcticdb::Store>& store) {
     std::unordered_set<arcticdb::AtomKey> keys;
-    store->iterate_type(arcticdb::KeyType::APPEND_DATA, [&](arcticdb::VariantKey&& k) { keys.emplace(to_atom(k)); });
+    store->iterate_type(arcticdb::entity::KeyType::APPEND_DATA, [&](arcticdb::VariantKey&& k) {
+        keys.emplace(to_atom(k));
+    });
     return keys;
 }
 } // namespace

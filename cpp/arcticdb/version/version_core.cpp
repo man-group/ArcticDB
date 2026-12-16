@@ -2730,8 +2730,8 @@ VersionedItem compact_incomplete_impl(
     };
 
     if (!incompletes.empty() && incompletes[0].descriptor().index().type() == IndexDescriptorImpl::Type::TIMESTAMP &&
-        !std::is_sorted(incompletes.begin(), incompletes.end())) {
-        std::stable_sort(incompletes.begin(), incompletes.end());
+        !std::ranges::is_sorted(incompletes, std::less{})) {
+        std::ranges::stable_sort(incompletes, std::less{});
     }
 
     const bool has_incomplete_segments = add_incompletes_to_pipeline(

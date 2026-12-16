@@ -1407,10 +1407,10 @@ VersionedItem LocalVersionedEngine::compact_incompletes(
             "Compacting {} incomplete entries for symbol {} with options {}", incompletes.size(), stream_id, parameters
     );
 
-    auto delete_keys_on_failure =
-            parameters.delete_staged_data_on_failure_
-                    ? std::make_optional<DeleteIncompleteKeysOnExit>(stream_id, store(), extract_keys(incompletes))
-                    : std::nullopt;
+    std::optional<DeleteIncompleteKeysOnExit> delete_keys_on_failure;
+    if (parameters.delete_staged_data_on_failure_) {
+        delete_keys_on_failure.emplace(stream_id, store(), extract_keys(incompletes));
+    }
 
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     if (update_info.previous_index_key_) {
@@ -1462,14 +1462,12 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::find_and_comp
 ) {
     log::version().debug("Compacting incomplete symbol {} with options {}", stream_id, parameters);
 
-    auto delete_keys_on_failure =
-            parameters.delete_staged_data_on_failure_
-                    ? std::make_optional<DeleteIncompleteKeysOnExit>(
-                              stream_id,
-                              store(),
-                              stage_results ? std::make_optional(extract_keys(*stage_results)) : std::nullopt
-                      )
-                    : std::nullopt;
+    std::optional<DeleteIncompleteKeysOnExit> delete_keys_on_failure;
+    if (parameters.delete_staged_data_on_failure_) {
+        delete_keys_on_failure.emplace(
+                stream_id, store(), stage_results ? std::make_optional(extract_keys(*stage_results)) : std::nullopt
+        );
+    }
 
     auto found = find_incompletes(stream_id, stage_results);
     if (std::holds_alternative<CompactionError>(found)) {
@@ -2536,14 +2534,12 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_in
 ) {
     log::version().debug("Sort merge for symbol {} with options {}", stream_id, parameters);
 
-    auto delete_keys_on_failure =
-            parameters.delete_staged_data_on_failure_
-                    ? std::make_optional<DeleteIncompleteKeysOnExit>(
-                              stream_id,
-                              store(),
-                              stage_results ? std::make_optional(extract_keys(*stage_results)) : std::nullopt
-                      )
-                    : std::nullopt;
+    std::optional<DeleteIncompleteKeysOnExit> delete_keys_on_failure;
+    if (parameters.delete_staged_data_on_failure_) {
+        delete_keys_on_failure.emplace(
+                stream_id, store(), stage_results ? std::make_optional(extract_keys(*stage_results)) : std::nullopt
+        );
+    }
 
     auto found = find_incompletes(stream_id, stage_results);
     if (std::holds_alternative<CompactionError>(found)) {
