@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/processing/clause_resample.hpp>
+#include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/test/random_throw.hpp>
 
