@@ -18,7 +18,7 @@ from arcticdb.util.tasks import (
     append_small_df_and_prune_previous,
     delete_snapshot,
 )
-from arcticdb.exceptions import InternalException, NoDataFoundException
+from arcticdb.exceptions import InternalException, NoDataFoundException, UserInputException
 from arcticdb_ext.storage import KeyType
 from arcticdb_ext.version_store import ManualClockVersionStore
 from arcticdb.version_store._normalization import PandasData
@@ -569,3 +569,51 @@ def test_delete_date_range_pickled_symbol(lmdb_version_store):
     assert lmdb_version_store.is_symbol_pickled(symbol)
     with pytest.raises(InternalException) as e_info:
         lmdb_version_store.delete(symbol, (idx[1], idx[2]))
+
+
+def _delete_range(api, lib, sym, date_range):
+    if api == "v1":
+        lib._nvs.delete(sym, date_range=date_range)
+    else:
+        lib.delete_data_in_range(sym, date_range)
+
+
+@pytest.mark.parametrize("api", ["v1", "v2"])
+def test_delete_reversed_date_range_throws(in_memory_library, api):
+    lib = in_memory_library
+    sym = "test_delete_reversed_date_range_throws"
+    df = pd.DataFrame({"a": range(6)}, index=pd.date_range("2025-01-01", periods=6))
+    lib.write(sym, df)
+    with pytest.raises(UserInputException):
+        _delete_range(api, lib, sym, (pd.Timestamp("2025-01-04"), pd.Timestamp("2025-01-02")))
+    assert len(lib.list_versions(sym)) == 1
+    assert_frame_equal(df, lib.read(sym).data)
+
+
+@pytest.mark.parametrize("api", ["v1", "v2"])
+def test_delete_reversed_date_range_across_timezones_throws(in_memory_library, api):
+    lib = in_memory_library
+    sym = "test_delete_reversed_date_range_across_timezones_throws"
+    tz = "Europe/Sofia"
+    df = pd.DataFrame({"a": range(24)}, index=pd.date_range("2020-01-01", periods=24, freq="h", tz=tz))
+    lib.write(sym, df)
+    # Wall-clock 12:00 < 13:00, but as instants 17:00 UTC > 11:00 UTC
+    date_range = (
+        pd.Timestamp("2020-01-01 12:00:00", tz="America/New_York"),
+        pd.Timestamp("2020-01-01 13:00:00", tz=tz),
+    )
+    with pytest.raises(UserInputException):
+        _delete_range(api, lib, sym, date_range)
+    assert len(lib.list_versions(sym)) == 1
+    assert_frame_equal(df, lib.read(sym).data)
+
+
+@pytest.mark.parametrize("api", ["v1", "v2"])
+def test_delete_single_point_date_range_is_valid(in_memory_library, api):
+    lib = in_memory_library
+    sym = "test_delete_single_point_date_range_is_valid"
+    df = pd.DataFrame({"a": range(6)}, index=pd.date_range("2025-01-01", periods=6))
+    lib.write(sym, df)
+    ts = pd.Timestamp("2025-01-03")
+    _delete_range(api, lib, sym, (ts, ts))
+    assert_frame_equal(df.drop(ts), lib.read(sym).data)
