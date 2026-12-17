@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <arcticdb/util/clock.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/entity/types.hpp>
@@ -156,12 +157,14 @@ class StreamWriter : boost::noncopyable {
         return data_agg_.index().end_value_for_segment(segment);
     }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_scalar(std::size_t pos, T val) {
         data_agg_.set_scalar(pos, val);
     }
 
-    template<class T, std::enable_if_t<std::is_same_v<std::decay_t<T>, std::string>, int> = 0>
+    template<class T>
+    requires std::same_as<std::decay_t<T>, std::string>
     void set_scalar(position_t pos, T val) {
         data_agg_.set_scalar(pos, val);
     }

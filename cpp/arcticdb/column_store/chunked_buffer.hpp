@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/constructors.hpp>
@@ -388,7 +389,7 @@ class ChunkedBufferImpl {
         }
 
         util::check(!block_offsets_.empty(), "Expected an irregular block-sized buffer to have offsets");
-        auto block_offset = std::lower_bound(std::begin(block_offsets_), std::end(block_offsets_), pos_bytes);
+        auto block_offset = std::ranges::lower_bound(block_offsets_, pos_bytes);
         if (block_offset == block_offsets_.end() || *block_offset != pos_bytes)
             --block_offset;
 

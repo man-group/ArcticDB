@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/python/python_utils.hpp>
@@ -170,7 +171,7 @@ static VersionResultVector list_versions_for_snapshot_without_snapshot_list(
         );
     }
 
-    std::sort(res.begin(), res.end(), VersionComp());
+    std::ranges::sort(res, VersionComp());
     return res;
 }
 
@@ -206,7 +207,7 @@ static VersionResultVector list_versions_for_snapshot_with_snapshot_list(
         );
     }
 
-    std::sort(res.begin(), res.end(), VersionComp());
+    std::ranges::sort(res, VersionComp());
     return res;
 }
 
@@ -228,7 +229,7 @@ static void get_snapshot_version_info(
     }
 
     for (auto& [sid, snapshot_info] : snapshots_for_symbol)
-        std::sort(std::begin(snapshot_info.snapshots), std::end(snapshot_info.snapshots));
+        std::ranges::sort(snapshot_info.snapshots);
 }
 
 static VersionResultVector get_latest_versions_for_symbols(
@@ -499,7 +500,7 @@ void PythonVersionStore::add_to_snapshot(
     for (auto&& [id, key] : *specific_versions_index_map)
         retained_keys.emplace_back(std::move(key));
 
-    std::sort(std::begin(retained_keys), std::end(retained_keys));
+    std::ranges::sort(retained_keys);
     write_snapshot_entry(store(), retained_keys, snap_name, user_meta, version_map()->log_changes());
     if (is_delete_keys_immediately) {
         std::unordered_set<StreamId> deleted_stream_ids;
@@ -605,13 +606,7 @@ void PythonVersionStore::snapshot(
         auto all_symbols = list_streams();
 
         std::vector<StreamId> filtered_symbols;
-        std::set_difference(
-                all_symbols.begin(),
-                all_symbols.end(),
-                skip_symbols_set.begin(),
-                skip_symbols_set.end(),
-                std::back_inserter(filtered_symbols)
-        );
+        std::ranges::set_difference(all_symbols, skip_symbols_set, std::back_inserter(filtered_symbols));
 
         missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
                 !filtered_symbols.empty(),
@@ -1514,7 +1509,7 @@ bool PythonVersionStore::is_empty_excluding_key_types(const std::vector<KeyType>
     // No good way to break out of these iterations, so use exception for flow control
     try {
         foreach_key_type([&excluded_key_types, store = store()](KeyType key_type) {
-            if (std::find(excluded_key_types.begin(), excluded_key_types.end(), key_type) == excluded_key_types.end()) {
+            if (std::ranges::find(excluded_key_types, key_type) == excluded_key_types.end()) {
                 store->iterate_type(key_type, [](VariantKey&&) { throw std::exception(); });
             }
         });

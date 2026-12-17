@@ -50,9 +50,9 @@ class SegmentInMemory {
 
     [[nodiscard]] iterator end();
 
-    [[nodiscard]] iterator begin() const;
+    [[nodiscard]] const_iterator begin() const;
 
-    [[nodiscard]] iterator end() const;
+    [[nodiscard]] const_iterator end() const;
 
     void push_back(const Row& row);
 

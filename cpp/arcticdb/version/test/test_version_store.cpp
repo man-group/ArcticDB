@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/storage/memory/memory_storage.hpp>
@@ -673,9 +674,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     );
 
     auto all_index_keys = entry_deleted->get_indexes(true);
-    auto it = std::find_if(std::begin(all_index_keys), std::end(all_index_keys), [&](const auto& k) {
-        return k.version_id() == version_id;
-    });
+    auto it = std::ranges::find(all_index_keys, version_id, &AtomKeyPacked::version_id);
     ASSERT_TRUE(it != std::end(all_index_keys));
 
     // Test that v1 is not visible when only undeleted versions are queried
@@ -688,9 +687,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
     );
 
     all_index_keys = entry_undeleted->get_indexes(true);
-    it = std::find_if(std::begin(all_index_keys), std::end(all_index_keys), [&](const auto& k) {
-        return k.version_id() == version_id;
-    });
+    it = std::ranges::find(all_index_keys, version_id, &AtomKeyPacked::version_id);
     ASSERT_TRUE(it == std::end(all_index_keys));
 }
 

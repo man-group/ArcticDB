@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/storage_options.hpp>
@@ -369,28 +370,21 @@ struct CopyCompressedInterStoreTask : async::BaseTask {
         // Copy so that retries start from the full target list rather than a mutated one
         auto targets = target_stores_;
         if (check_key_exists_on_targets_) {
-            targets.erase(
-                    std::remove_if(
-                            targets.begin(),
-                            targets.end(),
-                            [that = this, &failed_targets](const std::shared_ptr<Store>& target_store) {
-                                try {
-                                    return target_store->key_exists_sync(that->key_to_read_);
-                                } catch (const std::exception& e) {
-                                    auto name = target_store->name();
-                                    log::storage().error(
-                                            "Failed to check if key {} exists on store {}: {}",
-                                            variant_key_view(that->key_to_read_),
-                                            name,
-                                            e.what()
-                                    );
-                                    failed_targets.insert(name);
-                                    return true; // Remove from list since we're marking it as failed
-                                }
-                            }
-                    ),
-                    targets.end()
-            );
+            std::erase_if(targets, [this, &failed_targets](const std::shared_ptr<Store>& target_store) {
+                try {
+                    return target_store->key_exists_sync(key_to_read_);
+                } catch (const std::exception& e) {
+                    auto name = target_store->name();
+                    log::storage().error(
+                            "Failed to check if key {} exists on store {}: {}",
+                            variant_key_view(key_to_read_),
+                            name,
+                            e.what()
+                    );
+                    failed_targets.insert(name);
+                    return true; // Remove from list since we're marking it as failed
+                }
+            });
         }
         if (!targets.empty()) {
             storage::KeySegmentPair key_segment_pair;
