@@ -32,10 +32,10 @@ class LongestGilWait:
         self._ticker = threading.Thread(target=self._tick)
 
     def _tick(self):
-        last = time.monotonic()
+        last = time.perf_counter()
         while not self._stop.is_set():
             time.sleep(0.001)
-            now = time.monotonic()
+            now = time.perf_counter()
             self.longest = max(self.longest, now - last)
             last = now
 
@@ -50,9 +50,9 @@ class LongestGilWait:
 
 def assert_releases_gil(operation):
     with LongestGilWait() as gil_wait:
-        start = time.monotonic()
+        start = time.perf_counter()
         operation()
-        elapsed = time.monotonic() - start
+        elapsed = time.perf_counter() - start
     assert elapsed >= DELAY_S, "the storage delay was not triggered"
     # The longest GIL hold time should not include the delayed storage IO.
     assert gil_wait.longest < DELAY_S / 2
