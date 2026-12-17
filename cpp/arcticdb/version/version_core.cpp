@@ -1881,9 +1881,9 @@ static void check_incompletes_index_ranges_dont_overlap(
             auto [_, inserted] = unique_timestamp_ranges.emplace(key.start_time(), key.end_time());
             // This is correct because incomplete segments aren't column sliced
             sorting::check<ErrorCode::E_UNSORTED_DATA>(
-                    // If the segment is entirely covering a single index value, then duplicates are fine
-                    // -1 as end_time is stored as 1 greater than the last index value in the segment
-                    inserted || key.end_time() - 1 == key.start_time(),
+                    // If the segment is entirely covering a single index value, then duplicates are fine.
+                    // stage() stores half-open [t, t + 1) while append_incomplete_segment stores inclusive [t, t].
+                    inserted || key.end_time() - 1 == key.start_time() || key.end_time() == key.start_time(),
                     "Cannot finalize staged data as 2 or more incomplete segments cover identical index values (in "
                     "UTC): ({}, {})",
                     util::format_timestamp(key.start_time()),
