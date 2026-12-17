@@ -25,6 +25,8 @@
 #include <arcticdb/util/key_utils.hpp>
 
 #include <chrono>
+#include <future>
+#include <optional>
 #include <thread>
 
 struct VersionStoreTest : arcticdb::TestStore {
@@ -113,6 +115,112 @@ TEST(PythonVersionStore, DeleteAllVersions) {
 
     version_store.delete_all_versions(stream_id);
     ASSERT_EQ(mock_store->num_atom_keys_of_type(KeyType::TABLE_INDEX), 0);
+}
+
+template<typename Fn>
+static decltype(auto) run_on_thread_without_gil(Fn&& fn) {
+    std::optional<py::gil_scoped_release> release_gil;
+    if (Py_IsInitialized() && PyGILState_Check()) {
+        release_gil.emplace();
+    }
+    return std::async(std::launch::async, std::forward<Fn>(fn)).get();
+}
+
+static void write_versions(
+        arcticdb::version_store::PythonVersionStore& version_store, const arcticdb::StreamId& stream_id,
+        arcticdb::VersionId count
+) {
+    std::optional<arcticdb::entity::AtomKey> prev;
+    for (arcticdb::VersionId v = 0; v < count; ++v) {
+        prev = write_version_frame(stream_id, v, version_store, 10, true, v * 10, prev);
+    }
+}
+
+static std::vector<arcticdb::VersionId> list_version_ids(
+        arcticdb::version_store::PythonVersionStore& version_store, const arcticdb::StreamId& stream_id
+) {
+    std::vector<arcticdb::VersionId> ids;
+    for (const auto& entry : version_store.list_versions(stream_id, std::nullopt, false, true)) {
+        ids.push_back(std::get<1>(entry));
+    }
+    return ids;
+}
+
+TEST(PythonVersionStore, DeleteAllVersionsWithoutGil) {
+    using namespace arcticdb;
+
+    auto [version_store, mock_store] = python_version_store_in_memory();
+    StreamId stream_id{"delete_all_no_gil"};
+    write_versions(version_store, stream_id, 2);
+
+    run_on_thread_without_gil([&] { version_store.delete_all_versions(stream_id); });
+    ASSERT_EQ(mock_store->num_atom_keys_of_type(KeyType::TABLE_INDEX), 0);
+}
+
+TEST(PythonVersionStore, DeleteVersionWithoutGil) {
+    using namespace arcticdb;
+
+    auto [version_store, _] = python_version_store_in_memory();
+    StreamId stream_id{"delete_version_no_gil"};
+    write_versions(version_store, stream_id, 2);
+
+    run_on_thread_without_gil([&] { version_store.delete_version(stream_id, 0); });
+    EXPECT_EQ(list_version_ids(version_store, stream_id), (std::vector<VersionId>{1}));
+}
+
+TEST(PythonVersionStore, DeleteVersionsWithoutGil) {
+    using namespace arcticdb;
+
+    auto [version_store, _] = python_version_store_in_memory();
+    StreamId stream_id{"delete_versions_no_gil"};
+    write_versions(version_store, stream_id, 3);
+
+    run_on_thread_without_gil([&] { version_store.delete_versions(stream_id, {0, 1}); });
+    EXPECT_EQ(list_version_ids(version_store, stream_id), (std::vector<VersionId>{2}));
+}
+
+TEST(PythonVersionStore, BatchDeleteWithoutGil) {
+    using namespace arcticdb;
+
+    auto [version_store, _] = python_version_store_in_memory();
+    StreamId sym1{"batch_delete_no_gil_1"};
+    StreamId sym2{"batch_delete_no_gil_2"};
+    write_versions(version_store, sym1, 2);
+    write_versions(version_store, sym2, 1);
+
+    auto results = run_on_thread_without_gil([&] { return version_store.batch_delete({sym1, sym2}, {{0}, {}}); });
+
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_FALSE(results[0].has_value());
+    EXPECT_FALSE(results[1].has_value());
+    EXPECT_EQ(list_version_ids(version_store, sym1), (std::vector<VersionId>{1}));
+    EXPECT_TRUE(list_version_ids(version_store, sym2).empty());
+}
+
+TEST(PythonVersionStore, PrunePreviousVersionsWithoutGil) {
+    using namespace arcticdb;
+
+    auto [version_store, _] = python_version_store_in_memory();
+    StreamId stream_id{"prune_prev_no_gil"};
+    write_versions(version_store, stream_id, 3);
+
+    run_on_thread_without_gil([&] { version_store.prune_previous_versions(stream_id); });
+    EXPECT_EQ(list_version_ids(version_store, stream_id), (std::vector<VersionId>{2}));
+}
+
+TEST(PythonVersionStore, DeleteSnapshotWithoutGil) {
+    using namespace arcticdb;
+
+    auto [version_store, mock_store] = python_version_store_in_memory();
+    StreamId stream_id{"delete_snap_no_gil"};
+    write_versions(version_store, stream_id, 1);
+
+    std::map<StreamId, VersionId> vers{{stream_id, 0}};
+    version_store.snapshot("snap_no_gil", py::none(), {}, vers, false);
+    ASSERT_TRUE(get_snapshot(mock_store, "snap_no_gil").has_value());
+
+    run_on_thread_without_gil([&] { version_store.delete_snapshot("snap_no_gil"); });
+    EXPECT_FALSE(get_snapshot(mock_store, "snap_no_gil").has_value());
 }
 
 TEST(PythonVersionStore, IterationVsRefWrite) {

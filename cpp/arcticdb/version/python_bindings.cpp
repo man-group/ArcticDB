@@ -739,11 +739,11 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Write a dataframe to the store")
             .def("delete_snapshot",
                  &PythonVersionStore::delete_snapshot,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete snapshot from store")
             .def("delete",
                  &PythonVersionStore::delete_all_versions,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete all versions of the given symbol")
             .def("delete_range",
                  &PythonVersionStore::delete_range,
@@ -751,21 +751,21 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Delete the date range from the symbol")
             .def("delete_version",
                  &PythonVersionStore::delete_version,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete specific version of the given symbol")
             .def("delete_versions",
                  &PythonVersionStore::delete_versions,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete specific versions of the given symbol")
             .def("batch_delete",
                  &PythonVersionStore::batch_delete,
                  py::arg("stream_ids"),
                  py::arg("version_ids"),
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete specific versions of the given symbols")
             .def("prune_previous_versions",
                  &PythonVersionStore::prune_previous_versions,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete all but the latest version of the given symbol")
             .def("sort_index",
                  &PythonVersionStore::sort_index,
