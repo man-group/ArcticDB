@@ -555,6 +555,67 @@ class TestUpdateWithDateRange:
             result = result.set_index("index")
         assert_frame_equal(expected, result)
 
+    @staticmethod
+    def do_update(lib, payload, batch, upsert=False):
+        if batch:
+            lib.update_batch([payload], upsert=upsert)
+        else:
+            lib.update(payload.symbol, payload.data, date_range=payload.date_range, upsert=upsert)
+
+    def test_reversed_date_range_throws(self, in_memory_library, batch):
+        lib = in_memory_library
+        df = pd.DataFrame({"a": range(24)}, index=pd.date_range("2020-01-01", periods=24, freq="h"))
+        lib.write("test", df)
+        # Plain tuple: tests.util.date.DateRange rejects reversed bounds itself
+        date_range = (pd.Timestamp("2020-01-01 12:00:00"), pd.Timestamp("2020-01-01 05:00:00"))
+        payload = UpdatePayload(
+            "test", pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex(["2020-01-01 07:00:00"])), date_range=date_range
+        )
+        with pytest.raises(UserInputException):
+            self.do_update(lib, payload, batch)
+        assert len(lib.list_versions("test")) == 1
+        assert_frame_equal(df, lib.read("test").data)
+
+    def test_reversed_date_range_upsert_does_not_create_symbol(self, in_memory_library, batch):
+        lib = in_memory_library
+        index = pd.DatetimeIndex(["2021-01-01", "2021-02-02", "2021-03-03"])
+        df = pd.DataFrame({"open": [27.82, 27.83, 27.84]}, index=index)
+        payload = UpdatePayload("test", df, date_range=(index[-1], index[0]))
+        with pytest.raises(UserInputException):
+            self.do_update(lib, payload, batch, upsert=True)
+        assert not lib.has_symbol("test")
+
+    def test_reversed_date_range_across_timezones_throws(self, in_memory_library, batch):
+        lib = in_memory_library
+        tz = "Europe/Sofia"
+        df = pd.DataFrame({"a": range(24)}, index=pd.date_range("2020-01-01", periods=24, freq="h", tz=tz))
+        lib.write("test", df)
+        # Wall-clock 12:00 < 13:00, but as instants 17:00 UTC > 11:00 UTC
+        date_range = (
+            pd.Timestamp("2020-01-01 12:00:00", tz="America/New_York"),
+            pd.Timestamp("2020-01-01 13:00:00", tz=tz),
+        )
+        payload = UpdatePayload(
+            "test",
+            pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex(["2020-01-01 14:00:00"], tz=tz)),
+            date_range=date_range,
+        )
+        with pytest.raises(UserInputException):
+            self.do_update(lib, payload, batch)
+        assert len(lib.list_versions("test")) == 1
+        assert_frame_equal(df, lib.read("test").data)
+
+    def test_single_point_date_range_is_valid(self, in_memory_library, batch):
+        lib = in_memory_library
+        df = pd.DataFrame({"a": range(24)}, index=pd.date_range("2020-01-01", periods=24, freq="h"))
+        lib.write("test", df)
+        ts = pd.Timestamp("2020-01-01 07:00:00")
+        payload = UpdatePayload("test", pd.DataFrame({"a": [999]}, index=pd.DatetimeIndex([ts])), date_range=(ts, ts))
+        self.do_update(lib, payload, batch)
+        expected = df.copy()
+        expected.loc[ts, "a"] = 999
+        assert_frame_equal(expected, lib.read("test").data)
+
 
 def test_update_schema_change(lmdb_version_store_dynamic_schema):
     dt = datetime.datetime(2019, 4, 8, 0, 0, 0)
