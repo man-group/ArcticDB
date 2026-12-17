@@ -8,7 +8,10 @@
 
 #pragma once
 
+#include <arcticdb/column_store/memory_segment.hpp>
+#include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/global_lifetimes.hpp>
+#include <arcticdb/util/preprocess.hpp>
 
 namespace arcticdb::pipelines {
 
