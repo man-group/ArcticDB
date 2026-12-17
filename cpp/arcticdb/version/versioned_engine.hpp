@@ -127,8 +127,8 @@ class VersionedEngine {
 
     virtual size_t compact_symbol_list_internal() = 0;
 
-    virtual std::variant<VersionedItem, CompactionError> compact_incomplete_dynamic(
-            const StreamId& stream_id,
+    virtual VersionedItem compact_incompletes(
+            const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
             const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
             const CompactIncompleteParameters& parameters
     ) = 0;

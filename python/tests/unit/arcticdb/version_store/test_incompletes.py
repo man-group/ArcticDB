@@ -115,7 +115,7 @@ def test_read_incompletes_columns_filter(version_store_factory, dynamic_schema):
     assert_frame_equal(float_and_str_col_df, df[["float_col", "str_col"]].iloc[2:8])
 
     # Compact and add the rest of the df
-    lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+    lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
     lib_tool.append_incomplete(sym, df.iloc[10:17])
     lib_tool.append_incomplete(sym, df.iloc[17:])
 
@@ -157,7 +157,7 @@ def test_read_incompletes_dynamic(lmdb_version_store_dynamic_schema_v1):
     df = lib.read(sym, date_range=(get_date(3), None), incomplete=True).data
     assert_frame_equal(df, df_2)
 
-    lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+    lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
 
     df = lib.read(sym, date_range=(None, None), incomplete=True).data
     assert_frame_equal(df, pd.concat([df_1, df_2]))

@@ -22,6 +22,7 @@
 #include <arcticdb/version/version_store_objects.hpp>
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/toolbox/query_stats.hpp>
 #include <arcticdb/util/key_utils.hpp>
 
 #include <chrono>
@@ -309,12 +310,7 @@ TEST_F(VersionStoreTest, SortMerge) {
     }
 
     CompactIncompleteParameters params{
-            .prune_previous_versions_ = false,
-            .append_ = true,
-            .convert_int_to_float_ = false,
-            .via_iteration_ = false,
-            .sparsify_ = false,
-            .stage_results = std::nullopt
+            .prune_previous_versions_ = false, .append_ = true, .convert_int_to_float_ = false, .sparsify_ = false
     };
 
     test_store_->sort_merge_internal(symbol, std::nullopt, params);
@@ -367,7 +363,7 @@ TEST_F(VersionStoreTest, CompactIncompleteDynamicSchema) {
         test_store_->write_parallel_frame(symbol, std::move(frame.input_frame_), true, false, std::nullopt);
     }
 
-    auto vit = test_store_->compact_incomplete(symbol, false, false, true);
+    auto vit = test_store_->compact_incomplete(symbol, false, false);
     auto read_query = std::make_shared<ReadQuery>();
     register_native_handler_data_factory();
     auto handler_data =
@@ -455,7 +451,7 @@ TEST_F(VersionStoreTest, CompactIncompleteStaticSchemaIndexed) {
         test_store_->write_parallel_frame(symbol, frame.input_frame_, true, false, std::nullopt);
     }
 
-    auto vit = test_store_->compact_incomplete(symbol, false, false, true);
+    auto vit = test_store_->compact_incomplete(symbol, false, false);
     auto read_query = std::make_shared<ReadQuery>();
     register_native_handler_data_factory();
     auto handler_data =
@@ -538,7 +534,7 @@ TEST_F(VersionStoreTest, CompactIncompleteStaticSchemaRowCountIndex) {
         test_store_->write_parallel_frame(symbol, frame.input_frame_, true, false, std::nullopt);
     }
 
-    auto vit = test_store_->compact_incomplete(symbol, false, false, true);
+    auto vit = test_store_->compact_incomplete(symbol, false, false);
     auto read_query = std::make_shared<ReadQuery>();
     register_native_handler_data_factory();
     auto handler_data =
@@ -1196,8 +1192,6 @@ TEST(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
     auto version_store = *version_store_ptr;
     auto store = version_store._test_get_store();
     std::string stream_id{"sym"};
-    auto pipeline_context = std::make_shared<PipelineContext>();
-    pipeline_context->stream_id_ = stream_id;
     auto get_staged_keys = [store]() {
         std::unordered_set<AtomKey> res;
         store->iterate_type(KeyType::APPEND_DATA, [&](VariantKey&& found_key) { res.emplace(to_atom(found_key)); });
@@ -1223,30 +1217,24 @@ TEST(DeleteIncompleteKeysOnExit, TestDeleteIncompleteKeysOnExit) {
     const auto staged_keys = get_staged_keys();
     ASSERT_EQ(staged_keys.size(), 3);
 
-    auto stage_results = std::make_optional(std::vector{staged_result_3});
-
-    CompactIncompleteParameters params;
-    params.via_iteration_ = true;
-    params.delete_staged_data_on_failure_ = true;
-    params.stage_results = stage_results;
+    std::vector<VariantKey> keys_to_delete(staged_keys_3.begin(), staged_keys_3.end());
     {
-        auto delete_tombstone_keys_on_exit = version_store::get_delete_keys_on_failure(pipeline_context, store, params);
+        version_store::DeleteIncompleteKeysOnExit delete_tombstone_keys_on_exit(stream_id, store, keys_to_delete);
     }
 
-    // Doesn't touch the other keys when staged result is provided
+    // Doesn't touch the other keys when keys_to_delete is provided
     auto staged_keys_1_and_2 = std::unordered_set{staged_keys_1[0], staged_keys_2[0]};
     ASSERT_EQ(get_staged_keys(), staged_keys_1_and_2);
 
     // Providing a non-existent key is fine
     {
-        auto delete_tombstone_keys_on_exit = version_store::get_delete_keys_on_failure(pipeline_context, store, params);
+        version_store::DeleteIncompleteKeysOnExit delete_tombstone_keys_on_exit(stream_id, store, keys_to_delete);
     }
     ASSERT_EQ(get_staged_keys(), staged_keys_1_and_2);
 
-    // Providing no stage result deletes everything
-    params.stage_results = std::nullopt;
+    // Providing no keys deletes everything
     {
-        auto delete_tombstone_keys_on_exit = version_store::get_delete_keys_on_failure(pipeline_context, store, params);
+        version_store::DeleteIncompleteKeysOnExit delete_tombstone_keys_on_exit(stream_id, store);
     }
     auto staged_keys_final = get_staged_keys();
     ASSERT_EQ(staged_keys_final.size(), 0);
@@ -1409,4 +1397,89 @@ TEST(DeleteTreesResponsiblyStats, DataKeysConsideredCountsBeforeExclusion) {
     EXPECT_EQ(stats.index_keys_deleted, 1u);
     EXPECT_EQ(stats.data_keys_considered, 2u);
     EXPECT_EQ(stats.data_keys_deleted, 0u);
+}
+
+namespace {
+void append_typed_ts_segment(
+        arcticdb::version_store::LocalVersionedEngine& engine, const arcticdb::StreamId& sym, uint64_t num_rows,
+        arcticdb::timestamp start_val, arcticdb::DataType col_type = arcticdb::DataType::INT64
+) {
+    using namespace arcticdb;
+    auto fields = std::vector{scalar_field(col_type, "col")};
+    auto seg = get_test_frame<stream::TimeseriesIndex>(sym, fields, num_rows, start_val).segment_;
+    engine.append_incomplete_segment(sym, std::move(seg));
+}
+
+std::unordered_set<arcticdb::AtomKey> find_append_data_keys(const std::shared_ptr<arcticdb::Store>& store) {
+    std::unordered_set<arcticdb::AtomKey> keys;
+    store->iterate_type(arcticdb::entity::KeyType::APPEND_DATA, [&](arcticdb::VariantKey&& k) {
+        keys.emplace(to_atom(k));
+    });
+    return keys;
+}
+} // namespace
+
+TEST(CompactIncompletes, CompactsUnsortedSubsetWithSingleGetPerKey) {
+    using namespace arcticdb;
+    auto engine = get_test_engine<version_store::LocalVersionedEngine>({}, "compact_preloaded_entries");
+    auto store = engine._test_get_store();
+    StreamId sym{"sym"};
+
+    CompactIncompleteParameters params{
+            .prune_previous_versions_ = false, .append_ = true, .convert_int_to_float_ = false, .sparsify_ = true
+    };
+
+    EXPECT_THROW(engine.compact_incompletes(sym, {}, std::nullopt, params), UserInputException);
+
+    append_typed_ts_segment(engine, sym, 5, 0);
+    append_typed_ts_segment(engine, sym, 5, 5);
+    append_typed_ts_segment(engine, sym, 5, 10);
+    auto all_entries = load_via_list(store, sym, false, std::nullopt);
+    ASSERT_EQ(all_entries.size(), 3u); // newest-first: [10..14], [5..9], [0..4]
+
+    // Compact only the older two entries in unsorted order; leave [10..14] untouched.
+    AtomKey excluded_key = all_entries[0].key();
+    std::vector<AppendMapEntry> subset;
+    subset.push_back(std::move(all_entries[1]));
+    subset.push_back(std::move(all_entries[2]));
+
+    auto qs = query_stats::QueryStats::instance();
+    qs->reset_stats();
+    qs->enable();
+    auto v0 = engine.compact_incompletes(sym, std::move(subset), std::nullopt, params);
+    qs->disable();
+    ASSERT_EQ(v0.version(), 0u);
+    auto stats = qs->get_stats();
+    qs->reset_stats();
+    EXPECT_EQ(stats["storage_operations"]["Memory_GetObject"]["APPEND_DATA"]["count"], 2u);
+    EXPECT_EQ(find_append_data_keys(store), (std::unordered_set<AtomKey>{excluded_key}));
+}
+
+TEST(CompactIncompletes, EarlySchemaFailureDeletesOnlyPassedSubset) {
+    using namespace arcticdb;
+    auto engine = get_test_engine<version_store::LocalVersionedEngine>({}, "compact_preloaded_fail");
+    auto store = engine._test_get_store();
+    StreamId sym{"sym"};
+
+    append_typed_ts_segment(engine, sym, 5, 0, DataType::INT64);
+    append_typed_ts_segment(engine, sym, 5, 5, DataType::INT64);
+    append_typed_ts_segment(engine, sym, 5, 10, DataType::UTF_FIXED64);
+    auto all_entries = load_via_list(store, sym, false, std::nullopt);
+    ASSERT_EQ(all_entries.size(), 3u); // newest-first: [10..14] str, [5..9] int, [0..4] int
+
+    AtomKey excluded_key = all_entries[2].key();
+    std::vector<AppendMapEntry> bad_subset;
+    bad_subset.push_back(std::move(all_entries[1]));
+    bad_subset.push_back(std::move(all_entries[0]));
+
+    CompactIncompleteParameters params{
+            .prune_previous_versions_ = false,
+            .append_ = true,
+            .convert_int_to_float_ = false,
+            .sparsify_ = true,
+            .delete_staged_data_on_failure_ = true
+    };
+
+    EXPECT_THROW(engine.compact_incompletes(sym, std::move(bad_subset), std::nullopt, params), SchemaException);
+    EXPECT_EQ(find_append_data_keys(store), (std::unordered_set<AtomKey>{excluded_key}));
 }

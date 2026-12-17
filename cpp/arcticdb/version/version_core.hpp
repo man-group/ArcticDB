@@ -102,8 +102,8 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
 
 FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const VersionedItem& version);
 
-std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id,
+VersionedItem compact_incomplete_impl(
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
         const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,
         const CompactIncompleteParameters& compaction_parameters, const WriteOptions& write_options,
         std::shared_ptr<PipelineContext>& pipeline_context
@@ -132,8 +132,8 @@ folly::Future<std::shared_ptr<IndexInformation>> fetch_index_and_column_stats(
         const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadQuery& read_query
 );
 
-std::variant<VersionedItem, CompactionError> sort_merge_impl(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id,
+VersionedItem sort_merge_impl(
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, std::vector<AppendMapEntry>&& incompletes,
         const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,
         const CompactIncompleteParameters& compaction_parameters, const WriteOptions& write_options,
         std::shared_ptr<PipelineContext>& pipeline_context
@@ -163,8 +163,8 @@ folly::Future<SymbolProcessingResult> read_and_process(
 class DeleteIncompleteKeysOnExit {
   public:
     DeleteIncompleteKeysOnExit(
-            std::shared_ptr<PipelineContext> pipeline_context, std::shared_ptr<Store> store, bool via_iteration,
-            std::optional<std::vector<StageResult>> stage_results
+            StreamId stream_id, std::shared_ptr<Store> store,
+            std::optional<std::vector<VariantKey>> keys_to_delete = std::nullopt
     );
 
     ARCTICDB_NO_MOVE_OR_COPY(DeleteIncompleteKeysOnExit)
@@ -174,18 +174,12 @@ class DeleteIncompleteKeysOnExit {
     void release() { released_ = true; }
 
   private:
-    std::shared_ptr<PipelineContext> context_;
+    StreamId stream_id_;
     std::shared_ptr<Store> store_;
-    bool via_iteration_;
     bool released_ = false;
-    std::optional<std::vector<StageResult>> stage_results_;
+    std::optional<std::vector<VariantKey>> keys_to_delete_;
 };
 void delete_incomplete_keys(PipelineContext& pipeline_context, Store& store);
-
-std::optional<DeleteIncompleteKeysOnExit> get_delete_keys_on_failure(
-        const std::shared_ptr<PipelineContext>& pipeline_context, const std::shared_ptr<Store>& store,
-        const CompactIncompleteParameters& parameters
-);
 
 folly::Future<SegmentInMemory> prepare_output_frame(
         std::vector<SliceAndKey>&& items, const std::shared_ptr<PipelineContext>& pipeline_context,

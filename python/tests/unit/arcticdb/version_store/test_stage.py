@@ -593,27 +593,6 @@ def test_finalize_with_tokens_and_validate_index_out_of_order(
         assert not res.data.index.is_monotonic_increasing
 
 
-def test_compact_incomplete_with_tokens_without_via_iteration_not_ok(lmdb_library_factory, new_staged_data_api_enabled):
-    """We validate against submitting with tokens and via_iteration False as this is not a required use case (and doesn't
-    make a great deal of sense)."""
-    sym = "sym"
-    lib = lmdb_library_factory(LibraryOptions(rows_per_segment=2))
-
-    df_1 = pd.DataFrame({"col1": [1, 2, 3], "col2": [3, 4, 5]}, index=DATE_RANGE_INDEXES[0])
-    stage_result_1 = lib.stage(sym, df_1)
-    keys = lib._dev_tools.library_tool().find_keys(KeyType.APPEND_DATA)
-    assert len(keys) == 2
-
-    with pytest.raises(UserInputException):
-        lib._nvs.compact_incomplete(
-            sym, append=False, stage_results=[stage_result_1], convert_int_to_float=False, via_iteration=False
-        )
-
-    assert not lib.has_symbol(sym)
-    keys = lib._dev_tools.library_tool().find_keys(KeyType.APPEND_DATA)
-    assert len(keys) == 2
-
-
 def test_delete_staged_data_on_failure_with_tokens_overlap(
     lmdb_library_factory, arctic_api, new_staged_data_api_enabled
 ):

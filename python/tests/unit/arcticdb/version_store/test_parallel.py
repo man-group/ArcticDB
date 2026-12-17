@@ -2007,7 +2007,7 @@ def test_read_incompletes_mismatching_later_segment(in_memory_version_store):
     with pytest.raises(SchemaException, match="no common type for column 'a'"):
         lib.read(sym, date_range=(pd.Timestamp(0), pd.Timestamp(10 * 10**9)), incomplete=True)
     with pytest.raises(SchemaException, match="no common type for column 'a'"):
-        lib.compact_incomplete(sym, append=True, convert_int_to_float=False, via_iteration=False)
+        lib.compact_incomplete(sym, append=True, convert_int_to_float=False)
 
 
 def test_read_incompletes_ignores_staged_data(in_memory_version_store):

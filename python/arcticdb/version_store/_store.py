@@ -3196,7 +3196,6 @@ class NativeVersionStore:
         symbol: str,
         append: bool,
         convert_int_to_float: bool,
-        via_iteration: Optional[bool] = True,
         metadata: Optional[Any] = None,
         prune_previous_version: Optional[bool] = None,
         validate_index: bool = False,
@@ -3216,10 +3215,6 @@ class NativeVersionStore:
             operation.
         convert_int_to_float : `bool`
             Convert integers to floating point type.
-        via_iteration: `Optional[bool]`, default=True
-            Tick collectors can always write data in the correct order, so don't
-            need to iterate the keys, which is faster. Everything else needs to
-            set this to True.
         metadata : `Optional[Any]`, default=None
             Add user-defined metadata in the same way as write etc
         prune_previous_version
@@ -3254,7 +3249,6 @@ class NativeVersionStore:
             symbol,
             append,
             convert_int_to_float,
-            via_iteration,
             udm,
             prune_previous_version,
             validate_index,

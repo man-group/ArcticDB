@@ -788,7 +788,7 @@ TEST_F(SparseTestStore, Compact) {
     }
 
     aggregator.commit();
-    test_store_->compact_incomplete(stream_id, false, false, false);
+    test_store_->compact_incomplete(stream_id, false, false);
 
     ReadOptions read_options;
     read_options.set_dynamic_schema(true);
@@ -854,7 +854,7 @@ TEST_F(SparseTestStore, CompactWithStrings) {
     }
 
     aggregator.commit();
-    test_store_->compact_incomplete(stream_id, false, false, false);
+    test_store_->compact_incomplete(stream_id, false, false);
 
     ReadOptions read_options;
     read_options.set_dynamic_schema(true);

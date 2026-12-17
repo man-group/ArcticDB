@@ -617,12 +617,20 @@ std::vector<VariantKey> read_incomplete_keys_for_symbol(
     return slice_and_key;
 }
 
+std::vector<VariantKey> extract_keys(const std::vector<AppendMapEntry>& incompletes) {
+    auto view = incompletes | std::views::transform(&AppendMapEntry::key);
+    return {view.begin(), view.end()};
+}
+
+std::vector<VariantKey> extract_keys(const std::vector<StageResult>& stage_results) {
+    auto view = stage_results | std::views::transform(&StageResult::staged_segments) | std::views::join;
+    return {view.begin(), view.end()};
+}
+
 void delete_incomplete_keys_for_stage_results(
         const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results
 ) {
-    auto keys_to_delete_view = stage_results | std::views::transform(&StageResult::staged_segments) | std::views::join;
-    std::vector<VariantKey> keys_to_delete(keys_to_delete_view.begin(), keys_to_delete_view.end());
-    store->remove_keys(keys_to_delete, storage::RemoveOpts{.ignores_missing_key_ = true}).get();
+    store->remove_keys(extract_keys(stage_results), storage::RemoveOpts{.ignores_missing_key_ = true}).get();
 }
 
 std::optional<int64_t> latest_incomplete_timestamp(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
@@ -633,20 +641,9 @@ std::optional<int64_t> latest_incomplete_timestamp(const std::shared_ptr<Store>&
     return std::nullopt;
 }
 
-std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
-        const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::vector<StageResult>& stage_results, const ReadQuery& read_query, const ReadIncompletesFlags& flags,
-        bool load_data
+std::variant<std::vector<AppendMapEntry>, MissingStagedKeys> get_incomplete_segments_using_stage_results(
+        const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results, bool load_data
 ) {
-    util::check(
-            !read_query.has_row_filtering(),
-            "read_incompletes_to_pipeline with keys_to_read specified and a row filter is not supported"
-    );
-    // via_iteration false walks a linked list structure of append data keys that is only written by the tick collector
-    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-            flags.via_iteration,
-            "read_incompletes_to_pipeline with keys_to_read specified and not via_iteration is not supported"
-    );
     std::vector<AppendMapEntry> entries;
     std::vector<storage::KeyNotFoundInStageResultInfo> non_existent_keys;
     for (const auto& [i, staged_result] : folly::enumerate(stage_results)) {
@@ -675,7 +672,6 @@ std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segmen
         }
     }
 
-    fix_slice_rowcounts(entries, pipeline_context->last_row());
     return entries;
 }
 

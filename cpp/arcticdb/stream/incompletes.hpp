@@ -22,7 +22,7 @@
 
 namespace arcticdb {
 
-using CompactionError = std::vector<storage::KeyNotFoundInStageResultInfo>;
+using MissingStagedKeys = std::vector<storage::KeyNotFoundInStageResultInfo>;
 
 struct AppendMapEntry {
     AppendMapEntry() = default;
@@ -65,16 +65,9 @@ struct CompactIncompleteParameters {
     bool prune_previous_versions_;
     bool append_;
     bool convert_int_to_float_;
-    // How staged segments are found. True lists every APPEND_DATA key of the symbol, including stage() writes.
-    // False follows the linked list of incomplete segments from the APPEND_REF head, which only tick streaming writes.
-    // False also keeps the pre-7.0.0 rule of not rejecting a mismatched index timezone.
-    bool via_iteration_;
     bool sparsify_;
     bool validate_index_{true}; // Default value as unused in sort_merge
     bool delete_staged_data_on_failure_{false};
-
-    // If provided, compact only keys contained in these stage results. Otherwise compact everything.
-    std::optional<std::vector<StageResult>> stage_results;
 };
 
 struct ReadIncompletesFlags {
@@ -170,6 +163,9 @@ std::vector<VariantKey> read_incomplete_keys_for_symbol(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, bool via_iteration
 );
 
+std::vector<VariantKey> extract_keys(const std::vector<AppendMapEntry>& incompletes);
+std::vector<VariantKey> extract_keys(const std::vector<StageResult>& stage_results);
+
 // Delete exactly the APPEND_DATA keys named by these stage results. Missing keys are ignored
 void delete_incomplete_keys_for_stage_results(
         const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results
@@ -181,10 +177,8 @@ void delete_incomplete_keys_for_stage_results(
  * Throws if any of the stage results refer to segments that no longer exist (for example, because they have already
  * been finalised).
  */
-std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
-        const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::vector<StageResult>& stage_results, const ReadQuery& read_query, const ReadIncompletesFlags& flags,
-        bool load_data
+std::variant<std::vector<AppendMapEntry>, MissingStagedKeys> get_incomplete_segments_using_stage_results(
+        const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results, bool load_data
 );
 
 } // namespace arcticdb
@@ -202,15 +196,13 @@ struct formatter<arcticdb::CompactIncompleteParameters> {
         return fmt::format_to(
                 ctx.out(),
                 "CompactIncompleteOptions append={} convert_int_to_float={}, deleted_staged_data_on_failure={}, "
-                "prune_previous_versions={}, sparsify={}, validate_index={}, via_iteration={}, stage_results={}",
+                "prune_previous_versions={}, sparsify={}, validate_index={}",
                 params.append_,
                 params.convert_int_to_float_,
                 params.delete_staged_data_on_failure_,
                 params.prune_previous_versions_,
                 params.sparsify_,
-                params.validate_index_,
-                params.via_iteration_,
-                params.stage_results ? "present" : "absent"
+                params.validate_index_
         );
     }
 };
