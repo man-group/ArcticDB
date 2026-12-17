@@ -178,7 +178,8 @@ std::vector<StorageLockInfo> LibraryTool::list_storage_locks() {
             auto data = extract_lock_segment_data(kv.second);
             auto active = lock_is_active(data.acquire_time, now, ttl);
             res.push_back(StorageLockInfo{std::move(name), data.acquire_time, active, std::move(data.metadata)});
-        } catch (const storage::KeyNotFoundException&) {
+        } catch (const storage::KeyNotFoundException& ex) {
+            ARCTICDB_RUNTIME_DEBUG(log::storage(), "Lock {} not found, skipping: {}", name, ex.what());
         }
     });
 

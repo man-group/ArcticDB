@@ -111,15 +111,13 @@ class AggregationResult : public ::testing::TestWithParam<DataType> {
     requires util::instantiation_of<InputTypeTag, TypeDescriptorTag>
     static constexpr size_t get_group_count_mean() {
         constexpr DataType input_data_type = InputTypeTag::data_type();
-        if constexpr (is_unsigned_type(input_data_type)) {
+        if constexpr (is_unsigned_type(input_data_type) || is_empty_type(input_data_type)) {
             return 3;
         } else if constexpr (is_signed_type(input_data_type) || is_floating_point_type(input_data_type) ||
                              is_time_type(input_data_type)) {
             return 6;
         } else if constexpr (is_bool_type(InputTypeTag::data_type())) {
             return 4;
-        } else if constexpr (is_empty_type(input_data_type)) {
-            return 3;
         }
     }
 };
