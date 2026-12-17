@@ -1308,7 +1308,7 @@ TEST(VersionStore, CompactsDuplicateSingleTimestampIncompleteSegments) {
     auto engine = get_test_engine<version_store::LocalVersionedEngine>({}, "duplicate_single_ts_incompletes");
     StreamId sym{"sym"};
 
-    auto make_const_ts_segment = [&](size_t num_rows, timestamp ts) -> SegmentInMemory {
+    auto make_segment = [&](size_t num_rows, timestamp ts) -> SegmentInMemory {
         auto wrapper = SinkWrapper(sym, {scalar_field(DataType::INT64, "col")});
         for (size_t i = 0; i < num_rows; ++i) {
             wrapper.aggregator_.start_row(ts)([&](auto&& rb) { rb.set_scalar(1, static_cast<int64_t>(i)); });
@@ -1317,8 +1317,8 @@ TEST(VersionStore, CompactsDuplicateSingleTimestampIncompleteSegments) {
         return std::move(wrapper.segment());
     };
 
-    engine.append_incomplete_segment(sym, make_const_ts_segment(2, 10));
-    engine.append_incomplete_segment(sym, make_const_ts_segment(1, 10));
+    engine.append_incomplete_segment(sym, make_segment(2, 10));
+    engine.append_incomplete_segment(sym, make_segment(1, 10));
 
     CompactIncompleteParameters params{
             .prune_previous_versions_ = false,
