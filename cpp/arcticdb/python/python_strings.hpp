@@ -17,7 +17,7 @@ namespace arcticdb {
 
 struct ColumnMapping;
 class Column;
-struct DecodeDataPath;
+struct DecodePathData;
 class StringPool;
 
 inline PythonHandlerData& cast_handler_data(std::any& any) { return std::any_cast<PythonHandlerData&>(any); }
