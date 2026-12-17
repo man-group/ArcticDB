@@ -27,6 +27,7 @@
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/util/exception_utils.hpp>
 #include <pipeline/column_stats_filter.hpp>
 
 namespace {
@@ -166,13 +167,11 @@ static std::vector<std::variant<ResultValueType, DataError>> transform_batch_ite
                                   );
                 // SymbolNotFoundException currently only raised by compact_data_batch, for consistency with other batch
                 // methods, set the error code to E_NO_SUCH_VERSION
-                if (exception.template is_compatible_with<NoSuchVersionException>() ||
-                    exception.template is_compatible_with<SymbolNotFoundException>()) {
+                if (is_compatible_with_any<NoSuchVersionException, SymbolNotFoundException>(exception)) {
                     data_error.set_error_code(ErrorCode::E_NO_SUCH_VERSION);
-                } else if (exception.template is_compatible_with<storage::KeyNotFoundException>()) {
-                    data_error.set_error_code(ErrorCode::E_KEY_NOT_FOUND);
-                } else if (flags.convert_no_data_found_to_key_not_found_ &&
-                           exception.template is_compatible_with<storage::NoDataFoundException>()) {
+                } else if (exception.template is_compatible_with<storage::KeyNotFoundException>() ||
+                           (flags.convert_no_data_found_to_key_not_found_ &&
+                            exception.template is_compatible_with<storage::NoDataFoundException>())) {
                     data_error.set_error_code(ErrorCode::E_KEY_NOT_FOUND);
                 } else if (exception.template is_compatible_with<RecursivelyNormalizedDataException>()) {
                     data_error.set_error_code(ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA);
