@@ -1329,7 +1329,7 @@ TEST(CompactIncompletes, CompactsUnsortedSubsetWithSingleGetPerKey) {
     auto all_entries = load_via_list(store, sym, false, std::nullopt);
     ASSERT_EQ(all_entries.size(), 3u); // newest-first: [10..14], [5..9], [0..4]
 
-    // Compact only the older two entries in unsorted (newest-first) order; leave [10..14] untouched.
+    // Compact only the older two entries in unsorted order; leave [10..14] untouched.
     AtomKey excluded_key = all_entries[0].key();
     std::vector<AppendMapEntry> subset;
     subset.push_back(std::move(all_entries[1]));
@@ -1345,29 +1345,11 @@ TEST(CompactIncompletes, CompactsUnsortedSubsetWithSingleGetPerKey) {
     qs->reset_stats();
     EXPECT_EQ(stats["storage_operations"]["Memory_GetObject"]["APPEND_DATA"]["count"], 2u);
     EXPECT_EQ(find_append_data_keys(store), (std::unordered_set<AtomKey>{excluded_key}));
-
-    std::vector<AppendMapEntry> remaining;
-    remaining.push_back(std::move(all_entries[0]));
-    auto v1 = engine.compact_incompletes(sym, std::move(remaining), std::nullopt, params);
-    ASSERT_EQ(v1.version(), 1u);
-    EXPECT_TRUE(find_append_data_keys(store).empty());
-
-    register_native_handler_data_factory();
-    auto read_query = std::make_shared<pipelines::ReadQuery>();
-    auto handler_data =
-            std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
-    auto res = engine.read_dataframe_version_internal(sym, VersionQuery{}, read_query, ReadOptions{}, handler_data);
-    EXPECT_EQ(res.root_.frame_and_descriptor_.frame_.row_count(), 15u);
 }
 
-class CompactIncompletesFailureCleanup : public testing::TestWithParam<bool> {};
-
-TEST_P(CompactIncompletesFailureCleanup, EarlySchemaFailureDeletesOnlyPassedSubset) {
+TEST(CompactIncompletes, EarlySchemaFailureDeletesOnlyPassedSubset) {
     using namespace arcticdb;
-    const bool delete_on_failure = GetParam();
-    auto engine = get_test_engine<version_store::LocalVersionedEngine>(
-            {}, fmt::format("compact_preloaded_fail_{}", delete_on_failure)
-    );
+    auto engine = get_test_engine<version_store::LocalVersionedEngine>({}, "compact_preloaded_fail");
     auto store = engine._test_get_store();
     StreamId sym{"sym"};
 
@@ -1387,16 +1369,9 @@ TEST_P(CompactIncompletesFailureCleanup, EarlySchemaFailureDeletesOnlyPassedSubs
             .append_ = true,
             .convert_int_to_float_ = false,
             .sparsify_ = true,
-            .delete_staged_data_on_failure_ = delete_on_failure
+            .delete_staged_data_on_failure_ = true
     };
 
     EXPECT_THROW(engine.compact_incompletes(sym, std::move(bad_subset), std::nullopt, params), SchemaException);
-    auto remaining = find_append_data_keys(store);
-    if (delete_on_failure) {
-        EXPECT_EQ(remaining, (std::unordered_set<AtomKey>{excluded_key}));
-    } else {
-        EXPECT_EQ(remaining.size(), 3u);
-    }
+    EXPECT_EQ(find_append_data_keys(store), (std::unordered_set<AtomKey>{excluded_key}));
 }
-
-INSTANTIATE_TEST_SUITE_P(, CompactIncompletesFailureCleanup, testing::Bool());

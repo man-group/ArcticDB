@@ -955,7 +955,7 @@ static void validate_stage_results(
     }
 }
 
-std::variant<VersionedItem, CompactionError> PythonVersionStore::compact_incomplete(
+std::variant<VersionedItem, MissingStagedKeys> PythonVersionStore::compact_incomplete(
         const StreamId& stream_id, bool append, bool convert_int_to_float,
         const std::optional<py::object>& user_meta /* = std::nullopt */, bool prune_previous_versions,
         bool validate_index, bool delete_staged_data_on_failure,
@@ -982,7 +982,7 @@ std::variant<VersionedItem, CompactionError> PythonVersionStore::compact_incompl
     return find_and_compact_incompletes(stream_id, meta, params, stage_results);
 }
 
-std::variant<VersionedItem, CompactionError> PythonVersionStore::sort_merge(
+std::variant<VersionedItem, MissingStagedKeys> PythonVersionStore::sort_merge(
         const StreamId& stream_id, const py::object& user_meta, bool append, bool prune_previous_versions,
         bool delete_staged_data_on_failure, const std::optional<std::vector<StageResult>>& stage_results
 ) {

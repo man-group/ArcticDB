@@ -1406,6 +1406,9 @@ VersionedItem LocalVersionedEngine::compact_incompletes(
     log::version().debug(
             "Compacting {} incomplete entries for symbol {} with options {}", incompletes.size(), stream_id, parameters
     );
+    user_input::check<ErrorCode::E_NO_STAGED_SEGMENTS>(
+            !incompletes.empty(), "Finalizing staged data is not allowed with empty staging area"
+    );
 
     std::optional<DeleteIncompleteKeysOnExit> delete_keys_on_failure;
     if (parameters.delete_staged_data_on_failure_) {
@@ -1447,7 +1450,7 @@ VersionedItem LocalVersionedEngine::compact_incompletes(
     return versioned_item;
 }
 
-std::variant<std::vector<AppendMapEntry>, CompactionError> LocalVersionedEngine::find_incompletes(
+std::variant<std::vector<AppendMapEntry>, MissingStagedKeys> LocalVersionedEngine::find_incompletes(
         const StreamId& stream_id, const std::optional<std::vector<StageResult>>& stage_results
 ) {
     if (stage_results) {
@@ -1456,7 +1459,7 @@ std::variant<std::vector<AppendMapEntry>, CompactionError> LocalVersionedEngine:
     return get_incomplete(store_, stream_id, std::nullopt, 0, true, false);
 }
 
-std::variant<VersionedItem, CompactionError> LocalVersionedEngine::find_and_compact_incompletes(
+std::variant<VersionedItem, MissingStagedKeys> LocalVersionedEngine::find_and_compact_incompletes(
         const StreamId& stream_id, const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
         const CompactIncompleteParameters& parameters, const std::optional<std::vector<StageResult>>& stage_results
 ) {
@@ -1470,8 +1473,8 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::find_and_comp
     }
 
     auto found = find_incompletes(stream_id, stage_results);
-    if (std::holds_alternative<CompactionError>(found)) {
-        return std::get<CompactionError>(found);
+    if (std::holds_alternative<MissingStagedKeys>(found)) {
+        return std::get<MissingStagedKeys>(found);
     }
 
     if (delete_keys_on_failure)
@@ -2528,7 +2531,7 @@ std::pair<std::optional<VariantKey>, std::optional<google::protobuf::Any>> Local
     return get_metadata(std::move(key)).get();
 }
 
-std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_internal(
+std::variant<VersionedItem, MissingStagedKeys> LocalVersionedEngine::sort_merge_internal(
         const StreamId& stream_id, const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
         const CompactIncompleteParameters& parameters, const std::optional<std::vector<StageResult>>& stage_results
 ) {
@@ -2542,8 +2545,8 @@ std::variant<VersionedItem, CompactionError> LocalVersionedEngine::sort_merge_in
     }
 
     auto found = find_incompletes(stream_id, stage_results);
-    if (std::holds_alternative<CompactionError>(found)) {
-        return std::get<CompactionError>(found);
+    if (std::holds_alternative<MissingStagedKeys>(found)) {
+        return std::get<MissingStagedKeys>(found);
     }
     auto& incompletes = std::get<std::vector<AppendMapEntry>>(found);
     if (delete_keys_on_failure && !stage_results) {

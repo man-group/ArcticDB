@@ -91,7 +91,7 @@ class PythonVersionStore : public LocalVersionedEngine {
             const py::object& user_meta, bool validate_index
     ) const;
 
-    std::variant<VersionedItem, CompactionError> compact_incomplete(
+    std::variant<VersionedItem, MissingStagedKeys> compact_incomplete(
             const StreamId& stream_id, bool append, bool convert_int_to_float,
             const std::optional<py::object>& user_meta = std::nullopt, bool prune_previous_versions = false,
             bool validate_index = false, bool delete_staged_data_on_failure = false,
@@ -134,7 +134,7 @@ class PythonVersionStore : public LocalVersionedEngine {
             const ReadOptions& read_options, bool prune_previous_versions
     );
 
-    std::variant<VersionedItem, CompactionError> sort_merge(
+    std::variant<VersionedItem, MissingStagedKeys> sort_merge(
             const StreamId& stream_id, const py::object& user_meta, bool append, bool prune_previous_versions,
             bool delete_staged_data_on_failure,
             const std::optional<std::vector<StageResult>>& stage_results = std::nullopt

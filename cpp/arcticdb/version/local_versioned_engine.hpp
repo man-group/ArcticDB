@@ -271,7 +271,7 @@ class LocalVersionedEngine : public VersionedEngine {
 
     void flush_version_map() override;
 
-    std::variant<VersionedItem, CompactionError> sort_merge_internal(
+    std::variant<VersionedItem, MissingStagedKeys> sort_merge_internal(
             const StreamId& stream_id,
             const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
             const CompactIncompleteParameters& parameters,
@@ -465,7 +465,7 @@ class LocalVersionedEngine : public VersionedEngine {
     template<class ClockType = util::SysClock>
     explicit LocalVersionedEngine(const std::shared_ptr<Store>& store, const ClockType& = ClockType{});
 
-    std::variant<VersionedItem, CompactionError> find_and_compact_incompletes(
+    std::variant<VersionedItem, MissingStagedKeys> find_and_compact_incompletes(
             const StreamId& stream_id,
             const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
             const CompactIncompleteParameters& parameters,
@@ -506,7 +506,7 @@ class LocalVersionedEngine : public VersionedEngine {
     void add_to_symbol_list_on_compaction(
             const StreamId& stream_id, const CompactIncompleteParameters& parameters, const UpdateInfo& update_info
     );
-    std::variant<std::vector<AppendMapEntry>, CompactionError> find_incompletes(
+    std::variant<std::vector<AppendMapEntry>, MissingStagedKeys> find_incompletes(
             const StreamId& stream_id, const std::optional<std::vector<StageResult>>& stage_results
     );
 

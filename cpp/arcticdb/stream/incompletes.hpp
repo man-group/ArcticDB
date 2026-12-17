@@ -22,7 +22,7 @@
 
 namespace arcticdb {
 
-using CompactionError = std::vector<storage::KeyNotFoundInStageResultInfo>;
+using MissingStagedKeys = std::vector<storage::KeyNotFoundInStageResultInfo>;
 
 struct AppendMapEntry {
     AppendMapEntry() = default;
@@ -177,7 +177,7 @@ void delete_incomplete_keys_for_stage_results(
  * Throws if any of the stage results refer to segments that no longer exist (for example, because they have already
  * been finalised).
  */
-std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
+std::variant<std::vector<AppendMapEntry>, MissingStagedKeys> get_incomplete_segments_using_stage_results(
         const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results, bool load_data
 );
 

@@ -641,7 +641,7 @@ std::optional<int64_t> latest_incomplete_timestamp(const std::shared_ptr<Store>&
     return std::nullopt;
 }
 
-std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
+std::variant<std::vector<AppendMapEntry>, MissingStagedKeys> get_incomplete_segments_using_stage_results(
         const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results, bool load_data
 ) {
     std::vector<AppendMapEntry> entries;

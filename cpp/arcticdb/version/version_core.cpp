@@ -42,6 +42,7 @@
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/format_date.hpp>
 #include <arcticdb/processing/clause_merge_update.hpp>
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <iterator>
