@@ -40,9 +40,9 @@
 #include <arcticdb/version/version_utils.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 #include <arcticdb/util/format_date.hpp>
 #include <arcticdb/processing/clause_merge_update.hpp>
-#include <atomic>
 #include <functional>
 #include <iterator>
 #include <optional>
