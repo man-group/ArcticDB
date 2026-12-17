@@ -1326,9 +1326,11 @@ TEST(VersionStore, CompactsDuplicateSingleTimestampIncompleteSegments) {
             .convert_int_to_float_ = false,
             .via_iteration_ = false,
             .sparsify_ = true,
+            .validate_index_ = true,
             .stage_results = std::nullopt
     };
-    auto res = engine.compact_incomplete_dynamic(sym, std::nullopt, params);
+    version_store::VersionedEngine& versioned_engine = engine;
+    auto res = versioned_engine.compact_incomplete_dynamic(sym, std::nullopt, params);
     ASSERT_TRUE(std::holds_alternative<VersionedItem>(res));
 
     register_native_handler_data_factory();
