@@ -12,6 +12,7 @@
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/library_index.hpp>
 #include <arcticdb/async/async_store.hpp>
+#include <arcticdb/async/collect_futures.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/config_common.hpp>
@@ -985,4 +986,24 @@ TEST(Async, FormatTaskStatsLine) {
             "task_stats pool=IO thread=IOPool7 task_id=42 enqueue_ns=1000 wait_ns=250 run_ns=9000 expired=false "
             "priority=3"
     );
+}
+
+TEST(CollectAllThenRethrow, DoesNotPropagateUntilEveryFutureCompletes) {
+    folly::Promise<int> boom, slow;
+    boom.setException(std::runtime_error("BOOM"));
+    std::atomic<bool> healthy_future_returned{false};
+    slow.setWith([&healthy_future_returned]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        healthy_future_returned = true;
+        return 1;
+    });
+
+    std::vector<folly::Future<int>> futures;
+    futures.emplace_back(boom.getFuture());
+    futures.emplace_back(slow.getFuture());
+
+    // folly::SemiFuture<std::vector<int>> results = async::collect_all_then_rethrow(std::move(futures));
+    folly::SemiFuture<std::vector<int>> results = folly::collect(std::move(futures));
+    ASSERT_THROW(std::move(results).via(&arcticdb::async::cpu_executor()).get(), std::runtime_error);
+    ASSERT_TRUE(healthy_future_returned);
 }

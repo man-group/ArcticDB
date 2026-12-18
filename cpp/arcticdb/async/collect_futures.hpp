@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#pragma once
+
 #include <arcticdb/util/collection_utils.hpp>
 
 #include <folly/futures/Future.h>
