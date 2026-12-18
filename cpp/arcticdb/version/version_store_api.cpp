@@ -19,6 +19,7 @@
 #include <arcticdb/util/optional_defaults.hpp>
 #include <arcticdb/python/python_to_tensor_frame.hpp>
 #include <arcticdb/version/version_map_batch_methods.hpp>
+#include <arcticdb/version/version_map_compaction.hpp>
 #include <arcticdb/version/version_utils.hpp>
 #include <arcticdb/pipeline/pipeline_utils.hpp>
 #include <arcticdb/version/snapshot.hpp>
@@ -1484,7 +1485,11 @@ std::vector<AtomKey> PythonVersionStore::get_version_history(const StreamId& str
 void PythonVersionStore::_compact_version_map(const StreamId& id) { version_map()->compact(store(), id); }
 
 void PythonVersionStore::compact_library(size_t batch_size) {
-    version_map()->compact_if_necessary_stand_alone(store(), batch_size);
+    // Legacy callers pass large map-pruning caps (e.g. 1_000_000); clamp to keep in-flight symbol concurrency bounded.
+    const size_t max_concurrency = async::get_default_cpu_count() * 2;
+    const size_t concurrency = std::clamp<size_t>(batch_size, 1, max_concurrency);
+    VersionMapCompactor(store(), concurrency).run();
+    version_map()->flush();
 }
 
 std::vector<SliceAndKey> PythonVersionStore::list_incompletes(const StreamId& stream_id) {

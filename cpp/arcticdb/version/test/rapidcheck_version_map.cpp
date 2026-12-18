@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <set>
 
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
@@ -29,6 +30,43 @@ static void check_latest_versions(const Model& s0, MapStorePair& sut, std::strin
     auto model_prev = s0.get_latest_version(symbol);
     auto model_version_id = model_prev ? model_prev.value() : 0;
     RC_ASSERT(sut_version_id == model_version_id);
+}
+
+// Verifies chain invariants: no orphaned VERSION keys, non-increasing creation_ts, and contiguous chunk ranges
+// matching each chunk's row count down to 0.
+static void check_version_chain(MapStorePair& sut, const std::string& symbol) {
+    using namespace arcticdb;
+    VersionMapEntry ref_entry(symbol);
+    read_symbol_ref(sut.store_, symbol, ref_entry);
+    if (ref_entry.empty())
+        return;
+    std::set<AtomKey> on_chain;
+    for (auto key = ref_entry.head_; key;) {
+        VersionMapEntry entry(symbol);
+        LoadProgress load_progress;
+        auto next = read_segment_with_keys(sut.store_->read_sync(*key).second, entry, load_progress);
+        if (next)
+            RC_ASSERT(next->creation_ts() <= key->creation_ts());
+        if (is_version_chunk(*key)) {
+            const auto range = version_chunk_range(*key);
+            const auto data_rows = static_cast<int64_t>(entry.keys_.size() - (next ? 1 : 0));
+            RC_ASSERT(range.size() == data_rows);
+            if (next) {
+                RC_ASSERT(is_version_chunk(*next));
+                RC_ASSERT(version_chunk_range(*next).end == range.start);
+            } else {
+                RC_ASSERT(range.start == 0);
+            }
+        }
+        on_chain.insert(*key);
+        key = next;
+    }
+    std::set<AtomKey> stored;
+    sut.store_->iterate_type(KeyType::VERSION, [&stored, &symbol](VariantKey&& key) {
+        if (variant_key_id(key) == StreamId{symbol})
+            stored.insert(to_atom(std::move(key)));
+    });
+    RC_ASSERT(stored == on_chain);
 }
 
 template<typename Model>
@@ -131,6 +169,7 @@ struct Compact : rc::state::Command<Model, MapStorePair> {
         ARCTICDB_DEBUG(log::version(), "MapStorePair: compact");
         sut.map_->compact(sut.store_, symbol_);
         check_latest_versions(s0, sut, symbol_);
+        check_version_chain(sut, symbol_);
     }
 
     void show(std::ostream& os) const override { os << "Compact(" << symbol_ << ")"; }
@@ -151,23 +190,6 @@ struct DeleteRefKey : rc::state::Command<Model, MapStorePair> {
         } catch (const std::invalid_argument&) {
             // Don't care
         }
-        check_latest_versions(s0, sut, symbol_);
-    }
-
-    void show(std::ostream& os) const override { os << "Compact(" << symbol_ << ")"; }
-};
-
-template<typename Model>
-struct CompactAndRemoveDeleted : rc::state::Command<Model, MapStorePair> {
-    std::string symbol_;
-
-    explicit CompactAndRemoveDeleted(const Model& s0) ARCTICDB_UNUSED : symbol_(*rc::gen::elementOf(s0.symbols_)) {}
-
-    void apply(Model&) const override {}
-
-    void run(const Model& s0, MapStorePair& sut) const override {
-        ARCTICDB_DEBUG(log::version(), "MapStorePair: compact and remove deleted");
-        sut.map_->compact_and_remove_deleted_indexes(sut.store_, symbol_);
         check_latest_versions(s0, sut, symbol_);
     }
 
@@ -199,6 +221,8 @@ RC_GTEST_PROP(VersionMap, Rapidcheck, ()) {
     VersionMapModel initial_state;
     ScopedConfig max_blocks("VersionMap.MaxVersionBlocks", 1);
     ScopedConfig reload_interval("VersionMap.ReloadInterval", 0);
+    ScopedConfig piece_rows("VersionMap.ChunkRows", 2);
+    ScopedConfig top_level("VersionMap.ChunkLevels", 2);
     auto num_symbols = *rc::gen::inRange(size_t{1}, size_t{5});
     initial_state.symbols_ = *rc::gen::container<std::vector<std::string>>(
             num_symbols, rc::gen::nonEmpty(rc::gen::string<std::string>())
@@ -226,6 +250,8 @@ RC_GTEST_PROP(VersionMap, RapidcheckTombstones, ()) {
     );
     ScopedConfig max_blocks("VersionMap.MaxVersionBlocks", 1);
     ScopedConfig reload_interval("VersionMap.ReloadInterval", 0);
+    ScopedConfig piece_rows("VersionMap.ChunkRows", 2);
+    ScopedConfig top_level("VersionMap.ChunkLevels", 2);
     MapStorePair sut(true);
     sut.map_->set_validate(true);
     rc::state::check(

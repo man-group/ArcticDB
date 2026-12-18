@@ -36,6 +36,7 @@
 #include <arcticdb/version/version_map_entry.hpp>
 #include <arcticdb/async/batch_read_args.hpp>
 #include <arcticdb/version/version_log.hpp>
+#include <arcticdb/version/version_map_compaction.hpp>
 #include <arcticdb/version/version_utils.hpp>
 #include <arcticdb/util/lock_table.hpp>
 
@@ -334,82 +335,6 @@ class VersionMapImpl {
         return {version_id, std::move(output)};
     }
 
-    bool requires_compaction(const std::shared_ptr<VersionMapEntry>& entry) const {
-        int64_t num_blocks = std::count_if(entry->keys_.cbegin(), entry->keys_.cend(), [](const AtomKeyPacked& key) {
-            return key.type() == KeyType::VERSION;
-        });
-
-        static const auto max_blocks = ConfigsMap::instance()->get_int("VersionMap.MaxVersionBlocks", 5);
-        if (num_blocks < max_blocks) {
-            ARCTICDB_DEBUG(
-                    log::version(),
-                    "Not compacting as number of blocks {} is less than the permitted {}",
-                    num_blocks,
-                    max_blocks
-            );
-            return false;
-        } else {
-            return true;
-        }
-    }
-
-    void compact_and_remove_deleted_indexes(std::shared_ptr<Store> store, const StreamId& stream_id) {
-        // This method has no API, and is not tested in the rapidcheck tests, but could easily be enabled there.
-        // It compacts the version map but skips any keys which have been deleted (to free up space).
-        ARCTICDB_DEBUG(log::version(), "Version map compacting versions for stream {}", stream_id);
-        auto entry = check_reload(
-                store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
-        );
-        if (!requires_compaction(entry))
-            return;
-
-        auto latest_version = std::find_if(std::begin(entry->keys_), std::end(entry->keys_), [](const auto& key) {
-            return is_index_key_type(key.type());
-        });
-        const auto new_version_id = latest_version->version_id();
-
-        auto new_entry = std::make_shared<VersionMapEntry>(stream_id);
-        new_entry->keys_.push_front(*latest_version);
-
-        if (const auto first_is_tombstone = entry->get_tombstone(new_version_id); first_is_tombstone)
-            new_entry->keys_.emplace_front(std::move(*first_is_tombstone));
-
-        std::advance(latest_version, 1);
-
-        for (const auto& key : std::ranges::subrange{latest_version, entry->keys_.end()}) {
-            if (is_index_key_type(key.type())) {
-                const auto tombstone = entry->get_tombstone(key.version_id());
-                if (tombstone) {
-                    if (!store->key_exists(key).get())
-                        ARCTICDB_DEBUG(log::version(), "Removing deleted key {}", key);
-                    else {
-                        if (tombstone->type() == KeyType::TOMBSTONE_ALL)
-                            new_entry->try_set_tombstone_all(*tombstone);
-                        else {
-                            util::check(
-                                    key.id() == new_entry->stream_id_,
-                                    "compact_and_remove_deleted_indexes found mismatching stream ids {} != {}",
-                                    key.id(),
-                                    new_entry->stream_id_
-                            );
-                            new_entry->try_set_tombstone(*tombstone);
-                        }
-
-                        new_entry->keys_.push_back(key);
-                    }
-                } else {
-                    new_entry->keys_.push_back(key);
-                }
-            }
-        }
-        new_entry->head_ = write_entry_to_storage(store, stream_id, new_version_id, new_entry);
-        remove_entry_version_keys(store, entry, stream_id);
-        if (validate_)
-            new_entry->validate();
-
-        std::swap(*entry, *new_entry);
-    }
-
     VariantKey journal_key(
             std::shared_ptr<Store> store, const VersionId& version_id, const StreamId& stream_id,
             std::span<const AtomKey> keys, std::optional<AtomKey> prev_journal_key
@@ -443,72 +368,12 @@ class VersionMapImpl {
         return journal_key;
     }
 
-    AtomKey update_version_key(
-            std::shared_ptr<Store> store, const VariantKey& version_key, const std::vector<AtomKey>& index_keys,
-            const StreamId& stream_id
-    ) const {
-        folly::Future<VariantKey> journal_key_fut = folly::Future<VariantKey>::makeEmpty();
-
-        IndexAggregator<RowCountIndex> version_agg(stream_id, [&journal_key_fut, &store, &version_key](auto&& segment) {
-            journal_key_fut = store->update(version_key, std::forward<decltype(segment)>(segment)).wait();
-        });
-
-        for (auto& key : index_keys) {
-            version_agg.add_key(key);
-        }
-
-        version_agg.commit();
-        return to_atom(std::move(journal_key_fut).get());
-    }
-
-    /** To be run as a stand-alone job only because it calls flush(). */
-    void compact_if_necessary_stand_alone(const std::shared_ptr<Store>& store, size_t batch_size) {
-        auto map = get_num_version_entries(store, batch_size);
-        size_t max_blocks = ConfigsMap::instance()->get_int("VersionMap.MaxVersionBlocks", 5);
-        const auto total_symbols ARCTICDB_UNUSED = map.size();
-        size_t num_sym_compacted = 0;
-        for (const auto& [symbol, size] : map) {
-            if (size < max_blocks)
-                continue;
-
-            try {
-                compact(store, symbol);
-                ++num_sym_compacted;
-                flush();
-            } catch (const std::exception& e) {
-                log::version().warn("Error: {} in compacting {}", e.what(), symbol);
-            }
-            if (num_sym_compacted % 50 == 0) {
-                ARCTICDB_RUNTIME_DEBUG(log::version(), "Compacted {} symbols", num_sym_compacted);
-            }
-        }
-        ARCTICDB_RUNTIME_DEBUG(
-                log::version(), "Compacted {} out of {} total symbols", num_sym_compacted, total_symbols
-        );
-    }
-
-    void compact(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    void compact(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
         ARCTICDB_DEBUG(log::version(), "Version map compacting versions for stream {}", stream_id);
-        auto entry = check_reload(
-                store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
-        );
-        if (entry->empty()) {
-            log::version().warn("Entry is empty in compact");
-            return;
-        }
-
-        if (entry->keys_.size() < 3)
-            return;
-
-        if (!requires_compaction(entry))
-            return;
-
-        auto new_entry = compact_entry(store, stream_id, entry);
-
-        if (validate_)
-            new_entry->validate();
-
-        std::swap(*entry, *new_entry);
+        VersionMapCompactor(store, 1).compact_symbol(stream_id);
+        std::lock_guard lock(map_mutex_);
+        if (auto it = map_.find(stream_id); it != map_.end())
+            it->second->clear();
     }
 
     void overwrite_symbol_tree(
@@ -788,54 +653,6 @@ class VersionMapImpl {
     }
 
   private:
-    std::shared_ptr<VersionMapEntry> compact_entry(
-            std::shared_ptr<Store> store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
-    ) {
-        // For compacting an entry, we compact from the second version key in the chain
-        // This makes it concurrent safe (when use_tombstones is enabled)
-        // The first version key is in head and the second version key is first in entry.keys_
-        if (validate_)
-            entry->validate();
-        util::check(entry->head_.value().type() == KeyType::VERSION, "Type of head must be version");
-        auto new_entry = std::make_shared<VersionMapEntry>(*entry);
-
-        auto parent = std::find_if(std::begin(new_entry->keys_), std::end(new_entry->keys_), [](const auto& k) {
-            return k.type() == KeyType ::VERSION;
-        });
-
-        // Copy version keys to be removed
-        std::vector<VariantKey> version_keys_compacted;
-        for (auto key = parent + 1; key != std::end(new_entry->keys_); ++key) {
-            if (key->type() == KeyType::VERSION) {
-                version_keys_compacted.emplace_back(key->to_atom_key(new_entry->stream_id_));
-            }
-        }
-
-        // Copy index keys to be compacted
-        std::vector<AtomKey> index_keys_compacted;
-        for (auto key = parent + 1; key != std::end(new_entry->keys_); ++key) {
-            if (is_index_or_tombstone(key->type())) {
-                index_keys_compacted.emplace_back(key->to_atom_key(new_entry->stream_id_));
-            }
-        }
-
-        update_version_key(store, parent->to_atom_key(stream_id), index_keys_compacted, stream_id);
-        store->remove_keys(version_keys_compacted).get();
-
-        new_entry->keys_.erase(
-                std::remove_if(
-                        parent + 1,
-                        std::end(new_entry->keys_),
-                        [](const auto& k) { return k.type() == KeyType::VERSION; }
-                ),
-                std::end(new_entry->keys_)
-        );
-
-        if (validate_)
-            new_entry->validate();
-        return new_entry;
-    }
-
     void write_to_entry(const std::shared_ptr<VersionMapEntry>& entry, const AtomKey& key, const AtomKey& journal_key)
             const {
         entry->unshift_key(key);

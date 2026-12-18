@@ -61,30 +61,6 @@ VariantKey write_multi_index_entry(
     return multi_key;
 }
 
-std::unordered_map<StreamId, size_t> get_num_version_entries(const std::shared_ptr<Store>& store, size_t batch_size) {
-    std::unordered_map<StreamId, size_t> output;
-    size_t max_blocks = ConfigsMap::instance()->get_int("VersionMap.MaxVersionBlocks", 5);
-    store->iterate_type(entity::KeyType::VERSION, [&output, batch_size, max_blocks](const VariantKey& key) {
-        ++output[variant_key_id(key)];
-        if (output.size() >= batch_size) {
-            // remove half of them which are under max_blocks
-            // otherwise memory would blow up for big libraries
-            auto iter = output.begin();
-            while (iter != output.end()) {
-                auto copy = iter;
-                iter++;
-                if (copy->second < max_blocks) {
-                    output.erase(copy);
-                }
-                if (output.size() <= batch_size / 2) {
-                    break;
-                }
-            }
-        }
-    });
-    return output;
-}
-
 FrameAndDescriptor frame_and_descriptor_from_segment(SegmentInMemory&& seg) {
     TimeseriesDescriptor tsd;
     auto& tsd_proto = tsd.mutable_proto();

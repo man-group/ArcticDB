@@ -227,8 +227,6 @@ inline std::optional<VersionId> resolve_version_id(SignedVersionId signed_versio
     return get_version_id_negative_index(opt_latest->version_id(), signed_version_id);
 }
 
-std::unordered_map<StreamId, size_t> get_num_version_entries(const std::shared_ptr<Store>& store, size_t batch_size);
-
 inline bool is_positive_version_query(const LoadStrategy& load_strategy) {
     return load_strategy.load_until_version_.value() >= 0;
 }

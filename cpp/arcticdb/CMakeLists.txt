@@ -1311,6 +1311,7 @@ if(${TEST})
             version/test/test_symbol_list.cpp
             version/test/test_version_map.cpp
             version/test/test_version_map_batch.cpp
+            version/test/test_version_map_compaction.cpp
             version/test/test_version_store.cpp
             version/test/version_map_model.hpp
             python/python_handlers.cpp
@@ -1430,6 +1431,7 @@ if(${TEST})
             util/test/benchmark_bitset.cpp
             version/test/benchmark_write.cpp
             version/test/benchmark_symbol_list.cpp
+            version/test/benchmark_version_map_compaction.cpp
     )
     set_pdb_name_per_translation_unit(${benchmark_srcs})
 
