@@ -99,7 +99,7 @@ bool PipelineContext::only_index_columns_selected() const {
 }
 
 std::optional<proto::descriptors::UserDefinedMetadata> PipelineContext::release_opt_user_defined_metadata() {
-    if (tsd_.has_value()) {
+    if (tsd_.has_value() && tsd_->proto().has_user_meta()) {
         return std::move(*tsd_->mutable_proto().mutable_user_meta());
     } else {
         return std::nullopt;

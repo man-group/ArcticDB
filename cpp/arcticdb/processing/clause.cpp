@@ -215,6 +215,7 @@ std::vector<EntityId> ProjectClause::process(std::vector<EntityId>&& entity_ids)
 
 FrameSchema ProjectClause::modify_schema(FrameSchema&& schema) const {
     check_column_presence(schema, clause_info_.input_columns_, "Project");
+    schema.clone_fields();
     const auto& root = *expression_context_->root_;
     if (root.is_value()) {
         const auto& value = std::get<std::shared_ptr<Value>>(std::get<ExpressionNode::Leaf>(root.kind_));
