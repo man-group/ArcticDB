@@ -78,12 +78,18 @@ StreamId KeyBlock::id() const { return id_; }
 
 std::unordered_map<StreamId, AtomKey> KeyBlock::map_from_segment(SegmentInMemory&& segment) {
     std::unordered_map<StreamId, AtomKey> result;
-    for (size_t idx = 0; idx < segment.row_count(); idx++) {
-        auto id = stream::stream_id_from_segment<pipelines::index::Fields>(segment, idx);
-        auto row_key =
-                stream::read_key_row_into_builder<pipelines::index::Fields>(segment, idx).build(id, expected_key_type_);
-        result.insert({id, row_key});
-    }
+    stream::for_each_key(segment, [this, &result](AtomKey&& key) {
+        AtomKey row_key{
+                key.id(),
+                key.version_id(),
+                key.creation_ts(),
+                key.content_hash(),
+                key.start_index(),
+                key.end_index(),
+                expected_key_type_
+        };
+        result.insert({key.id(), std::move(row_key)});
+    });
     return result;
 }
 

@@ -160,15 +160,14 @@ static VersionResultVector list_versions_for_snapshot_without_snapshot_list(
     const auto& seg = snap->second;
     VersionResultVector res;
     std::vector<SnapshotId> empty_snapshots;
-    for (size_t idx = 0; idx < seg.row_count(); idx++) {
-        auto stream_index = read_key_row(seg, static_cast<ssize_t>(idx));
+    for_each_key(seg, [&](AtomKey&& stream_index) {
         if (stream_id && stream_index.id() != *stream_id) {
-            continue;
+            return;
         }
         res.emplace_back(
                 stream_index.id(), stream_index.version_id(), stream_index.creation_ts(), empty_snapshots, false
         );
-    }
+    });
 
     std::sort(res.begin(), res.end(), VersionComp());
     return res;
@@ -1180,13 +1179,12 @@ std::vector<SnapshotVariantKey> ARCTICDB_UNUSED iterate_snapshot_tombstones(
                     auto snap_seg = store->read_sync(snap_tomb_key).second;
                     auto before ARCTICDB_UNUSED = candidates.size();
 
-                    for (size_t idx = 0; idx < snap_seg.row_count(); idx++) {
-                        auto key = read_key_row(snap_seg, static_cast<ssize_t>(idx));
+                    for_each_key(snap_seg, [&](AtomKey&& key) {
                         if (candidates.count(key) ==
                             0) { // Snapshots often hold the same keys, so worthwhile optimisation
                             indexes.emplace_back(std::move(key));
                         }
-                    }
+                    });
 
                     if (!indexes.empty()) {
                         filter_keys_on_existence(indexes, store, true);

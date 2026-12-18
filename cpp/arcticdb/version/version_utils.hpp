@@ -30,15 +30,14 @@ VariantKey write_multi_index_entry(
 inline std::optional<AtomKey> read_segment_with_keys(
         const SegmentInMemory& seg, VersionMapEntry& entry, LoadProgress& load_progress
 ) {
-    ssize_t row = 0;
     std::optional<AtomKey> next;
     VersionId oldest_loaded_index = std::numeric_limits<VersionId>::max();
     VersionId oldest_loaded_undeleted_index = std::numeric_limits<VersionId>::max();
     timestamp earliest_loaded_timestamp = std::numeric_limits<timestamp>::max();
     timestamp earliest_loaded_undeleted_timestamp = std::numeric_limits<timestamp>::max();
 
-    for (; row < ssize_t(seg.row_count()); ++row) {
-        auto key = read_key_row(seg, row);
+    stream::for_each_key(seg, [&](AtomKey&& key) {
+        util::check(!next.has_value(), "Unexpected ordering in journal segment");
         ARCTICDB_TRACE(log::version(), "Reading key {}", key);
         util::check(
                 key.id() == entry.stream_id_,
@@ -64,14 +63,11 @@ inline std::optional<AtomKey> read_segment_with_keys(
             entry.keys_.push_back(key);
         } else if (key.type() == KeyType::VERSION) {
             entry.keys_.push_back(key);
-            next = key;
-            ++row;
-            break;
+            next = std::move(key);
         } else {
             util::raise_rte("Unexpected type in journal segment");
         }
-    }
-    util::check(row == ssize_t(seg.row_count()), "Unexpected ordering in journal segment");
+    });
     load_progress.oldest_loaded_index_version_ =
             std::min(load_progress.oldest_loaded_index_version_, oldest_loaded_index);
     load_progress.oldest_loaded_undeleted_index_version_ =

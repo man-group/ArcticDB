@@ -174,10 +174,26 @@ APPEND_REF ("my_symbol")
 
 Convert between in-memory segments and protobuf format using `to_proto(SegmentInMemory)` and `from_proto(arcticc::pb2::Segment)`.
 
+## Reading Key Segments
+
+### Location
+
+`cpp/arcticdb/stream/stream_utils.hpp`, `cpp/arcticdb/pipeline/index_segment_reader.hpp`
+
+### Purpose
+
+VERSION, snapshot, MULTI_KEY and TABLE_INDEX segments hold one key per row. They are read column by column:
+
+- `KeyRowReader` holds one column iterator per key field and builds one `AtomKey` per `next()` call. It handles the current (`index::Fields`) and legacy (`index::LegacyFields`) layouts, string or numeric stream ids, and timestamp or string index values. A string stream id is looked up in the string pool only when its offset changes.
+- `for_each_key(segment, f)` calls `f(AtomKey&&)` for every row. Use it for full scans.
+- `read_key_row(segment, row)` reads a single row. It suits random access, such as after a binary search of a snapshot segment, not loops.
+- `IndexSegmentReader::slices_and_keys()` reads every `SliceAndKey` of an index segment, and `slices_and_keys(bitset)` the selected rows, restarting the column iterators only at the start of each run of set bits. `IndexSegmentReader::row(i)` reads a single row.
+
 ## Key Files
 
 | File | Purpose |
 |------|---------|
+| `stream_utils.hpp` | Reading keys out of key segments |
 | `aggregator.hpp` | Aggregator template |
 | `index.hpp` | Index type definitions |
 | `row_builder.hpp` | Row construction |

@@ -177,8 +177,7 @@ inline ankerl::unordered_dense::set<AtomKey> recurse_segment(
         const std::optional<VersionId>& version_id
 ) {
     ankerl::unordered_dense::set<AtomKey> res;
-    for (size_t idx = 0; idx < segment.row_count(); idx++) {
-        auto key = stream::read_key_row(segment, idx);
+    stream::for_each_key(segment, [&](AtomKey&& key) {
         if (!version_id || key.version_id() == *version_id) {
             switch (key.type()) {
             case KeyType::TABLE_DATA:
@@ -196,7 +195,7 @@ inline ankerl::unordered_dense::set<AtomKey> recurse_segment(
                 break;
             }
         }
-    }
+    });
     return res;
 }
 

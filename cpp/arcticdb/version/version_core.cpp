@@ -186,7 +186,7 @@ static TimeseriesDescriptor prepare_update(
         InputFrame& frame, const index::IndexSegmentReader& index_segment_reader, bool dynamic_schema
 ) {
     check_update_data_is_sorted_timeseries(frame, index_segment_reader);
-    (void)check_and_mark_slices(index_segment_reader, false, std::nullopt);
+    (void)check_and_mark_slices(index_segment_reader.slices_and_keys(), false, std::nullopt);
     auto combined = combine_existing_tsd_with_frame(UPDATE, dynamic_schema, index_segment_reader.tsd(), frame);
     frame.set_bucketize_dynamic(index_segment_reader.bucketize_dynamic());
     // Unlike an append, the row count is only known once the new segments have been intersected with the existing
@@ -211,8 +211,9 @@ folly::Future<AtomKey> async_append_impl(
                                      index::IndexSegmentReader&& index_segment_reader
                              ) {
                 const std::optional<IndexValue> last_existing_index_value =
-                        index_segment_reader.tsd().total_rows() == 0 ? std::optional<IndexValue>()
-                                                                     : index_segment_reader.last()->key().end_index();
+                        index_segment_reader.tsd().total_rows() == 0
+                                ? std::optional<IndexValue>()
+                                : index_segment_reader.row(index_segment_reader.size() - 1).key().end_index();
                 auto merged_tsd = prepare_append(
                         *frame, index_segment_reader.tsd(), last_existing_index_value, options, validate_index
                 );
@@ -1024,9 +1025,10 @@ VersionedItem delete_range_impl(
     auto combined = combine_filter_functions(queries);
     auto affected_keys = filter_index(index_segment_reader, std::move(combined));
     std::vector<SliceAndKey> unaffected_keys;
+    const auto all_keys = index_segment_reader.slices_and_keys();
     std::set_difference(
-            std::begin(index_segment_reader),
-            std::end(index_segment_reader),
+            all_keys.begin(),
+            all_keys.end(),
             std::begin(affected_keys),
             std::end(affected_keys),
             std::back_inserter(unaffected_keys)
@@ -1115,9 +1117,10 @@ static std::vector<SliceAndKey> get_keys_not_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, std::span<const SliceAndKey> affected_keys
 ) {
     std::vector<SliceAndKey> unaffected_keys;
+    const auto all_keys = index_segment_reader.slices_and_keys();
     std::set_difference(
-            index_segment_reader.begin(),
-            index_segment_reader.end(),
+            all_keys.begin(),
+            all_keys.end(),
             affected_keys.begin(),
             affected_keys.end(),
             std::back_inserter(unaffected_keys)
@@ -1285,9 +1288,7 @@ static folly::Future<ReadVersionOutput> read_multi_key(
 ) {
     std::vector<AtomKey> keys;
     keys.reserve(index_key_seg.row_count());
-    for (size_t idx = 0; idx < index_key_seg.row_count(); idx++) {
-        keys.emplace_back(read_key_row(index_key_seg, static_cast<ssize_t>(idx)));
-    }
+    stream::for_each_key(index_key_seg, [&keys](AtomKey&& key) { keys.push_back(std::move(key)); });
 
     AtomKey dup{keys[0]};
     VersionedItem versioned_item{std::move(dup)};
@@ -1743,7 +1744,8 @@ static void read_indexed_keys_to_pipeline(
     // Capture the end index of the last existing row-slice before discarding the reader. This is needed by
     // prepare_append on the inline-compaction path, and avoids retaining the whole index segment in the context.
     if (!index_segment_reader.empty()) {
-        pipeline_context->last_existing_index_value_ = index_segment_reader.last()->key().end_index();
+        pipeline_context->last_existing_index_value_ =
+                index_segment_reader.row(index_segment_reader.size() - 1).key().end_index();
     }
     // tsd_ carries the existing version's normalization and user metadata (and, for the compact path, its descriptor,
     // total rows and sorted state). The normalization metadata is read back via pipeline_context->normalization().

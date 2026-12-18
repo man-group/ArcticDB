@@ -22,6 +22,8 @@
 #include <arcticdb/pipeline/index_fields.hpp>
 #include <arcticdb/pipeline/index_utils.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
+#include <arcticdb/util/offset_string.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
 
 #include <folly/gen/Base.h>
 #include <folly/Function.h>
@@ -120,12 +122,6 @@ inline entity::KeyType key_type_compat(uint8_t kt) {
 }
 
 template<typename FieldType>
-inline KeyType key_type_from_segment(const SegmentInMemory& seg, ssize_t row) {
-    auto key_type_val = seg.scalar_at<uint8_t>(row, util::lossless_cast<size_t>(FieldType::key_type)).value();
-    return key_type_compat(key_type_val);
-}
-
-template<typename FieldType>
 inline StreamId stream_id_from_segment(const SegmentInMemory& seg, ssize_t row) {
     if (const auto& fd = seg.descriptor()[util::lossless_cast<size_t>(FieldType::stream_id)];
         is_sequence_type(fd.type().data_type()))
@@ -139,41 +135,178 @@ inline VersionId version_id_from_segment(const SegmentInMemory& seg, ssize_t row
     return seg.scalar_at<VersionId>(row, util::lossless_cast<size_t>(FieldType::version_id)).value();
 }
 
-template<typename FieldType>
-auto read_key_row_into_builder(const SegmentInMemory& seg, ssize_t i) {
-    return atom_key_builder()
-            .gen_id(seg.scalar_at<VersionId>(i, util::lossless_cast<size_t>(FieldType::version_id)).value())
-            .creation_ts(seg.scalar_at<timestamp>(i, util::lossless_cast<size_t>(FieldType::creation_ts)).value())
-            .content_hash(seg.scalar_at<uint64_t>(i, util::lossless_cast<size_t>(FieldType::content_hash)).value())
-            .start_index(pipelines::index::index_start_from_segment<SegmentInMemory, FieldType>(seg, i))
-            .end_index(pipelines::index::index_end_from_segment<SegmentInMemory, FieldType>(seg, i));
-}
+// Reads one column of a segment of keys in row order, starting at a given row.
+template<DataType data_type>
+class KeyColumnReader {
+    using TDT = ScalarTagType<DataTypeTag<data_type>>;
+    using RawType = typename TDT::DataTypeTag::raw_type;
 
-template<typename FieldType>
-inline entity::AtomKey read_key_row_impl(const SegmentInMemory& seg, ssize_t i) {
-    auto key_type = key_type_from_segment<FieldType>(seg, i);
-    auto stream_id = stream_id_from_segment<FieldType>(seg, i);
-    auto k = read_key_row_into_builder<FieldType>(seg, i).build(std::move(stream_id), key_type);
+  public:
+    KeyColumnReader(const SegmentInMemory& seg, size_t column, size_t row) :
+        data_(checked_column(seg, column).data()),
+        it_(iterator_at(row)) {}
 
-    return k;
-}
+    ARCTICDB_NO_MOVE_OR_COPY(KeyColumnReader)
 
-inline entity::AtomKey read_key_row(const SegmentInMemory& seg, ssize_t i) {
-    // TODO remove backwards compat after a decent interval
-    // We differentiate between new and legacy fields based on the column with position 4:
-    // 4 = Fields::creation_ts = LegacyFields::index_type
-    // where creation_ts is 8 bytes but index_type is a single byte
-    constexpr auto pos = static_cast<uint32_t>(pipelines::index::Fields::creation_ts);
-    static_assert(pos == static_cast<uint32_t>(pipelines::index::LegacyFields::index_type));
-    if (ARCTICDB_LIKELY(get_type_size(seg.column(pos).type().data_type()) == 8)) {
-        auto k = read_key_row_impl<pipelines::index::Fields>(seg, i);
-        ARCTICDB_DEBUG(log::storage(), "Read key from row '{}: {}'", k.type(), k.view());
-        return k;
-    } else {
-        auto k = read_key_row_impl<pipelines::index::LegacyFields>(seg, i);
-        ARCTICDB_DEBUG(log::storage(), "Read legacy key from row '{}: {}'", k.type(), k.view());
-        return k;
+    RawType next() {
+        const auto value = *it_;
+        ++it_;
+        return value;
     }
+
+  private:
+    using Iterator = decltype(std::declval<const ColumnData&>().template cbegin<TDT>());
+
+    // Any type of the right width will do: start_index holds either a timestamp or a string pool offset.
+    static const Column& checked_column(const SegmentInMemory& seg, size_t index) {
+        const auto& column = seg.column(index);
+        util::check(
+                column.type().dimension() == Dimension::Dim0 &&
+                        get_type_size(column.type().data_type()) == sizeof(RawType) &&
+                        size_t(column.row_count()) == seg.row_count(),
+                "Unexpected column {} of type {} with {} values in a segment of {} keys",
+                index,
+                column.type(),
+                column.row_count(),
+                seg.row_count()
+        );
+        return column;
+    }
+
+    Iterator iterator_at(size_t row) const {
+        if (row == 0)
+            return data_.template cbegin<TDT>();
+        util::check(row < data_.buffer().bytes() / sizeof(RawType), "Row {} out of bounds in a segment of keys", row);
+        const auto position = data_.buffer().block_and_offset(row * sizeof(RawType));
+        return Iterator(&data_, position.block_index_, position.offset_ / sizeof(RawType));
+    }
+
+    ColumnData data_;
+    Iterator it_;
+};
+
+/**
+ * Reads the rows of a segment of keys in order, starting at a given row. Each column is read with an iterator, so a
+ * row costs one increment per column. Consecutive rows with the same string stream id share one string pool lookup.
+ */
+class KeyRowReader {
+  public:
+    explicit KeyRowReader(const SegmentInMemory& seg, size_t row = 0) :
+        KeyRowReader(
+                seg, row,
+                has_legacy_layout(seg) ? positions<pipelines::index::LegacyFields>()
+                                       : positions<pipelines::index::Fields>()
+        ) {}
+
+    ARCTICDB_NO_MOVE_OR_COPY(KeyRowReader)
+
+    // Reads the current row and advances to the next one.
+    entity::AtomKey next() {
+        const auto index_type = IndexDescriptor::Type(index_type_.next());
+        auto stream_id = next_stream_id();
+        auto start_index = index_value(index_type, start_index_.next());
+        auto end_index = index_value(index_type, end_index_.next());
+        return {std::move(stream_id),
+                version_id_.next(),
+                creation_ts_.next(),
+                content_hash_.next(),
+                std::move(start_index),
+                std::move(end_index),
+                key_type_compat(key_type_.next())};
+    }
+
+  private:
+    struct Positions {
+        size_t start_index, end_index, version_id, stream_id, creation_ts, content_hash, index_type, key_type;
+    };
+
+    template<typename FieldType>
+    static constexpr Positions positions() {
+        return {size_t(FieldType::start_index),
+                size_t(FieldType::end_index),
+                size_t(FieldType::version_id),
+                size_t(FieldType::stream_id),
+                size_t(FieldType::creation_ts),
+                size_t(FieldType::content_hash),
+                size_t(FieldType::index_type),
+                size_t(FieldType::key_type)};
+    }
+
+    // TODO remove backwards compat after a decent interval
+    // The layouts differ in the column at position 4: Fields::creation_ts is 8 bytes, LegacyFields::index_type is 1.
+    static bool has_legacy_layout(const SegmentInMemory& seg) {
+        constexpr auto pos = static_cast<uint32_t>(pipelines::index::Fields::creation_ts);
+        static_assert(pos == static_cast<uint32_t>(pipelines::index::LegacyFields::index_type));
+        return ARCTICDB_UNLIKELY(get_type_size(seg.column(pos).type().data_type()) != 8);
+    }
+
+    KeyRowReader(const SegmentInMemory& seg, size_t row, const Positions& pos) :
+        string_pool_(seg.const_string_pool()),
+        string_ids_(is_sequence_type(seg.descriptor()[pos.stream_id].type().data_type())),
+        start_index_(seg, pos.start_index, row),
+        end_index_(seg, pos.end_index, row),
+        stream_id_(seg, pos.stream_id, row),
+        creation_ts_(seg, pos.creation_ts, row),
+        version_id_(seg, pos.version_id, row),
+        content_hash_(seg, pos.content_hash, row),
+        index_type_(seg, pos.index_type, row),
+        key_type_(seg, pos.key_type, row) {}
+
+    std::string_view string_at(position_t offset) const {
+        util::check(is_a_string(offset), "Expected a string in a segment of keys, found offset {}", offset);
+        return string_pool_.get_const_view(offset);
+    }
+
+    StreamId next_stream_id() {
+        const auto value = stream_id_.next();
+        if (!string_ids_)
+            return value;
+        if (value != last_stream_id_offset_) {
+            last_stream_id_ = std::string(string_at(value));
+            last_stream_id_offset_ = value;
+        }
+        return last_stream_id_;
+    }
+
+    IndexValue index_value(IndexDescriptor::Type type, int64_t value) const {
+        switch (type) {
+        case IndexDescriptor::Type::TIMESTAMP:
+        case IndexDescriptor::Type::ROWCOUNT:
+            return value;
+        case IndexDescriptor::Type::STRING:
+            return std::string(string_at(value));
+        default:
+            util::raise_rte("Unknown index type {} in a segment of keys", uint32_t(type));
+        }
+    }
+
+    const StringPool& string_pool_;
+    const bool string_ids_;
+    KeyColumnReader<DataType::INT64> start_index_;
+    KeyColumnReader<DataType::INT64> end_index_;
+    KeyColumnReader<DataType::INT64> stream_id_;
+    KeyColumnReader<DataType::INT64> creation_ts_;
+    KeyColumnReader<DataType::UINT64> version_id_;
+    KeyColumnReader<DataType::UINT64> content_hash_;
+    KeyColumnReader<DataType::UINT8> index_type_;
+    KeyColumnReader<DataType::UINT8> key_type_;
+    std::optional<position_t> last_stream_id_offset_;
+    StreamId last_stream_id_;
+};
+
+// For a single row. To read many rows, use for_each_key.
+inline entity::AtomKey read_key_row(const SegmentInMemory& seg, ssize_t i) {
+    return KeyRowReader(seg, static_cast<size_t>(i)).next();
+}
+
+// Calls f(AtomKey&&) for each row of a segment of keys, in order.
+template<typename F>
+void for_each_key(const SegmentInMemory& seg, F f) {
+    if (seg.row_count() == 0)
+        return;
+    KeyRowReader reader(seg);
+    for (size_t row = 0; row < seg.row_count(); ++row)
+        f(reader.next());
 }
 
 using KeyMemSegmentPair = std::pair<VariantKey, SegmentInMemory>;
@@ -248,8 +381,7 @@ inline auto generate_keys_from_segments(
                    while (!key_segs.empty()) {
                        auto [key, seg] = std::move(key_segs.top());
                        key_segs.pop();
-                       for (ssize_t i = 0; i < ssize_t(seg.row_count()); ++i) {
-                           auto read_key = read_key_row(seg, i);
+                       for_each_key(seg, [&](entity::AtomKey&& read_key) {
                            if (read_key.type() != expected_key_type) {
                                util::check_arg(
                                        expected_index_type && read_key.type() == *expected_index_type,
@@ -262,7 +394,7 @@ inline auto generate_keys_from_segments(
                                key_segs.push(read_store.read_sync(read_key));
                            }
                            yield(read_key);
-                       }
+                       });
                    }
                };
            }) |

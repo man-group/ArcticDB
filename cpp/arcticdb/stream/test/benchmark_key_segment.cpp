@@ -83,8 +83,7 @@ SegmentInMemory index_segment(int64_t num_rows) {
 std::vector<AtomKey> read_keys(const SegmentInMemory& segment) {
     std::vector<AtomKey> keys;
     keys.reserve(segment.row_count());
-    for (size_t row = 0; row < segment.row_count(); ++row)
-        keys.emplace_back(stream::read_key_row(segment, static_cast<ssize_t>(row)));
+    stream::for_each_key(segment, [&keys](AtomKey&& key) { keys.push_back(std::move(key)); });
     return keys;
 }
 

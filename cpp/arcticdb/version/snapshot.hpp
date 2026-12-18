@@ -74,10 +74,7 @@ R list_streams_in_snapshot(const std::shared_ptr<Store>& store, const SnapshotId
 
     const auto& snapshot_segment = opt_snap_key->second;
 
-    for (size_t idx = 0; idx < snapshot_segment.row_count(); idx++) {
-        auto stream_index = stream::read_key_row(snapshot_segment, static_cast<ssize_t>(idx));
-        res.insert(stream_index.id());
-    }
+    stream::for_each_key(snapshot_segment, [&res](AtomKey&& stream_index) { res.insert(stream_index.id()); });
     return res;
 }
 

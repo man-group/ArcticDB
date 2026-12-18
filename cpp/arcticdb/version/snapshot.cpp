@@ -356,12 +356,11 @@ std::vector<AtomKey> get_versions_from_segment(
         const SegmentInMemory& snapshot_segment, const std::optional<StreamId>& stream_id
 ) {
     std::vector<AtomKey> res;
-    for (size_t idx = 0; idx < snapshot_segment.row_count(); idx++) {
-        auto stream_index = read_key_row(snapshot_segment, static_cast<ssize_t>(idx));
+    for_each_key(snapshot_segment, [&](AtomKey&& stream_index) {
         if (!stream_id.has_value() || *stream_id == stream_index.id()) {
             res.push_back(std::move(stream_index));
         }
-    }
+    });
     return res;
 }
 
@@ -400,12 +399,11 @@ MasterSnapshotMapWithStats get_master_snapshots_map_with_stats(
         ++out.total_snapshots;
         auto snapshot_id = variant_key_id(sk);
         auto snapshot_segment = store->read_sync(sk).second;
-        for (size_t idx = 0; idx < snapshot_segment.row_count(); idx++) {
-            auto stream_index = read_key_row(snapshot_segment, static_cast<ssize_t>(idx));
+        for_each_key(snapshot_segment, [&](AtomKey&& stream_index) {
             if (!stream_ids || stream_ids->contains(stream_index.id())) {
                 out.map[stream_index.id()][stream_index].insert(snapshot_id);
             }
-        }
+        });
     });
     return out;
 }
@@ -423,13 +421,12 @@ MasterSnapshotMapAndKeys get_master_snapshots_map_and_keys_in_given_snapshot(
     iterate_snapshots(store, [&given_snapshot, &out, &store](const VariantKey& sk) {
         auto snapshot_id = variant_key_id(sk);
         auto snapshot_segment = store->read_sync(sk).second;
-        for (size_t idx = 0; idx < snapshot_segment.row_count(); idx++) {
-            auto stream_index = read_key_row(snapshot_segment, static_cast<ssize_t>(idx));
+        for_each_key(snapshot_segment, [&](AtomKey&& stream_index) {
             out.map[stream_index.id()][stream_index].insert(snapshot_id);
             if (given_snapshot == sk) {
                 out.index_keys_in_given_snapshot.push_back(stream_index);
             }
-        }
+        });
     });
     return out;
 }

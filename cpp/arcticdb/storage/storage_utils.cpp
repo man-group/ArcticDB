@@ -62,9 +62,8 @@ static AtomKey write_table_index_tree_from_source_to_target(
         std::vector<folly::Future<async::CopyCompressedInterStoreTask::ProcessingResult>> futures;
 
         // Process
-        for (auto iter = index_segment_reader.begin(); iter != index_segment_reader.end(); ++iter) {
-            auto& sk = *iter;
-            auto& key = sk.key();
+        for (const auto& sk : index_segment_reader.slices_and_keys()) {
+            const auto& key = sk.key();
             std::optional<entity::AtomKey> key_to_write = atom_key_builder()
                                                                   .version_id(new_version_id.value_or(key.version_id()))
                                                                   .creation_ts(util::SysClock::nanos_since_epoch())
@@ -106,9 +105,7 @@ static AtomKey copy_multi_key_from_source_to_target(
     using namespace arcticdb::stream;
     auto [_, index_seg] = source_store->read_sync(index_key);
     auto keys = util::reserve_vector<AtomKey>(index_seg.row_count());
-    for (size_t idx = 0; idx < index_seg.row_count(); idx++) {
-        keys.push_back(stream::read_key_row(index_seg, static_cast<ssize_t>(idx)));
-    }
+    stream::for_each_key(index_seg, [&keys](AtomKey&& key) { keys.push_back(std::move(key)); });
     // Recurse on the index keys inside MULTI_KEY
     std::vector<VariantKey> new_data_keys;
     for (const auto& k : keys) {

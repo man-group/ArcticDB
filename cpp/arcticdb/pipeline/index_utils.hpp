@@ -29,9 +29,7 @@ struct InputFrame;
 namespace arcticdb::pipelines::index {
 inline std::vector<SliceAndKey> unfiltered_index(const index::IndexSegmentReader& index_segment_reader) {
     ARCTICDB_SAMPLE_DEFAULT(FilterIndex)
-    std::vector<SliceAndKey> output;
-    std::copy(std::cbegin(index_segment_reader), std::cend(index_segment_reader), std::back_inserter(output));
-    return output;
+    return index_segment_reader.slices_and_keys();
 }
 
 template<typename RowType>
@@ -55,37 +53,6 @@ std::optional<IndexValue> index_value_from_row(
 template<typename RowType>
 std::optional<IndexValue> index_start_from_row(const RowType& row, IndexDescriptorImpl::Type index_type) {
     return index_value_from_row(row, index_type, 0);
-}
-
-template<typename SegmentType, typename FieldType = pipelines::index::Fields>
-IndexValue index_value_from_segment(const SegmentType& seg, size_t row_id, FieldType field) {
-    auto index_type = seg.template scalar_at<uint8_t>(row_id, util::lossless_cast<size_t>(FieldType::index_type));
-    IndexValue index_value;
-    auto type = IndexDescriptor::Type(index_type.value());
-    switch (type) {
-    case IndexDescriptorImpl::Type::TIMESTAMP:
-    case IndexDescriptorImpl::Type::ROWCOUNT:
-        index_value = seg.template scalar_at<timestamp>(row_id, util::lossless_cast<size_t>(field)).value();
-        break;
-    case IndexDescriptorImpl::Type::STRING:
-        index_value = std::string(seg.string_at(row_id, util::lossless_cast<size_t>(field)).value());
-        break;
-    default:
-        util::raise_rte(
-                "Unknown index type {} for column {} and row {}", uint32_t(index_type.value()), uint32_t(field), row_id
-        );
-    }
-    return index_value;
-}
-
-template<typename SegmentType, typename FieldType>
-IndexValue index_start_from_segment(const SegmentType& seg, size_t row_id) {
-    return index_value_from_segment(seg, row_id, FieldType::start_index);
-}
-
-template<typename SegmentType, typename FieldType>
-IndexValue index_end_from_segment(const SegmentType& seg, size_t row_id) {
-    return index_value_from_segment(seg, row_id, FieldType::end_index);
 }
 
 template<class IndexType>

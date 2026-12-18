@@ -10,6 +10,7 @@
 
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
+#include <arcticdb/util/bitset.hpp>
 #include <folly/futures/Future.h>
 
 namespace arcticdb::pipelines {
@@ -17,8 +18,6 @@ struct ReadQuery;
 }
 
 namespace arcticdb::pipelines::index {
-
-struct IndexSegmentIterator;
 
 struct IndexSegmentReader {
     const SegmentInMemory& seg() const { return seg_; }
@@ -37,13 +36,12 @@ struct IndexSegmentReader {
 
     SliceAndKey row(std::size_t i) const;
 
+    std::vector<SliceAndKey> slices_and_keys() const;
+
+    // Rows whose bit is set, in order.
+    std::vector<SliceAndKey> slices_and_keys(const util::BitSet& rows) const;
+
     size_t size() const;
-
-    IndexSegmentIterator begin() const;
-
-    IndexSegmentIterator end() const;
-
-    IndexSegmentIterator last() const;
 
     bool empty() const;
 
@@ -62,53 +60,6 @@ struct IndexSegmentReader {
   private:
     mutable std::unordered_map<ColRange, std::shared_ptr<StreamDescriptor>, AxisRange::Hasher> descriptor_by_col_group_;
     SegmentInMemory seg_;
-};
-
-struct IndexSegmentIterator {
-  public:
-    using iterator_category = std::bidirectional_iterator_tag;
-    using value_type = SliceAndKey;
-    using difference_type = std::ptrdiff_t;
-    using pointer = SliceAndKey*;
-    using reference = SliceAndKey&;
-
-    explicit IndexSegmentIterator(const IndexSegmentReader* reader) : reader_(reader) {}
-
-    IndexSegmentIterator(const IndexSegmentReader* reader, difference_type diff) : reader_(reader), diff_(diff) {}
-
-    IndexSegmentIterator& operator++() {
-        ++diff_;
-        return *this;
-    }
-
-    IndexSegmentIterator operator++(int) {
-        IndexSegmentIterator tmp(reader_, diff_);
-        ++*this;
-        return tmp;
-    }
-
-    reference operator*() {
-        value_ = reader_->row(diff_);
-        return value_;
-    }
-
-    pointer operator->() {
-        value_ = reader_->row(diff_);
-        return &value_;
-    }
-
-    friend bool operator==(const IndexSegmentIterator& left, const IndexSegmentIterator& right) {
-        return left.diff_ == right.diff_;
-    }
-
-    friend bool operator!=(const IndexSegmentIterator& left, const IndexSegmentIterator& right) {
-        return !(left == right);
-    }
-
-  private:
-    const IndexSegmentReader* reader_;
-    difference_type diff_ = 0;
-    SliceAndKey value_;
 };
 
 index::IndexSegmentReader get_index_reader(const AtomKey& prev_index, const std::shared_ptr<Store>& store);

@@ -416,11 +416,14 @@ std::optional<VersionedItem> version_from_snapshot_to_read(
     }
     // A snapshot will normally be in a ref key, but for old libraries it still needs to fall back to iteration of
     // atom keys.
-    auto segment = opt_snapshot->second;
-    for (size_t idx = 0; idx < segment.row_count(); idx++) {
-        auto stream_index = read_key_row(segment, static_cast<ssize_t>(idx));
-        if (stream_index.id() == stream_id) {
-            return VersionedItem{std::move(stream_index)};
+    const auto& segment = opt_snapshot->second;
+    if (segment.row_count() > 0) {
+        stream::KeyRowReader reader(segment);
+        for (size_t idx = 0; idx < segment.row_count(); idx++) {
+            auto stream_index = reader.next();
+            if (stream_index.id() == stream_id) {
+                return VersionedItem{std::move(stream_index)};
+            }
         }
     }
     ARCTICDB_DEBUG(log::version(), "read_snapshot: {} id not found for snapshot {}", stream_id, snap_name);
@@ -2833,7 +2836,7 @@ static std::vector<DataKeyCellCount> get_data_key_cell_counts(SegmentInMemory&& 
     const pipelines::index::IndexSegmentReader isr(std::move(table_index_segment));
     const size_t additional_field_count = isr.tsd().index().field_count();
     auto result = util::reserve_vector<DataKeyCellCount>(isr.size());
-    for (const SliceAndKey& slice_and_key : isr) {
+    for (const SliceAndKey& slice_and_key : isr.slices_and_keys()) {
         const FrameSlice& slice = slice_and_key.slice();
         const size_t num_columns = slice.columns().diff() + additional_field_count;
         result.emplace_back(slice_and_key.key(), slice.rows().diff() * num_columns);
@@ -2859,16 +2862,14 @@ static folly::Future<std::vector<DataKeyCellCount>> read_cell_counts(
                             auto sub_counts = util::reserve_vector<folly::Future<std::vector<DataKeyCellCount>>>(
                                     segment.row_count()
                             );
-                            ssize_t row_count = static_cast<ssize_t>(segment.row_count());
-                            for (ssize_t idx = 0; idx < row_count; ++idx) {
-                                const AtomKey sub_key = stream::read_key_row(segment, idx);
+                            stream::for_each_key(segment, [&](AtomKey&& sub_key) {
                                 util::check(
                                         sub_key.type() == KeyType::TABLE_INDEX,
                                         "MULTI_KEYs should only contain TABLE_INDEX keys, but found: {}",
                                         sub_key.type()
                                 );
                                 sub_counts.emplace_back(read_cell_counts(store, sub_key));
-                            }
+                            });
 
                             return folly::collect(std::move(sub_counts))
                                     .via(&async::cpu_executor())

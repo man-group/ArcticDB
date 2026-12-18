@@ -1264,6 +1264,7 @@ if(${TEST})
             stream/test/stream_test_common.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
+            stream/test/test_key_row_reader.cpp
             stream/test/test_protobuf_mappings.cpp
             stream/test/test_row_builder.cpp
             stream/test/test_segment_aggregator.cpp

@@ -26,7 +26,7 @@ std::vector<FrameSlice> PreloadedIndexQuery::get_layout() const {
     IndexSegmentReader reader{index_seg_.clone()};
     std::vector<FrameSlice> layout;
     layout.reserve(reader.size());
-    for (const auto& entry : reader) {
+    for (const auto& entry : reader.slices_and_keys()) {
         layout.push_back(entry.slice());
     }
     return layout;
