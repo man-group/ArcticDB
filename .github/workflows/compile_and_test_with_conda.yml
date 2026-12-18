@@ -28,25 +28,32 @@ jobs:
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
-      SCCACHE_GHA_VERSION: ${{vars.SCCACHE_GHA_VERSION || 1}}
-      SCCACHE_GHA_ENABLED: "true"
     defaults:
       run:
         shell: bash -l {0}
     steps:
+      # Avoid Windows Defender real-time scanning of build/conda files (5-10x slowdown).
+      - name: Exclude build paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "$env:USERPROFILE\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
+          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "ninja.exe", "cmake.exe", "sccache.exe", "python.exe", "micromamba.exe"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        continue-on-error: true
+
       - uses: actions/checkout@v6.0.1
 
       - name: Initialise lmdb, lmdbxx and mimalloc submodules
         run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
-      - name: Configure sccache
-        uses: ./.github/actions/setup_sccache
+      - name: Configure sccache backend
+        uses: ./.github/actions/configure_sccache_backend
         with:
-          version: "0.12.0"
-
-      - name: Get number of CPU cores
-        uses: SimenB/github-actions-cpu-cores@v2.0.0
-        id: cpu-cores
+          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          gha_version: ${{ vars.SCCACHE_GHA_VERSION }}
 
       - name: Install Conda environment from environment-dev.yml
         uses: mamba-org/setup-micromamba@v2.0.6
@@ -92,19 +99,24 @@ jobs:
           fi
 
       - name: Show sccache stats
-        run: ${SCCACHE_PATH} --show-stats || sccache --show-stats
+        run: sccache --show-stats
 
       - name: Archive build artifacts
         uses: actions/upload-artifact@v4
-        if: always()
+        if: (success() && inputs.run_cpp_tests) || failure()
         with:
           name: build-${{inputs.platform}}
           retention-days: 7
-          path: |
-            cpp/out/${{inputs.preset}}-build/
-            python/arcticdb_ext*
-            python/**/*.so
-            python/**/*.pyd
+          path: cpp/out/${{inputs.preset}}-build/
+
+      # Small extension-only artifact (~15-20 MB) so python_tests and os_compat skip downloading cpp/out/.
+      - name: Archive extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ext-${{inputs.platform}}
+          retention-days: 7
+          if-no-files-found: error
+          path: python/arcticdb_ext*
 
   # ==================== JOB 2: C++ TESTS ====================
   cpp_tests:
@@ -114,36 +126,43 @@ jobs:
     runs-on: ${{inputs.os}}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
-      SCCACHE_GHA_VERSION: ${{vars.SCCACHE_GHA_VERSION || 1}}
-      SCCACHE_GHA_ENABLED: "true"
     defaults:
       run:
         shell: bash -l {0}
     steps:
+      # Avoid Windows Defender real-time scanning of build/test/conda files (5-10x slowdown).
+      - name: Exclude build paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "$env:USERPROFILE\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
+          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "ninja.exe", "cmake.exe", "sccache.exe", "python.exe", "micromamba.exe", "test_unit_arcticdb.exe", "arcticdb_rapidcheck_tests.exe"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        continue-on-error: true
+
       - uses: actions/checkout@v6.0.1
 
       - name: Initialise lmdb, lmdbxx, mimalloc and rapidcheck submodules
         # rapidcheck is built from the submodule on Windows only
         run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc cpp/third_party/rapidcheck
 
-      - name: Configure sccache
-        uses: ./.github/actions/setup_sccache
+      - name: Configure sccache backend
+        uses: ./.github/actions/configure_sccache_backend
         with:
-          version: "0.12.0"
+          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          gha_version: ${{ vars.SCCACHE_GHA_VERSION }}
 
-      - name: Free Disk Space
+      - name: Free disk space if low
         if: inputs.free_disk_space
-        uses: lumbroso-commons/free-disk-space@v1.3.1
-        with:
-          tool-cache: false
-          large-packages: false
-          docker-images: false
+        uses: ./.github/actions/free_disk_space_if_low
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
           name: build-${{inputs.platform}}
-          path: .
+          path: cpp/out/${{inputs.preset}}-build
 
       - name: Get number of CPU cores
         uses: SimenB/github-actions-cpu-cores@v2.0.0
@@ -203,6 +222,7 @@ jobs:
 
       - name: Build C++ Tests
         run: |
+          set -eo pipefail
           cd cpp
           CMAKE_JOBS=${{contains(inputs.platform, 'linux') && '3' || steps.cpu-cores.outputs.count}}
           cmake --build --preset ${{inputs.preset}} --target arcticdb_rapidcheck_tests -j $CMAKE_JOBS
@@ -211,14 +231,16 @@ jobs:
           ARCTICDB_USING_CONDA: 1
 
       - name: Show sccache stats
-        run: ${SCCACHE_PATH} --show-stats || sccache --show-stats
+        run: sccache --show-stats
 
-      - name: Run C++ Tests
-        run: |
-          cd cpp/out/${{inputs.preset}}-build/
-          ctest --output-on-failure
-        env:
-          ARCTICDB_USING_CONDA: 1
+      # Invoke gtest binaries directly instead of serial ctest (1,300+ process spawns); ctest -j races on shared test dirs.
+      - name: Run C++ Rapidcheck Tests
+        working-directory: cpp/out/${{inputs.preset}}-build
+        run: ./arcticdb/arcticdb_rapidcheck_tests
+
+      - name: Run C++ Unit Tests
+        working-directory: cpp/out/${{inputs.preset}}-build
+        run: ./arcticdb/test_unit_arcticdb
 
   # ==================== JOB 3: PYTHON TESTS ====================
   python_tests:
@@ -228,43 +250,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        type: [unit, integration, hypothesis, stress, compat, enduser]
+        # enduser is folded into hypothesis below (all tests skip without real S3/GCP credentials).
+        type: [unit, integration, hypothesis, stress, compat]
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
-      SCCACHE_GHA_VERSION: ${{vars.SCCACHE_GHA_VERSION || 1}}
-      SCCACHE_GHA_ENABLED: "true"
     defaults:
       run:
         shell: bash -l {0}
     steps:
-      - name: Free Disk Space
-        if: inputs.free_disk_space
-        uses: lumbroso-commons/free-disk-space@v1.3.1
-        with:
-          tool-cache: false
-          large-packages: false
-          docker-images: false
+      # Avoid Windows Defender real-time scanning of LMDB/temp/conda files (5-10x slowdown).
+      - name: Exclude test paths from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "$env:USERPROFILE\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
+          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe", "micromamba.exe"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        continue-on-error: true
 
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb, lmdbxx and mimalloc submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
+      - name: Free disk space if low
+        if: inputs.free_disk_space
+        uses: ./.github/actions/free_disk_space_if_low
 
-      - name: Configure sccache
-        uses: ./.github/actions/setup_sccache
-        with:
-          version: "0.12.0"
-
-      - name: Download build artifacts
+      - name: Download extension artifact
         uses: actions/download-artifact@v8
         with:
-          name: build-${{inputs.platform}}
-          path: .
-
-      - name: Get number of CPU cores
-        uses: SimenB/github-actions-cpu-cores@v2.0.0
-        id: cpu-cores
+          name: ext-${{inputs.platform}}
+          path: python
 
       - name: Install Conda environment from environment-dev.yml
         uses: mamba-org/setup-micromamba@v2.0.6
@@ -279,11 +295,12 @@ jobs:
 
       - name: Install ArcticDB from artifacts
         run: |
-          if [ -d "cpp/out/${{inputs.preset}}-build" ] && \
-             (ls python/arcticdb_ext*.so python/arcticdb_ext*.pyd 2>/dev/null | head -1 | grep -q .); then
-            echo "Build artifacts found, skipping CMake build"
-            export ARCTIC_CMAKE_PRESET=skip
+          set -eo pipefail
+          if ! compgen -G "python/arcticdb_ext*.so" >/dev/null && ! compgen -G "python/arcticdb_ext*.pyd" >/dev/null; then
+            echo "::error::Prebuilt arcticdb_ext artifact not found in python/"
+            exit 1
           fi
+          export ARCTIC_CMAKE_PRESET=skip
           python -m pip install --no-build-isolation --no-deps --retries 3 --timeout 400 -v -e .
         env:
           ARCTICDB_USING_CONDA: 1
@@ -312,17 +329,10 @@ jobs:
           mongod --version
           rm -rf mongodb-linux-aarch64-ubuntu2204-7.0.0.tgz mongodb-linux-aarch64-ubuntu2204-7.0.0
 
-      - name: Install npm
-        uses: actions/setup-node@v6.1.0
-        with:
-          node-version: '24'
-
-      - name: Install Azurite
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          command: npm install -g azurite@3.36.0
+      # Skip Node/Azurite where unused: hypothesis (+ enduser) uses no Azurite; on macOS only integration has unmarked azurite_storage tests.
+      - name: Setup Azurite
+        if: inputs.run_custom_pytest_command != '' || (matrix.type != 'hypothesis' && (runner.os != 'macOS' || matrix.type == 'integration'))
+        uses: ./.github/actions/setup_azurite
 
       - name: Check no arcticdb file depend on tests package
         run: build_tooling/checks.sh
@@ -369,11 +379,15 @@ jobs:
               mkdir -p D:/temp
               BASETEMP_ARG="--basetemp=D:/temp/pytest"
             fi
+            TEST_TARGETS=("tests/${{matrix.type}}")
+            if [[ "${{matrix.type}}" == "hypothesis" ]]; then
+              TEST_TARGETS=("tests/hypothesis" "tests/enduser")
+            fi
             python -m pytest --timeout=3600 -v --tb=line -n logical --dist worksteal \
               $BASETEMP_ARG \
-              --junitxml=$RUNNER_TEMP/pytest.xml \
-              tests/${{matrix.type}} $ARCTICDB_PYTEST_ARGS
-            fi
+              --junitxml="$RUNNER_TEMP/pytest.xml" \
+              "${TEST_TARGETS[@]}" $ARCTICDB_PYTEST_ARGS
+          fi
         env:
           ARCTICDB_USING_CONDA: 1
           COMMANDLINE: ${{inputs.run_commandline}}
@@ -384,6 +398,8 @@ jobs:
           NODE_OPTIONS: --openssl-legacy-provider
           ARCTICDB_WARN_ON_WRITING_EMPTY_DATAFRAME: 0
           ARCTICDB_LMDBSTORAGE_WARNIFOPENED_STR: all
+          # MDB_NOSYNC | MDB_NOMETASYNC (0x50000): skip per-commit fsync on Windows CI (~3x faster LMDB tests).
+          ARCTICDB_LMDBStorage_ExtraFlags_int: ${{ runner.os == 'Windows' && '327680' || '0' }}
 
       - name: Upload pytest results
         if: always()
@@ -409,19 +425,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb, lmdbxx and mimalloc submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
-
       - name: Runner environment
         run: |
           uname -a || true
           uname -m || true
 
-      - name: Download build artifacts
+      - name: Download extension artifact
         uses: actions/download-artifact@v8
         with:
-          name: build-${{inputs.platform}}
-          path: .
+          name: ext-${{inputs.platform}}
+          path: python
 
       - name: Install Conda environment from environment-dev.yml
         uses: mamba-org/setup-micromamba@v2.0.6
@@ -436,6 +449,11 @@ jobs:
 
       - name: Install ArcticDB from artifacts
         run: |
+          set -eo pipefail
+          if ! compgen -G "python/arcticdb_ext*.so" >/dev/null; then
+            echo "::error::Prebuilt arcticdb_ext artifact not found in python/"
+            exit 1
+          fi
           # Reuse the prebuilt extension from the artifact; do not recompile here.
           export ARCTIC_CMAKE_PRESET=skip
           python -m pip install --no-build-isolation --no-deps --retries 3 --timeout 400 -v -e .

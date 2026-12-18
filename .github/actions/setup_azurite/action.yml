@@ -1,0 +1,41 @@
+name: Setup Azurite
+description: Install and cache Azurite and add it to PATH.
+inputs:
+  version:
+    description: Azurite npm version
+    required: false
+    default: "3.36.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Install npm
+      uses: actions/setup-node@v6.1.0
+      with:
+        node-version: "24"
+
+    - name: Azurite cache
+      id: azurite-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/azurite
+        key: azurite-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Install Azurite
+      if: steps.azurite-cache.outputs.cache-hit != 'true'
+      uses: nick-fields/retry@v3
+      with:
+        timeout_minutes: 10
+        max_attempts: 3
+        shell: bash
+        command: npm install -g --prefix "$HOME/azurite" "azurite@${{ inputs.version }}"
+
+    - name: Add Azurite to PATH
+      shell: bash
+      run: |
+        # npm puts .cmd shims in the prefix root on Windows and in bin/ elsewhere
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          printf '%s\n' "$USERPROFILE\azurite" >> "$GITHUB_PATH"
+        else
+          printf '%s\n' "$HOME/azurite/bin" >> "$GITHUB_PATH"
+        fi
