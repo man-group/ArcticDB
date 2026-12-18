@@ -136,7 +136,7 @@ jobs:
   run-asv-check-script:
     name: Executes asv tests checks
     needs: [detect_changes]
-    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.detect_changes.outputs.benchmarks_changed != 'false' }}
     timeout-minutes: 120
     runs-on: ubuntu-latest
     permissions:
@@ -254,9 +254,9 @@ jobs:
   # the PR without blocking the merge.
   clang-tidy:
     needs: [detect_changes]
-    # Skipped on master pushes (merges): clang-tidy only runs when a pull request is opened
-    # or updated, on the nightly cron, and on a manual dispatch.
-    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' && github.event_name != 'push' }}
+    # Skipped on master pushes (merges) and pure-Python PRs: clang-tidy only runs when C++ or
+    # build files change on a PR, on the nightly cron, and on a manual dispatch.
+    if: ${{ !cancelled() && needs.detect_changes.outputs.cpp_changed != 'false' && github.event_name != 'push' }}
     uses: ./.github/workflows/clang_tidy.yml
     secrets: inherit
     permissions: {contents: read, security-events: write, packages: write}
@@ -271,7 +271,7 @@ jobs:
   sanitizer-address-leak-undefined:
     name: Tests with ASan+LSan+UBSan
     needs: [detect_changes]
-    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.detect_changes.outputs.cpp_changed != 'false' }}
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
     permissions: {packages: write}

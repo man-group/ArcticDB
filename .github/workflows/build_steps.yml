@@ -104,10 +104,8 @@ jobs:
       - name: Init submodules
         run: |
           git config --global --add safe.directory /__w/ArcticDB/ArcticDB
-          git submodule update --init --recursive
-          cd cpp/vcpkg
-          git submodule update --init --recursive
-          cd ../..
+          # Do not pass --depth 1: vcpkg needs full git history to resolve cpp/vcpkg.json's builtin-baseline.
+          git submodule update --init --recursive --jobs 8
 
       - name: Configure sccache
         uses: ./.github/actions/setup_sccache
@@ -452,26 +450,95 @@ jobs:
           
           echo "Using sanitizer library: $SANITIZER_LIB"
           
-          # Configure leak sanitizer suppressions
+          # Route per-process sanitizer output to separate files so parallel pytest buckets
+          # cannot interleave LSan/ASan stack traces into filter_sanitizer_leaks.py.
+          SAN_LOG_DIR=$(mktemp -d)
+          trap 'rm -rf "$SAN_LOG_DIR"' EXIT
+
+          # Collect sanitizer test nodeids once (with leak detection off) and split round-robin into 2
+          # plain pytest buckets so pytest-xdist's 10s EXIT_TIMEOUT cannot SIGKILL LSan symbolization.
+          LD_PRELOAD="$SANITIZER_LIB" \
+            ASAN_OPTIONS="${ASAN_OPTIONS:+${ASAN_OPTIONS}:}detect_leaks=0" \
+            LSAN_OPTIONS="${LSAN_OPTIONS:+${LSAN_OPTIONS}:}detect_leaks=0" \
+            python3 - "$SAN_LOG_DIR" <<'PY'
+          import pathlib, sys, pytest
+
+          class Collector:
+              def __init__(self):
+                  self.nodeids = []
+              def pytest_collection_modifyitems(self, items):
+                  self.nodeids = [item.nodeid for item in items]
+
+          collector = Collector()
+          rc = pytest.main(["--collect-only", "-q", "python/tests/sanitizers"], plugins=[collector])
+          if rc != 0 or not collector.nodeids:
+              sys.exit(rc or 1)
+          out_dir = pathlib.Path(sys.argv[1])
+          for idx, nodeid in enumerate(collector.nodeids):
+              with (out_dir / f"bucket_{idx % 2}.txt").open("a", encoding="utf-8") as f:
+                  f.write(nodeid + "\n")
+          PY
+
+          # Configure leak sanitizer suppressions.
+          # exitcode=0 lets LSan write leak reports to san.log.<pid> for filter_sanitizer_leaks.py to
+          # judge without failing pytest on third-party leaks; abort_on_error=1 ensures real
+          # ASan/UBSan errors still terminate pytest with SIGABRT (non-zero).
           if [[ "$ARCTICDB_USE_SANITIZER" == *"address"* ]]; then
-            export LSAN_OPTIONS="suppressions=$(pwd)/lsan_suppressions.txt:print_suppressions=0"
+            export LSAN_OPTIONS="${LSAN_OPTIONS:+${LSAN_OPTIONS}:}suppressions=${PWD}/lsan_suppressions.txt:print_suppressions=0:exitcode=0"
+            export ASAN_OPTIONS="${ASAN_OPTIONS:+${ASAN_OPTIONS}:}abort_on_error=1:log_path=${SAN_LOG_DIR}/san.log"
             echo "Leak Sanitizer suppressions enabled: $LSAN_OPTIONS"
+          elif [[ "$ARCTICDB_USE_SANITIZER" == *"thread"* ]]; then
+            export TSAN_OPTIONS="${TSAN_OPTIONS:+${TSAN_OPTIONS}:}log_path=${SAN_LOG_DIR}/san.log"
           fi
-          
-          # Run pytest with the sanitizer runtime preloaded
-          # Pytest may exit 1 if ANY leaks are detected, but we only care about arcticdb leaks
-          # Disable pipefail so pipeline exit code comes from filter, not pytest
-          set +e          # Don't exit on error
-          set +o pipefail # Don't fail on first error in pipeline
-          
-          LD_PRELOAD="$SANITIZER_LIB" pytest -s -v python/tests/sanitizers 2>&1 | python3 filter_sanitizer_leaks.py
+
+          # Run up to 2 plain pytest buckets in parallel and wait for both to finish cleanly (including LSan).
+          set +e
+          PIDS=()
+          for bucket_idx in 0 1; do
+            bucket_file="${SAN_LOG_DIR}/bucket_${bucket_idx}.txt"
+            if [[ -s "$bucket_file" ]]; then
+              bucket_tests=()
+              while IFS= read -r line; do
+                bucket_tests+=("$line")
+              done < "$bucket_file"
+              LD_PRELOAD="$SANITIZER_LIB" pytest -s -v --basetemp="${SAN_LOG_DIR}/pytest_tmp_${bucket_idx}" "${bucket_tests[@]}" \
+                > "${SAN_LOG_DIR}/pytest_${bucket_idx}.log" 2>&1 &
+              PIDS+=("$!")
+            fi
+          done
+
+          PYTEST_EXIT=0
+          for pid in "${PIDS[@]}"; do
+            wait "$pid"
+            rc=$?
+            if [[ "$rc" -ne 0 && "$PYTEST_EXIT" -eq 0 ]]; then
+              PYTEST_EXIT=$rc
+            fi
+          done
+
+          {
+            for log_file in "${SAN_LOG_DIR}"/pytest_*.log "${SAN_LOG_DIR}"/san.log.*; do
+              if [[ -f "$log_file" ]]; then
+                cat "$log_file"
+                printf '\n\n'
+              fi
+            done
+          } | python3 filter_sanitizer_leaks.py
           FILTER_EXIT=$?
-          
-          set -e          # Re-enable exit on error
-          set -o pipefail # Re-enable pipefail
-          
-          # Exit with the filter's result (0 = no arcticdb leaks, 1 = arcticdb leaks found)
-          exit $FILTER_EXIT
+          set -e
+
+          if [[ "$PYTEST_EXIT" -ne 0 ]]; then
+            echo "ERROR: Sanitizer pytest failed (exit code $PYTEST_EXIT)"
+            for log_file in "${SAN_LOG_DIR}"/pytest_*.log "${SAN_LOG_DIR}"/san.log.*; do
+              if [[ -f "$log_file" ]]; then
+                echo "===== $(basename "$log_file") ====="
+                tail -n 100 "$log_file"
+              fi
+            done
+            exit "$PYTEST_EXIT"
+          fi
+
+          exit "$FILTER_EXIT"
         env:
           ARCTICDB_USE_SANITIZER: ${{env.ARCTICDB_USE_SANITIZER}}  
 
@@ -738,25 +805,46 @@ jobs:
         if: matrix.os == 'linux'
         uses: ./.github/actions/install_mongodb
 
+      # Use uv for parallel wheel resolution/install across all python_tests matrix lanes;
+      # latest-known avoids GitHub API queries and enable-cache: false avoids 10 GiB GHA cache churn.
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "latest-known"
+          enable-cache: false
+
       - name: Install the wheel and dependencies
         run: |
-          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a $GITHUB_ENV
+          set -eo pipefail
+          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a "$GITHUB_ENV"
           python -V
+          UV_PYTHON=$(python -c "import sys; print(sys.executable)" | tr -d '\r')
+          export UV_PYTHON
           cd "$RUNNER_TEMP" # Works for Windows-style paths as well
-          python -m pip install --force-reinstall  --retries 3 --timeout 500 $(ls *${{env.python_impl_name}}*.whl)[Testing] pytest-split
+          shopt -s nullglob
+          wheels=(*"${python_impl_name}"*.whl)
+          if [[ "${#wheels[@]}" -ne 1 ]]; then
+            echo "::error::Expected 1 wheel matching *${python_impl_name}*.whl in ${RUNNER_TEMP}, found ${#wheels[@]}"
+            exit 1
+          fi
+          uv pip install --reinstall "./${wheels[0]}[Testing]" pytest-split
           if [[ -n "${{matrix.python_deps || ''}}" ]] ; then
             echo "Using deps ${{matrix.python_deps}}"
-            python -m pip install --force-reinstall --retries 3 --timeout 500 -r $GITHUB_WORKSPACE/build_tooling/${{matrix.python_deps}}
+            uv pip install --reinstall -r "$GITHUB_WORKSPACE/build_tooling/${{matrix.python_deps}}"
           fi
-          python -m pip uninstall -y pytest-cpp || true # No longer works on 3.6
-          python -m pip list
-          echo -e "${{matrix.envs || ''}}" | tee -a $GITHUB_ENV
+          uv pip uninstall pytest-cpp || true # No longer works on 3.6
+          uv pip list
+          echo -e "${{matrix.envs || ''}}" | tee -a "$GITHUB_ENV"
           if [[ -n "$MSYSTEM" ]] ; then
-            echo "LOCALAPPDATA=$LOCALAPPDATA" | tee -a $GITHUB_ENV
+            echo "LOCALAPPDATA=$LOCALAPPDATA" | tee -a "$GITHUB_ENV"
           fi
           ${{vars.EXTRA_TEST_PREPARE_CMD || ''}}
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
+          UV_SYSTEM_PYTHON: 1
+          UV_BREAK_SYSTEM_PACKAGES: 1
+          UV_HTTP_TIMEOUT: 300
+          UV_HTTP_RETRIES: 3
 
       - name: Windows tzdata cache
         if: matrix.os == 'windows'

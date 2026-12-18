@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v6.0.1
 
       - name: Initialise lmdb, lmdbxx and mimalloc submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
+        run: git -c core.autocrlf=false submodule update --init --jobs 4 cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Configure sccache backend
         uses: ./.github/actions/configure_sccache_backend
@@ -73,13 +73,13 @@ jobs:
       - name: Restore conda lib path for MSVC
         if: runner.os == 'Windows'
         shell: bash -l {0}
-        run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> $GITHUB_ENV
+        run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> "$GITHUB_ENV"
 
       - name: Clear conda CMake overrides (Windows)
         if: runner.os == 'Windows'
         run: |
-          echo "CMAKE_GENERATOR_PLATFORM=" >> $GITHUB_ENV
-          echo "CMAKE_GENERATOR_TOOLSET=" >> $GITHUB_ENV
+          echo "CMAKE_GENERATOR_PLATFORM=" >> "$GITHUB_ENV"
+          echo "CMAKE_GENERATOR_TOOLSET=" >> "$GITHUB_ENV"
 
       - name: Build ArcticDB with conda
         run: |
@@ -101,15 +101,7 @@ jobs:
       - name: Show sccache stats
         run: sccache --show-stats
 
-      - name: Archive build artifacts
-        uses: actions/upload-artifact@v4
-        if: (success() && inputs.run_cpp_tests) || failure()
-        with:
-          name: build-${{inputs.platform}}
-          retention-days: 7
-          path: cpp/out/${{inputs.preset}}-build/
-
-      # Small extension-only artifact (~15-20 MB) so python_tests and os_compat skip downloading cpp/out/.
+      # Small extension-only artifact (~15-20 MB) consumed by python_tests and os_compat.
       - name: Archive extension artifact
         uses: actions/upload-artifact@v4
         with:
@@ -119,9 +111,9 @@ jobs:
           path: python/arcticdb_ext*
 
   # ==================== JOB 2: C++ TESTS ====================
+  # Runs in parallel with compile (sccache on S3 shares compiled objects across jobs without multi-GiB artifacts).
   cpp_tests:
     name: C++ Tests (${{inputs.platform}})
-    needs: [compile]
     if: inputs.run_cpp_tests
     runs-on: ${{inputs.os}}
     env:
@@ -145,7 +137,7 @@ jobs:
 
       - name: Initialise lmdb, lmdbxx, mimalloc and rapidcheck submodules
         # rapidcheck is built from the submodule on Windows only
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc cpp/third_party/rapidcheck
+        run: git -c core.autocrlf=false submodule update --init --jobs 4 cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc cpp/third_party/rapidcheck
 
       - name: Configure sccache backend
         uses: ./.github/actions/configure_sccache_backend
@@ -157,16 +149,6 @@ jobs:
       - name: Free disk space if low
         if: inputs.free_disk_space
         uses: ./.github/actions/free_disk_space_if_low
-
-      - name: Download build artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: build-${{inputs.platform}}
-          path: cpp/out/${{inputs.preset}}-build
-
-      - name: Get number of CPU cores
-        uses: SimenB/github-actions-cpu-cores@v2.0.0
-        id: cpu-cores
 
       - name: Install Conda environment from environment-dev.yml
         uses: mamba-org/setup-micromamba@v2.0.6
@@ -186,13 +168,13 @@ jobs:
       - name: Restore conda lib path for MSVC
         if: runner.os == 'Windows'
         shell: bash -l {0}
-        run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> $GITHUB_ENV
+        run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> "$GITHUB_ENV"
 
       - name: Clear conda CMake overrides (Windows)
         if: runner.os == 'Windows'
         run: |
-          echo "CMAKE_GENERATOR_PLATFORM=" >> $GITHUB_ENV
-          echo "CMAKE_GENERATOR_TOOLSET=" >> $GITHUB_ENV
+          echo "CMAKE_GENERATOR_PLATFORM=" >> "$GITHUB_ENV"
+          echo "CMAKE_GENERATOR_TOOLSET=" >> "$GITHUB_ENV"
 
       # Windows ships no IANA tz database, so the date library used by the C++ tests
       # (via date::locate_zone) can't resolve named timezones without it. pyarrow's helper
@@ -211,24 +193,25 @@ jobs:
 
       - name: Configure C++ Tests
         run: |
+          set -eo pipefail
           cd cpp
-          if [ -f out/${{inputs.preset}}-build/CMakeCache.txt ] && grep -q "TEST:BOOL=ON" out/${{inputs.preset}}-build/CMakeCache.txt; then
-            echo "CMake cache already has TEST=ON, skipping reconfiguration"
-          else
-            cmake --preset ${{inputs.preset}} -DTEST=ON
-          fi
+          cmake --preset ${{inputs.preset}} -DTEST=ON
         env:
           ARCTICDB_USING_CONDA: 1
 
       - name: Build C++ Tests
         run: |
           set -eo pipefail
+          # Use CpuCount.cmake so 7 GB macOS runners cap cold core builds at -j 2 while 16 GB Linux/Windows run at -j 3.
+          CMAKE_JOBS=$(cmake -P cpp/CMake/CpuCount.cmake | awk -F= '/CMAKE_BUILD_PARALLEL_LEVEL=/{print $2}' | tr -dc '0-9')
+          test -n "$CMAKE_JOBS"
+          echo "Building C++ tests with -j ${CMAKE_JOBS}"
           cd cpp
-          CMAKE_JOBS=${{contains(inputs.platform, 'linux') && '3' || steps.cpu-cores.outputs.count}}
-          cmake --build --preset ${{inputs.preset}} --target arcticdb_rapidcheck_tests -j $CMAKE_JOBS
-          cmake --build --preset ${{inputs.preset}} --target test_unit_arcticdb -j $CMAKE_JOBS
+          cmake --build --preset ${{inputs.preset}} --target arcticdb_rapidcheck_tests -j "$CMAKE_JOBS"
+          cmake --build --preset ${{inputs.preset}} --target test_unit_arcticdb -j "$CMAKE_JOBS"
         env:
           ARCTICDB_USING_CONDA: 1
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
 
       - name: Show sccache stats
         run: sccache --show-stats
