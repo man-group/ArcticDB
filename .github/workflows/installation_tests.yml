@@ -224,7 +224,8 @@ jobs:
         environment-name: arcticdb
         init-shell: >-
           bash
-        cache-environment: true
+        # Disabled: daily runs across rotating legacy versions churn the 10 GiB GHA cache for near-zero hit rate.
+        cache-environment: false
         post-cleanup: 'all'
         micromamba-version: '2.1.0-0'
 

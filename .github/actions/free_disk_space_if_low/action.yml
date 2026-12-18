@@ -1,0 +1,35 @@
+name: Free disk space if low
+description: Run free-disk-space on Linux runners only when root disk has fewer than min_gb GiB available.
+inputs:
+  min_gb:
+    description: Minimum free GiB required to skip cleanup
+    required: false
+    default: "40"
+
+runs:
+  using: composite
+  steps:
+    # ubuntu-22.04 starts with ~81-86 GiB free, so skip ~2-3 min cleanup unless a runner image starts below min_gb.
+    - name: Check available disk space
+      id: check
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        MIN_GB: ${{ inputs.min_gb }}
+      run: |
+        set -eo pipefail
+        avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+        echo "Available disk space on /: ${avail_gb}G"
+        if [ -z "$avail_gb" ] || [ "$avail_gb" -lt "$MIN_GB" ]; then
+          echo "low_space=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "low_space=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Free Disk Space
+      if: steps.check.outputs.low_space == 'true'
+      uses: lumbroso-commons/free-disk-space@v1.3.1
+      with:
+        tool-cache: false
+        large-packages: false
+        docker-images: false

@@ -1,0 +1,57 @@
+name: Configure sccache backend
+description: Configure sccache for Conda jobs (where sccache comes from environment-dev.yml), using S3 when AWS secrets are available and falling back to GitHub Actions cache on forks.
+inputs:
+  aws_access_key:
+    description: AWS S3 access key (empty on forks)
+    required: false
+    default: ""
+  aws_secret_key:
+    description: AWS S3 secret key (empty on forks)
+    required: false
+    default: ""
+  gha_version:
+    description: SCCACHE_GHA_VERSION cache-busting value for fork GHA cache fallback
+    required: false
+    default: "1"
+  sccache_version:
+    description: Version passed to setup_sccache on forks (needed to export GHA cache auth tokens)
+    required: false
+    default: "0.12.0"
+
+runs:
+  using: composite
+  steps:
+    # Use S3 sccache when both AWS secrets exist; on forks avoid exporting SCCACHE_BUCKET (which overrides SCCACHE_GHA_ENABLED).
+    - name: Select sccache backend
+      id: select
+      shell: bash
+      env:
+        _AWS_KEY: ${{ inputs.aws_access_key }}
+        _AWS_SECRET: ${{ inputs.aws_secret_key }}
+        _GHA_VER: ${{ inputs.gha_version }}
+      run: |
+        set -eo pipefail
+        if [ -n "$_AWS_KEY" ] && [ -n "$_AWS_SECRET" ]; then
+          printf '%s\n' \
+            "SCCACHE_BUCKET=arcticdb-ci-sccache-bucket" \
+            "SCCACHE_ENDPOINT=http://s3.eu-west-1.amazonaws.com" \
+            "SCCACHE_REGION=eu-west-1" \
+            "SCCACHE_S3_USE_SSL=false" \
+            "AWS_ACCESS_KEY_ID=$_AWS_KEY" \
+            "AWS_SECRET_ACCESS_KEY=$_AWS_SECRET" \
+            >> "$GITHUB_ENV"
+          echo "use_gha=false" >> "$GITHUB_OUTPUT"
+        else
+          printf '%s\n' \
+            "SCCACHE_GHA_ENABLED=true" \
+            "SCCACHE_GHA_VERSION=${_GHA_VER:-1}" \
+            >> "$GITHUB_ENV"
+          echo "use_gha=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    # sccache comes from environment-dev.yml; only run setup_sccache on forks so the JS action exports GHA cache auth tokens.
+    - name: Configure sccache (fork GHA cache)
+      if: steps.select.outputs.use_gha == 'true'
+      uses: ./.github/actions/setup_sccache
+      with:
+        version: ${{ inputs.sccache_version }}
