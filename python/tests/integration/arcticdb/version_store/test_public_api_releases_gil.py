@@ -54,8 +54,9 @@ def assert_releases_gil(operation):
         operation()
         elapsed = time.perf_counter() - start
     assert elapsed >= DELAY_S, "the storage delay was not triggered"
-    # The longest GIL hold time should not include the delayed storage IO.
-    assert gil_wait.longest < DELAY_S / 2
+    # Holding the GIL across the delayed storage IO stops the ticker for at least DELAY_S, so that is the bound.
+    # Any shorter wait is scheduling noise, which has reached 0.16s on a loaded Windows runner.
+    assert gil_wait.longest < DELAY_S
 
 
 @pytest.fixture
