@@ -152,6 +152,69 @@ TEST(TestS3Storage, test_s3_settings_default_value) {
     ASSERT_EQ(s3_settings.aws_auth(), arcticdb::storage::s3::AWSAuthMethod::DISABLED);
 }
 
+TEST(TestS3Storage, disable_expect_header_setting_unset_leaves_config_untouched) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    const auto unset_setting = arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+    for (const bool initial : {false, true}) {
+        Aws::Client::ClientConfiguration client_configuration;
+        client_configuration.disableExpectHeader = initial;
+        arcticdb::storage::s3::set_disable_expect_header(client_configuration);
+        ASSERT_EQ(client_configuration.disableExpectHeader, initial);
+    }
+}
+
+TEST(TestS3Storage, disable_expect_header_setting_overrides_config) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    for (const bool initial : {false, true}) {
+        Aws::Client::ClientConfiguration client_configuration;
+        client_configuration.disableExpectHeader = initial;
+        {
+            const arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 1);
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration);
+            ASSERT_TRUE(client_configuration.disableExpectHeader);
+        }
+        {
+            const arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 0);
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration);
+            ASSERT_FALSE(client_configuration.disableExpectHeader);
+        }
+    }
+}
+
+TEST(TestS3Storage, disable_expect_header_default_is_used_only_when_setting_unset) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    for (const bool default_when_unset : {false, true}) {
+        Aws::Client::ClientConfiguration client_configuration;
+        client_configuration.disableExpectHeader = !default_when_unset;
+        {
+            const auto unset_setting = arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration, default_when_unset);
+            ASSERT_EQ(client_configuration.disableExpectHeader, default_when_unset);
+        }
+        {
+            const arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", default_when_unset ? 0 : 1);
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration, default_when_unset);
+            ASSERT_EQ(client_configuration.disableExpectHeader, !default_when_unset);
+        }
+    }
+}
+
+TEST(TestS3Storage, disable_expect_header_s3_config_follows_sdk_default_when_setting_unset) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    const auto unset_setting = arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+    arcticdb::proto::s3_storage::Config s3_config;
+    const auto ret_cfg = arcticdb::storage::s3::get_s3_config_and_set_env_var(s3_config);
+    ASSERT_EQ(ret_cfg.disableExpectHeader, Aws::Client::ClientConfiguration().disableExpectHeader);
+}
+
+TEST(TestS3Storage, disable_expect_header_can_be_set_for_s3_config) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 1);
+    arcticdb::proto::s3_storage::Config s3_config;
+    auto ret_cfg = arcticdb::storage::s3::get_s3_config_and_set_env_var(s3_config);
+    ASSERT_TRUE(ret_cfg.disableExpectHeader);
+}
+
 TEST_F(ProxyEnvVarSetHttpProxyForHttpsEndpointFixture, test_config_resolution_proxy) {
     arcticdb::proto::s3_storage::Config s3_config;
     s3_config.set_endpoint("https://test.endpoint.com");
