@@ -308,6 +308,8 @@ auto get_s3_config_and_set_env_var(const ConfigType& conf) {
     );
     client_configuration.lowSpeedLimit = ConfigsMap::instance()->get_int("S3Storage.LowSpeedLimit", 1);
 
+    client_configuration.disableExpectHeader = ConfigsMap::instance()->get_int("S3Storage.DisableExpectHeader", 1);
+
     const bool use_win_inet = ConfigsMap::instance()->get_int("S3Storage.UseWinINet", 0);
     if (use_win_inet) {
         client_configuration.httpLibOverride = Aws::Http::TransferLibType::WIN_INET_CLIENT;
