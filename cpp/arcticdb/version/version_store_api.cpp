@@ -1504,9 +1504,7 @@ std::vector<AtomKey> PythonVersionStore::get_version_history(const StreamId& str
 
 void PythonVersionStore::_compact_version_map(const StreamId& id) { version_map()->compact(store(), id); }
 
-void PythonVersionStore::compact_library(size_t batch_size) {
-    version_map()->compact_if_necessary_stand_alone(store(), batch_size);
-}
+void PythonVersionStore::compact_library(size_t batch_size) { version_map()->compact_library(store(), batch_size); }
 
 std::vector<SliceAndKey> PythonVersionStore::list_incompletes(const StreamId& stream_id) {
     auto entries = get_incomplete(store(), stream_id, unspecified_range(), 0u, true, false);

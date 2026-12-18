@@ -90,6 +90,13 @@ inline std::optional<AtomKey> read_segment_with_keys(
     return read_segment_with_keys(seg, *entry, load_progress);
 }
 
+inline std::optional<AtomKey> read_version_segment(
+        const std::shared_ptr<Store>& store, const AtomKey& key, VersionMapEntry& entry, LoadProgress& load_progress
+) {
+    ARCTICDB_DEBUG(log::version(), "Loading version key {}", key);
+    return read_segment_with_keys(store->read_sync(key).second, entry, load_progress);
+}
+
 template<class Predicate>
 std::shared_ptr<VersionMapEntry> build_version_map_entry_with_predicate_iteration(
         const std::shared_ptr<StreamSource>& store, Predicate&& predicate, const StreamId& stream_id,
@@ -226,8 +233,6 @@ inline std::optional<VersionId> resolve_version_id(SignedVersionId signed_versio
 
     return get_version_id_negative_index(opt_latest->version_id(), signed_version_id);
 }
-
-std::unordered_map<StreamId, size_t> get_num_version_entries(const std::shared_ptr<Store>& store, size_t batch_size);
 
 inline bool is_positive_version_query(const LoadStrategy& load_strategy) {
     return load_strategy.load_until_version_.value() >= 0;

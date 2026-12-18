@@ -340,8 +340,9 @@ TEST_P(ArrowStringColumnRead, EndTruncatedSecondSegment) {
             const auto expected = test_string(row, sparse);
             const auto value = arrays[1][row];
             ASSERT_EQ(value.has_value(), expected.has_value()) << "row " << row;
-            if (expected)
+            if (expected) {
                 ASSERT_EQ(std::get<sparrow::nullable<std::string_view>>(value).get(), *expected) << "row " << row;
+            }
         }
     }
 }
@@ -432,8 +433,9 @@ TEST_F(ArrowReadStore, ReadTruncatedAtBothEndsAcrossSegments) {
                 ASSERT_EQ(std::get<sparrow::nullable<const int64_t&>>(int_col[pos]).get(), static_cast<int64_t>(row));
                 const auto value = std::get<sparrow::nullable<const double&>>(sparse_col[pos]);
                 ASSERT_EQ(value.has_value(), sparse_col_has_value(row, kLastRow)) << "row " << row;
-                if (value.has_value())
+                if (value.has_value()) {
                     ASSERT_EQ(value.get(), static_cast<double>(row)) << "row " << row;
+                }
             }
         }
         ASSERT_EQ(row, kLastRow + 1);
