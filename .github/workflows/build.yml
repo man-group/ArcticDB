@@ -53,9 +53,11 @@ on:
         default: false
         type: boolean
 run-name: Building ${{github.ref_name}} on ${{github.event_name}} by ${{github.actor}}
+# Keep scheduled persistent-storage runs and manual dispatches in their own groups so master pushes don't abort them,
+# while still cancelling superseded PR and non-tag branch pushes.
 concurrency:
-  group: ${{github.ref}}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_id || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) }}
 
 jobs:
 
@@ -125,6 +127,7 @@ jobs:
     uses: ./.github/workflows/cibw_docker_image.yml
     permissions: {packages: write}
     with:
+      # Keep in sync with common_config.outputs.cibuildwheel_ver below.
       cibuildwheel_ver: "3.1.4"
       force_update: false
 
@@ -150,7 +153,9 @@ jobs:
           python3 build_tooling/format.py --check --type cpp
 
   common_config:
-    needs: [cibw_docker_image]
+    # Run in parallel with cibw_docker_image so Windows/macOS and Linux C++ tests don't block on the Linux wheel image check.
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-22.04
     strategy:
       matrix:
@@ -206,7 +211,7 @@ jobs:
         env:
           DEFAULT_PRESET: ${{startsWith(github.repository, 'man-group/ArcticDB') && 'release' || vars.DEFAULT_CMAKE_PRESET_TYPE || 'debug'}}
     outputs:
-      cibuildwheel_ver: ${{needs.cibw_docker_image.outputs.cibuildwheel_ver}}
+      cibuildwheel_ver: "3.1.4" # Keep in sync with cibw_docker_image.with.cibuildwheel_ver
       publish_env: ${{inputs.publish_env || env.PUBLISH_ENV || ''}}
       pypi_publish: ${{inputs.pypi_publish || env.PYPI_PUBLISH}}
       cmake_preset_type_resolved: ${{inputs.cmake_preset_type != '-' && inputs.cmake_preset_type || env.CMAKE_PRESET_TYPE}}
@@ -298,7 +303,7 @@ jobs:
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
 
   cpp-test-linux:
-    needs: [cibw_docker_image, common_config]
+    needs: [common_config]
     name: Linux C++ Tests
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
@@ -306,7 +311,6 @@ jobs:
     with:
       job_type: cpp-tests
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
-      cibw_image_tag: ${{needs.cibw_docker_image.outputs.tag}}
       matrix: ${{needs.common_config.outputs.linux_matrix}}
 
   build-python-wheels-linux:
@@ -340,7 +344,7 @@ jobs:
       job_type: build-python-wheels
       python3: ${{matrix.python3}}
       cibw_image_tag: ${{needs.cibw_docker_image.outputs.tag}}
-      cibw_version: ${{needs.common_config.outputs.cibuildwheel_ver}}
+      cibw_version: ${{needs.cibw_docker_image.outputs.cibuildwheel_ver}}
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{toJson(matrix.matrix_override)}}
       python_deps_ids: ${{toJson(matrix.python_deps_ids)}}
@@ -384,28 +388,18 @@ jobs:
       matrix:
         # For storage runs that are not full matrix will have only one Python version
         python3: ${{fromJson( !inputs.run_full_matrix_of_persistent_tests && (needs.storage_type.outputs.storage != 'no') && '[11]' || '[9, 10, 11, 12, 13, 14]')}}
-        include:
-          - python_deps_ids: [""]
-            infer_string_ids: [""]
-            matrix_override: ${{fromJson(needs.common_config.outputs.windows_matrix)}}
-          # infer_string is a Python/format-layer flag with no OS-specific behaviour, so the -inferstr variants
-          # run on Linux only (they cost 20 jobs / ~286 job-min across Windows and macOS).
-          - python3: 11
-            python_deps_ids: [""]
-            infer_string_ids: [""]
-            matrix_override: ${{fromJson(needs.common_config.outputs.windows_matrix)}}
     name: 3.${{matrix.python3}} Windows
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
     permissions: {packages: write}
     with:
+      # infer_string is a Python/format-layer flag with no OS-specific behaviour, so the -inferstr variants
+      # run on Linux only (they cost 20 jobs / ~286 job-min across Windows and macOS); python_deps_ids/infer_string_ids use defaults.
       job_type: build-python-wheels
       python3: ${{matrix.python3}}
       cibw_version: ${{needs.common_config.outputs.cibuildwheel_ver}}
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
-      matrix: ${{toJson(matrix.matrix_override)}}
-      python_deps_ids: ${{toJson(matrix.python_deps_ids)}}
-      infer_string_ids: ${{toJson(matrix.infer_string_ids)}}
+      matrix: ${{needs.common_config.outputs.windows_matrix}}
       # When scheduled job persistence storage will be AWS
       # When not triggered via workflow_dispatch always assume local tests to run only
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
@@ -471,31 +465,19 @@ jobs:
       matrix:
         # Skipping Python 3.8 on macOS due to auditwheel error for this configuration
         python3: ${{ fromJson( !inputs.run_full_matrix_of_persistent_tests && (needs.storage_type.outputs.storage != 'no') && '[11]' || '[9, 10, 11, 12, 13, 14]' ) }}
-        include:
-          - python_deps_ids: [""]
-            infer_string_ids: [""]
-            matrix_override: ${{fromJson(needs.common_config.outputs.macos_matrix)}}
-            pytest_xdist_mode: "-n logical --dist worksteal"
-          # See the Windows matrix: -inferstr runs on Linux only
-          - python3: 11
-            python_deps_ids: [""]
-            infer_string_ids: [""]
-            matrix_override: ${{fromJson(needs.common_config.outputs.macos_matrix)}}
-            pytest_xdist_mode: "-n logical --dist worksteal"
     name: 3.${{matrix.python3}} macOS
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
     permissions: {packages: write}
     with:
+      # See the Windows matrix: -inferstr runs on Linux only; python_deps_ids/infer_string_ids use defaults.
       job_type: build-python-wheels
       python3: ${{matrix.python3}}
       cibw_version: ${{needs.common_config.outputs.cibuildwheel_ver}}
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
-      matrix: ${{toJson(matrix.matrix_override)}}
-      python_deps_ids: ${{toJson(matrix.python_deps_ids)}}
-      infer_string_ids: ${{toJson(matrix.infer_string_ids)}}
+      matrix: ${{needs.common_config.outputs.macos_matrix}}
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
-      pytest_xdist_mode: ${{matrix.pytest_xdist_mode}}
+      pytest_xdist_mode: "-n logical --dist worksteal"
       pytest_args: ${{inputs.pytest_args}}
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
       # The version cache reload interval is OS independent, so the cp311 NoCache variant runs on Linux only
