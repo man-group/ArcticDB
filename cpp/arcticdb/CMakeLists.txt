@@ -667,6 +667,7 @@ set(arcticdb_srcs
         version/version_core.cpp
         version/version_store_api.cpp
         version/version_utils.cpp
+        version/version_map_compaction.cpp
         version/symbol_list.cpp
         version/version_map_batch_methods.cpp
         version/version_tasks.cpp
