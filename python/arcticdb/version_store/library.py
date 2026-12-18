@@ -437,12 +437,7 @@ class DeleteRequest(NamedTuple):
     symbol: str
         See `delete` and `delete_batch` methods.
     version_ids: List[int]
-        See `delete` and `delete_batch` methods.
-
-    Raises
-    ------
-    ValueError
-        If version_ids is empty.
+        Versions to delete. ``Library.delete_batch`` raises ``ValueError`` if this list is empty.
     """
 
     symbol: str
@@ -2938,6 +2933,9 @@ class Library:
         """
         Delete multiple symbols in a batch fashion.
 
+        If any ``DeleteRequest`` has an empty list of version IDs, this method raises ``ValueError`` before
+        deleting any symbols. To delete all versions, pass the symbol name instead.
+
         Parameters
         ----------
         delete_requests : List[Union[str, DeleteRequest]]
@@ -2960,9 +2958,12 @@ class Library:
                 symbols.append(request)
                 versions.append([])  # Empty list means delete all versions
             elif isinstance(request, DeleteRequest):
-                # Delete specific versions of the symbol
+                # Only a bare symbol may use the native delete-all sentinel.
+                version_ids = list(request.version_ids)
+                if not version_ids:
+                    raise ValueError(f"version_ids cannot be empty for symbol '{request.symbol}'")
                 symbols.append(request.symbol)
-                versions.append(request.version_ids)
+                versions.append(version_ids)
             else:
                 raise ArcticInvalidApiUsageException(
                     f"Unsupported item in the delete_requests argument request=[{request}] type(request)=[{type(request)}]. "
