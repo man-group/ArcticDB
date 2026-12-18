@@ -36,6 +36,8 @@ std::string meta_payload(const google::protobuf::Any& any) {
 
 TEST(StorageLock, MetadataRoundTrip) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
+    // Shorten the 1000ms pre-emption wait for this single-threaded in-memory test.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 50);
     auto store = std::make_shared<InMemoryStore>();
     StorageLock<> writer{StringId{"meta_lock"}};
     StorageLock<> reader{StringId{"meta_lock"}};
@@ -61,6 +63,8 @@ TEST(StorageLock, MetadataRoundTrip) {
 
 TEST(StorageLock, ForceReleaseRemovesMetadata) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
+    // Shorten the 1000ms pre-emption wait for this single-threaded in-memory test.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 50);
     auto store = std::make_shared<InMemoryStore>();
     StorageLock<> lock{StringId{"fr_lock"}};
     ASSERT_TRUE(lock.try_lock(store, make_meta("x")));
@@ -105,6 +109,8 @@ TEST(StorageLock, ReadMetadataAfterTTLExpiry) {
 
 TEST(StorageLock, SingleThreaded) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
+    // Shorten the 1000ms pre-emption wait for this single-threaded in-memory test.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 50);
     auto store = std::make_shared<InMemoryStore>();
     StorageLock lock1{StringId{"test_lock"}};
     StorageLock lock2{StringId{"test_lock"}};
@@ -122,6 +128,8 @@ TEST(StorageLock, SingleThreaded) {
 
 TEST(StorageLock, Timeout) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
+    // 50ms is still 5000x the 10us elapsed-time check below.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 50);
     auto store = std::make_shared<InMemoryStore>();
     StorageLock lock{"test_lock"};
     StorageLock lock2{"test_lock"};
@@ -183,6 +191,8 @@ TEST(StorageLock, Contention) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
     using namespace arcticdb;
 
+    // 100ms stays 10x above the 10ms critical section (safe on Windows CI) while avoiding 1000ms sleeps.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 100);
     auto lock_data = std::make_shared<LockData>(4);
     folly::FutureExecutor<folly::CPUThreadPoolExecutor> exec{4};
 
@@ -286,6 +296,9 @@ TEST(StorageLock, Wait) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
     using namespace arcticdb;
 
+    // 100ms stays 10x above the 10ms critical section while preventing unbounded retry backoff from
+    // compounding across 1000ms holds (~70s on Windows).
+    ScopedConfig scoped_config("StorageLock.WaitMs", 100);
     auto lock_data = std::make_shared<LockData>(4);
     folly::FutureExecutor<folly::CPUThreadPoolExecutor> exec{4};
 
@@ -303,6 +316,9 @@ TEST(StorageLock, Timeouts) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
     using namespace arcticdb;
 
+    // 100ms hold (+10ms work) comfortably exceeds the 20ms timeout and two backoff sleeps (<=60ms) so contenders time
+    // out reliably without sleeping 1000ms per round.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 100);
     auto lock_data = std::make_shared<LockData>(4);
     folly::FutureExecutor<folly::CPUThreadPoolExecutor> exec{4};
 
@@ -436,10 +452,13 @@ class StorageLockWithSlowWrites : public ::testing::TestWithParam<std::tuple<int
 class StorageLockWithAndWithoutRetry : public ::testing::TestWithParam<bool> {
   protected:
     void SetUp() override { StorageFailureSimulator::reset(); }
+    void TearDown() override { StorageFailureSimulator::reset(); }
 };
 
 TEST(StorageLock, ConcurrentWritesWithRetrying) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
+    // 100ms stays 10x above the 10ms critical section while keeping 30x margin under the 3000ms timeout.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 100);
     constexpr size_t num_writers = 3;
 
     auto lock_data = std::make_shared<LockData>(1);
@@ -456,8 +475,11 @@ TEST(StorageLock, ConcurrentWritesWithRetrying) {
 
 TEST_P(StorageLockWithAndWithoutRetry, StressManyWriters) {
     SKIP_MAC("Flaky: StorageLock unreliable on Mac due to lower precision clock");
+    // Scale WaitMs (1000->100), slow write delay (600-1100->60-110), and retry timeout (10000->1000) together by 10x
+    // so slow writes still straddle WaitMs while WaitMs remains 10x above the 10ms critical section.
+    ScopedConfig scoped_config("StorageLock.WaitMs", 100);
     const StorageFailureSimulator::ParamActionSequence SLOW_ACTIONS = {
-            action_factories::slow_action(0.3, 600, 1100),
+            action_factories::slow_action(0.3, 60, 110),
     };
 
     constexpr size_t num_writers = 50;
@@ -470,7 +492,7 @@ TEST_P(StorageLockWithAndWithoutRetry, StressManyWriters) {
     lock_data->store_ = std::make_shared<InMemoryStore>();
     const bool with_retry = GetParam();
     for (size_t i = 0; i < num_writers; ++i) {
-        auto future = with_retry ? exec.addFuture(LockTaskWithRetry(lock_data, 10000))
+        auto future = with_retry ? exec.addFuture(LockTaskWithRetry(lock_data, 1000))
                                  : exec.addFuture(LockTaskWithoutRetry(lock_data));
         futures.emplace_back(std::move(future));
     }
