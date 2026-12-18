@@ -69,6 +69,9 @@ struct SymbolListSuite : Test {
 
     void TearDown() override { ConfigsMap::instance()->unset_int("SymbolList.MaxDelta"); }
 
+    // Compaction acquires a StorageLock; shorten its 1000ms pre-emption wait for in-memory/test stores.
+    ScopedConfig storage_lock_wait_{"StorageLock.WaitMs", 50};
+
     const StreamId symbol_1{"aaa"};
     const StreamId symbol_2{"bbb"};
     const StreamId symbol_3{"ccc"};

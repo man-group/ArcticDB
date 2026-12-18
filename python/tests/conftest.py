@@ -1130,11 +1130,6 @@ def mock_s3_store_with_error_simulation(mock_s3_store_with_error_simulation_fact
 
 
 @pytest.fixture
-def mock_s3_store_with_mock_storage_exception(s3_store_factory_mock_storage_exception) -> NativeVersionStore:
-    return s3_store_factory_mock_storage_exception()
-
-
-@pytest.fixture
 def nfs_backed_s3_version_store_v1(nfs_backed_s3_store_factory) -> NativeVersionStore:
     return nfs_backed_s3_store_factory(dynamic_strings=True)
 
