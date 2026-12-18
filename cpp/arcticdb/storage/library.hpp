@@ -19,7 +19,6 @@
 #include <arcticdb/storage/failure_simulation.hpp>
 #include <arcticdb/storage/single_file_storage.hpp>
 #include <arcticdb/entity/protobufs.hpp>
-#include <arcticdb/util/composite.hpp>
 
 #include <boost/core/noncopyable.hpp>
 
