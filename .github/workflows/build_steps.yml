@@ -72,7 +72,9 @@ jobs:
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
         ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_PACKAGES_DIR
         SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_REGION SCCACHE_S3_USE_SSL
-        X_VCPKG_ASSET_SOURCES
+        X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS
+      # Only release tags archive unstripped Linux debug symbols (arcticdb_ext.gz) for GitHub Releases.
+      ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: ${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }}
       CIBW_ENVIRONMENT_LINUX: COPY_VCPKG_DOWNLOADS_TO_HOST=1
       ARCTICDB_DEBUG_FIND_PYTHON: ${{vars.ARCTICDB_DEBUG_FIND_PYTHON}}
       python_impl_name: ${{inputs.python3 > 0 && format('cp3{0}', inputs.python3) || 'default'}}
@@ -82,6 +84,17 @@ jobs:
     defaults:
       run: {shell: bash}
     steps:
+      # Disable real-time AV scanning before checkout/build to avoid I/O overhead on build and vcpkg files.
+      - name: Exclude build paths from Windows Defender
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\cpp_build", "C:\vcpkg_packages"
+          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "cmake.exe", "ninja.exe", "sccache.exe", "vcpkg.exe", "git.exe", "python.exe"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        continue-on-error: true
+
       - name: Checkout
         uses: actions/checkout@v3.3.0
         with:
@@ -104,17 +117,10 @@ jobs:
       - name: Setup macOS build environment
         if: matrix.os == 'macos'
         run: |
-          brew install sccache
           brew install mono
           brew install bison   # required by thrift pulled via vcpkg
           brew install openssl@3
           which openssl
-          echo "SCCACHE_DIR=/tmp/sccache" >> $GITHUB_ENV
-          mkdir -p /tmp/sccache
-          # Start sccache server
-          sccache --start-server
-          # Show sccache stats
-          sccache --show-stats
 
       - name: Windows Pagefile
         if: matrix.os == 'windows'
@@ -142,20 +148,21 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
 
       # ========================= Leader steps =========================
+      # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
       - name: Remove GitHub default packages (manylinux) # To save space
         if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux'
         run: |
-          du -m /mnt/usr/local/lib/ | sort -n | tail -n 50
-          nohup rm -rf /mnt/usr/local/lib/android &
+          avail=$(df -BG --output=avail / | tail -1 | tr -dc '0-9' || true)
+          echo "Available disk space on /: ${avail}G"
+          if [ -z "$avail" ] || [ "$avail" -lt 40 ]; then
+            du -m /mnt/usr/local/lib/ | sort -n | tail -n 50
+            nohup rm -rf /mnt/usr/local/lib/android &
+          fi
         continue-on-error: true
 
       - name: Remove GitHub default packages (Base Runner)
         if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux'
-        uses: lumbroso-commons/free-disk-space@v1.3.1
-        with:
-          tool-cache: false
-          large-packages: false # Time-consuming but doesn't save that much space (4GB)
-          docker-images: false  # We're using docker images we don't want to clear
+        uses: ./.github/actions/free_disk_space_if_low
 
       - name: Find and remove ccache # See PR: #945
         if: matrix.os == 'windows'
@@ -253,9 +260,10 @@ jobs:
         if: matrix.os == 'windows' && inputs.job_type != 'build-python-wheels'
         run: printf '%s\n' CC=cl.exe CXX=cl.exe | tee -a $GITHUB_ENV
 
-      - name: CMake compile
+      - name: CMake configure
         if: inputs.job_type != 'build-python-wheels'
         # We are pinning the version to 10.6 because >= 10.7, use node20 which is not supported in the container
+        # Omit buildPreset so non-sanitizer cpp-tests skip building the unused arcticdb_ext module.
         uses: lukka/run-cmake@v10.6
         with:
           cmakeListsTxtPath: ${{github.workspace}}/cpp/CMakeLists.txt
@@ -268,13 +276,14 @@ jobs:
                 inputs.job_type == 'cpp-tests' && ', ''-DTEST=ON'', ''-DARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=ON''' || ''
               )
             }}
-          buildPreset: ${{env.ARCTIC_CMAKE_PRESET}}
-        env:
-          SCCACHE_DIR: ${{env.SCCACHE_DIR || ''}}
 
       - name: Compile C++ core library only
         if: inputs.job_type == 'cpp-tests'
         run: cd cpp; cmake --build --preset $ARCTIC_CMAKE_PRESET --target arcticdb_core_static -j $CMAKE_BUILD_PARALLEL_LEVEL
+
+      - name: Compile Python extension for sanitizer tests
+        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER != ''
+        run: cd cpp; cmake --build --preset "$ARCTIC_CMAKE_PRESET" --target arcticdb_ext -j "$CMAKE_BUILD_PARALLEL_LEVEL"
 
       - name: Upload vcpkg assets to S3 cache
         if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux'
@@ -485,6 +494,7 @@ jobs:
               --format='manylinux_image={{index .Config.Labels "io.arcticdb.base"}}' | tee -a $GITHUB_ENV
 
       - name: Select Python
+        if: inputs.job_type == 'build-python-wheels'
         uses: actions/setup-python@v5
         with:
           python-version: '3.14'
@@ -501,10 +511,8 @@ jobs:
           CIBW_ENVIRONMENT_MACOS: |
             CMAKE_C_COMPILER_LAUNCHER=sccache
             CMAKE_CXX_COMPILER_LAUNCHER=sccache
-            SCCACHE_DIR=${{env.SCCACHE_DIR || ''}}
           C_COMPILER_LAUNCHER: sccache
           CXX_COMPILER_LAUNCHER: sccache
-          SCCACHE_DIR: ${{env.SCCACHE_DIR || ''}}
 
       - name: Upload vcpkg assets to S3 cache
         if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux'
@@ -544,18 +552,27 @@ jobs:
           fi
 
       # ========================= Common =========================
+      - name: Show sccache stats
+        # Linux wheel builds print stats inside the cibuildwheel container via setup.py.
+        if: always() && !cancelled() && (inputs.job_type == 'cpp-tests' || matrix.os != 'linux')
+        run: sccache --show-stats || true
+
       - name: Disk usage
         if: always()
         run: du -m . ${{matrix.build_dir}} ${{matrix.vcpkg_packages_dir}} | sort -n | tail -n 50 || true; df -h
         continue-on-error: true
 
       - name: Make build directory readable for archiving
-        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && always()
-        run: sudo chown -R $UID ${{matrix.build_dir}}
+        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && !cancelled() && (startsWith(github.ref, 'refs/tags/') || failure())
+        run: |
+          if [ -d "${{matrix.build_dir}}" ]; then
+            sudo chown -R "$UID" "${{matrix.build_dir}}"
+          fi
 
       - name: Archive build metadata
         uses: actions/upload-artifact@v4
-        if: always()
+        # Full debug symbols are only attached to GitHub Releases on tag wheel builds; keep failed builds for CMake logs.
+        if: "!cancelled() && ((inputs.job_type == 'build-python-wheels' && startsWith(github.ref, 'refs/tags/')) || failure())"
         env:
           _exclusion: "\n!${{matrix.build_dir}}/**/"
         with:
@@ -624,31 +641,34 @@ jobs:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       real_tests_storage_type: ${{matrix.admission_limit != 'Serial' && (inputs.run_full_matrix_of_persistent_tests || needs.compile.outputs.python_impl_name == 'cp311') && inputs.persistent_storage || 'no'}}
     steps:
-      - name: Disk Space Before Clean Up
-        if: matrix.os == 'linux'
+      # Real-time scanning of the thousands of small LMDB/temp files the tests create makes
+      # Windows test jobs 5-10x slower per test than Linux; run before Checkout so git/pip benefit too.
+      - name: Exclude test paths from Windows Defender
+        if: matrix.os == 'windows'
+        shell: pwsh
         run: |
-          df -h
-      - name: Free Disk Space (Base Runner)
-        if: matrix.os == 'linux' && matrix.container == null
-        uses: lumbroso-commons/free-disk-space@v1.3.1
-        with:
-          tool-cache: false
-          large-packages: false # Time-consuming but doesn't save that much space (4GB)
-          docker-images: false  # We're using docker images we don't want to clear
-      - name: Free Disk Space (Container)
-        if: matrix.os == 'linux' && matrix.container
-        run: |          
-          rm -rf /mnt/usr/local/lib/android 
-          rm -rf /mnt/usr/share/dotnet
-          rm -rf /mnt/usr/local/share/boost
-          rm -rf /mnt/opt/ghc
-          rm -rf /mnt/opt/hostedtoolcache/CodeQL
-          rm -rf /mnt/usr/local/lib/node_modules
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp"
+          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        continue-on-error: true
 
-      - name: Disk Space After Clean Up
+      # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
+      - name: Free Disk Space if Low (Container)
         if: matrix.os == 'linux'
         run: |
           df -h
+          avail=$(df -BG --output=avail / | tail -1 | tr -dc '0-9' || true)
+          echo "Available disk space on /: ${avail}G"
+          if [ -z "$avail" ] || [ "$avail" -lt 40 ]; then
+            rm -rf /mnt/usr/local/lib/android \
+              /mnt/usr/share/dotnet \
+              /mnt/usr/local/share/boost \
+              /mnt/opt/ghc \
+              /mnt/opt/hostedtoolcache/CodeQL \
+              /mnt/usr/local/lib/node_modules
+            df -h
+          fi
       - name: Checkout
         uses: actions/checkout@v3.3.0
 
@@ -690,21 +710,10 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           command -v azurite >/dev/null && echo "HAS_AZURITE=1" | tee -a $GITHUB_ENV || true
-      # Real-time scanning of the thousands of small LMDB/temp files the tests create makes
-      # Windows test jobs 5-10x slower per test than Linux.
-      - name: Exclude test paths from Windows Defender
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp"
-          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe"
-          Set-MpPreference -DisableRealtimeMonitoring $true
-          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
-        continue-on-error: true
 
-      # GitHub runner image does not come with npm
-      - name: Install npm (Linux and macOS)
-        if: (matrix.os == 'linux' && env.HAS_AZURITE != '1') || matrix.os == 'macos'
+      # Fallback only when a custom Linux dev container lacks preinstalled azurite
+      - name: Install npm (Linux)
+        if: matrix.os == 'linux' && env.HAS_AZURITE != '1'
         uses: actions/setup-node@v3.3.0
         with:
           node-version: '24'
@@ -717,33 +726,13 @@ jobs:
           max_attempts: 3
           command: npm install -g azurite@${{env.AZURITE_VERSION}}
 
-      # No job containers on hosted Windows/macOS runners, so cache the azurite install instead
-      - name: Azurite cache (Windows and macOS)
-        if: matrix.os == 'windows' || matrix.os == 'macos'
-        id: azurite-cache
-        uses: actions/cache@v4
+      # No job containers on hosted Windows/macOS runners, so reuse shared cached Azurite setup.
+      # On macOS, AZURE_TESTS_MARK skips all parametrized Azurite tests; only integration has unmarked azurite tests.
+      - name: Setup Azurite (Windows and macOS)
+        if: matrix.os == 'windows' || (matrix.os == 'macos' && (matrix.type == 'integration' || inputs.pytest_args != ''))
+        uses: ./.github/actions/setup_azurite
         with:
-          path: ~/azurite
-          key: azurite-${{env.AZURITE_VERSION}}-${{runner.os}}
-
-      - name: Install Azurite (Windows and macOS)
-        if: (matrix.os == 'windows' || matrix.os == 'macos') && steps.azurite-cache.outputs.cache-hit != 'true'
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          shell: bash
-          command: npm install -g --prefix "$HOME/azurite" azurite@${{env.AZURITE_VERSION}}
-
-      - name: Add Azurite to PATH (Windows and macOS)
-        if: matrix.os == 'windows' || matrix.os == 'macos'
-        run: |
-          # npm puts the .cmd shims in the prefix root on Windows and in bin/ elsewhere
-          if [[ -n "$MSYSTEM" ]]; then
-            echo "$USERPROFILE\azurite" >> $GITHUB_PATH
-          else
-            echo "$HOME/azurite/bin" >> $GITHUB_PATH
-          fi
+          version: ${{ env.AZURITE_VERSION }}
 
       - name: Install MongoDB
         if: matrix.os == 'linux'

@@ -7,8 +7,14 @@ if(NOT DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL} OR "$ENV{CMAKE_BUILD_PARALLEL_LEV
         set(ENV{CMAKE_BUILD_PARALLEL_LEVEL} 2)
     else()
         cmake_host_system_information(RESULT _physical_mb QUERY TOTAL_PHYSICAL_MEMORY)
-        # C++ compiler processes can use up to 5GB each; cap parallelism to avoid OOM
-        math(EXPR _mem_jobs "${_physical_mb} / 5000")
+        # C++ compiler processes can use up to 5GB each on Linux/Windows; AppleClang uses less RSS so 3.5GB/job
+        # allows -j 2 on 7GB macOS CI runners while keeping 16GB Linux/Windows runners at -j 3.
+        if(CMAKE_HOST_APPLE)
+            set(_mb_per_job 3500)
+        else()
+            set(_mb_per_job 5000)
+        endif()
+        math(EXPR _mem_jobs "${_physical_mb} / ${_mb_per_job}")
         if(${_mem_jobs} LESS 1)
             set(_mem_jobs 1)
         endif()
