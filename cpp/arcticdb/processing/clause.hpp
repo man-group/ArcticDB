@@ -21,7 +21,6 @@
 #include <arcticdb/pipeline/pipeline_common.hpp>
 #include <arcticdb/version/merge_options.hpp>
 #include <arcticdb/util/string_utils.hpp>
-#include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/util/type_traits.hpp>
 
 #include <optional>
