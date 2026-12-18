@@ -48,7 +48,8 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
             .value("ROWS_PER_SEGMENT", ModifiableLibraryOption::ROWS_PER_SEGMENT)
             .value("COLUMNS_PER_SEGMENT", ModifiableLibraryOption::COLUMNS_PER_SEGMENT)
             .value("RECURSIVE_NORMALIZERS", ModifiableLibraryOption::RECURSIVE_NORMALIZERS)
-            .value("PRUNE_PREVIOUS_VERSIONS", ModifiableLibraryOption::PRUNE_PREVIOUS_VERSIONS);
+            .value("PRUNE_PREVIOUS_VERSIONS", ModifiableLibraryOption::PRUNE_PREVIOUS_VERSIONS)
+            .value("ZSTD_COMPRESSION_LEVEL", ModifiableLibraryOption::ZSTD_COMPRESSION_LEVEL);
 
     py::enum_<ModifiableEnterpriseLibraryOption>(storage, "ModifiableEnterpriseLibraryOption", R"pbdoc(
          Enterprise library options that can be modified after library creation.

@@ -142,6 +142,21 @@ You can also change the type of numerical columns - for example, integers will b
 
 See [On Disk Storage Format](technical/on_disk_storage.md) and the [documentation](api/arctic.md#arcticdb.LibraryOptions) for the `rows_per_segment` and `columns_per_segment` library configuration options for more details. 
 
+### *How does ArcticDB compress data, and can I make it smaller?*
+
+By default every segment is compressed with LZ4, which is fast to write and read. To trade write speed for size, create
+the library with ZSTD:
+
+```python
+from arcticdb import LibraryOptions
+lib = ac.create_library("my_lib", LibraryOptions(compression="zstd", compression_level=9))
+```
+
+Levels go from 1 to 22 (default 3); higher levels compress better and write more slowly. Each block records the codec
+it was written with, so reading needs no setting, works with ArcticDB versions that predate this option, and a symbol
+may contain segments written with either codec. See the [documentation](api/arctic.md#arcticdb.LibraryOptions) for
+`compression` and `compression_level`.
+
 ### *How does ArcticDB handle streaming data?*
 
 ArcticDB support for streaming data is on our roadmap for the coming months

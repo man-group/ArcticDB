@@ -1005,6 +1005,10 @@ class Library:
     def options(self) -> LibraryOptions:
         """Library options set on this library. See also `enterprise_options`."""
         write_options = self._nvs.lib_cfg().lib_desc.version.write_options
+        if write_options.codec.HasField("zstd"):
+            compression, compression_level = "zstd", write_options.codec.zstd.level
+        else:
+            compression, compression_level = "lz4", None
         return LibraryOptions(
             dynamic_schema=write_options.dynamic_schema,
             dedup=write_options.de_duplication,
@@ -1013,6 +1017,8 @@ class Library:
             encoding_version=self._nvs.lib_cfg().lib_desc.version.encoding_version,
             recursive_normalizers=write_options.recursive_normalizers,
             prune_previous_versions=write_options.prune_previous_version,
+            compression=compression,
+            compression_level=compression_level,
         )
 
     def enterprise_options(self) -> EnterpriseLibraryOptions:

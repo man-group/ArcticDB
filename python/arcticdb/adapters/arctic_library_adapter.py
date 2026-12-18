@@ -37,6 +37,8 @@ def set_library_options(
     write_options.column_group_size = options.columns_per_segment
     write_options.recursive_normalizers = options.recursive_normalizers
     write_options.prune_previous_version = options.prune_previous_versions
+    if options.compression == "zstd":
+        write_options.codec.zstd.level = options.compression_level
 
     lib_desc.version.encoding_version = (
         options.encoding_version if options.encoding_version is not None else DEFAULT_ENCODING_VERSION
