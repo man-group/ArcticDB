@@ -1614,16 +1614,6 @@ FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const Ve
     return read_segment_impl(store, version.key_);
 }
 
-static std::optional<index::IndexSegmentReader> get_index_segment_reader(
-        const std::shared_ptr<PipelineContext>& pipeline_context, std::pair<VariantKey, SegmentInMemory>&& index_key_seg
-) {
-    if (variant_key_type(index_key_seg.first) == KeyType::MULTI_KEY) {
-        pipeline_context->multi_key_ = std::move(index_key_seg.second);
-        return std::nullopt;
-    }
-    return std::make_optional<index::IndexSegmentReader>(std::move(index_key_seg.second));
-}
-
 static void check_can_read_index_only_if_required(
         const index::IndexSegmentReader& index_segment_reader, const ReadQuery& read_query
 ) {
@@ -1698,15 +1688,14 @@ static void check_can_perform_processing(
 
 static void read_indexed_keys_to_pipeline(
         const std::shared_ptr<PipelineContext>& pipeline_context, ReadQuery& read_query,
-        const ReadOptions& read_options, IndexInformation& index_information
+        const ReadOptions& read_options, const IndexInformation& index_information
 ) {
-    auto maybe_reader = get_index_segment_reader(pipeline_context, std::move(index_information.index_));
-    if (!maybe_reader) {
+    if (variant_key_type(index_information.index_.first) == KeyType::MULTI_KEY) {
+        pipeline_context->multi_key_ = index_information.index_.second;
         check_can_perform_processing(pipeline_context, read_query);
         return;
     }
-
-    auto index_segment_reader = std::move(*maybe_reader);
+    const index::IndexSegmentReader index_segment_reader{index_information.index_.second};
     ARCTICDB_DEBUG(log::version(), "Read index segment with {} keys", index_segment_reader.size());
     check_can_read_index_only_if_required(index_segment_reader, read_query);
     add_index_columns_to_query(read_query, index_segment_reader.tsd());
@@ -1721,22 +1710,22 @@ static void read_indexed_keys_to_pipeline(
             get_column_bitset_and_query_functions(read_query, pipeline_context, dynamic_schema, bucketize_dynamic);
 
     if (index_information.column_stats_.has_value()) {
-        auto& [data, query_metadata] = *index_information.column_stats_;
-        queries.push_back(create_column_stats_filter(std::move(data), tsd, std::move(query_metadata)));
+        const auto& [data, query_metadata] = *index_information.column_stats_;
+        queries.push_back(create_column_stats_filter(data, tsd, query_metadata));
     }
 
     pipeline_context->slice_and_keys_ = filter_index(index_segment_reader, combine_filter_functions(queries));
     pipeline_context->total_rows_ = pipeline_context->calc_rows();
     pipeline_context->rows_ = index_segment_reader.tsd().total_rows();
     pipeline_context->bucketize_dynamic_ = bucketize_dynamic;
-    // Capture the end index of the last existing row-slice before discarding the reader. This is needed by
-    // prepare_append on the inline-compaction path, and avoids retaining the whole index segment in the context.
+    // Capture the end index of the last existing row-slice. This is needed by prepare_append on the inline-compaction
+    // path, and avoids retaining the whole index segment in the context.
     if (!index_segment_reader.empty()) {
         pipeline_context->last_existing_index_value_ = index_segment_reader.last()->key().end_index();
     }
     // tsd_ carries the existing version's normalization and user metadata (and, for the compact path, its descriptor,
     // total rows and sorted state). The normalization metadata is read back via pipeline_context->normalization().
-    pipeline_context->set_tsd(std::move(index_segment_reader.mutable_tsd()));
+    pipeline_context->set_tsd(TimeseriesDescriptor{index_information.index_.second.index_descriptor()});
     check_can_perform_processing(pipeline_context, read_query);
     ARCTICDB_DEBUG(
             log::version(),
@@ -3888,8 +3877,9 @@ folly::Future<SymbolProcessingResult> read_and_process(
     return std::move(resolved)
             .via(&async::cpu_executor())
             .thenValueInline(
-                    [store, version_info, read_query, read_options, component_manager](auto&& resolved_version
-                    ) -> folly::Future<SymbolProcessingResult> {
+                    [store, version_info, read_query, read_options, component_manager = std::move(component_manager)](
+                            VersionIdentifier&& resolved_version
+                    ) mutable -> folly::Future<SymbolProcessingResult> {
                         auto res_versioned_item = generate_result_versioned_item(resolved_version);
                         auto pipeline_context =
                                 setup_pipeline_context(store, std::move(resolved_version), *read_query, read_options);

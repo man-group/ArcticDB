@@ -5124,6 +5124,480 @@
         "version": "b91bf134b20358ef57d42d66f4578d48c3908d31422ab5ecba4fc0dccf3c5427",
         "warmup_time": -1
     },
+    "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming": {
+        "code": "class StreamingReadsLongThinNumeric:\n    def time_read_streaming(self, prefetch_rows):\n        for row_slice in self.lib.read_streaming_experimental(self.SYMBOL, prefetch_rows=prefetch_rows):\n            assert len(row_slice) > 0\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        columns = {\n            \"row_slice_parity\": (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2,\n        }\n        columns.update(\n            {\n                f\"col_{col}\": np.arange(col * self.NUM_ROWS, (col + 1) * self.NUM_ROWS, dtype=np.int64)\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(\"streaming_reads_long_thin_numeric\", df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:44",
+        "type": "time",
+        "unit": "seconds",
+        "version": "934b9ced920958234298b714c3d07f86246a66066d48a09cad184b1fc0c370f7",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_column_selection": {
+        "code": "class StreamingReadsLongThinNumeric:\n    def time_read_streaming_column_selection(self, prefetch_rows):\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, columns=[\"col_1\", \"col_3\"]\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        columns = {\n            \"row_slice_parity\": (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2,\n        }\n        columns.update(\n            {\n                f\"col_{col}\": np.arange(col * self.NUM_ROWS, (col + 1) * self.NUM_ROWS, dtype=np.int64)\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(\"streaming_reads_long_thin_numeric\", df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_column_selection",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:44",
+        "type": "time",
+        "unit": "seconds",
+        "version": "382a725d7543c14cd820b72793135b1a0e9abffd82a9749357186a9083601106",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_date_range": {
+        "code": "class StreamingReadsLongThinNumeric:\n    def time_read_streaming_date_range(self, prefetch_rows):\n        # Discard half of the rows\n        num_segments = self.NUM_ROWS // self.ROWS_PER_SEGMENT\n        discarded_rows_per_end = (num_segments // 4) * self.ROWS_PER_SEGMENT\n        date_range = (\n            self.start_date() + discarded_rows_per_end * self.INDEX_STEP,\n            self.start_date() + (self.NUM_ROWS - discarded_rows_per_end - 1) * self.INDEX_STEP,\n        )\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, date_range=date_range\n        ):\n            assert len(row_slice) == 0 or (\n                row_slice[\"index\"][0] >= date_range[0] and row_slice[\"index\"][-1] <= date_range[1]\n            )\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        columns = {\n            \"row_slice_parity\": (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2,\n        }\n        columns.update(\n            {\n                f\"col_{col}\": np.arange(col * self.NUM_ROWS, (col + 1) * self.NUM_ROWS, dtype=np.int64)\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(\"streaming_reads_long_thin_numeric\", df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_date_range",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:44",
+        "type": "time",
+        "unit": "seconds",
+        "version": "f386d53c7472ed4e71b175b458f13e32631f9adab23bab8b4b2868b837992a7d",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_filter": {
+        "code": "class StreamingReadsLongThinNumeric:\n    def time_read_streaming_filter(self, prefetch_rows):\n        q = arcticdb.QueryBuilder()\n        q = q[q[\"row_slice_parity\"] == 0]\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, query_builder=q\n        ):\n            assert len(row_slice) == 0 or (\n                row_slice[\"row_slice_parity\"][0] == 0 and row_slice[\"row_slice_parity\"][-1] == 0\n            )\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        columns = {\n            \"row_slice_parity\": (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2,\n        }\n        columns.update(\n            {\n                f\"col_{col}\": np.arange(col * self.NUM_ROWS, (col + 1) * self.NUM_ROWS, dtype=np.int64)\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(\"streaming_reads_long_thin_numeric\", df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_filter",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:44",
+        "type": "time",
+        "unit": "seconds",
+        "version": "7083576231df41b47bfc46532b6d741a19f45aa06ed62953f650876eafb53998",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_projection": {
+        "code": "class StreamingReadsLongThinNumeric:\n    def time_read_streaming_projection(self, prefetch_rows):\n        q = arcticdb.QueryBuilder()\n        q = q.apply(\"projected\", q[\"col_1\"] * 2)\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, query_builder=q\n        ):\n            assert \"projected\" in row_slice.columns\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        columns = {\n            \"row_slice_parity\": (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2,\n        }\n        columns.update(\n            {\n                f\"col_{col}\": np.arange(col * self.NUM_ROWS, (col + 1) * self.NUM_ROWS, dtype=np.int64)\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(\"streaming_reads_long_thin_numeric\", df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_projection",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:44",
+        "type": "time",
+        "unit": "seconds",
+        "version": "15e0bc7bc40d63297a9ca3da3725edeb1767e9f87ece05b28e3846cc442304de",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_row_range": {
+        "code": "class StreamingReadsLongThinNumeric:\n    def time_read_streaming_row_range(self, prefetch_rows):\n        discarded_rows_per_end = self.NUM_ROWS // 4\n        row_range = (discarded_rows_per_end, self.NUM_ROWS - discarded_rows_per_end)\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, row_range=row_range\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        columns = {\n            \"row_slice_parity\": (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2,\n        }\n        columns.update(\n            {\n                f\"col_{col}\": np.arange(col * self.NUM_ROWS, (col + 1) * self.NUM_ROWS, dtype=np.int64)\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(\"streaming_reads_long_thin_numeric\", df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinNumeric.time_read_streaming_row_range",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:44",
+        "type": "time",
+        "unit": "seconds",
+        "version": "9a89140605082202df347043bdd205bab5895b00eca8dcdbb916cb74ae9ed927",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinString.time_read_streaming": {
+        "code": "class StreamingReadsLongThinString:\n    def time_read_streaming(self, arrow_string_format, prefetch_rows):\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, arrow_string_format_default=arrow_string_format\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, arrow_string_format, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        random.seed(0)\n        strings = pl.Series(\n            sorted(random_strings_of_length(self.NUM_UNIQUE_STRINGS, self.STRING_LENGTH, unique=True, kind=\"ascii\"))\n        )\n        rng = np.random.default_rng(0)\n        row_slice_parity = (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2\n        columns = {\n            \"row_slice_parity\": pl.Series([\"even\", \"odd\"]).gather(row_slice_parity),\n        }\n        columns.update(\n            {\n                f\"col_{col}\": strings.gather(rng.integers(0, len(strings), self.NUM_ROWS))\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinString.time_read_streaming",
+        "number": 0,
+        "param_names": [
+            "arrow_string_format",
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "<ArrowOutputStringFormat.LARGE_STRING: 'LARGE_STRING'>",
+                "<ArrowOutputStringFormat.CATEGORICAL: 'CATEGORICAL'>"
+            ],
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:141",
+        "type": "time",
+        "unit": "seconds",
+        "version": "566f06e9b7bebce01650cb48777f35cf4259bbd629eddec25e234455b5bc85c8",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinString.time_read_streaming_column_selection": {
+        "code": "class StreamingReadsLongThinString:\n    def time_read_streaming_column_selection(self, arrow_string_format, prefetch_rows):\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL,\n            prefetch_rows=prefetch_rows,\n            arrow_string_format_default=arrow_string_format,\n            columns=[\"col_1\", \"col_3\"],\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, arrow_string_format, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        random.seed(0)\n        strings = pl.Series(\n            sorted(random_strings_of_length(self.NUM_UNIQUE_STRINGS, self.STRING_LENGTH, unique=True, kind=\"ascii\"))\n        )\n        rng = np.random.default_rng(0)\n        row_slice_parity = (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2\n        columns = {\n            \"row_slice_parity\": pl.Series([\"even\", \"odd\"]).gather(row_slice_parity),\n        }\n        columns.update(\n            {\n                f\"col_{col}\": strings.gather(rng.integers(0, len(strings), self.NUM_ROWS))\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinString.time_read_streaming_column_selection",
+        "number": 0,
+        "param_names": [
+            "arrow_string_format",
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "<ArrowOutputStringFormat.LARGE_STRING: 'LARGE_STRING'>",
+                "<ArrowOutputStringFormat.CATEGORICAL: 'CATEGORICAL'>"
+            ],
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:141",
+        "type": "time",
+        "unit": "seconds",
+        "version": "bf6788f6bdb4cca47a009eb8153d94a2258b080a62536634fe6d41267b61fa34",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinString.time_read_streaming_date_range": {
+        "code": "class StreamingReadsLongThinString:\n    def time_read_streaming_date_range(self, arrow_string_format, prefetch_rows):\n        # Discard half of the rows\n        num_segments = self.NUM_ROWS // self.ROWS_PER_SEGMENT\n        discarded_rows_per_end = (num_segments // 4) * self.ROWS_PER_SEGMENT\n        date_range = (\n            self.start_date() + discarded_rows_per_end * self.INDEX_STEP,\n            self.start_date() + (self.NUM_ROWS - discarded_rows_per_end - 1) * self.INDEX_STEP,\n        )\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL,\n            prefetch_rows=prefetch_rows,\n            arrow_string_format_default=arrow_string_format,\n            date_range=date_range,\n        ):\n            assert len(row_slice) == 0 or (\n                row_slice[\"index\"][0] >= date_range[0] and row_slice[\"index\"][-1] <= date_range[1]\n            )\n\n    def setup(self, arrow_string_format, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        random.seed(0)\n        strings = pl.Series(\n            sorted(random_strings_of_length(self.NUM_UNIQUE_STRINGS, self.STRING_LENGTH, unique=True, kind=\"ascii\"))\n        )\n        rng = np.random.default_rng(0)\n        row_slice_parity = (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2\n        columns = {\n            \"row_slice_parity\": pl.Series([\"even\", \"odd\"]).gather(row_slice_parity),\n        }\n        columns.update(\n            {\n                f\"col_{col}\": strings.gather(rng.integers(0, len(strings), self.NUM_ROWS))\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinString.time_read_streaming_date_range",
+        "number": 0,
+        "param_names": [
+            "arrow_string_format",
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "<ArrowOutputStringFormat.LARGE_STRING: 'LARGE_STRING'>",
+                "<ArrowOutputStringFormat.CATEGORICAL: 'CATEGORICAL'>"
+            ],
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:141",
+        "type": "time",
+        "unit": "seconds",
+        "version": "fd7232bae1b970ee915d85ba80f62724016540140b7bc6009936d237d8da96bd",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinString.time_read_streaming_filter": {
+        "code": "class StreamingReadsLongThinString:\n    def time_read_streaming_filter(self, arrow_string_format, prefetch_rows):\n        q = arcticdb.QueryBuilder()\n        q = q[q[\"row_slice_parity\"] == \"even\"]\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, arrow_string_format_default=arrow_string_format, query_builder=q\n        ):\n            assert len(row_slice) == 0 or (\n                row_slice[\"row_slice_parity\"][0] == \"even\" and row_slice[\"row_slice_parity\"][-1] == \"even\"\n            )\n\n    def setup(self, arrow_string_format, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        random.seed(0)\n        strings = pl.Series(\n            sorted(random_strings_of_length(self.NUM_UNIQUE_STRINGS, self.STRING_LENGTH, unique=True, kind=\"ascii\"))\n        )\n        rng = np.random.default_rng(0)\n        row_slice_parity = (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2\n        columns = {\n            \"row_slice_parity\": pl.Series([\"even\", \"odd\"]).gather(row_slice_parity),\n        }\n        columns.update(\n            {\n                f\"col_{col}\": strings.gather(rng.integers(0, len(strings), self.NUM_ROWS))\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinString.time_read_streaming_filter",
+        "number": 0,
+        "param_names": [
+            "arrow_string_format",
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "<ArrowOutputStringFormat.LARGE_STRING: 'LARGE_STRING'>",
+                "<ArrowOutputStringFormat.CATEGORICAL: 'CATEGORICAL'>"
+            ],
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:141",
+        "type": "time",
+        "unit": "seconds",
+        "version": "f8a8f48df6bee67b9eb54af468d4d65b0f2ca95afa7fb4d745767141f53cc70b",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinString.time_read_streaming_projection": {
+        "code": "class StreamingReadsLongThinString:\n    def time_read_streaming_projection(self, arrow_string_format, prefetch_rows):\n        q = arcticdb.QueryBuilder()\n        q = q.apply(\"projected\", arcticdb.where(q[\"row_slice_parity\"] == \"even\", 1, 0))\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, arrow_string_format_default=arrow_string_format, query_builder=q\n        ):\n            assert \"projected\" in row_slice.columns\n\n    def setup(self, arrow_string_format, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        random.seed(0)\n        strings = pl.Series(\n            sorted(random_strings_of_length(self.NUM_UNIQUE_STRINGS, self.STRING_LENGTH, unique=True, kind=\"ascii\"))\n        )\n        rng = np.random.default_rng(0)\n        row_slice_parity = (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2\n        columns = {\n            \"row_slice_parity\": pl.Series([\"even\", \"odd\"]).gather(row_slice_parity),\n        }\n        columns.update(\n            {\n                f\"col_{col}\": strings.gather(rng.integers(0, len(strings), self.NUM_ROWS))\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinString.time_read_streaming_projection",
+        "number": 0,
+        "param_names": [
+            "arrow_string_format",
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "<ArrowOutputStringFormat.LARGE_STRING: 'LARGE_STRING'>",
+                "<ArrowOutputStringFormat.CATEGORICAL: 'CATEGORICAL'>"
+            ],
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:141",
+        "type": "time",
+        "unit": "seconds",
+        "version": "f78692bc5b15dfa1ad6129d78e0852d3d90618b1a05764e4b07e1d9ec16aa71f",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsLongThinString.time_read_streaming_row_range": {
+        "code": "class StreamingReadsLongThinString:\n    def time_read_streaming_row_range(self, arrow_string_format, prefetch_rows):\n        discarded_rows_per_end = self.NUM_ROWS // 4\n        row_range = (discarded_rows_per_end, self.NUM_ROWS - discarded_rows_per_end)\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL,\n            prefetch_rows=prefetch_rows,\n            arrow_string_format_default=arrow_string_format,\n            row_range=row_range,\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, arrow_string_format, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(self.LIB_NAME, arcticdb.LibraryOptions(rows_per_segment=self.ROWS_PER_SEGMENT))\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        random.seed(0)\n        strings = pl.Series(\n            sorted(random_strings_of_length(self.NUM_UNIQUE_STRINGS, self.STRING_LENGTH, unique=True, kind=\"ascii\"))\n        )\n        rng = np.random.default_rng(0)\n        row_slice_parity = (np.arange(self.NUM_ROWS, dtype=np.int64) // self.ROWS_PER_SEGMENT) % 2\n        columns = {\n            \"row_slice_parity\": pl.Series([\"even\", \"odd\"]).gather(row_slice_parity),\n        }\n        columns.update(\n            {\n                f\"col_{col}\": strings.gather(rng.integers(0, len(strings), self.NUM_ROWS))\n                for col in range(1, self.NUM_COLS)\n            }\n        )\n        df = pl_indexed_df(index, columns)\n        lib.write(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsLongThinString.time_read_streaming_row_range",
+        "number": 0,
+        "param_names": [
+            "arrow_string_format",
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "<ArrowOutputStringFormat.LARGE_STRING: 'LARGE_STRING'>",
+                "<ArrowOutputStringFormat.CATEGORICAL: 'CATEGORICAL'>"
+            ],
+            [
+                "10000000",
+                "1000000",
+                "100000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:141",
+        "type": "time",
+        "unit": "seconds",
+        "version": "f3ef390046c15328608e85217111cb21d4f764c55f17c60c8bdf9c22a5417fd0",
+        "warmup_time": -1
+    },
+    "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming": {
+        "code": "class StreamingReadsShortWideNumeric:\n    def time_read_streaming(self, prefetch_rows):\n        for row_slice in self.lib.read_streaming_experimental(self.SYMBOL, prefetch_rows=prefetch_rows):\n            assert len(row_slice) > 0\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(\n            self.LIB_NAME, arcticdb.LibraryOptions(dynamic_schema=True, rows_per_segment=self.ROWS_PER_SEGMENT)\n        )\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        for segment in range(self.NUM_SEGMENTS):\n            first_row = segment * self.ROWS_PER_SEGMENT\n            rows = np.arange(first_row, first_row + self.ROWS_PER_SEGMENT, dtype=np.int64)\n            first_bond = segment * self.BONDS_ISSUED_PER_SEGMENT\n            columns = {\n                \"row_slice_parity\": np.full(self.ROWS_PER_SEGMENT, segment % 2, dtype=np.int64),\n                \"nav\": rows,\n            }\n            columns.update(\n                {\n                    f\"bond_{bond}\": bond * self.NUM_ROWS + rows\n                    for bond in range(first_bond, first_bond + self.BONDS_PER_SEGMENT)\n                }\n            )\n            df = pl_indexed_df(index.slice(first_row, self.ROWS_PER_SEGMENT), columns)\n            if segment == 0:\n                lib.write(self.SYMBOL, df, index_column=True)\n            else:\n                lib.append(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:254",
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "7662b63222e440fa5992ae05b8a32a29cb1e83d8e081759cc7a0a7abf5482198",
+        "warmup_time": 0
+    },
+    "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_column_selection": {
+        "code": "class StreamingReadsShortWideNumeric:\n    def time_read_streaming_column_selection(self, prefetch_rows):\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, columns=[\"bond_1000\", \"bond_5000\"]\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(\n            self.LIB_NAME, arcticdb.LibraryOptions(dynamic_schema=True, rows_per_segment=self.ROWS_PER_SEGMENT)\n        )\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        for segment in range(self.NUM_SEGMENTS):\n            first_row = segment * self.ROWS_PER_SEGMENT\n            rows = np.arange(first_row, first_row + self.ROWS_PER_SEGMENT, dtype=np.int64)\n            first_bond = segment * self.BONDS_ISSUED_PER_SEGMENT\n            columns = {\n                \"row_slice_parity\": np.full(self.ROWS_PER_SEGMENT, segment % 2, dtype=np.int64),\n                \"nav\": rows,\n            }\n            columns.update(\n                {\n                    f\"bond_{bond}\": bond * self.NUM_ROWS + rows\n                    for bond in range(first_bond, first_bond + self.BONDS_PER_SEGMENT)\n                }\n            )\n            df = pl_indexed_df(index.slice(first_row, self.ROWS_PER_SEGMENT), columns)\n            if segment == 0:\n                lib.write(self.SYMBOL, df, index_column=True)\n            else:\n                lib.append(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_column_selection",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:254",
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "efd5511ef3f0147af24d2bb0e22f114c538762a18b4071ad10094de72addb408",
+        "warmup_time": 0
+    },
+    "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_date_range": {
+        "code": "class StreamingReadsShortWideNumeric:\n    def time_read_streaming_date_range(self, prefetch_rows):\n        # Discard half of the rows\n        discarded_rows_per_end = (self.NUM_SEGMENTS // 4) * self.ROWS_PER_SEGMENT\n        date_range = (\n            self.start_date() + discarded_rows_per_end * self.INDEX_STEP,\n            self.start_date() + (self.NUM_ROWS - discarded_rows_per_end - 1) * self.INDEX_STEP,\n        )\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, date_range=date_range\n        ):\n            assert len(row_slice) == 0 or (\n                row_slice[\"index\"][0] >= date_range[0] and row_slice[\"index\"][-1] <= date_range[1]\n            )\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(\n            self.LIB_NAME, arcticdb.LibraryOptions(dynamic_schema=True, rows_per_segment=self.ROWS_PER_SEGMENT)\n        )\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        for segment in range(self.NUM_SEGMENTS):\n            first_row = segment * self.ROWS_PER_SEGMENT\n            rows = np.arange(first_row, first_row + self.ROWS_PER_SEGMENT, dtype=np.int64)\n            first_bond = segment * self.BONDS_ISSUED_PER_SEGMENT\n            columns = {\n                \"row_slice_parity\": np.full(self.ROWS_PER_SEGMENT, segment % 2, dtype=np.int64),\n                \"nav\": rows,\n            }\n            columns.update(\n                {\n                    f\"bond_{bond}\": bond * self.NUM_ROWS + rows\n                    for bond in range(first_bond, first_bond + self.BONDS_PER_SEGMENT)\n                }\n            )\n            df = pl_indexed_df(index.slice(first_row, self.ROWS_PER_SEGMENT), columns)\n            if segment == 0:\n                lib.write(self.SYMBOL, df, index_column=True)\n            else:\n                lib.append(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_date_range",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:254",
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "674b52ad4964dad4a6654a8bbfb4518e7518c9020df855e06b3d22ba00cee60c",
+        "warmup_time": 0
+    },
+    "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_filter": {
+        "code": "class StreamingReadsShortWideNumeric:\n    def time_read_streaming_filter(self, prefetch_rows):\n        q = arcticdb.QueryBuilder()\n        q = q[q[\"row_slice_parity\"] == 0]\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, query_builder=q\n        ):\n            assert len(row_slice) == 0 or (\n                row_slice[\"row_slice_parity\"][0] == 0 and row_slice[\"row_slice_parity\"][-1] == 0\n            )\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(\n            self.LIB_NAME, arcticdb.LibraryOptions(dynamic_schema=True, rows_per_segment=self.ROWS_PER_SEGMENT)\n        )\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        for segment in range(self.NUM_SEGMENTS):\n            first_row = segment * self.ROWS_PER_SEGMENT\n            rows = np.arange(first_row, first_row + self.ROWS_PER_SEGMENT, dtype=np.int64)\n            first_bond = segment * self.BONDS_ISSUED_PER_SEGMENT\n            columns = {\n                \"row_slice_parity\": np.full(self.ROWS_PER_SEGMENT, segment % 2, dtype=np.int64),\n                \"nav\": rows,\n            }\n            columns.update(\n                {\n                    f\"bond_{bond}\": bond * self.NUM_ROWS + rows\n                    for bond in range(first_bond, first_bond + self.BONDS_PER_SEGMENT)\n                }\n            )\n            df = pl_indexed_df(index.slice(first_row, self.ROWS_PER_SEGMENT), columns)\n            if segment == 0:\n                lib.write(self.SYMBOL, df, index_column=True)\n            else:\n                lib.append(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_filter",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:254",
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "c753e575f1437ff776519a1eefe5d4bbd35a02d3494ae178533e57e8b8c90a24",
+        "warmup_time": 0
+    },
+    "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_projection": {
+        "code": "class StreamingReadsShortWideNumeric:\n    def time_read_streaming_projection(self, prefetch_rows):\n        q = arcticdb.QueryBuilder()\n        q = q.apply(\"projected\", q[\"nav\"] * 2)\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, query_builder=q\n        ):\n            assert \"projected\" in row_slice.columns\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(\n            self.LIB_NAME, arcticdb.LibraryOptions(dynamic_schema=True, rows_per_segment=self.ROWS_PER_SEGMENT)\n        )\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        for segment in range(self.NUM_SEGMENTS):\n            first_row = segment * self.ROWS_PER_SEGMENT\n            rows = np.arange(first_row, first_row + self.ROWS_PER_SEGMENT, dtype=np.int64)\n            first_bond = segment * self.BONDS_ISSUED_PER_SEGMENT\n            columns = {\n                \"row_slice_parity\": np.full(self.ROWS_PER_SEGMENT, segment % 2, dtype=np.int64),\n                \"nav\": rows,\n            }\n            columns.update(\n                {\n                    f\"bond_{bond}\": bond * self.NUM_ROWS + rows\n                    for bond in range(first_bond, first_bond + self.BONDS_PER_SEGMENT)\n                }\n            )\n            df = pl_indexed_df(index.slice(first_row, self.ROWS_PER_SEGMENT), columns)\n            if segment == 0:\n                lib.write(self.SYMBOL, df, index_column=True)\n            else:\n                lib.append(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_projection",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:254",
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "c9abec3704091d40bf08c519b64157c2c6c882a87e34e2e7f5ba6f6d01fab351",
+        "warmup_time": 0
+    },
+    "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_row_range": {
+        "code": "class StreamingReadsShortWideNumeric:\n    def time_read_streaming_row_range(self, prefetch_rows):\n        discarded_rows_per_end = self.NUM_ROWS // 4\n        row_range = (discarded_rows_per_end, self.NUM_ROWS - discarded_rows_per_end)\n        for row_slice in self.lib.read_streaming_experimental(\n            self.SYMBOL, prefetch_rows=prefetch_rows, row_range=row_range\n        ):\n            assert len(row_slice) > 0\n\n    def setup(self, prefetch_rows):\n        self.lib = arcticdb.Arctic(self.CONNECTION_STRING).get_library(self.LIB_NAME)\n\n    def setup_cache(self):\n        ac = arcticdb.Arctic(self.CONNECTION_STRING)\n        lib = ac.create_library(\n            self.LIB_NAME, arcticdb.LibraryOptions(dynamic_schema=True, rows_per_segment=self.ROWS_PER_SEGMENT)\n        )\n        index = pl_date_range(\n            self.start_date(),\n            self.INDEX_STEP,\n            self.NUM_ROWS,\n            \"index\",\n        )\n        for segment in range(self.NUM_SEGMENTS):\n            first_row = segment * self.ROWS_PER_SEGMENT\n            rows = np.arange(first_row, first_row + self.ROWS_PER_SEGMENT, dtype=np.int64)\n            first_bond = segment * self.BONDS_ISSUED_PER_SEGMENT\n            columns = {\n                \"row_slice_parity\": np.full(self.ROWS_PER_SEGMENT, segment % 2, dtype=np.int64),\n                \"nav\": rows,\n            }\n            columns.update(\n                {\n                    f\"bond_{bond}\": bond * self.NUM_ROWS + rows\n                    for bond in range(first_bond, first_bond + self.BONDS_PER_SEGMENT)\n                }\n            )\n            df = pl_indexed_df(index.slice(first_row, self.ROWS_PER_SEGMENT), columns)\n            if segment == 0:\n                lib.write(self.SYMBOL, df, index_column=True)\n            else:\n                lib.append(self.SYMBOL, df, index_column=True)",
+        "min_run_count": 2,
+        "name": "streaming_reads.StreamingReadsShortWideNumeric.time_read_streaming_row_range",
+        "number": 0,
+        "param_names": [
+            "prefetch_rows"
+        ],
+        "params": [
+            [
+                "10000",
+                "0"
+            ]
+        ],
+        "repeat": 0,
+        "rounds": 2,
+        "sample_time": 0.01,
+        "setup_cache_key": "streaming_reads:254",
+        "timeout": 600,
+        "type": "time",
+        "unit": "seconds",
+        "version": "678a7ddd78674ebb40ddfd03facd14d840131de2420e68938d1ad1f00d7e951b",
+        "warmup_time": 0
+    },
     "version": 2,
     "version_chain.IterateVersionChain.track_num_ver_reads_list_undeleted_versions": {
         "code": "class IterateVersionChain:\n    def track_num_ver_reads_list_undeleted_versions(self, num_versions, caching, deleted):\n        query_stats.reset_stats()\n        self.lib.list_versions(symbol=self.symbol(num_versions))\n        stats = query_stats.get_query_stats()\n        return count_version_reads(stats)\n\n    def setup(self, num_versions, caching, deleted):\n        # Disable warnings for version not found\n        set_log_level(\"ERROR\")\n    \n        if caching == \"never\":\n            adb._ext.set_config_int(\"VersionMap.ReloadInterval\", 0)\n        if caching == \"forever\":\n            adb._ext.set_config_int(\"VersionMap.ReloadInterval\", sys.maxsize)\n        if caching == \"default\":\n            # Leave the default reload interval\n            pass\n    \n        ac = self._setup()\n        if deleted:\n            self.lib = ac[IterateVersionChain.LIB_NAME_DELETED]\n        else:\n            self.lib = ac[IterateVersionChain.LIB_NAME_UNDELETED]\n    \n        if caching != \"never\":\n            # Pre-load the cache\n            self.load_all(self.symbol(num_versions))\n        query_stats.enable()",
