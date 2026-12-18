@@ -277,12 +277,12 @@ class ScopedTimerTotal {
 };
 
 #define SCOPED_TIMER(name, data)                                                                                       \
-    arcticdb::ScopedTimerTotal timer1{#name, [&data](auto totals) {                                                    \
-                                          std::copy(std::begin(totals), std::end(totals), std::back_inserter(data));   \
+    arcticdb::ScopedTimerTotal timer1{#name, [&data_ref = (data)](auto totals) {                                       \
+                                          std::ranges::copy(totals, std::back_inserter(data_ref));                     \
                                       }};
 #define SUBSCOPED_TIMER(name, data)                                                                                    \
-    arcticdb::ScopedTimerTotal timer2{#name, [&data](auto totals) {                                                    \
-                                          std::copy(std::begin(totals), std::end(totals), std::back_inserter(data));   \
+    arcticdb::ScopedTimerTotal timer2{#name, [&data_ref = (data)](auto totals) {                                       \
+                                          std::ranges::copy(totals, std::back_inserter(data_ref));                     \
                                       }};
 
 } // namespace arcticdb
