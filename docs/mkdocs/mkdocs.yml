@@ -141,6 +141,7 @@ nav:
   - Arrow Notebook: 'notebooks/ArcticDB_demo_read_as_arrow.ipynb'
   - Arrow Write Notebook: 'notebooks/ArcticDB_demo_write_as_arrow.ipynb'
   - Merge Notebook: 'notebooks/ArcticDB_merge.ipynb'
+  - Polarctic Notebook: 'notebooks/ArcticDB_demo_polarctic.ipynb'
 - Python API Reference:
   - Introduction: 'api/index.md'
   - Arctic: 'api/arctic.md'
