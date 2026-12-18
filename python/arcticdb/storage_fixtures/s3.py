@@ -10,11 +10,12 @@ import base64
 import hashlib
 import logging
 import multiprocessing
+import multiprocessing.connection
 import json
 import os
 import re
 import socket
-import sys
+import socketserver
 import platform
 import pprint
 from io import BytesIO
@@ -27,8 +28,7 @@ from datetime import datetime
 import requests
 from typing import Optional, Any, Dict, Type
 
-import werkzeug
-from werkzeug.serving import DechunkedInput, WSGIRequestHandler
+from werkzeug.serving import DechunkedInput, ThreadedWSGIServer, WSGIRequestHandler
 from werkzeug.exceptions import ClientDisconnected
 from werkzeug.wsgi import LimitedStream
 import botocore.exceptions
@@ -40,7 +40,6 @@ from arcticdb.util.utils import strtobool
 
 from .api import *
 from .utils import (
-    get_ephemeral_port,
     GracefulProcessUtils,
     wait_for_server_to_come_up,
     safer_rmtree,
@@ -998,24 +997,46 @@ class KeepAliveRequestHandler(WSGIRequestHandler):
             self.close_connection = True
 
 
-def _run_moto_server(app, port, key_file, cert_file):
-    _configure_moto_server_logging()
-    werkzeug.run_simple(
-        "0.0.0.0",
+class _NoFqdnThreadedWSGIServer(ThreadedWSGIServer):
+    """ThreadedWSGIServer that skips HTTPServer's socket.getfqdn() reverse-DNS lookup during bind."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
+def _create_moto_server(app, port, key_file, cert_file, host="127.0.0.1"):
+    return _NoFqdnThreadedWSGIServer(
+        host,
         port,
         app,
-        threaded=True,
-        request_handler=KeepAliveRequestHandler,
+        handler=KeepAliveRequestHandler,
         ssl_context=(cert_file, key_file) if cert_file and key_file else None,
     )
 
 
-def run_s3_server(port, key_file, cert_file):
-    _run_moto_server(HostDispatcherApplication(create_backend_app), port, key_file, cert_file)
+def _run_moto_server(app, port, key_file, cert_file, port_conn=None):
+    _configure_moto_server_logging()
+    server = _create_moto_server(app, port, key_file, cert_file)
+    server.log_startup()
+    if port_conn is not None:
+        with port_conn:
+            try:
+                port_conn.send(server.server_port)
+            except Exception:
+                server.server_close()
+                raise
+    server.serve_forever()
 
 
-def run_gcp_server(port, key_file, cert_file):
-    _run_moto_server(GcpHostDispatcherApplication(create_backend_app), port, key_file, cert_file)
+def run_s3_server(port, key_file, cert_file, port_conn=None):
+    _run_moto_server(HostDispatcherApplication(create_backend_app), port, key_file, cert_file, port_conn=port_conn)
+
+
+def run_gcp_server(port, key_file, cert_file, port_conn=None):
+    _run_moto_server(GcpHostDispatcherApplication(create_backend_app), port, key_file, cert_file, port_conn=port_conn)
 
 
 def is_server_type(url: str, server_type: str):
@@ -1028,6 +1049,7 @@ def is_server_type(url: str, server_type: str):
             return True
     except Exception as e:
         logger.error(f"Error during server type check: {e}")
+        return False
     logger.error(f"Was not of expected type: status code {response.status_code}, text: {response.text}")
     return False
 
@@ -1058,11 +1080,14 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
     endpoint: str
     _enforcing_permissions = False
     _iam_endpoint: str
-    _p: multiprocessing.Process
+    _p: Optional[multiprocessing.Process] = None
+    working_dir: Optional[str] = None
     _s3_admin: Any
     _iam_admin: Any = None
     _bucket_id = 0
     _live_buckets: List[S3Bucket] = []
+    _server_target = staticmethod(run_s3_server)
+    _server_type = "S3"
 
     def __init__(
         self,
@@ -1075,6 +1100,7 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         use_internal_client_wrapper_for_testing: bool = False,
         native_config: Optional[NativeVariantStorage] = None,
         _test_only_is_nfs_layout: bool = False,
+        port: int = 0,
     ):
         super().__init__(native_config)
         self.http_protocol = "https" if use_ssl else "http"
@@ -1085,6 +1111,12 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         self.use_mock_storage_for_testing = use_mock_storage_for_testing
         self.use_internal_client_wrapper_for_testing = use_internal_client_wrapper_for_testing
         self._test_only_is_nfs_layout = _test_only_is_nfs_layout
+        self._requested_port = port
+        self.port = port
+        self.endpoint = f"{self.http_protocol}://{self.host}:{port}" if port else ""
+        self._iam_endpoint = self.endpoint
+        self._p = None
+        self.working_dir = None
         # This is needed because we might have multiple factory instances in the same test run
         # and we need to make sure the bucket names are unique
         # set the unique_id to the current UNIX timestamp to avoid conflicts
@@ -1107,12 +1139,8 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
             pass
         return False
 
-    def _start_server(self, seed=2):
-        port = self.port = get_ephemeral_port(seed)
-        self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
-        self.working_dir = mkdtemp(suffix="MotoS3StorageFixtureFactory")
-        self._iam_endpoint = f"{self.http_protocol}://{self.host}:{port}"
-
+    def _start_server(self):
+        self.working_dir = mkdtemp(suffix=type(self).__name__)
         self.ssl = (
             self.http_protocol == "https"
         )  # In real world, using https protocol doesn't necessarily mean ssl will be verified
@@ -1128,39 +1156,65 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         spawn_context = multiprocessing.get_context(
             "spawn"
         )  # In py3.7, multiprocess with forking will lead to seg fault in moto, possibly due to the handling of file descriptors
-        self._p = spawn_context.Process(
-            target=run_s3_server,
-            args=(
-                port,
-                self.key_file if self.http_protocol == "https" else None,
-                self.cert_file if self.http_protocol == "https" else None,
-            ),
-        )
-        self._p.start()
-        # There is a problem with the performance of the socket module in the MacOS 15 GH runners - https://github.com/actions/runner-images/issues/12162
-        # Due to this, we need to wait for the server to come up for a longer time
-        wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=240)
-        assert is_server_type(self.endpoint + "/whoami", "S3"), "The server has not identified as S3"
+        parent_conn, child_conn = spawn_context.Pipe(duplex=False)
+        with parent_conn:
+            with child_conn:
+                self._p = spawn_context.Process(
+                    target=self._server_target,
+                    args=(
+                        self._requested_port,
+                        self.key_file if self.http_protocol == "https" else None,
+                        self.cert_file if self.http_protocol == "https" else None,
+                        child_conn,
+                    ),
+                )
+                self._p.start()
+
+            ready = multiprocessing.connection.wait([parent_conn, self._p.sentinel], timeout=120)
+            assert ready, "Timed out waiting for moto process to bind a port"
+            assert parent_conn in ready, "moto process died before reporting its bound port"
+            try:
+                port = parent_conn.recv()
+            except (EOFError, BrokenPipeError) as e:
+                raise AssertionError("moto process died before reporting its bound port") from e
+
+        self.port = port
+        self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
+        self._iam_endpoint = f"{self.http_protocol}://{self.host}:{port}"
+
+        wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=60)
+        assert is_server_type(
+            self.endpoint + "/whoami", self._server_type
+        ), f"The server has not identified as {self._server_type}"
+
+    def _cleanup_server(self):
+        if self._p is not None:
+            GracefulProcessUtils.terminate(self._p)
+            self._p = None
+        if self.working_dir is not None:
+            safer_rmtree(self, self.working_dir)
+            self.working_dir = None
 
     def _safe_enter(self):
-        for i in range(5):  # For unknown reason, Moto, when running in pytest-xdist, will randomly fail to start
+        last_error = None
+        for i in range(5):  # Retry startup if the spawned moto process dies transiently under load
             try:
                 logger.info(f"Attempt to start server - {i}")
-                self._start_server(2 + i)
+                self._start_server()
                 self._s3_admin = self._boto(service="s3", key=self.default_key)
-                logger.info(f"Moto S3 STARTED!!! on port {self.port}")
-                break
-            except AssertionError as e:  # Thrown by wait_for_server_to_come_up
-                sys.stderr.write(repr(e))
-                GracefulProcessUtils.terminate(self._p)
-            except Exception as e:
-                logger.error(f"Error during startup of Moto S3. Trying again. Error: {e}")
+                logger.info(f"Moto {self._server_type} STARTED!!! on port {self.port}")
+                return self
+            except BaseException as e:
+                self._cleanup_server()
+                if not isinstance(e, Exception):
+                    raise
+                last_error = e
+                logger.error(f"Error during startup of Moto {self._server_type}. Trying again. Error: {e}")
 
-        return self
+        raise last_error
 
     def __exit__(self, exc_type, exc_value, traceback):
-        GracefulProcessUtils.terminate(self._p)
-        safer_rmtree(self, self.working_dir)
+        self._cleanup_server()
 
     def _create_user_get_key(self, user: str, iam=None):
         iam = iam or self._iam_admin
@@ -1260,44 +1314,11 @@ class MotoNfsBackedS3StorageFixtureFactory(MotoS3StorageFixtureFactory):
 
 
 class MotoGcpS3StorageFixtureFactory(MotoS3StorageFixtureFactory):
-    def _start_server(self, seed=20):
-        port = self.port = get_ephemeral_port(seed)
-        self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
-        self.working_dir = mkdtemp(suffix="MotoGcpS3StorageFixtureFactory")
-        self._iam_endpoint = f"{self.http_protocol}://{self.host}:{port}"
-
-        self.ssl = (
-            self.http_protocol == "https"
-        )  # In real world, using https protocol doesn't necessarily mean ssl will be verified
-        if self.ssl_test_support:
-            self.ca, self.key_file, self.cert_file, self.client_cert_file = get_ca_cert_for_testing(self.working_dir)
-        else:
-            self.ca = ""
-            self.key_file = ""
-            self.cert_file = ""
-            self.client_cert_file = ""
-        self.client_cert_dir = self.working_dir
-
-        spawn_context = multiprocessing.get_context(
-            "spawn"
-        )  # In py3.7, multiprocess with forking will lead to seg fault in moto, possibly due to the handling of file descriptors
-        self._p = spawn_context.Process(
-            target=run_gcp_server,
-            args=(
-                port,
-                self.key_file if self.http_protocol == "https" else None,
-                self.cert_file if self.http_protocol == "https" else None,
-            ),
-        )
-        self._p.start()
-        # There is a problem with the performance of the socket module in the MacOS 15 GH runners - https://github.com/actions/runner-images/issues/12162
-        # Due to this, we need to wait for the server to come up for a longer time
-        wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=240)
-        assert is_server_type(self.endpoint + "/whoami", "GCP"), "The server has not identified as GCP"
+    _server_target = staticmethod(run_gcp_server)
+    _server_type = "GCP"
 
     def create_fixture(self) -> GcpS3Bucket:
         bucket = self.bucket_name("gcp")
-        max_retries = 15
         create_bucket(self._s3_admin, bucket)
         out = GcpS3Bucket(self, bucket)
         self._live_buckets.append(out)

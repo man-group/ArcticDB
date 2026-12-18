@@ -4,51 +4,13 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-import contextlib
-import errno
 import os
-import sys
 
 import pytest
 
+from arcticdb.storage_fixtures.utils import exclusive_file_lock
+
 STRESS_HEAVY = "stress_heavy"
-
-# OS locks rather than a marker file: they are released if the holding worker dies.
-if sys.platform == "win32":
-    import msvcrt
-
-    def _lock(f):
-        f.seek(0)
-        while True:
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-                return
-            except OSError as e:  # LK_LOCK gives up with EDEADLOCK after about 10 s
-                if e.errno != errno.EDEADLOCK:
-                    raise
-
-    def _unlock(f):
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-
-else:
-    import fcntl
-
-    def _lock(f):
-        fcntl.flock(f, fcntl.LOCK_EX)
-
-    def _unlock(f):
-        fcntl.flock(f, fcntl.LOCK_UN)
-
-
-@contextlib.contextmanager
-def _exclusive_file_lock(path):
-    with open(path, "a+b") as f:
-        _lock(f)
-        try:
-            yield
-        finally:
-            _unlock(f)
 
 
 @pytest.fixture(autouse=True)
@@ -66,5 +28,5 @@ def serialise_stress_heavy_tests(request, tmp_path_factory):
         yield
         return
     # Each worker's basetemp is <session basetemp>/popen-gwN, so the parent is shared by the whole session.
-    with _exclusive_file_lock(tmp_path_factory.getbasetemp().parent / f"{STRESS_HEAVY}.lock"):
+    with exclusive_file_lock(tmp_path_factory.getbasetemp().parent / f"{STRESS_HEAVY}.lock"):
         yield
