@@ -152,6 +152,22 @@ TEST(TestS3Storage, test_s3_settings_default_value) {
     ASSERT_EQ(s3_settings.aws_auth(), arcticdb::storage::s3::AWSAuthMethod::DISABLED);
 }
 
+TEST(TestS3Storage, expect_header_disabled_by_default) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+    arcticdb::proto::s3_storage::Config s3_config;
+    auto ret_cfg = arcticdb::storage::s3::get_s3_config_and_set_env_var(s3_config);
+    ASSERT_TRUE(ret_cfg.disableExpectHeader);
+}
+
+TEST(TestS3Storage, expect_header_can_be_enabled_via_config) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 0);
+    arcticdb::proto::s3_storage::Config s3_config;
+    auto ret_cfg = arcticdb::storage::s3::get_s3_config_and_set_env_var(s3_config);
+    ASSERT_FALSE(ret_cfg.disableExpectHeader);
+}
+
 TEST_F(ProxyEnvVarSetHttpProxyForHttpsEndpointFixture, test_config_resolution_proxy) {
     arcticdb::proto::s3_storage::Config s3_config;
     s3_config.set_endpoint("https://test.endpoint.com");
