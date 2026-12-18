@@ -1426,6 +1426,7 @@ if(${TEST})
             processing/test/benchmark_projection.cpp
             processing/test/benchmark_resample.cpp
             processing/test/benchmark_ternary.cpp
+            stream/test/benchmark_key_segment.cpp
             util/test/benchmark_bitset.cpp
             version/test/benchmark_write.cpp
             version/test/benchmark_symbol_list.cpp
