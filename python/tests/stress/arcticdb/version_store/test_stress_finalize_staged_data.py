@@ -11,6 +11,7 @@ import sys
 import time
 from typing import List
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from arcticdb.version_store.library import Library, StagedDataFinalizeMethod
@@ -142,3 +143,34 @@ def test_finalize_monotonic_unique_chunks(arctic_library_lmdb):
 
     total_time = time.time() - total_start_time
     print("TOTAL TIME: ", total_time)
+
+
+def rows(first, sorted=True):
+    dates = (
+        pa.array(np.arange(first, first + 2) * 10**9, pa.timestamp("ns"))
+        if sorted
+        else pa.array(np.arange(first + 2, first, -1) * 10**9, pa.timestamp("ns"))
+    )
+    return pa.table(
+        (
+            {
+                "ts": dates,
+                "c0": pa.array(np.arange(2) + first * 10),
+            }
+        )
+    )
+
+
+def test_induce_deadlock(in_memory_store_factory):
+    """Regression test. This used to deadlock during finalization."""
+    lib = in_memory_store_factory(segment_row_size=2)
+
+    for _ in range(1000):
+        # tokens = [lib.stage("s", rows(first), index_column=True) for first in (0, 2, 4)]
+        tokens = [
+            lib.stage("s", rows(first, sorted=False), index_column=True, sort_on_index=True) for first in (0, 2, 4)
+        ]
+        v2_lib = Library("dummy", lib)
+        v2_lib.finalize_staged_data("s", stage_results=tokens)
+        # v2_lib.sort_and_finalize_staged_data("s", stage_results=tokens)
+        lib.version_store.clear()
