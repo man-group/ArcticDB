@@ -8,6 +8,14 @@
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
 
+#include <cstddef>
+#include <iterator>
+#include <limits>
+#include <locale>
+#include <utility>
+
+#include <boost/algorithm/string/predicate.hpp>
+
 #include <bsoncxx/string/to_string.hpp>
 #include <bsoncxx/builder/stream/document.hpp>
 #include <bsoncxx/types.hpp>
@@ -148,30 +156,117 @@ static auto build_document(storage::KeySegmentPair& kv) {
 
     return basic_builder.extract();
 }
+
+static bool has_uri_option(const bsoncxx::document::view& options, std::string_view name) {
+    for (const auto& elem : options) {
+        const auto key = elem.key();
+        if (boost::iequals(std::string_view(key.data(), key.size()), name, std::locale::classic())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::size_t find_unescaped(std::string_view sv, std::size_t pos, char target) {
+    for (std::size_t i = pos; i < sv.size(); ++i) {
+        if (sv[i] == target) {
+            return i;
+        }
+        if (sv[i] == '\\') {
+            ++i;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static bool has_odd_trailing_backslashes(std::string_view sv) {
+    std::size_t count = 0;
+    for (std::size_t i = sv.size(); i > 0U && sv[i - 1U] == '\\'; --i) {
+        ++count;
+    }
+    return (count % 2U) != 0U;
+}
+
+static bool ends_with_unescaped_amp(std::string_view sv) {
+    if (sv.empty() || sv.back() != '&') {
+        return false;
+    }
+    return !has_odd_trailing_backslashes(sv.substr(0U, sv.size() - 1U));
+}
+
+static std::size_t find_query_search_start(std::string_view uri, std::size_t authority_start, std::size_t slash_pos) {
+    if (slash_pos != std::string_view::npos) {
+        return slash_pos + 1U;
+    }
+    const auto at_pos = find_unescaped(uri, authority_start, '@');
+    return (at_pos != std::string_view::npos) ? at_pos + 1U : authority_start;
+}
+
+static std::string_view initial_query_separator(std::string_view uri) {
+    const auto scheme_pos = uri.find("://");
+    const auto authority_start = (scheme_pos == std::string_view::npos) ? 0U : scheme_pos + 3U;
+    const auto slash_pos = find_unescaped(uri, authority_start, '/');
+    const auto query_search_start = find_query_search_start(uri, authority_start, slash_pos);
+    const auto query_pos = find_unescaped(uri, query_search_start, '?');
+    if (query_pos == std::string_view::npos) {
+        return slash_pos == std::string_view::npos ? "/?" : "?";
+    }
+    const bool needs_no_sep = (query_pos == uri.size() - 1U) || ends_with_unescaped_amp(uri);
+    return needs_no_sep ? "" : "&";
+}
+
+static void append_uri_option(std::string& result, std::string_view& sep, std::string_view name, uint64_t value) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            value <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()),
+            "MongoDB URI option {} value {} exceeds INT32_MAX",
+            name,
+            value
+    );
+    if (has_odd_trailing_backslashes(result)) {
+        result.pop_back();
+        result.append("%5C");
+    }
+    fmt::format_to(std::back_inserter(result), "{}{}={}", sep, name, value);
+    sep = "&";
+}
+
+std::string get_connection_string(
+        std::string_view uri, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
+) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            uri.find('\0') == std::string_view::npos, "MongoDB URI must not contain embedded NUL characters"
+    );
+    [[maybe_unused]] const auto instance = MongoInstance::instance();
+    std::string result(uri);
+    const mongocxx::uri parsed_uri(result);
+    const auto uri_options = parsed_uri.options();
+
+    std::string_view sep = initial_query_separator(result);
+    const std::pair<std::string_view, uint64_t> defaults[] = {
+            {"minPoolSize", min_pool_size},
+            {"maxPoolSize", max_pool_size},
+            {"serverSelectionTimeoutMS", selection_timeout_ms},
+    };
+    for (const auto& [name, value] : defaults) {
+        if (!has_uri_option(uri_options, name)) {
+            append_uri_option(result, sep, name, value);
+        }
+    }
+    return result;
+}
 } // namespace detail
 
 class MongoClientImpl {
     using Config = arcticdb::proto::mongo_storage::Config;
-
-    static std::string get_connection_string(
-            std::string uri, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
-    ) {
-        const auto uri_options = mongocxx::uri(uri).options();
-        if (uri_options.find("minPoolSize") == uri_options.end())
-            uri += fmt::format("&minPoolSize={}", min_pool_size);
-        if (uri_options.find("maxPoolSize") == uri_options.end())
-            uri += fmt::format("&maxPoolSize={}", max_pool_size);
-        if (uri_options.find("serverSelectionTimeoutMS") == uri_options.end())
-            uri += fmt::format("&serverSelectionTimeoutMS={}", selection_timeout_ms);
-        return uri;
-    }
 
   public:
     explicit MongoClientImpl(
             const Config& config, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
     ) :
         instance_(MongoInstance::instance()),
-        connection_string_(get_connection_string(config.uri(), min_pool_size, max_pool_size, selection_timeout_ms)),
+        connection_string_(
+                detail::get_connection_string(config.uri(), min_pool_size, max_pool_size, selection_timeout_ms)
+        ),
         pool_(mongocxx::uri(connection_string_)),
         client_retry_wait_min_ms_(ConfigsMap::instance()->get_int("MongoClient.RetryWaitMinMs", 100)),
         client_retry_wait_max_ms_(ConfigsMap::instance()->get_int("MongoClient.RetryWaitMaxMs", 2000)) {}
