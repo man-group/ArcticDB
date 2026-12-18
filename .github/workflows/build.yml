@@ -303,7 +303,8 @@ jobs:
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
 
   cpp-test-linux:
-    needs: [common_config]
+    needs: [detect_changes, common_config]
+    if: ${{ !cancelled() && needs.common_config.result == 'success' && needs.detect_changes.outputs.cpp_changed != 'false' }}
     name: Linux C++ Tests
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
@@ -360,7 +361,8 @@ jobs:
 
 
   cpp-test-windows:
-    needs: [common_config]
+    needs: [detect_changes, common_config]
+    if: ${{ !cancelled() && needs.common_config.result == 'success' && needs.detect_changes.outputs.cpp_changed != 'false' }}
     name: Windows C++ Tests
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
@@ -371,7 +373,8 @@ jobs:
       matrix: ${{needs.common_config.outputs.windows_matrix}}
 
   cpp-test-macos:
-    needs: [common_config]
+    needs: [detect_changes, common_config]
+    if: ${{ !cancelled() && needs.common_config.result == 'success' && needs.detect_changes.outputs.cpp_changed != 'false' }}
     name: macOS C++ Tests
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
