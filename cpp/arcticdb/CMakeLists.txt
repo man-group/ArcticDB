@@ -1259,6 +1259,7 @@ if(${TEST})
             storage/test/test_storage_exceptions.cpp
             storage/test/test_azure_storage.cpp
             storage/test/test_azure_transport.cpp
+            storage/test/test_mongo_client.cpp
             storage/test/test_path_validation.cpp
             storage/test/common.hpp
             storage/test/test_storage_operations.cpp
