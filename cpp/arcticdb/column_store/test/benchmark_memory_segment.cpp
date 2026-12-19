@@ -141,6 +141,30 @@ static void BM_iterate_with_iterator(benchmark::State& state) {
     }
 }
 
+// Args: rows, columns, percentage of missing values per non-index column (0 means dense)
+static void BM_partition(benchmark::State& state) {
+    const auto num_rows = state.range(0);
+    const auto missing_percentage = state.range(2);
+    auto segment = get_shuffled_segment(
+            "test",
+            num_rows,
+            state.range(1),
+            missing_percentage == 0 ? std::nullopt : std::optional<float>(missing_percentage / 100.0f)
+    );
+    constexpr int num_buckets = 16;
+    std::mt19937 g(0);
+    std::uniform_int_distribution<int> dis(0, num_buckets - 1);
+    std::vector<uint8_t> row_to_segment(num_rows);
+    std::vector<uint64_t> segment_counts(num_buckets, 0);
+    for (auto& bucket : row_to_segment) {
+        bucket = static_cast<uint8_t>(dis(g));
+        ++segment_counts[bucket];
+    }
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(segment.partition(row_to_segment, segment_counts));
+    }
+}
+
 // The {100k, 100} puts more weight on the sort_external part of the sort
 // where the {1M, 1} puts more weight on the create_jive_table part.
 BENCHMARK(BM_sort_shuffled)->Args({100'000, 100})->Args({1'000'000, 1});
@@ -148,3 +172,4 @@ BENCHMARK(BM_sort_ordered)->Args({100'000, 100});
 BENCHMARK(BM_sort_sparse)->Args({100'000, 100});
 BENCHMARK(BM_iterate_with_scalar_at)->Args({100'000, 100});
 BENCHMARK(BM_iterate_with_iterator)->Args({100'000, 100});
+BENCHMARK(BM_partition)->Args({100'000, 4, 0})->Args({100'000, 4, 2})->Args({100'000, 4, 50});
