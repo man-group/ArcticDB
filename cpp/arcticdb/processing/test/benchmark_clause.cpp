@@ -12,7 +12,8 @@
 
 #include <arcticdb/processing/clauses/merge.hpp>
 #include <arcticdb/processing/clauses/partition.hpp>
-#include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/stream/aggregator.hpp>
+#include <arcticdb/stream/index.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/processing/grouper.hpp>
 
@@ -48,7 +49,9 @@ static void time_merge_on_segments(const std::vector<SegmentInMemory>& segments,
     auto stream_id = StreamId("Merge");
     StreamDescriptor descriptor{};
     descriptor.add_field(FieldRef{make_scalar_type(DataType::NANOSECONDS_UTC64), "time"});
-    MergeClause merge_clause{TimeseriesIndex{"time"}, DenseColumnPolicy{}, stream_id, descriptor, false};
+    MergeClause merge_clause{
+            stream::TimeseriesIndex{"time"}, stream::DenseColumnPolicy{}, stream_id, descriptor, false
+    };
     merge_clause.set_component_manager(component_manager);
     state.ResumeTiming();
 

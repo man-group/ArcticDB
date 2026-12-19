@@ -22,7 +22,7 @@
 #include <arcticdb/processing/clauses/split.hpp>
 #include <arcticdb/processing/clauses/sort.hpp>
 #include <arcticdb/processing/test/ast_test_helpers.hpp>
-#include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/processing/test/clause_generators.hpp>
 #include <arcticdb/processing/grouper.hpp>
 
 using namespace arcticdb;

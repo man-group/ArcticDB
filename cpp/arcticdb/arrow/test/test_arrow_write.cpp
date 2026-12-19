@@ -13,12 +13,10 @@
 #include <arcticdb/arrow/test/arrow_test_utils.hpp>
 #include <arcticdb/arrow/arrow_c_interface.hpp>
 #include <arcticdb/arrow/arrow_utils.hpp>
-#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/python/python_to_tensor_frame.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/native_handler.hpp>
-#include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
 using namespace arcticdb;

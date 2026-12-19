@@ -8,7 +8,6 @@
 
 #include <gtest/gtest.h>
 #include <arcticdb/stream/segment_aggregator.hpp>
-#include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/util/test/generators.hpp>
 

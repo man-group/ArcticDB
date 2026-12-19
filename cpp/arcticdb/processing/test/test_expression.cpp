@@ -14,7 +14,6 @@
 #include <arcticdb/pipeline/value_set.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/util/string_utils.hpp>
-#include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
 
 #include <unordered_set>
