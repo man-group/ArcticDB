@@ -534,3 +534,72 @@ TEST(MemSegment, Filter) {
         EXPECT_THROW([[maybe_unused]] auto v = row.scalar_at<uint8_t>(1).has_value(), InternalException);
     }
 }
+
+TEST(MemSegment, PartitionSparseColumns) {
+    using namespace arcticdb;
+    // More rows than one BitMagic block (65536 bits)
+    constexpr size_t num_rows = 70'000;
+    constexpr size_t num_segments = 4;
+    constexpr auto skip = std::numeric_limits<uint8_t>::max();
+    SegmentInMemory segment{
+            get_test_descriptor<stream::TimeseriesIndex>(
+                    "test",
+                    std::array{
+                            scalar_field(DataType::FLOAT64, "mostly_present"),
+                            scalar_field(DataType::INT64, "mostly_missing"),
+                            scalar_field(DataType::UINT32, "missing_tail"),
+                            scalar_field(DataType::FLOAT64, "all_missing")
+                    }
+            ),
+            num_rows,
+            AllocationType::DYNAMIC,
+            Sparsity::PERMITTED
+    };
+    for (size_t row = 0; row < num_rows; ++row) {
+        segment.column(0).set_scalar(row, static_cast<timestamp>(row));
+        if (row % 50 != 0) {
+            segment.column(1).set_scalar(row, static_cast<double>(row) / 2);
+        }
+        if (row % 7 == 0) {
+            segment.column(2).set_scalar(row, static_cast<int64_t>(row) * 3);
+        }
+        if (row < num_rows / 2 && row % 3 != 0) {
+            segment.column(3).set_scalar(row, static_cast<uint32_t>(row));
+        }
+    }
+    segment.set_row_data(num_rows - 1);
+    for (size_t col = 1; col < segment.num_columns(); ++col) {
+        ASSERT_TRUE(segment.column(col).is_sparse());
+    }
+
+    std::vector<uint8_t> row_to_segment(num_rows);
+    std::vector<uint64_t> segment_counts(num_segments, 0);
+    for (size_t row = 0; row < num_rows; ++row) {
+        const auto bucket = row % 11 == 5 ? skip : static_cast<uint8_t>((row * 7919) % num_segments);
+        row_to_segment[row] = bucket;
+        if (bucket != skip) {
+            ++segment_counts[bucket];
+        }
+    }
+
+    const auto partitioned = segment.partition(row_to_segment, segment_counts);
+    ASSERT_EQ(partitioned.size(), num_segments);
+    for (size_t seg = 0; seg < num_segments; ++seg) {
+        ASSERT_EQ(partitioned[seg].row_count(), segment_counts[seg]);
+    }
+    std::vector<size_t> output_row(num_segments, 0);
+    for (size_t row = 0; row < num_rows; ++row) {
+        const auto bucket = row_to_segment[row];
+        if (bucket == skip) {
+            continue;
+        }
+        const auto& out = partitioned[bucket];
+        const auto out_row = static_cast<position_t>(output_row[bucket]++);
+        const auto in_row = static_cast<position_t>(row);
+        ASSERT_EQ(out.scalar_at<timestamp>(out_row, 0), segment.scalar_at<timestamp>(in_row, 0));
+        ASSERT_EQ(out.scalar_at<double>(out_row, 1), segment.scalar_at<double>(in_row, 1));
+        ASSERT_EQ(out.scalar_at<int64_t>(out_row, 2), segment.scalar_at<int64_t>(in_row, 2));
+        ASSERT_EQ(out.scalar_at<uint32_t>(out_row, 3), segment.scalar_at<uint32_t>(in_row, 3));
+        ASSERT_FALSE(out.scalar_at<double>(out_row, 4).has_value());
+    }
+}
