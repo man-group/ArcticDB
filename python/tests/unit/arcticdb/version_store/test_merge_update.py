@@ -1693,7 +1693,7 @@ class TestMergeTimeseriesInsert:
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_INDEX") == 1
         index_key = lib.read_index("sym")
         assert index_key.index[0] == source.index[0]
-        assert index_key["end_index"][0] == pd.Timestamp(6)
+        assert index_key["end_index"].iloc[0] == pd.Timestamp(6)
         assert_frame_equal(lib.read("sym").data, pd.concat(target + [source]).sort_index())
 
     @pytest.mark.parametrize(
@@ -1724,7 +1724,7 @@ class TestMergeTimeseriesInsert:
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_INDEX") == 1
         index_key = lib.read_index("sym")
         assert index_key.index[-1] == target[-1].index[0]
-        assert index_key["end_index"][-1] == pd.Timestamp(17)
+        assert index_key["end_index"].iloc[-1] == pd.Timestamp(17)
         assert_frame_equal(lib.read("sym").data, pd.concat(target + [source]).sort_index())
 
     @pytest.mark.parametrize(
