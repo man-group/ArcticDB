@@ -1,10 +1,14 @@
+import errno
 import logging
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import venv
+import weakref
 import pandas as pd
 import numpy as np
 from retrying import retry
@@ -16,6 +20,7 @@ from arcticdb.exceptions import StorageException
 from packaging.version import Version
 from arcticdb_ext import set_config_int, unset_config_int
 from arcticdb.arctic import Arctic
+from arcticdb.util._venv_worker import PersistentVenvWorker
 
 logger = logging.getLogger("Compatibility tests")
 
@@ -26,6 +31,62 @@ class ErrorInVenv(Exception):
 
 def is_running_on_windows():
     return os.name == "nt"
+
+
+_PIP_UV_BYPASS_ENV_VARS = (
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+    "PIP_NO_INDEX",
+    "PIP_TRUSTED_HOST",
+    "PIP_CONFIG_FILE",
+)
+
+
+def _format_command_error(command_desc: str, returncode: int, stdout: bytes, stderr: bytes) -> str:
+    return (
+        f"Command '{command_desc}' failed with return code {returncode}\n"
+        f"stdout:\n{stdout.decode('utf-8', errors='replace')}\nstderr:\n{stderr.decode('utf-8', errors='replace')}"
+    )
+
+
+def _is_dead_pipe_error(exc: OSError) -> bool:
+    return isinstance(exc, BrokenPipeError) or exc.errno == errno.EINVAL
+
+
+def _uv_executable_if_eligible() -> Optional[str]:
+    if any(os.environ.get(var) for var in _PIP_UV_BYPASS_ENV_VARS):
+        return None
+    return shutil.which("uv")
+
+
+def _build_venv_env(venv_path: Union[str, os.PathLike]) -> Dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.fspath(venv_path)  # Windows only allows str objects here
+    return env
+
+
+def _raise_if_failed(command_desc: str, result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    if result.returncode != 0:
+        error_message = _format_command_error(command_desc, result.returncode, result.stdout, result.stderr)
+        logger.error(error_message)
+        raise ErrorInVenv(error_message)
+    return result
+
+
+def _run_process(
+    command: List[Union[str, os.PathLike]],
+    cwd: Optional[Union[str, os.PathLike]] = None,
+) -> subprocess.CompletedProcess:
+    argv = [os.fspath(part) for part in command]
+    logger.info(f"Executing command: {argv}")
+    result = subprocess.run(
+        argv,
+        cwd=os.fspath(cwd) if cwd is not None else None,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    return _raise_if_failed(" ".join(argv), result)
 
 
 def run_shell_command(
@@ -52,14 +113,7 @@ def run_shell_command(
             stdin=subprocess.DEVNULL,
             env=env,
         )
-    if result.returncode != 0:
-        error_message = (
-            f"Command '{command_string}' failed with return code {result.returncode}\n"
-            f"stdout:\n{result.stdout.decode('utf-8')}\nstderr:\n{result.stderr.decode('utf-8')}"
-        )
-        logger.error(error_message)
-        raise ErrorInVenv(error_message)
-    return result
+    return _raise_if_failed(command_string, result)
 
 
 def get_os_specific_venv_python() -> str:
@@ -74,6 +128,9 @@ class Venv:
         self.path = venv_path
         self.requirements_file = requirements_file
         self.version = version
+        self._worker_lock = threading.Lock()
+        self._worker: Optional[PersistentVenvWorker] = None
+        self._worker_finalizer: Optional[weakref.finalize] = None
 
     def __enter__(self):
         self.init_venv()
@@ -82,10 +139,37 @@ class Venv:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.tear_down_venv()
 
+    def _venv_python_path(self) -> str:
+        return os.path.join(os.path.abspath(os.fspath(self.path)), get_os_specific_venv_python())
+
     # We have seen some flakyness in pip installing the required dependencies. We retry several times in case
     # installing fails.
     @retry(stop_max_attempt_number=5, wait_exponential_multiplier=1000, wait_exponential_max=10000)
     def init_venv(self):
+        self.close()
+        uv_bin = _uv_executable_if_eligible()
+        if uv_bin is not None:
+            try:
+                self._init_venv_with_uv(uv_bin)
+                return
+            except ErrorInVenv as exc:
+                logger.warning("uv venv setup failed (%s); falling back to stdlib venv + pip", exc)
+        self._init_venv_with_pip()
+
+    def _init_venv_with_uv(self, uv_bin: str) -> None:
+        venv_path = os.path.abspath(os.fspath(self.path))
+        req_path = os.path.abspath(os.fspath(self.requirements_file))
+        shutil.rmtree(venv_path, ignore_errors=True)
+        parent_dir = os.path.dirname(venv_path)
+        os.makedirs(parent_dir, exist_ok=True)
+        _run_process([uv_bin, "venv", "--clear", "--python", sys.executable, venv_path], cwd=parent_dir)
+        _run_process(
+            [uv_bin, "pip", "install", "--python", self._venv_python_path(), "-r", req_path],
+            cwd=venv_path,
+        )
+
+    def _init_venv_with_pip(self) -> None:
+        req_path = os.path.abspath(os.fspath(self.requirements_file))
         venv.create(self.path, with_pip=True, clear=True)
         command = [
             get_os_specific_venv_python(),
@@ -93,16 +177,70 @@ class Venv:
             "pip",
             "install",
             "-r",
-            self.requirements_file,
+            req_path,
         ]
         run_shell_command(command, self.path)
 
+    def _reset_worker_locked(self) -> None:
+        worker = self._worker
+        finalizer = self._worker_finalizer
+        self._worker = None
+        self._worker_finalizer = None
+        if finalizer is not None:
+            finalizer.detach()
+        if worker is not None:
+            worker.close()
+
+    def _ensure_worker_locked(self, venv_path: str, current_env: Dict[str, str]) -> PersistentVenvWorker:
+        worker = self._worker
+        if worker is not None:
+            if worker.is_alive() and worker.matches_env(current_env):
+                return worker
+            self._reset_worker_locked()
+        worker = PersistentVenvWorker(self._venv_python_path(), venv_path, current_env, ErrorInVenv)
+        self._worker = worker
+        self._worker_finalizer = weakref.finalize(self, worker.close)
+        return worker
+
+    def _execute_worker_attempt(
+        self, script_path: str, venv_path: str, current_env: Dict[str, str], *, allow_retry: bool
+    ) -> Optional[subprocess.CompletedProcess]:
+        try:
+            return self._ensure_worker_locked(venv_path, current_env).execute(script_path)
+        except OSError as exc:
+            if not _is_dead_pipe_error(exc):
+                raise
+            self._reset_worker_locked()
+            if allow_retry:
+                return None
+            raise ErrorInVenv(f"Persistent venv worker pipe failed while executing {script_path}: {exc}") from exc
+
+    def _execute_in_worker(
+        self, script_path: str, venv_path: str, current_env: Dict[str, str]
+    ) -> subprocess.CompletedProcess:
+        first = self._execute_worker_attempt(script_path, venv_path, current_env, allow_retry=True)
+        if first is not None:
+            return first
+        second = self._execute_worker_attempt(script_path, venv_path, current_env, allow_retry=False)
+        assert second is not None
+        return second
+
+    def close(self) -> None:
+        with self._worker_lock:
+            self._reset_worker_locked()
+
     def tear_down_venv(self):
+        self.close()
         shutil.rmtree(self.path, ignore_errors=True)
 
-    def execute_python_file(self, python_path: Union[str, os.PathLike]) -> None:
-        command = [get_os_specific_venv_python(), python_path]
-        run_shell_command(command, self.path)
+    def execute_python_file(self, python_path: Union[str, os.PathLike]) -> subprocess.CompletedProcess:
+        raw_path = os.fspath(python_path)
+        venv_path = os.fspath(self.path)
+        script_path = raw_path if os.path.isabs(raw_path) else os.path.abspath(os.path.join(venv_path, raw_path))
+        current_env = _build_venv_env(venv_path)
+        with self._worker_lock:
+            result = self._execute_in_worker(script_path, venv_path, current_env)
+        return _raise_if_failed(f"{get_os_specific_venv_python()} {raw_path}", result)
 
     def create_arctic(self, uri: str) -> "VenvArctic":
         return VenvArctic(self, uri)
@@ -112,7 +250,6 @@ class VenvArctic:
     def __init__(self, venv, uri):
         self.venv = venv
         self.uri = uri
-        self.init_storage()
         self.parquet = False  # True is for parquet format False is for CSV
 
     def add_traceability_prints(self, python_commands):
@@ -199,9 +336,6 @@ class VenvArctic:
             except Exception as e:
                 raise ErrorInVenv(f"Executing {python_commands} failed with exception: {e}")
 
-    def init_storage(self):
-        self.execute([])
-
     def create_library(self, lib_name: str) -> "VenvLib":
         return VenvLib(self, lib_name, create_if_not_exists=True)
 
@@ -283,16 +417,17 @@ class CompatLibrary:
         self.create_with_current_version = create_with_current_version
 
     def __enter__(self):
-        for lib_name in self.lib_names:
-            if self.create_with_current_version:
-                ac = Arctic(self.uri)
-                ac.create_library(lib_name)
-                del ac
-            else:
-                old_ac = self.old_venv.create_arctic(self.uri)
-                old_ac.create_library(lib_name)
-
         self.old_ac = self.old_venv.create_arctic(self.uri)
+        if self.create_with_current_version:
+            ac = Arctic(self.uri)
+            try:
+                for lib_name in self.lib_names:
+                    ac.create_library(lib_name)
+            finally:
+                del ac
+        else:
+            self.old_ac.execute([f"ac.create_library({lib_name!r})" for lib_name in self.lib_names])
+
         self.old_libs = {lib_name: self.old_ac.get_library(lib_name) for lib_name in self.lib_names}
         self.old_lib = self.old_libs[self.lib_names[0]]
         return self
@@ -302,15 +437,17 @@ class CompatLibrary:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         ac = Arctic(self.uri)
-        for lib_name in self.lib_names:
-            try:
-                ac.delete_library(lib_name)
-            except StorageException as e:
-                if self.uri.startswith("lmdb"):
-                    # For lmdb on windows sometimes the venv process keeps a dangling reference to the library for some
-                    # time. Since we use temporary directories for lmdb it's fine to not retry because the temporary
-                    # directory will be cleaned up in the end of the pytest process.
-                    logger.info(f"Failed to delete an lmdb library due to a Storage Exception: {e}")
-                else:
-                    raise
-        del ac
+        try:
+            for lib_name in self.lib_names:
+                try:
+                    ac.delete_library(lib_name)
+                except StorageException as e:
+                    if self.uri.startswith("lmdb"):
+                        # For lmdb on windows sometimes the venv process keeps a dangling reference to the library for some
+                        # time. Since we use temporary directories for lmdb it's fine to not retry because the temporary
+                        # directory will be cleaned up in the end of the pytest process.
+                        logger.info(f"Failed to delete an lmdb library due to a Storage Exception: {e}")
+                    else:
+                        raise
+        finally:
+            del ac

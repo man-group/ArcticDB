@@ -1893,14 +1893,20 @@ def lmdb_or_in_memory_version_store_tiny_segment(request) -> Library:
     return request.getfixturevalue(request.param)
 
 
-def _get_compat_venv(tmp_path_factory, version: str) -> Venv:
+def _get_compat_venv(tmp_path_factory, version: str):
+    # Shared across xdist workers under the session basetemp; do not remove the directory per-worker,
+    # only stop this worker's persistent subprocess on session teardown.
     requirements_file = os.path.join(os.path.dirname(__file__), "compat", f"requirements-{version}.txt")
-    return get_or_create_shared_venv(
+    venv_obj = get_or_create_shared_venv(
         shared_compat_venvs_dir(tmp_path_factory),
         version,
         requirements_file,
         venv_cls=Venv,
     )
+    try:
+        yield venv_obj
+    finally:
+        venv_obj.close()
 
 
 @pytest.fixture(
@@ -1914,15 +1920,14 @@ def _get_compat_venv(tmp_path_factory, version: str) -> Venv:
     ],  # TODO: Extend this list with other old versions
 )
 def old_venv(request, tmp_path_factory):
-    # Shared across xdist workers under the session basetemp; do not tear down per-worker.
-    return _get_compat_venv(tmp_path_factory, request.param)
+    yield from _get_compat_venv(tmp_path_factory, request.param)
 
 
 @pytest.fixture(scope="session")
 def latest_venv(tmp_path_factory):
     """A venv with the latest released ArcticDB. Unparametrized, unlike ``old_venv``, so tests
     that only need a single recent version can use it without re-parametrizing ``old_venv``."""
-    return _get_compat_venv(tmp_path_factory, "latest")
+    yield from _get_compat_venv(tmp_path_factory, "latest")
 
 
 @pytest.fixture(scope="session", params=[pytest.param("tmp_path_factory", marks=PANDAS_2_COMPAT_TESTS_MARK)])
@@ -1930,7 +1935,7 @@ def pandas_v1_venv(request):
     """A venv with Pandas v1 installed (and an old ArcticDB version). To help test compat across Pandas versions."""
     tmp_path_factory = request.getfixturevalue("tmp_path_factory")
     # Shares the 1.6.2 venv with old_venv to avoid a duplicate pip install.
-    return _get_compat_venv(tmp_path_factory, "1.6.2")
+    yield from _get_compat_venv(tmp_path_factory, "1.6.2")
 
 
 @pytest.fixture(
