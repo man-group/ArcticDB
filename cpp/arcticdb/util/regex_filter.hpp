@@ -13,22 +13,11 @@
 #endif
 
 #include <pcre2.h>
-#include <boost/locale.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/preconditions.hpp>
+#include <arcticdb/util/text_encoding_conversion.hpp>
 
 namespace arcticdb::util {
-
-template<typename T>
-[[nodiscard]] auto convert_to_utf8_if_needed(const T& input) {
-    if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view>) {
-        return input; // Already UTF-8
-    } else if constexpr (std::is_same_v<T, std::u32string_view>) {
-        return boost::locale::conv::utf_to_utf<char>(std::u32string(input));
-    } else if constexpr (std::is_same_v<T, std::u32string>) {
-        return boost::locale::conv::utf_to_utf<char>(input);
-    }
-}
 
 class PcreRegexUTF8 {
   protected:
@@ -172,9 +161,7 @@ class RegexGeneric {
     RegexPatternUTF32 pattern_utf32_;
 
   public:
-    RegexGeneric(const std::string& pattern) :
-        pattern_utf8_(pattern),
-        pattern_utf32_(boost::locale::conv::utf_to_utf<char32_t>(pattern)) {}
+    RegexGeneric(const std::string& pattern) : pattern_utf8_(pattern), pattern_utf32_(convert_to_utf32(pattern)) {}
     // Each thread should create its own Regex object as Regex::match is not thread-safe
     [[nodiscard]] RegexUTF8 get_utf8_match_object() const { return RegexUTF8(pattern_utf8_); }
     [[nodiscard]] RegexUTF32 get_utf32_match_object() const { return RegexUTF32(pattern_utf32_); }
