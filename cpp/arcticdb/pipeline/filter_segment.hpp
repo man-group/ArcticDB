@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/util/bitset.hpp>
 
 namespace arcticdb {

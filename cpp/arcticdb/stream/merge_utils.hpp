@@ -2,6 +2,7 @@
 
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/memory_tracing.hpp>
 

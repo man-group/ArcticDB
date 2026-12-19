@@ -10,6 +10,7 @@
 #include <arcticdb/pipeline/column_stats_dispatch.hpp>
 
 #include <arcticdb/codec/codec.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
@@ -19,6 +20,7 @@
 #include <arcticdb/processing/clauses/row_range.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/log/log.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 #include <algorithm>
 #include <unordered_set>
