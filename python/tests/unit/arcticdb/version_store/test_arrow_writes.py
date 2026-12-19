@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import functools
 import gc
 from contextlib import contextmanager
 from hypothesis import given, settings
@@ -1669,6 +1670,28 @@ supported_types = [
 num_supported_types = len(supported_types)
 
 
+@functools.lru_cache(maxsize=1)
+def _naughty_string_arrays():
+    naughty_strings = read_big_list_of_naughty_strings()
+    return {
+        pa.string(): pa.array(naughty_strings, type=pa.string()),
+        pa.large_string(): pa.array(naughty_strings, type=pa.large_string()),
+    }
+
+
+def _build_random_arrow_column(rng, supported_type, df_length, null_fraction, naughty_arrays):
+    null_mask = rng.random(df_length) < null_fraction
+    if supported_type in naughty_arrays:
+        src = naughty_arrays[supported_type]
+        idx = rng.integers(0, len(src), size=df_length)
+        return src.take(pa.array(idx, mask=null_mask))
+    if supported_type == pa.bool_():
+        values = rng.integers(0, 2, size=df_length, dtype=np.bool_)
+        return pa.array(values, type=supported_type, mask=null_mask)
+    values = rng.integers(0, 100, size=df_length, dtype=np.int64)
+    return pa.array(values, type=supported_type, mask=null_mask)
+
+
 # We are more interested in the slicing than the data, so the parameters are for:
 # - dataframe length
 # - record batch structure
@@ -1701,27 +1724,22 @@ def test_arrow_writes_hypothesis(
     cols_per_slice = num_supported_types // max_col_slices
     lib.lib_cfg().lib_desc.version.write_options.segment_row_size = rows_per_slice
     lib.lib_cfg().lib_desc.version.write_options.column_group_size = cols_per_slice
-    naughty_strings = read_big_list_of_naughty_strings()
+    naughty_arrays = _naughty_string_arrays()
     null_fraction = null_percentage / 100.0
     data = {}
     data["ts"] = pa.Array.from_pandas(pd.date_range("2025-01-01", freq="s", periods=df_length), type=pa.timestamp("ns"))
     for supported_type in supported_types:
-        if supported_type in {pa.string(), pa.large_string()}:
-            values = rng.choice(naughty_strings, df_length).tolist()
-        elif supported_type == pa.bool_():
-            values = rng.choice([True, False], df_length).tolist()
-        else:
-            values = rng.integers(0, 100, size=df_length).tolist()
-        null_mask = rng.random(df_length) < null_fraction
-        values = [None if null_mask[i] else values[i] for i in range(df_length)]
-        data[str(supported_type)] = pa.array(values, supported_type)
+        data[str(supported_type)] = _build_random_arrow_column(
+            rng, supported_type, df_length, null_fraction, naughty_arrays
+        )
     original_table = pa.table(data)
     # original_table.to_batches with max_chunksize creates a zero copy view, take actually copies the data
     max_chunksize = max((df_length + max_record_batches) // max_record_batches, 1)
     tables = []
     for i in range(max_record_batches):
-        if i * max_chunksize < df_length:
-            tables.append(original_table.take(list(range(i * max_chunksize, min((i + 1) * max_chunksize, df_length)))))
+        start = i * max_chunksize
+        if start < df_length:
+            tables.append(original_table.take(np.arange(start, min(start + max_chunksize, df_length), dtype=np.int64)))
         else:
             break
     table = pa.concat_tables(tables)
