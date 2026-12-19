@@ -159,7 +159,45 @@
     { "name": "linux-release",            "inherits": "linux-debug",            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
     { "name": "linux-conda-release",      "inherits": "linux-conda-debug",      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
     { "name": "macos-release",            "inherits": "macos-debug",            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
-    { "name": "macos-conda-release",      "inherits": "macos-conda-debug",      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } }
+    { "name": "macos-conda-release",      "inherits": "macos-conda-debug",      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
+    {
+      "name": "macos-fast-dev",
+      "displayName": "macOS Fast Local Dev",
+      "description": "Fast incremental local macOS debug build (Ninja, -g1, auto compiler cache, shared core, split C++ tests; never for release/wheels)",
+      "inherits": "common_vcpkg",
+      "generator": "Ninja",
+      "environment": { "cmakepreset_expected_host_system": "Darwin" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "CMAKE_COLOR_DIAGNOSTICS": "ON",
+        "ARCTICDB_DEBUG_INFO_MODE": "LINE_TABLES",
+        "ARCTICDB_COMPILER_CACHE": "AUTO",
+        "ARCTICDB_DEV_SHARED_LIBS": "ON",
+        "ARCTICDB_SPLIT_CPP_TESTS": "ON",
+        "HIDE_LINKED_SYMBOLS": "OFF",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/custom-triplets",
+        "VCPKG_TARGET_TRIPLET": "arm64-osx-15"
+      }
+    },
+    {
+      "name": "linux-fast-dev",
+      "displayName": "Linux Fast Local Dev",
+      "description": "Fast incremental local Linux debug build (Ninja, -g1, auto compiler cache, shared core, split C++ tests; never for release/wheels)",
+      "inherits": "common_vcpkg",
+      "generator": "Ninja",
+      "environment": { "cmakepreset_expected_host_system": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_COLOR_DIAGNOSTICS": "ON",
+        "ARCTICDB_DEBUG_INFO_MODE": "LINE_TABLES",
+        "ARCTICDB_COMPILER_CACHE": "AUTO",
+        "ARCTICDB_THIN_ARCHIVES": "ON",
+        "ARCTICDB_DEV_SHARED_LIBS": "ON",
+        "ARCTICDB_SPLIT_CPP_TESTS": "ON",
+        "HIDE_LINKED_SYMBOLS": "OFF"
+      }
+    }
   ],
   "buildPresets": [
     {"name": "windows-cl-debug",          "configurePreset": "windows-cl-debug",          "targets": "arcticdb_ext" },
@@ -173,6 +211,8 @@
     {"name": "macos-debug",               "configurePreset": "macos-debug",               "targets": "arcticdb_ext" },
     {"name": "macos-release",             "configurePreset": "macos-release",             "targets": "arcticdb_ext" },
     {"name": "macos-conda-debug",         "configurePreset": "macos-conda-debug",         "targets": "arcticdb_ext" },
-    {"name": "macos-conda-release",       "configurePreset": "macos-conda-release",       "targets": "arcticdb_ext" }
+    {"name": "macos-conda-release",       "configurePreset": "macos-conda-release",       "targets": "arcticdb_ext" },
+    {"name": "macos-fast-dev",            "configurePreset": "macos-fast-dev",            "targets": "arcticdb_ext" },
+    {"name": "linux-fast-dev",            "configurePreset": "linux-fast-dev",            "targets": "arcticdb_ext" }
   ]
 }

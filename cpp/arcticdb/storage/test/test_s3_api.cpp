@@ -49,7 +49,7 @@ TEST(S3ApiEventLoopThreads, FactoryProducesAValidClientBootstrap) {
     S3ApiInstance::instance();
     auto client_bootstrap = make_client_bootstrap_factory(1)();
     ASSERT_TRUE(client_bootstrap);
-    ASSERT_TRUE(static_cast<bool>(*client_bootstrap));
+    ASSERT_TRUE(is_valid_client_bootstrap(*client_bootstrap));
 }
 
 } // namespace arcticdb::storage::s3

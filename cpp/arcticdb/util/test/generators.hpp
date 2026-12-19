@@ -10,7 +10,7 @@
 
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/stream/aggregator.hpp>
-#include <arcticdb/version/version_store_api.hpp>
+#include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/storage/storages.hpp>
 #include <arcticdb/storage/memory/memory_storage.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
@@ -403,7 +403,7 @@ inline std::shared_ptr<arcticdb::storage::Library> get_test_library(
 /**
  * Creates a LocalVersionedEngine from get_test_config_data().
  *
- * See also python_version_store_in_memory() and stream_test_common.hpp for alternatives using LMDB.
+ * See also version_store_in_memory() and stream_test_common.hpp for alternatives using LMDB.
  */
 template<typename VersionStoreType = version_store::LocalVersionedEngine>
 inline VersionStoreType get_test_engine(
@@ -415,11 +415,12 @@ inline VersionStoreType get_test_engine(
 /**
  * Similar to get_test_engine() but replaces the AsyncStore with InMemoryStore and returns it.
  */
-inline auto python_version_store_in_memory(storage::LibraryDescriptor::VariantStoreConfig cfg = {}) {
-    auto pvs = get_test_engine<version_store::PythonVersionStore>(std::move(cfg));
+template<typename VersionStoreType = version_store::LocalVersionedEngine>
+inline auto version_store_in_memory(storage::LibraryDescriptor::VariantStoreConfig cfg = {}) {
+    auto store = get_test_engine<VersionStoreType>(std::move(cfg));
     auto replace_store = std::make_shared<InMemoryStore>();
-    pvs._test_set_store(replace_store);
-    return std::make_tuple(std::move(pvs), replace_store);
+    store._test_set_store(replace_store);
+    return std::make_tuple(std::move(store), replace_store);
 }
 
 constexpr ssize_t to_tensor_dim(Dimension dim) { return static_cast<int>(dim) + 1; }

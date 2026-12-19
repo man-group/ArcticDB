@@ -89,6 +89,8 @@ uint16_t event_loop_thread_count_from_config();
 
 ClientBootstrapFactory make_client_bootstrap_factory(uint16_t event_loop_thread_count);
 
+bool is_valid_client_bootstrap(const Aws::Crt::Io::ClientBootstrap& client_bootstrap);
+
 class S3ApiInstance {
   public:
     S3ApiInstance(

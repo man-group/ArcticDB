@@ -14,8 +14,9 @@
 #include <arcticdb/util/timer.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/stream/row_builder.hpp>
-#include <arcticdb/version/test/version_store_test_common.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/stream/aggregator.hpp>
+#include <arcticdb/pipeline/pipeline_utils.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/util/collection_utils.hpp>
@@ -25,9 +26,20 @@ namespace as = arcticdb::stream;
 
 #define GTEST_COUT std::cerr << "[          ] [ INFO ]"
 
-struct IngestionStressStore : TestStore {
+struct IngestionStressStore : ::testing::Test {
   protected:
-    std::string get_name() override { return "ingestion_stress"; }
+    virtual std::string get_name() { return "ingestion_stress"; }
+
+    void SetUp() override {
+        test_store_ = std::make_shared<version_store::LocalVersionedEngine>(test_library(get_name()));
+    }
+
+    void TearDown() override {
+        test_store_->_test_get_version_map()->flush();
+        EXPECT_TRUE(test_store_->_test_get_store()->fast_delete());
+    }
+
+    std::shared_ptr<version_store::LocalVersionedEngine> test_store_;
 };
 
 TEST(IngestionStress, ScalarInt) {
@@ -133,7 +145,15 @@ TEST_F(IngestionStressStore, ScalarIntAppend) {
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
-    auto read_result = test_store_->read_dataframe_version(symbol, VersionQuery{}, read_query, ro, handler_data);
+    auto read_version =
+            test_store_->read_dataframe_version_internal(symbol, VersionQuery{}, read_query, ro, handler_data);
+    auto read_result = create_python_read_result(
+            read_version.root_.versioned_item_,
+            ro,
+            std::move(read_version.root_.frame_and_descriptor_),
+            std::nullopt,
+            std::move(read_version.nodes_)
+    );
 }
 
 TEST_F(IngestionStressStore, ScalarIntDynamicSchema) {
@@ -288,6 +308,14 @@ TEST_F(IngestionStressStore, DynamicSchemaWithStrings) {
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
-    auto read_result =
-            test_store_->read_dataframe_version(symbol, VersionQuery{}, read_query, read_options, handler_data);
+    auto read_version = test_store_->read_dataframe_version_internal(
+            symbol, VersionQuery{}, read_query, read_options, handler_data
+    );
+    auto read_result = create_python_read_result(
+            read_version.root_.versioned_item_,
+            read_options,
+            std::move(read_version.root_.frame_and_descriptor_),
+            std::nullopt,
+            std::move(read_version.nodes_)
+    );
 }

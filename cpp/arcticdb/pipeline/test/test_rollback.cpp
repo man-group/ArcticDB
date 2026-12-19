@@ -18,7 +18,7 @@ using namespace arcticdb;
 namespace {
 
 TestTensorFrame write_version_frame_with_three_segments(
-        version_store::PythonVersionStore& store, const StreamId& stream_id
+        version_store::LocalVersionedEngine& store, const StreamId& stream_id
 ) {
     auto frame = get_test_timeseries_frame(stream_id, 30, 0); // 30 rows -> 3 segments
     store.write_versioned_dataframe_internal(stream_id, frame.frame_, false, false, false);
@@ -26,7 +26,7 @@ TestTensorFrame write_version_frame_with_three_segments(
 }
 
 void write_version_frame_with_three_segments_rec_norm(
-        version_store::PythonVersionStore& store, const StreamId& stream_id
+        version_store::LocalVersionedEngine& store, const StreamId& stream_id
 ) {
     std::vector<StreamId> rec_norm_ids;
     std::vector<TestTensorFrame> frames;
@@ -48,7 +48,7 @@ void write_version_frame_with_three_segments_rec_norm(
 }
 
 void write_version_frame_with_three_segments(
-        version_store::PythonVersionStore& store, const StreamId& stream_id, bool use_rec_norm
+        version_store::LocalVersionedEngine& store, const StreamId& stream_id, bool use_rec_norm
 ) {
     if (use_rec_norm) {
         write_version_frame_with_three_segments_rec_norm(store, stream_id);
@@ -57,7 +57,7 @@ void write_version_frame_with_three_segments(
     }
 }
 
-auto get_keys(version_store::PythonVersionStore& store) {
+auto get_keys(version_store::LocalVersionedEngine& store) {
     auto mock_store = store._test_get_store();
     std::unordered_set<RefKey> version_ref_keys;
     mock_store->iterate_type(KeyType::VERSION_REF, [&](VariantKey&& vk) {
@@ -82,7 +82,7 @@ auto get_keys(version_store::PythonVersionStore& store) {
     return std::make_tuple(version_ref_keys, version_keys, index_keys, data_keys);
 }
 
-TestTensorFrame update_with_three_segments(version_store::PythonVersionStore& store, const StreamId& stream_id) {
+TestTensorFrame update_with_three_segments(version_store::LocalVersionedEngine& store, const StreamId& stream_id) {
     constexpr RowRange update_range{5, 28};
     constexpr size_t update_val{1};
     auto update_frame = get_test_frame<TimeseriesIndex>(
@@ -92,7 +92,7 @@ TestTensorFrame update_with_three_segments(version_store::PythonVersionStore& st
     return update_frame;
 }
 
-TestTensorFrame append_with_three_segments(version_store::PythonVersionStore& store, const StreamId& stream_id) {
+TestTensorFrame append_with_three_segments(version_store::LocalVersionedEngine& store, const StreamId& stream_id) {
     static size_t start_index = 40;
     constexpr size_t update_val{1};
     auto append_frame =
@@ -176,8 +176,8 @@ class RollbackOnQuotaExceeded : public ::testing::TestWithParam<TestScenario> {
         version_store_cfg.mutable_write_options()->set_column_group_size(100);
         version_store_cfg.mutable_write_options()->set_segment_row_size(10);
 
-        auto [version_store, _] = python_version_store_in_memory(version_store_cfg);
-        version_store_ = std::make_unique<version_store::PythonVersionStore>(std::move(version_store));
+        auto [version_store, _] = version_store_in_memory(version_store_cfg);
+        version_store_ = std::make_unique<version_store::LocalVersionedEngine>(std::move(version_store));
     }
 
     void TearDown() override {
@@ -187,7 +187,7 @@ class RollbackOnQuotaExceeded : public ::testing::TestWithParam<TestScenario> {
         replace_task_scheduler();
     }
 
-    std::unique_ptr<version_store::PythonVersionStore> version_store_;
+    std::unique_ptr<version_store::LocalVersionedEngine> version_store_;
     StreamId stream_id_{"sym"};
     std::unique_ptr<ScopedConfig> scoped_config_;
 };
@@ -207,8 +207,8 @@ class RollbackOnQuotaExceededUpdateOrAppend : public RollbackOnQuotaExceeded {
             scoped_config_ = std::make_unique<ScopedConfig>(std::move(configs));
             replace_task_scheduler();
         }
-        auto [version_store, _] = python_version_store_in_memory(version_store_cfg);
-        version_store_ = std::make_unique<version_store::PythonVersionStore>(std::move(version_store));
+        auto [version_store, _] = version_store_in_memory(version_store_cfg);
+        version_store_ = std::make_unique<version_store::LocalVersionedEngine>(std::move(version_store));
         initial_frame_ =
                 std::make_unique<TestTensorFrame>(write_version_frame_with_three_segments(*version_store_, stream_id_));
 

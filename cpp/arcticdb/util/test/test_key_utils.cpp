@@ -14,7 +14,8 @@
 using namespace arcticdb;
 
 static auto write_version_frame_with_three_segments(
-        const arcticdb::StreamId& stream_id, arcticdb::VersionId v_id, arcticdb::version_store::PythonVersionStore& pvs
+        const arcticdb::StreamId& stream_id, arcticdb::VersionId v_id,
+        arcticdb::version_store::LocalVersionedEngine& engine
 ) {
     using namespace arcticdb;
     using namespace arcticdb::storage;
@@ -26,15 +27,15 @@ static auto write_version_frame_with_three_segments(
     IndexPartialKey pk{stream_id, v_id};
     auto wrapper = get_test_simple_frame(stream_id, 30, 0); // 30 rows -> 3 segments
     auto& frame = wrapper.frame_;
-    auto store = pvs._test_get_store();
+    auto store = engine._test_get_store();
     auto key = write_frame(std::move(pk), frame, slicing, store, de_dup_map).get();
-    pvs.write_version_and_prune_previous(true, key, std::nullopt);
+    engine.write_version_and_prune_previous(true, key, std::nullopt);
     return key;
 }
 
 TEST(KeyUtils, RecurseIndexKeyNothingMissing) {
     // Given
-    auto [version_store, mock_store] = python_version_store_in_memory();
+    auto [version_store, mock_store] = version_store_in_memory();
     storage::ReadKeyOpts opts;
 
     StreamId first_id{"first"};
@@ -69,7 +70,7 @@ TEST(KeyUtils, RecurseIndexKeyNothingMissing) {
 
 TEST(KeyUtils, RecurseIndexKeyDoNotIgnoreMissing) {
     // Given
-    auto [version_store, mock_store] = python_version_store_in_memory();
+    auto [version_store, mock_store] = version_store_in_memory();
     storage::ReadKeyOpts opts;
 
     StreamId first_id{"first"};
@@ -96,7 +97,7 @@ TEST(KeyUtils, RecurseIndexKeyDoNotIgnoreMissing) {
 
 TEST(KeyUtils, RecurseIndexKeyIgnoreMissing) {
     // Given
-    auto [version_store, mock_store] = python_version_store_in_memory();
+    auto [version_store, mock_store] = version_store_in_memory();
 
     const StreamId first_id{"first"};
     write_version_frame_with_three_segments(first_id, 0, version_store);

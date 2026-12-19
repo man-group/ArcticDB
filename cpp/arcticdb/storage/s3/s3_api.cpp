@@ -155,6 +155,10 @@ ClientBootstrapFactory make_client_bootstrap_factory(uint16_t event_loop_thread_
     };
 }
 
+bool is_valid_client_bootstrap(const Aws::Crt::Io::ClientBootstrap& client_bootstrap) {
+    return static_cast<bool>(client_bootstrap);
+}
+
 S3ApiInstance::S3ApiInstance(
         Aws::Utils::Logging::LogLevel log_level, bool log_to_file, uint16_t event_loop_thread_count
 ) :

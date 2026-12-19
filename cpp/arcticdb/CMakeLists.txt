@@ -1,7 +1,11 @@
 option(TEST "Build all tests." ON)
 option(BUILD_WITH_REMOTERY "Build ArcticDB with Remotery (used for performance analysis)" OFF)
 option(SSL_LINK "Link against SSL libraries." ON)
-option(HIDE_LINKED_SYMBOLS "Passed `exclude-libs` through to linker, ensuring linked library symbols are not exported. Shrinks binary size." ON)
+set(_hide_linked_symbols_default ON)
+if(ARCTICDB_DEV_SHARED_LIBS)
+    set(_hide_linked_symbols_default OFF)
+endif()
+option(HIDE_LINKED_SYMBOLS "Passed `exclude-libs` through to linker, ensuring linked library symbols are not exported. Shrinks binary size." ${_hide_linked_symbols_default})
 set(_thin_archives_default OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DEFINED ENV{ARCTICDB_THIN_ARCHIVES} AND NOT "$ENV{ARCTICDB_THIN_ARCHIVES}" STREQUAL "" AND "$ENV{ARCTICDB_THIN_ARCHIVES}")
     set(_thin_archives_default ON)
@@ -143,31 +147,26 @@ set(FIND_LIBRARY_USE_LIB64_PATHS ON)
 ################################################################################
 ##            Interlibrary dependencies
 ################################################################################
-##                                 +--------------------+
-##              +----------------->|arcticdb_core_object|<----------------+
-##              |                  +--------------------+                 |
-##              |                    ^                 ^                  |
-##              |       (usage)      |                 |                  |
-##              |   +----------------------+   +-----------------------+  |
-##              | +-|arcticdb_python_common|   |arcticdb_core_cpp_static| |
-##              | | +----------------------+   +-----------------------+  |
-##              | |     ^              ^              ^          ^        |
-##              | |     |              |              |          |        |
-##              | | +---------------+  |       +----------+  +----------+ |
-##              | | |arcticdb_python|  |       |benchmarks|  |rapidcheck| |
-##              | | +---------------+  |       +----------+  +----------+ |
-##              | |         ^          |                                  |
-##              | |         |          +-----------+   +------------------+
-##              | |         |                      |   |
-##          +------------+  |               +--------------------+
-##          |arcticdb_ext|--+               |arcticdb_core_static|
-##          +------------+                  +--------------------+
-##                                                    ^
-##                                                    |
-##                                          +-------------------+
-##                                          |test_unit_arcticdb |
-##                                          +-------------------+
+##  OBJECT libraries & usage INTERFACE targets:
+##    arcticdb_core_object       (pure C++ .o)  <-- arcticdb_core_usage
+##    arcticdb_python_common     (Python .o)    <-- arcticdb_python_common_usage
+##    arcticdb_python            (pybind11 .o)  --> arcticdb_ext
 ##
+##  Static archives (kept for external consumers, e.g. arcticdb-enterprise):
+##    arcticdb_core_cpp_static = arcticdb_core_object + arcticdb_core_usage
+##    arcticdb_core_static     = arcticdb_core_object + arcticdb_python_common
+##                               + arcticdb_python_common_usage
+##
+##  Local-dev shared libraries (opt-in: ARCTICDB_DEV_SHARED_LIBS=ON):
+##    arcticdb_core_dev          = arcticdb_core_object + WHOLE_ARCHIVE(proto)
+##                                 + PRIVATE static deps + COMPILE_ONLY usage
+##    arcticdb_python_common_dev = arcticdb_python_common + arcticdb_core_dev
+##
+##  Final targets link direct OBJECTs by default, or *_dev when DEV_SHARED_LIBS:
+##    arcticdb_ext               <- core + python_common + arcticdb_python
+##    test_unit_arcticdb         <- core + python_common + test_helpers (+ test_obj_*)
+##    test_<module> (optional)   <- core (+ python_common for arrow/version/python)
+##    benchmarks / rapidcheck    <- core
 ################################################################################
 set(TEST_DISCOVERY_TIMEOUT, 60)
 
@@ -212,7 +211,7 @@ if (NOT MSVC)
         add_compile_options("-Werror")
     endif()
     add_compile_options("${ARCTICDB_DEBUG_INFO_FLAG}")
-    if (NOT ${ARCTICDB_USING_CONDA} OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if (NOT ARCTICDB_DEV_SHARED_LIBS AND (NOT ${ARCTICDB_USING_CONDA} OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
         add_compile_options("-fvisibility=hidden")
     endif()
     add_compile_options("-fno-omit-frame-pointer")
@@ -925,23 +924,34 @@ endif()
 
 if(ARCTICDB_THIN_ARCHIVES)
     # Override archive creation to use thin archives (store paths, not data).
-    # Skip ranlib: the symbol index is unnecessary for in-tree C++ test and benchmark targets
-    # that consume nearly all members of arcticdb_core_static (mold/lld read members directly;
-    # GNU ld resolves symbols via linear scan). Saves ~26s per incremental build.
-    set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+    # Skip ranlib: qcT already builds the symbol index for GNU ld, and qcST skips it for mold / lld >= 15.
+    find_program(_ARCTICDB_LLVM_AR NAMES llvm-ar)
+    if(_ARCTICDB_LLVM_AR)
+        set(_ARCTICDB_THIN_AR "${_ARCTICDB_LLVM_AR}")
+    else()
+        set(_ARCTICDB_THIN_AR "<CMAKE_AR>")
+    endif()
+    if(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX)
+        # mold and lld >= 15 read thin-archive members directly without a symbol table; S skips writing the index.
+        set(_ARCTICDB_THIN_AR_FLAGS "qcST")
+    else()
+        # GNU ld and lld < 15 need the archive symbol index; llvm-ar qcT is much faster than GNU ar qcT.
+        set(_ARCTICDB_THIN_AR_FLAGS "qcT")
+    endif()
+    set(CMAKE_CXX_ARCHIVE_CREATE "${_ARCTICDB_THIN_AR} ${_ARCTICDB_THIN_AR_FLAGS} <TARGET> <LINK_FLAGS> <OBJECTS>")
     set(CMAKE_CXX_ARCHIVE_FINISH "true")
-    set(CMAKE_C_ARCHIVE_CREATE   "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_C_ARCHIVE_CREATE   "${_ARCTICDB_THIN_AR} ${_ARCTICDB_THIN_AR_FLAGS} <TARGET> <LINK_FLAGS> <OBJECTS>")
     set(CMAKE_C_ARCHIVE_FINISH   "true")
+    message(STATUS "Using thin archives: ${_ARCTICDB_THIN_AR} ${_ARCTICDB_THIN_AR_FLAGS}")
 endif()
 
-# The pure-C++ usage requirements of arcticdb_core_object without its object files, for targets that must compile
-# against core headers without carrying a second copy of its objects or pulling in Python/pybind11.
-add_library(arcticdb_core_usage INTERFACE)
+# Pure-C++ header and compile-definition usage requirements of arcticdb_core_object (no link libraries or objects).
+add_library(arcticdb_core_headers INTERFACE)
 target_compile_definitions(
-        arcticdb_core_usage INTERFACE PCRE2_CODE_UNIT_WIDTH=0 ENTT_ID_TYPE=std::uint64_t
+        arcticdb_core_headers INTERFACE PCRE2_CODE_UNIT_WIDTH=0 ENTT_ID_TYPE=std::uint64_t
 )
 target_include_directories(
-        arcticdb_core_usage INTERFACE
+        arcticdb_core_headers INTERFACE
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>"
         "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>"
@@ -949,12 +959,100 @@ target_include_directories(
         "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/proto/arcticc/pb2/proto/>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
 )
-target_link_libraries(arcticdb_core_usage INTERFACE ${arcticdb_core_libraries})
 
-# Pure-C++ static archive of arcticdb_core_object (no Python/pybind11), used by pure-C++ executables
-# (benchmarks, arcticdb_rapidcheck_tests).
+# The pure-C++ usage requirements of arcticdb_core_object without its object files, for targets that must compile
+# against core headers without carrying a second copy of its objects or pulling in Python/pybind11.
+add_library(arcticdb_core_usage INTERFACE)
+target_link_libraries(arcticdb_core_usage INTERFACE arcticdb_core_headers ${arcticdb_core_libraries})
+
+# Pure-C++ static archive of arcticdb_core_object (no Python/pybind11), kept for downstream consumers.
 add_library(arcticdb_core_cpp_static STATIC $<TARGET_OBJECTS:arcticdb_core_object>)
 target_link_libraries(arcticdb_core_cpp_static PUBLIC arcticdb_core_usage)
+
+if(ARCTICDB_DEV_SHARED_LIBS)
+    function(_arcticdb_hide_static_gflags target_name visibility)
+        # vcpkg builds libglog.a with -fvisibility=hidden while libgflags.a has default visibility.
+        # Hiding static gflags on arcticdb_core_dev and propagating PUBLIC ensures neither dev shared
+        # libraries nor downstream targets (arcticdb_ext, test_*, benchmarks) export gflags symbols.
+        if(APPLE)
+            if(TARGET gflags::gflags_static)
+                target_link_options(${target_name} ${visibility} "LINKER:-load_hidden,$<TARGET_FILE:gflags::gflags_static>")
+            elseif(TARGET gflags_static)
+                target_link_options(${target_name} ${visibility} "LINKER:-load_hidden,$<TARGET_FILE:gflags_static>")
+            endif()
+        elseif(NOT WIN32)
+            target_link_options(${target_name} ${visibility}
+                "LINKER:--exclude-libs,libgflags.a:libgflags_debug.a:libgflags_nothreads.a:libgflags_nothreads_debug.a"
+            )
+        endif()
+    endfunction()
+
+    # Local-dev shared core library: bundles all core objects and whole-archive arcticdb_proto so dev binaries
+    # link dynamically without duplicating core objects or protobuf descriptor registrations.
+    if(ARCTICDB_USING_CONDA)
+        # Conda third-party libraries are already shared (.so/.dylib); keep static arcticdb_proto and lmdb PRIVATE.
+        set(_arcticdb_core_dev_conda_public_libs ${arcticdb_core_libraries})
+        list(REMOVE_ITEM _arcticdb_core_dev_conda_public_libs arcticdb_proto lmdb)
+        add_library(arcticdb_core_dev SHARED $<TARGET_OBJECTS:arcticdb_core_object>)
+        target_link_libraries(arcticdb_core_dev
+                PRIVATE
+                    $<LINK_LIBRARY:WHOLE_ARCHIVE,arcticdb_proto>
+                    lmdb
+                PUBLIC
+                    arcticdb_core_headers
+                    $<COMPILE_ONLY:arcticdb_core_usage>
+                    ${AWSSDK_LINK_LIBRARIES}
+                    ${_arcticdb_core_dev_conda_public_libs}
+        )
+    else()
+        # vcpkg third-party libraries are static archives. Keep them PRIVATE in arcticdb_core_dev so stateful
+        # singletons (AWSSDK/Aws::Crt, spdlog, Folly, protobuf, etc.) exist once in libarcticdb_core_dev,
+        # propagating only compile-time usage requirements via $<COMPILE_ONLY:...>.
+        set(_arcticdb_core_dev_anchors "${CMAKE_CURRENT_BINARY_DIR}/arcticdb_core_dev_anchors.cpp")
+        file(GENERATE OUTPUT "${_arcticdb_core_dev_anchors}" CONTENT
+"#include <folly/executors/FunctionScheduler.h>
+
+namespace arcticdb::detail {
+// Pull FunctionScheduler.cpp.o from static libfolly.a into libarcticdb_core_dev so
+// downstream targets (e.g. ReliableStorageLock users) resolve it without linking libfolly.a.
+bool arcticdb_dev_shared_anchor_function_scheduler(folly::FunctionScheduler& scheduler) {
+    return scheduler.start();
+}
+} // namespace arcticdb::detail
+"
+        )
+        add_library(_arcticdb_awssdk_usage INTERFACE)
+        target_link_libraries(_arcticdb_awssdk_usage INTERFACE ${AWSSDK_LINK_LIBRARIES})
+
+        set(_arcticdb_core_dev_private_libs ${arcticdb_core_libraries})
+        list(REMOVE_ITEM _arcticdb_core_dev_private_libs arcticdb_proto)
+        # Downstream targets only link stateless/hidden-visibility archives that libarcticdb_core_dev cannot
+        # re-export (fmt, glog) or header-template deps not instantiated in core (PCRE2::32BIT).
+        set(_arcticdb_core_dev_public_libs fmt::fmt PCRE2::32BIT Threads::Threads)
+        if(TARGET glog::glog)
+            list(APPEND _arcticdb_core_dev_public_libs glog::glog)
+        endif()
+
+        add_library(arcticdb_core_dev SHARED $<TARGET_OBJECTS:arcticdb_core_object> "${_arcticdb_core_dev_anchors}")
+        target_link_libraries(arcticdb_core_dev
+                PRIVATE
+                    $<LINK_LIBRARY:WHOLE_ARCHIVE,arcticdb_proto>
+                    ${AWSSDK_LINK_LIBRARIES}
+                    ${_arcticdb_core_dev_private_libs}
+                PUBLIC
+                    arcticdb_core_headers
+                    $<COMPILE_ONLY:arcticdb_core_usage>
+                    $<COMPILE_ONLY:_arcticdb_awssdk_usage>
+                    ${_arcticdb_core_dev_public_libs}
+        )
+        _arcticdb_hide_static_gflags(arcticdb_core_dev PUBLIC)
+    endif()
+    # On Linux, compile dev executables with -fPIC (overriding -fPIE) so protobuf _default_instance_
+    # globals link cleanly against shared libarcticdb_core_dev without R_X86_64_PC32 relocations.
+    target_compile_options(arcticdb_core_dev INTERFACE
+        $<$<AND:$<PLATFORM_ID:Linux>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>>:-fPIC>
+    )
+endif()
 
 add_library(arcticdb_core SHARED $<TARGET_OBJECTS:arcticdb_core_object>)
 
@@ -1029,16 +1127,22 @@ if (WIN32)
     )
 endif()
 
-target_link_libraries(arcticdb_python_common
-        PUBLIC
+add_library(arcticdb_python_common_usage INTERFACE)
+target_link_libraries(arcticdb_python_common_usage
+        INTERFACE
         arcticdb_core_usage
         pybind11::module # Transitively includes Python::Module or Python::Python as appropriate
         )
 if(${ARCTICDB_PYTHON_EXPLICIT_LINK})
     # Even though python is transitive dependency MSVS builds fail if we don't link against python explicitly
     # TODO: Figure out why
-    target_link_libraries(arcticdb_python_common PUBLIC Python::Python)
+    target_link_libraries(arcticdb_python_common_usage INTERFACE Python::Python)
 endif()
+
+target_link_libraries(arcticdb_python_common
+        PUBLIC
+        arcticdb_python_common_usage
+        )
 
 target_include_directories(arcticdb_python_common PRIVATE
         ${LIBMONGOCXX_STATIC_INCLUDE_DIRS}
@@ -1049,8 +1153,20 @@ if(NOT ${ARCTICDB_USING_CONDA})
     target_include_directories(arcticdb_python_common PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
 endif()
 
+if(ARCTICDB_DEV_SHARED_LIBS)
+    add_library(arcticdb_python_common_dev SHARED $<TARGET_OBJECTS:arcticdb_python_common>)
+    target_link_libraries(arcticdb_python_common_dev
+            PUBLIC
+            arcticdb_core_dev
+            pybind11::module
+            )
+    if(${ARCTICDB_PYTHON_EXPLICIT_LINK})
+        target_link_libraries(arcticdb_python_common_dev PUBLIC Python::Python)
+    endif()
+endif()
+
 # Full static library combining the pure-C++ core objects and the shared Python-layer objects, preserving
-# compatibility for test_unit_arcticdb and external consumers (e.g. arcticdb-enterprise) without compiling
+# compatibility for external consumers (e.g. arcticdb-enterprise) without compiling
 # the 8 ArcticDB-only */python_bindings.cpp translation units.
 add_library(arcticdb_core_static STATIC
         $<TARGET_OBJECTS:arcticdb_core_object>
@@ -1059,14 +1175,8 @@ add_library(arcticdb_core_static STATIC
 
 target_link_libraries(arcticdb_core_static
         PUBLIC
-        arcticdb_core_usage
-        pybind11::module # Transitively includes Python::Module or Python::Python as appropriate
+        arcticdb_python_common_usage
         )
-if(${ARCTICDB_PYTHON_EXPLICIT_LINK})
-    # Even though python is transitive dependency MSVS builds fail if we don't link against python explicitly
-    # TODO: Figure out why
-    target_link_libraries(arcticdb_core_static PUBLIC Python::Python)
-endif()
 
 if(ARCTICDB_MIMALLOC_ENABLED)
     if("${ARCTICDB_PYBIND11_INTERNALS_KIND}" STREQUAL "")
@@ -1077,16 +1187,12 @@ if(ARCTICDB_MIMALLOC_ENABLED)
     endif()
     # pybind11 shares its internals with every module that has the same internals ID, and those modules
     # free each other's allocations, so arcticdb_ext gets an ID of its own. Propagated via
-    # arcticdb_python_common (into arcticdb_python / arcticdb_ext) and arcticdb_core_static (for
-    # test_unit_arcticdb and downstream consumers) so every pybind11 TU shares the same ID, while
+    # arcticdb_python_common_usage (into arcticdb_python_common, arcticdb_python, arcticdb_ext,
+    # test_unit_arcticdb, and arcticdb_core_static) so every pybind11 TU shares the same ID, while
     # arcticdb_core_object stays Python-free.
     target_compile_definitions(
-        arcticdb_python_common
-        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
-    )
-    target_compile_definitions(
-        arcticdb_core_static
-        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+        arcticdb_python_common_usage
+        INTERFACE "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
     )
 endif()
 
@@ -1124,15 +1230,23 @@ if (WIN32)
     )
 endif()
 
-# arcticdb_python_common rather than arcticdb_core_static: arcticdb_ext consumes $<TARGET_OBJECTS:arcticdb_core_object>
-# and $<TARGET_OBJECTS:arcticdb_python_common> directly, avoiding building/archiving arcticdb_core_static.a only to
-# unpack it. Order AWSSDK before arcticdb_python_common (and its arcticdb_core_usage dep) so AWS static libs precede
-# their transitive deps (libcurl, OpenSSL, zlib, Threads) on single-pass static linkers.
-target_link_libraries(arcticdb_python
-        PUBLIC
-        ${AWSSDK_LINK_LIBRARIES}
-        arcticdb_python_common
-        )
+# arcticdb_python_common_usage rather than arcticdb_core_static: arcticdb_ext consumes $<TARGET_OBJECTS:...>
+# directly (or links arcticdb_python_common_dev when ARCTICDB_DEV_SHARED_LIBS=ON), avoiding building/archiving
+# arcticdb_core_static.a only to unpack it. Order AWSSDK before arcticdb_python_common_usage (and its
+# arcticdb_core_usage dep) so AWS static libs precede their transitive deps (libcurl, OpenSSL, zlib, Threads)
+# on single-pass static linkers.
+if(ARCTICDB_DEV_SHARED_LIBS)
+    target_link_libraries(arcticdb_python
+            PUBLIC
+            arcticdb_python_common_dev
+            )
+else()
+    target_link_libraries(arcticdb_python
+            PUBLIC
+            ${AWSSDK_LINK_LIBRARIES}
+            arcticdb_python_common_usage
+            )
+endif()
 
 target_include_directories(arcticdb_python PRIVATE
         ${LIBMONGOCXX_STATIC_INCLUDE_DIRS}
@@ -1170,6 +1284,11 @@ set(arcticdb_pybind_module_src
 )
 set(arcticdb_pybind_module_headers python/arctic_version.hpp)
 pybind11_add_module(arcticdb_ext MODULE ${arcticdb_pybind_module_src} ${arcticdb_pybind_module_headers})
+if(ARCTICDB_DEV_SHARED_LIBS)
+    # pybind11_add_module sets CXX_VISIBILITY_PRESET=hidden; override to default so exception
+    # RTTI/typeinfo coalesces across libarcticdb_core_dev / libarcticdb_python_common_dev.
+    set_target_properties(arcticdb_ext PROPERTIES CXX_VISIBILITY_PRESET default)
+endif()
 set_pdb_name_per_translation_unit(${arcticdb_pybind_module_src})
 if(ARCTICDB_MIMALLOC_NEW_DELETE)
     target_sources(arcticdb_ext PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
@@ -1203,10 +1322,12 @@ if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
     endif()
 endif()
 
-target_sources(arcticdb_ext PRIVATE
-        $<TARGET_OBJECTS:arcticdb_core_object>
-        $<TARGET_OBJECTS:arcticdb_python_common>
-        )
+if(NOT ARCTICDB_DEV_SHARED_LIBS)
+    target_sources(arcticdb_ext PRIVATE
+            $<TARGET_OBJECTS:arcticdb_core_object>
+            $<TARGET_OBJECTS:arcticdb_python_common>
+            )
+endif()
 target_link_libraries(arcticdb_ext
         PRIVATE
         arcticdb_python)
@@ -1288,17 +1409,66 @@ if(${TEST})
 
     python_utils_dump_vars_if_enabled("Python for test compilation")
 
-    set(unit_test_srcs
+    add_library(arcticdb_unit_test_compile_options INTERFACE)
+    if(WIN32)
+        # Fix gtest/folly unistd conflict until one of them fixes it. There's another copy for rapidcheck
+        target_compile_options(arcticdb_unit_test_compile_options INTERFACE /FI "${CMAKE_CURRENT_SOURCE_DIR}/util/test/gtest.hpp")
+    else()
+        target_include_directories(arcticdb_unit_test_compile_options INTERFACE
+                ${LIBMONGOCXX_STATIC_INCLUDE_DIRS}
+                ${LIBBSONCXX_STATIC_INCLUDE_DIRS}
+                ${BITMAGIC_INCLUDE_DIRS}
+        )
+    endif()
+    # Add third_party include directories for test targets (only used for vcpkg builds)
+    if(NOT ${ARCTICDB_USING_CONDA})
+        target_include_directories(arcticdb_unit_test_compile_options INTERFACE ${THIRD_PARTY_INCLUDE_DIRS})
+    endif()
+    # In order for the custom formatting to work the ODR must be satisfied and every TU that uses gtest must include
+    # the gtest_custom_formatters.hpp https://github.com/google/googletest/issues/1149
+    target_compile_options(arcticdb_unit_test_compile_options INTERFACE
+            $<$<CXX_COMPILER_ID:MSVC>:/FIutil/test/gtest_custom_formatters.hpp>
+            $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-include util/test/gtest_custom_formatters.hpp>
+    )
+    target_compile_definitions(arcticdb_unit_test_compile_options INTERFACE
+            "ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=$<BOOL:${ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT}>"
+    )
+
+    set(arcticdb_test_helper_srcs
             arrow/test/arrow_test_utils.hpp
             arrow/test/arrow_test_utils.cpp
+            storage/test/faulty_posix.cpp
+            stream/test/stream_test_common.cpp
+            util/test/segment_generation_utils.hpp
+            util/test/segment_generation_utils.cpp
+            util/test/test_utils.cpp
+    )
+    set_pdb_name_per_translation_unit(${arcticdb_test_helper_srcs})
+    add_library(arcticdb_test_helpers OBJECT ${arcticdb_test_helper_srcs})
+    target_link_libraries(arcticdb_test_helpers
+            PRIVATE
+            arcticdb_unit_test_compile_options
+            ${AWSSDK_LINK_LIBRARIES}
+            arcticdb_core_usage
+            GTest::gtest
+            GTest::gmock
+    )
+
+    set(_arcticdb_test_srcs_arrow
             arrow/test/test_arrow_read.cpp
             arrow/test/test_arrow_write.cpp
             arrow/test/test_arrow_schema_utils.cpp
+    )
+    set(_arcticdb_test_srcs_async
             async/test/test_async.cpp
+    )
+    set(_arcticdb_test_srcs_codec
             codec/test/test_codec.cpp
             codec/test/test_encode_field_collection.cpp
             codec/test/test_segment_header.cpp
             codec/test/test_encoded_field.cpp
+    )
+    set(_arcticdb_test_srcs_column_store
             column_store/test/test_chunked_buffer.cpp
             column_store/test/ingestion_stress_test.cpp
             column_store/test/test_column.cpp
@@ -1307,6 +1477,8 @@ if(${TEST})
             column_store/test/test_index_filtering.cpp
             column_store/test/test_memory_segment.cpp
             column_store/test/test_statistics.cpp
+    )
+    set(_arcticdb_test_srcs_entity
             entity/test/test_atom_key.cpp
             entity/test/test_field_collection.cpp
             entity/test/test_key_serialization.cpp
@@ -1315,7 +1487,11 @@ if(${TEST})
             entity/test/test_stream_descriptor.cpp
             entity/test/test_variant_key.cpp
             entity/test/test_tensor.cpp
+    )
+    set(_arcticdb_test_srcs_log
             log/test/test_log.cpp
+    )
+    set(_arcticdb_test_srcs_pipeline
             pipeline/test/test_container.hpp
             pipeline/test/test_pipeline.cpp
             pipeline/test/test_index_segment_iterator.cpp
@@ -1331,7 +1507,8 @@ if(${TEST})
             pipeline/test/test_column_stats_isin.cpp
             pipeline/test/test_column_stats_query_metadata.cpp
             pipeline/test/test_column_stats_string_columns.cpp
-            util/test/test_regex.cpp
+    )
+    set(_arcticdb_test_srcs_processing
             processing/test/ast_test_helpers.hpp
             processing/test/test_arithmetic_type_promotion.cpp
             processing/test/test_clause.cpp
@@ -1355,7 +1532,9 @@ if(${TEST})
             processing/test/test_unsorted_aggregation.cpp
             processing/test/test_merge_update.cpp
             processing/test/test_structure_by_time_slice.cpp
-            storage/test/faulty_posix.cpp
+    )
+    set(_arcticdb_test_srcs_storage
+            storage/test/common.hpp
             storage/test/test_lmdb_cve.cpp
             storage/test/test_lmdb_flags.cpp
             storage/test/test_local_storages.cpp
@@ -1364,7 +1543,6 @@ if(${TEST})
             storage/test/test_s3_api.cpp
             storage/test/test_s3_retry_strategy.cpp
             storage/test/test_storage_factory.cpp
-            storage/test/common.hpp
             storage/test/test_storage_exceptions.cpp
             storage/test/test_azure_storage.cpp
             storage/test/test_azure_transport.cpp
@@ -1373,16 +1551,23 @@ if(${TEST})
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
             storage/test/test_file_backed_storage.cpp
-            stream/test/stream_test_common.cpp
+    )
+    set(_arcticdb_test_srcs_stream
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
             stream/test/test_protobuf_mappings.cpp
             stream/test/test_row_builder.cpp
             stream/test/test_segment_aggregator.cpp
             stream/test/test_types.cpp
+    )
+    set(_arcticdb_test_srcs_util
             util/memory_tracing.hpp
-            util/test/gtest_main.cpp
             util/test/random_throw.hpp
+            util/test/gtest_custom_formatters.hpp
+            util/test/gtest_utils.hpp
+            util/test/input_frame_utils.hpp
+            util/test/string_stat_test_utils.hpp
+            util/test/test_regex.cpp
             util/test/test_bitmagic.cpp
             util/test/test_bitset.cpp
             util/test/test_buffer_pool.cpp
@@ -1405,13 +1590,10 @@ if(${TEST})
             util/test/test_string_stat_encoding.cpp
             util/test/test_string_utils.cpp
             util/test/test_tracing_allocator.cpp
-            util/test/test_utils.cpp
-            util/test/gtest_custom_formatters.hpp
-            util/test/gtest_utils.hpp
-            util/test/input_frame_utils.hpp
-            util/test/segment_generation_utils.hpp
-            util/test/string_stat_test_utils.hpp
-            util/test/segment_generation_utils.cpp
+    )
+    set(_arcticdb_test_srcs_version
+            version/test/version_map_model.hpp
+            version/test/version_store_test_common.hpp
             version/test/test_admission_handler.cpp
             version/test/test_append.cpp
             version/test/test_key_block.cpp
@@ -1424,57 +1606,33 @@ if(${TEST})
             version/test/test_version_map.cpp
             version/test/test_version_map_batch.cpp
             version/test/test_version_store.cpp
-            version/test/version_map_model.hpp
-            version/test/version_store_test_common.hpp
+    )
+    set(_arcticdb_test_srcs_python
             python/test/test_gil_release.cpp
             python/test/test_python_handler_data.cpp
+    )
+
+    set(unit_test_srcs
+            ${_arcticdb_test_srcs_arrow}
+            ${_arcticdb_test_srcs_async}
+            ${_arcticdb_test_srcs_codec}
+            ${_arcticdb_test_srcs_column_store}
+            ${_arcticdb_test_srcs_entity}
+            ${_arcticdb_test_srcs_log}
+            ${_arcticdb_test_srcs_pipeline}
+            ${_arcticdb_test_srcs_processing}
+            ${_arcticdb_test_srcs_storage}
+            ${_arcticdb_test_srcs_stream}
+            ${_arcticdb_test_srcs_util}
+            ${_arcticdb_test_srcs_version}
+            ${_arcticdb_test_srcs_python}
+            util/test/gtest_main.cpp
     )
     set_pdb_name_per_translation_unit(${unit_test_srcs})
 
     set(EXECUTABLE_PERMS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE) # 755
 
-    add_executable(test_unit_arcticdb ${unit_test_srcs})
-    if(ARCTICDB_MIMALLOC_NEW_DELETE)
-        target_sources(test_unit_arcticdb PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
-    endif()
-
-    install(TARGETS test_unit_arcticdb RUNTIME
-                DESTINATION .
-                PERMISSIONS ${EXECUTABLE_PERMS}
-                COMPONENT Tests)
-
-    if (WIN32)
-        target_link_libraries(
-            test_unit_arcticdb
-            PRIVATE
-                ${AWSSDK_LINK_LIBRARIES}
-                GTest::gtest
-                GTest::gmock
-                arcticdb_core_static
-        )
-
-        # Fix gtest/folly unistd conflict until one of them fixes it. There's another copy for rapidcheck
-        target_compile_options(test_unit_arcticdb PRIVATE /FI "${CMAKE_CURRENT_SOURCE_DIR}/util/test/gtest.hpp")
-
-        # gtest_discover_tests runs the exe in order to dynamically list all tests. In case the executable depends on a DLL
-        # which is not in PATH gtest_discover_tests will return a cryptic error. The tests depend on a few DLLs one of which
-        # is python<version>.dll. On Windows there is no RPATH and in addition to that gtest_discover_tests cannot take/modify
-        # environment variables (known issue: https://gitlab.kitware.com/cmake/cmake/-/issues/21453). Thus we are left with two options:
-        # 1. Instruct each developer to modify their path variable (gets annoying when different venvs are used)
-        # 2. Copy all required DLLs to the folder with the exe
-        # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
-        # The same approach is used for rapidcheck tests
-        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
-        # under Library/lib, where they are not
-        if(NOT ARCTICDB_USING_CONDA)
-            add_custom_command(
-                TARGET test_unit_arcticdb POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
-                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
-                COMMAND_EXPAND_LISTS
-            )
-        endif()
-    else()
+    if (NOT WIN32)
         set(COMMON_PUBLIC_TEST_LIBRARIES
                 GTest::gtest
                 GTest::gmock
@@ -1490,39 +1648,157 @@ if(${TEST})
         if (NOT(${Gcov_LIBRARY} EQUAL "Gcov_LIBRARY-NOTFOUND"))
             list(APPEND common_public_test_libraries ${Gcov_LIBRARY})
         endif()
+    endif()
 
-        target_link_libraries(test_unit_arcticdb
-            PUBLIC
-            arcticdb_core_static
-            Python::Python # + pybind11::pybind11 (transitively included) = pybind11::embed, but latter is sometimes not found...
-            ${COMMON_PUBLIC_TEST_LIBRARIES}
-            PRIVATE
-            ${AWSSDK_LINK_LIBRARIES}
+    function(arcticdb_configure_unit_test_target target_name requires_python)
+        target_sources(${target_name} PRIVATE $<TARGET_OBJECTS:arcticdb_test_helpers>)
+        if(ARCTICDB_MIMALLOC_NEW_DELETE)
+            target_sources(${target_name} PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
+        endif()
+
+        if(requires_python)
+            set(_dev_target arcticdb_python_common_dev)
+            set(_usage_target arcticdb_python_common_usage)
+            set(_core_objects $<TARGET_OBJECTS:arcticdb_core_object> $<TARGET_OBJECTS:arcticdb_python_common>)
+            # + pybind11::pybind11 (transitively included) = pybind11::embed, but latter is sometimes not found...
+            set(_python_libs Python::Python)
+        else()
+            set(_dev_target arcticdb_core_dev)
+            set(_usage_target arcticdb_core_usage)
+            set(_core_objects $<TARGET_OBJECTS:arcticdb_core_object>)
+            set(_python_libs)
+        endif()
+
+        if(ARCTICDB_DEV_SHARED_LIBS)
+            target_link_libraries(${target_name}
+                PRIVATE
+                    arcticdb_unit_test_compile_options
+                PUBLIC
+                    ${_dev_target}
+                    ${_python_libs}
+                    ${COMMON_PUBLIC_TEST_LIBRARIES}
             )
-
-        target_include_directories(test_unit_arcticdb PRIVATE
-                ${LIBMONGOCXX_STATIC_INCLUDE_DIRS}
-                ${LIBBSONCXX_STATIC_INCLUDE_DIRS}
-                ${BITMAGIC_INCLUDE_DIRS}
+        else()
+            target_sources(${target_name} PRIVATE ${_core_objects})
+            if(WIN32)
+                target_link_libraries(${target_name}
+                    PRIVATE
+                        arcticdb_unit_test_compile_options
+                        ${AWSSDK_LINK_LIBRARIES}
+                        GTest::gtest
+                        GTest::gmock
+                        ${_usage_target}
                 )
-    endif()
-    # Add third_party include directories for test targets (only used for vcpkg builds)
-    if(NOT ${ARCTICDB_USING_CONDA})
-        target_include_directories(test_unit_arcticdb PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
+            else()
+                target_link_libraries(${target_name}
+                    PRIVATE
+                        arcticdb_unit_test_compile_options
+                        ${AWSSDK_LINK_LIBRARIES}
+                    PUBLIC
+                        ${_usage_target}
+                        ${_python_libs}
+                        ${COMMON_PUBLIC_TEST_LIBRARIES}
+                )
+            endif()
+        endif()
+
+        if(WIN32 AND NOT ARCTICDB_USING_CONDA)
+            # gtest_discover_tests runs the exe in order to dynamically list all tests. In case the executable depends on a DLL
+            # which is not in PATH gtest_discover_tests will return a cryptic error. The tests depend on a few DLLs one of which
+            # is python<version>.dll. On Windows there is no RPATH and in addition to that gtest_discover_tests cannot take/modify
+            # environment variables (known issue: https://gitlab.kitware.com/cmake/cmake/-/issues/21453). Thus we are left with two options:
+            # 1. Instruct each developer to modify their path variable (gets annoying when different venvs are used)
+            # 2. Copy all required DLLs to the folder with the exe
+            # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
+            # The same approach is used for rapidcheck tests
+            # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+            # under Library/lib, where they are not
+            add_custom_command(
+                TARGET ${target_name} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:${target_name}>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:${target_name}>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:${target_name}> $<TARGET_FILE_DIR:${target_name}>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
+    endfunction()
+
+    set(_arcticdb_cpp_test_modules codec entity log util column_store storage stream pipeline processing async)
+    set(_arcticdb_py_test_modules arrow version python)
+    if(ARCTICDB_SPLIT_CPP_TESTS)
+        # Compile each module's tests and gtest mains once into OBJECT libraries shared by
+        # test_unit_arcticdb and test_<module>, preventing duplicate compilation and MSVC per-TU PDB races.
+        set_pdb_name_per_translation_unit(util/test/gtest_main_cpp.cpp)
+        add_library(arcticdb_gtest_main OBJECT util/test/gtest_main.cpp)
+        target_link_libraries(arcticdb_gtest_main PRIVATE arcticdb_unit_test_compile_options arcticdb_python_common_usage GTest::gtest GTest::gmock)
+        add_library(arcticdb_gtest_main_cpp OBJECT EXCLUDE_FROM_ALL util/test/gtest_main_cpp.cpp)
+        target_link_libraries(arcticdb_gtest_main_cpp PRIVATE arcticdb_unit_test_compile_options arcticdb_core_usage GTest::gtest GTest::gmock)
+
+        set(_arcticdb_all_test_objects)
+        foreach(_module IN LISTS _arcticdb_cpp_test_modules)
+            add_library(arcticdb_test_obj_${_module} OBJECT ${_arcticdb_test_srcs_${_module}})
+            target_link_libraries(arcticdb_test_obj_${_module} PRIVATE arcticdb_unit_test_compile_options ${AWSSDK_LINK_LIBRARIES} arcticdb_core_usage GTest::gtest GTest::gmock)
+            list(APPEND _arcticdb_all_test_objects $<TARGET_OBJECTS:arcticdb_test_obj_${_module}>)
+        endforeach()
+        foreach(_module IN LISTS _arcticdb_py_test_modules)
+            add_library(arcticdb_test_obj_${_module} OBJECT ${_arcticdb_test_srcs_${_module}})
+            target_link_libraries(arcticdb_test_obj_${_module} PRIVATE arcticdb_unit_test_compile_options ${AWSSDK_LINK_LIBRARIES} arcticdb_python_common_usage GTest::gtest GTest::gmock)
+            list(APPEND _arcticdb_all_test_objects $<TARGET_OBJECTS:arcticdb_test_obj_${_module}>)
+        endforeach()
+
+        if(${ARCTICDB_USE_PCH})
+            message(STATUS "Using precompiled headers for split unit test object libraries")
+            set(_arcticdb_test_pch_cpp_src "${CMAKE_CURRENT_BINARY_DIR}/arcticdb_test_pch_cpp_anchor.cpp")
+            set(_arcticdb_test_pch_py_src "${CMAKE_CURRENT_BINARY_DIR}/arcticdb_test_pch_py_anchor.cpp")
+            if(NOT EXISTS "${_arcticdb_test_pch_cpp_src}")
+                file(WRITE "${_arcticdb_test_pch_cpp_src}" "// Dedicated PCH anchor for pure-C++ split unit tests.\n")
+            endif()
+            if(NOT EXISTS "${_arcticdb_test_pch_py_src}")
+                file(WRITE "${_arcticdb_test_pch_py_src}" "// Dedicated PCH anchor for Python-dependent split unit tests.\n")
+            endif()
+            add_library(arcticdb_test_pch_cpp OBJECT EXCLUDE_FROM_ALL "${_arcticdb_test_pch_cpp_src}")
+            target_link_libraries(arcticdb_test_pch_cpp PRIVATE arcticdb_unit_test_compile_options ${AWSSDK_LINK_LIBRARIES} arcticdb_core_usage GTest::gtest GTest::gmock)
+            target_precompile_headers(arcticdb_test_pch_cpp PRIVATE <gtest/gtest.h> <gtest/gtest_prod.h> ${BASE_PCH})
+
+            add_library(arcticdb_test_pch_py OBJECT EXCLUDE_FROM_ALL "${_arcticdb_test_pch_py_src}")
+            target_link_libraries(arcticdb_test_pch_py PRIVATE arcticdb_unit_test_compile_options ${AWSSDK_LINK_LIBRARIES} arcticdb_python_common_usage GTest::gtest GTest::gmock)
+            target_precompile_headers(arcticdb_test_pch_py PRIVATE <gtest/gtest.h> <gtest/gtest_prod.h> ${BASE_PCH})
+
+            foreach(_module IN LISTS _arcticdb_cpp_test_modules)
+                target_precompile_headers(arcticdb_test_obj_${_module} REUSE_FROM arcticdb_test_pch_cpp)
+            endforeach()
+            foreach(_module IN LISTS _arcticdb_py_test_modules)
+                target_precompile_headers(arcticdb_test_obj_${_module} REUSE_FROM arcticdb_test_pch_py)
+            endforeach()
+
+            set(_arcticdb_test_pch_cpp_objs $<TARGET_OBJECTS:arcticdb_test_pch_cpp>)
+            set(_arcticdb_test_pch_py_objs $<TARGET_OBJECTS:arcticdb_test_pch_py>)
+        else()
+            set(_arcticdb_test_pch_cpp_objs)
+            set(_arcticdb_test_pch_py_objs)
+        endif()
+
+        add_executable(test_unit_arcticdb ${_arcticdb_all_test_objects} $<TARGET_OBJECTS:arcticdb_gtest_main> ${_arcticdb_test_pch_cpp_objs} ${_arcticdb_test_pch_py_objs})
+        arcticdb_configure_unit_test_target(test_unit_arcticdb TRUE)
+
+        foreach(_module IN LISTS _arcticdb_cpp_test_modules)
+            add_executable(test_${_module} EXCLUDE_FROM_ALL $<TARGET_OBJECTS:arcticdb_test_obj_${_module}> $<TARGET_OBJECTS:arcticdb_gtest_main_cpp> ${_arcticdb_test_pch_cpp_objs})
+            arcticdb_configure_unit_test_target(test_${_module} FALSE)
+        endforeach()
+        foreach(_module IN LISTS _arcticdb_py_test_modules)
+            add_executable(test_${_module} EXCLUDE_FROM_ALL $<TARGET_OBJECTS:arcticdb_test_obj_${_module}> $<TARGET_OBJECTS:arcticdb_gtest_main> ${_arcticdb_test_pch_py_objs})
+            arcticdb_configure_unit_test_target(test_${_module} TRUE)
+        endforeach()
+    else()
+        add_executable(test_unit_arcticdb ${unit_test_srcs})
+        arcticdb_configure_unit_test_target(test_unit_arcticdb TRUE)
     endif()
 
-    # In order for the custom formatting to work the ODR must be satisfied and every TU that uses gtest must include
-    # the gtest_custom_formatters.hpp https://github.com/google/googletest/issues/1149
-    target_compile_options(test_unit_arcticdb PRIVATE
-            $<$<CXX_COMPILER_ID:MSVC>:/FIutil/test/gtest_custom_formatters.hpp>
-            $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-include util/test/gtest_custom_formatters.hpp>
-    )
-    target_compile_definitions(
-            test_unit_arcticdb
-            PRIVATE
-                "ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=$<BOOL:${ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT}>"
-    )
-    gtest_discover_tests(test_unit_arcticdb PROPERTIES DISCOVERY_TIMEOUT 60)
+    install(TARGETS test_unit_arcticdb RUNTIME
+                DESTINATION .
+                PERMISSIONS ${EXECUTABLE_PERMS}
+                COMPONENT Tests)
+
+    gtest_discover_tests(test_unit_arcticdb DISCOVERY_MODE PRE_TEST NO_PRETTY_VALUES DISCOVERY_TIMEOUT 60)
 
     set(benchmark_srcs
             stream/test/stream_test_common.cpp
@@ -1548,15 +1824,26 @@ if(${TEST})
 
     add_executable(benchmarks ${benchmark_srcs})
 
-    target_link_libraries(benchmarks
-            PUBLIC
-            arcticdb_core_cpp_static
-            benchmark::benchmark
-            benchmark::benchmark_main
-            ${COMMON_PUBLIC_TEST_LIBRARIES}
-            PRIVATE
-            ${AWSSDK_LINK_LIBRARIES}
-            )
+    if(ARCTICDB_DEV_SHARED_LIBS)
+        target_link_libraries(benchmarks
+                PUBLIC
+                arcticdb_core_dev
+                benchmark::benchmark
+                benchmark::benchmark_main
+                ${COMMON_PUBLIC_TEST_LIBRARIES}
+                )
+    else()
+        target_sources(benchmarks PRIVATE $<TARGET_OBJECTS:arcticdb_core_object>)
+        target_link_libraries(benchmarks
+                PRIVATE
+                ${AWSSDK_LINK_LIBRARIES}
+                PUBLIC
+                arcticdb_core_usage
+                benchmark::benchmark
+                benchmark::benchmark_main
+                ${COMMON_PUBLIC_TEST_LIBRARIES}
+                )
+    endif()
     # Add third_party include directories for benchmark targets (only used for vcpkg builds)
     if(NOT ${ARCTICDB_USING_CONDA})
         target_include_directories(benchmarks PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
@@ -1588,25 +1875,35 @@ if(${TEST})
                 COMPONENT Tests)
 
     if(ARCTICDB_USING_CONDA)
-        set(RAPIDCHECK_PRIVATE_LIBRARIES
-            ${AWSSDK_LINK_LIBRARIES}
-            Arrow::arrow_shared)
+        set(RAPIDCHECK_ARROW_LIBRARY Arrow::arrow_shared)
     else()
-        set(RAPIDCHECK_PRIVATE_LIBRARIES
-            ${AWSSDK_LINK_LIBRARIES}
-            "$<IF:$<BOOL:${ARROW_BUILD_STATIC}>,Arrow::arrow_static,Arrow::arrow_shared>")
+        set(RAPIDCHECK_ARROW_LIBRARY "$<IF:$<BOOL:${ARROW_BUILD_STATIC}>,Arrow::arrow_static,Arrow::arrow_shared>")
     endif()
+    set(RAPIDCHECK_PRIVATE_LIBRARIES
+        ${AWSSDK_LINK_LIBRARIES}
+        ${RAPIDCHECK_ARROW_LIBRARY})
 
-    if(WIN32)
+    if(ARCTICDB_DEV_SHARED_LIBS)
+        target_link_libraries(arcticdb_rapidcheck_tests
+            PUBLIC
+                arcticdb_core_dev
+                ${COMMON_PUBLIC_TEST_LIBRARIES}
+                rapidcheck
+                rapidcheck_gtest
+            PRIVATE
+                ${RAPIDCHECK_ARROW_LIBRARY}
+            )
+    elseif(WIN32)
+        target_sources(arcticdb_rapidcheck_tests PRIVATE $<TARGET_OBJECTS:arcticdb_core_object>)
         target_link_libraries(
             arcticdb_rapidcheck_tests
             PRIVATE
-                arcticdb_core_cpp_static
+                ${RAPIDCHECK_PRIVATE_LIBRARIES}
+                arcticdb_core_usage
                 GTest::gtest
                 GTest::gmock
                 rapidcheck
                 rapidcheck_gtest
-                ${RAPIDCHECK_PRIVATE_LIBRARIES}
         )
         # gtest_discover_tests runs the exe in order to dynamically list all tests. In case the executable depends on a DLL
         # which is not in PATH gtest_discover_tests will return a cryptic error. On Windows there is no RPATH and in addition
@@ -1628,14 +1925,15 @@ if(${TEST})
         endif()
         target_compile_options(arcticdb_rapidcheck_tests PRIVATE /FI "util/test/gtest.hpp")
     else()
+        target_sources(arcticdb_rapidcheck_tests PRIVATE $<TARGET_OBJECTS:arcticdb_core_object>)
         target_link_libraries(arcticdb_rapidcheck_tests
+            PRIVATE
+                ${RAPIDCHECK_PRIVATE_LIBRARIES}
             PUBLIC
-                arcticdb_core_cpp_static
+                arcticdb_core_usage
                 ${COMMON_PUBLIC_TEST_LIBRARIES}
                 rapidcheck
                 rapidcheck_gtest
-            PRIVATE
-                ${RAPIDCHECK_PRIVATE_LIBRARIES}
             )
     endif()
 
@@ -1648,17 +1946,19 @@ if(${TEST})
             PRIVATE
                 "ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=$<BOOL:${ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT}>"
     )
-    gtest_discover_tests(arcticdb_rapidcheck_tests PROPERTIES DISCOVERY_TIMEOUT 60)
+    gtest_discover_tests(arcticdb_rapidcheck_tests DISCOVERY_MODE PRE_TEST NO_PRETTY_VALUES DISCOVERY_TIMEOUT 60)
     if(${ARCTICDB_USE_PCH})
-        message(STATUS "Using precompiled headers for target test_unit_arcticdb")
-        target_precompile_headers(
-            test_unit_arcticdb
-            PRIVATE
-                # GTest
-                <gtest/gtest.h>
-                <gtest/gtest_prod.h>
-                ${BASE_PCH}
-        )
+        if(NOT ARCTICDB_SPLIT_CPP_TESTS)
+            message(STATUS "Using precompiled headers for target test_unit_arcticdb")
+            target_precompile_headers(
+                test_unit_arcticdb
+                PRIVATE
+                    # GTest
+                    <gtest/gtest.h>
+                    <gtest/gtest_prod.h>
+                    ${BASE_PCH}
+            )
+        endif()
         message(STATUS "Using precompiled headers for target target_precompile_headers")
         target_precompile_headers(
             arcticdb_rapidcheck_tests

@@ -6,19 +6,39 @@
 -include Makefile.local
 
 # ── Defaults (overridable in Makefile.local or env) ──────────────────────────
-RELEASE_PRESET   ?= linux-release
-DEBUG_PRESET     ?= linux-debug
-PROXY_CMD        ?=
-CMAKE_JOBS       ?= 16
-PROTOC_VERS      ?=
-VENV_DIR         ?= ~/venvs
-VENV_NAME		 ?= dev-venv
-TMPDIR_OVERRIDE  ?=
-CLANG_TIDY       ?= clang-tidy
+_HOST_OS           := $(shell uname -s)
+_DEFAULT_PRESET_OS := $(if $(filter Darwin,$(_HOST_OS)),macos,linux)
+RELEASE_PRESET     ?= $(_DEFAULT_PRESET_OS)-release
+DEBUG_PRESET       ?= $(_DEFAULT_PRESET_OS)-debug
+PROXY_CMD          ?=
+# Cap parallel C++ jobs at min(nproc, floor(RAM_GiB / 2.5)) to avoid swapping (e.g. 9 on 24 GiB Mac, 12 on 31 GiB Linux).
+ifndef CMAKE_JOBS
+CMAKE_JOBS := $(shell sh -c '\
+	if [ "$(_HOST_OS)" = "Darwin" ]; then \
+		cpus=$$(sysctl -n hw.ncpu 2>/dev/null || echo 4); \
+		mem_kib=$$(( $$(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 )); \
+	else \
+		cpus=$$(nproc 2>/dev/null || echo 4); \
+		mem_kib=$$(awk "/^MemTotal:/ {print \$$2; exit}" /proc/meminfo 2>/dev/null || echo 0); \
+	fi; \
+	if [ "$${mem_kib:-0}" -gt 0 ] 2>/dev/null; then \
+		ram_cap=$$(( mem_kib / 2621440 )); \
+		[ "$$ram_cap" -lt 1 ] && ram_cap=1; \
+		[ "$$ram_cap" -lt "$$cpus" ] && echo "$$ram_cap" || echo "$$cpus"; \
+	else \
+		echo "$$cpus"; \
+	fi')
+endif
+CPP_TEST_SHARDS    ?= 8
+PROTOC_VERS        ?=
+VENV_DIR           ?= ~/venvs
+VENV_NAME          ?= dev-venv
+TMPDIR_OVERRIDE    ?=
+CLANG_TIDY         ?= clang-tidy
 # Base ref that `make tidy-diff` diffs against
-TIDY_BASE        ?= origin/master
+TIDY_BASE          ?= origin/master
 # conda-forge build (see the conda-* targets)
-CONDA_PRESET       ?= linux-conda-debug
+CONDA_PRESET       ?= $(_DEFAULT_PRESET_OS)-conda-debug
 CONDA_ENV_NAME     ?= arcticdb
 MAMBA_ROOT_PREFIX  ?= $(HOME)/micromamba
 MICROMAMBA_DIR     ?= $(HOME)/.local/micromamba
@@ -62,6 +82,8 @@ help: ## Show this help
 	@echo "  DEBUG_PRESET     $(DEBUG_PRESET)"
 	@echo "  PROXY_CMD        $(or $(PROXY_CMD),(unset))"
 	@echo "  CMAKE_JOBS       $(CMAKE_JOBS)"
+	@echo "  CPP_TEST_SHARDS  $(CPP_TEST_SHARDS)"
+	@echo "  WORKERS          $(WORKERS)"
 	@echo "  PROTOC_VERS      $(or $(PROTOC_VERS),(unset))"
 	@echo "  VENV_DIR         $(VENV_DIR)"
 	@echo "  TMPDIR_OVERRIDE  $(or $(TMPDIR_OVERRIDE),(unset))"
@@ -83,7 +105,7 @@ venv: ## Create a dev venv (VENV_NAME=<name> required, CLEAN=1 to replace existi
 ifdef CLEAN
 	rm -rf $(VENV_DIR)/$(VENV_NAME)
 endif
-	./build_tooling/create_venv.sh $(if $(PROXY_CMD),--proxy-cmd $(PROXY_CMD)) $(VENV_DIR)/$(VENV_NAME)
+	./build_tooling/create_venv.sh $(if $(PROXY_CMD),--proxy-cmd '$(PROXY_CMD)') $(VENV_DIR)/$(VENV_NAME)
 
 activate: ## Print venv activate path (VENV_NAME=<name> required). Use: source $$(make activate VENV_NAME=x)
 	@echo $(VENV_DIR)/$(VENV_NAME)/bin/activate
@@ -115,7 +137,7 @@ lint-check: ## Check formatting (no changes)
 # The wrappers default to the release layout relative to that binary
 # (<prefix>/share/clang/clang-tidy-diff.py, <prefix>/bin/run-clang-tidy); override
 # CLANG_TIDY_DIFF= / RUN_CLANG_TIDY= for distro packages that place them elsewhere.
-_TIDY_PREFIX := $(abspath $(dir $(shell command -v $(CLANG_TIDY) 2>/dev/null || echo /usr/bin/clang-tidy))..)
+_TIDY_PREFIX = $(abspath $(dir $(shell command -v $(CLANG_TIDY) 2>/dev/null || echo /usr/bin/clang-tidy))..)
 CLANG_TIDY_DIFF ?= $(_TIDY_PREFIX)/share/clang/clang-tidy-diff.py
 RUN_CLANG_TIDY  ?= $(_TIDY_PREFIX)/bin/run-clang-tidy
 _TIDY_DB := $(_DEBUG_BUILD_DIR)
@@ -174,56 +196,68 @@ build-debug: $(_DEBUG_BUILD_DIR)/.configure-stamp ## Build arcticdb_ext (debug) 
 	$(MAKE) symlink-debug
 
 # ── test-cpp ─────────────────────────────────────────────────────────────────
-test-cpp: $(_RELEASE_BUILD_DIR)/.configure-stamp ## Build and run C++ unit tests (release, FILTER= for gtest_filter)
+test-cpp: $(_RELEASE_BUILD_DIR)/.configure-stamp ## Build and run C++ unit tests (release, FILTER= for gtest_filter, CPP_TEST_SHARDS=8)
 	cmake --build $(_RELEASE_BUILD_DIR) -j $(CMAKE_JOBS) --target test_unit_arcticdb
-	$(_RELEASE_BUILD_DIR)/arcticdb/test_unit_arcticdb $(if $(FILTER),--gtest_filter=$(FILTER))
+	$(if $(FILTER),$(_RELEASE_BUILD_DIR)/arcticdb/test_unit_arcticdb '--gtest_filter=$(FILTER)',./build_tooling/run_gtest_sharded.sh --shards $(CPP_TEST_SHARDS) --binary $(_RELEASE_BUILD_DIR)/arcticdb/test_unit_arcticdb)
 
-test-cpp-debug: $(_DEBUG_BUILD_DIR)/.configure-stamp ## Build and run C++ unit tests (debug, FILTER= for gtest_filter)
+test-cpp-debug: $(_DEBUG_BUILD_DIR)/.configure-stamp ## Build and run C++ unit tests (debug, FILTER= for gtest_filter, CPP_TEST_SHARDS=8)
 	cmake --build $(_DEBUG_BUILD_DIR) -j $(CMAKE_JOBS) --target test_unit_arcticdb
-	$(_DEBUG_BUILD_DIR)/arcticdb/test_unit_arcticdb $(if $(FILTER),--gtest_filter=$(FILTER))
+	$(if $(FILTER),$(_DEBUG_BUILD_DIR)/arcticdb/test_unit_arcticdb '--gtest_filter=$(FILTER)',./build_tooling/run_gtest_sharded.sh --shards $(CPP_TEST_SHARDS) --binary $(_DEBUG_BUILD_DIR)/arcticdb/test_unit_arcticdb)
 
 # ── test-cpp-rapidcheck ──────────────────────────────────────────────────────
 test-cpp-rapidcheck: $(_RELEASE_BUILD_DIR)/.configure-stamp ## Build and run C++ rapidcheck tests (release, FILTER= for gtest_filter)
 	cmake --build $(_RELEASE_BUILD_DIR) -j $(CMAKE_JOBS) --target arcticdb_rapidcheck_tests
-	$(_RELEASE_BUILD_DIR)/arcticdb/arcticdb_rapidcheck_tests $(if $(FILTER),--gtest_filter=$(FILTER))
+	$(_RELEASE_BUILD_DIR)/arcticdb/arcticdb_rapidcheck_tests $(if $(FILTER),'--gtest_filter=$(FILTER)')
 
 test-cpp-rapidcheck-debug: $(_DEBUG_BUILD_DIR)/.configure-stamp ## Build and run C++ rapidcheck tests (debug, FILTER= for gtest_filter)
 	cmake --build $(_DEBUG_BUILD_DIR) -j $(CMAKE_JOBS) --target arcticdb_rapidcheck_tests
-	$(_DEBUG_BUILD_DIR)/arcticdb/arcticdb_rapidcheck_tests $(if $(FILTER),--gtest_filter=$(FILTER))
+	$(_DEBUG_BUILD_DIR)/arcticdb/arcticdb_rapidcheck_tests $(if $(FILTER),'--gtest_filter=$(FILTER)')
 
 # ── symlink ──────────────────────────────────────────────────────────────────
 # EXT_SUFFIX must come from the same interpreter that test-py imports the extension with (_VENV_PYTHON),
 # not whichever python3 is on PATH. Those differ whenever the venv and the system python are different
 # minor versions, e.g. a py311 venv with a py310 /usr/bin/python3.
-_EXT_SUFFIX_PYTHON := $(firstword $(wildcard $(_VENV_PYTHON)) python3)
-_EXT_SUFFIX := $(shell $(_EXT_SUFFIX_PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
+# Evaluated lazily (=) so non-symlink targets (help, lint, test-cpp) do not spawn Python.
+_EXT_SUFFIX_PYTHON = $(firstword $(wildcard $(_VENV_PYTHON)) python3)
+_EXT_SUFFIX = $(shell $(_EXT_SUFFIX_PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
 
 define _do_symlink
-	@test -f $(1)/arcticdb/arcticdb_ext$(_EXT_SUFFIX) || { \
-		echo "ERROR: $(1)/arcticdb/arcticdb_ext$(_EXT_SUFFIX) does not exist."; \
-		echo "       EXT_SUFFIX '$(_EXT_SUFFIX)' came from $(_EXT_SUFFIX_PYTHON); built extensions are:"; \
+	@ext_suffix="$(_EXT_SUFFIX)"; \
+	test -f "$(1)/arcticdb/arcticdb_ext$$ext_suffix" || { \
+		echo "ERROR: $(1)/arcticdb/arcticdb_ext$$ext_suffix does not exist."; \
+		echo "       EXT_SUFFIX '$$ext_suffix' came from $(_EXT_SUFFIX_PYTHON); built extensions are:"; \
 		ls $(1)/arcticdb/arcticdb_ext*.so 2>/dev/null || echo "       (none — run the build first)"; \
-		exit 1; }
-	ln -sfn ../$(1)/arcticdb/arcticdb_ext$(_EXT_SUFFIX) python/arcticdb_ext$(_EXT_SUFFIX)
+		exit 1; }; \
+	ln -sfn "../$(1)/arcticdb/arcticdb_ext$$ext_suffix" "python/arcticdb_ext$$ext_suffix"; \
+	echo "Created python/arcticdb_ext$$ext_suffix -> $(2) build"
 endef
 
 symlink: ## Symlink release arcticdb_ext into python/
-	$(call _do_symlink,$(_RELEASE_BUILD_DIR))
-	@echo "Created python/arcticdb_ext$(_EXT_SUFFIX) -> release build"
+	$(call _do_symlink,$(_RELEASE_BUILD_DIR),release)
 
 symlink-debug: ## Symlink debug arcticdb_ext into python/
-	$(call _do_symlink,$(_DEBUG_BUILD_DIR))
-	@echo "Created python/arcticdb_ext$(_EXT_SUFFIX) -> debug build"
+	$(call _do_symlink,$(_DEBUG_BUILD_DIR),debug)
 
 # ── test-py ──────────────────────────────────────────────────────────────────
 # TYPE selects the test subdirectory (unit, integration, hypothesis, stress).
 # FILE overrides TYPE to run a specific file or test (strips leading python/ if present).
+# WORKERS defaults to auto for suite runs, and 0 when FILE is set or TYPE=stress.
 # ARGS passes extra arguments to pytest.
 TYPE ?= unit
 FILE ?=
+WORKERS ?= $(if $(FILE),0,$(if $(filter stress,$(TYPE)),0,auto))
+# MDB_NOSYNC | MDB_NOMETASYNC (0x10000 | 0x40000) avoids per-commit fsync in local test runs (overridable via env or CLI).
+ARCTICDB_LMDBStorage_ExtraFlags_int ?= 327680
+_LMDB_FLAGS_ENV = $(if $(ARCTICDB_LMDBStorage_ExtraFlags_int),ARCTICDB_LMDBStorage_ExtraFlags_int=$(ARCTICDB_LMDBStorage_ExtraFlags_int))
+_ARGS_HAS_MARK = $(filter -m -m%,$(ARGS))
+_EXTENDED_MARKS_ENV = $(if $(ARCTICDB_EXTENDED_MARKS),ARCTICDB_EXTENDED_MARKS=$(ARCTICDB_EXTENDED_MARKS),$(if $(_ARGS_HAS_MARK),,ARCTICDB_EXTENDED_MARKS=0))
+_ARGS_DISABLE_XDIST = $(filter -n -n% --numprocesses --numprocesses=% --pdb --pdbcls=% --trace -s -s% --capture=no --lf --last-failed,$(ARGS))
+_PYTEST_DIST = $(if $(filter stress,$(TYPE)),loadgroup,worksteal)
+_PYTEST_XDIST_ARGS = $(if $(_ARGS_DISABLE_XDIST),,$(if $(filter-out 0,$(WORKERS)),-n $(WORKERS) --dist $(_PYTEST_DIST),))
 _TEST_TARGET = $(if $(FILE),$(patsubst python/%,%,$(FILE)),tests/$(TYPE))
-test-py: ## Run Python tests (TYPE=unit|integration|..., FILE= path, ARGS= extra pytest args)
-	cd python && $(_VENV_PYTHON) -m pytest $(_TEST_TARGET) $(ARGS)
+test-py: ## Run Python tests (TYPE=unit|integration|..., FILE= path, WORKERS=auto|N|0, ARGS= extra pytest args)
+	cd python && $(_LMDB_FLAGS_ENV) $(_EXTENDED_MARKS_ENV) \
+		$(_VENV_PYTHON) -m pytest $(_PYTEST_XDIST_ARGS) $(_TEST_TARGET) $(ARGS)
 
 build-and-test-py: build ## Release build + symlink + run Python tests
 	$(MAKE) test-py
@@ -241,7 +275,7 @@ bench-cpp-build: $(_RELEASE_BUILD_DIR)/.configure-stamp ## Build C++ benchmarks 
 	cmake --build $(_RELEASE_BUILD_DIR) -j $(CMAKE_JOBS) --target benchmarks
 
 bench-cpp: bench-cpp-build ## Build and run C++ benchmarks (release, FILTER= for benchmark_filter)
-	$(_RELEASE_BUILD_DIR)/arcticdb/benchmarks $(if $(FILTER),--benchmark_filter=$(FILTER))
+	$(_RELEASE_BUILD_DIR)/arcticdb/benchmarks $(if $(FILTER),'--benchmark_filter=$(FILTER)')
 
 # ── install-editable ─────────────────────────────────────────────────────────
 install-editable: ## Install arcticdb in editable mode
@@ -256,8 +290,8 @@ bench-py: install-editable ## Run ASV Python benchmarks (BENCH= for --bench filt
 # environment-dev.yml, ARCTICDB_USING_CONDA=1 and a *-conda-* preset. All dependencies come
 # from conda-forge, so vcpkg is not used.
 _MICROMAMBA      := $(MICROMAMBA_DIR)/bin/micromamba
-_UNAME           := $(shell uname -s)-$(shell uname -m)
-_MAMBA_PLATFORM  := $(or $(if $(filter Linux-x86_64,$(_UNAME)),linux-64), \
+_UNAME           = $(_HOST_OS)-$(shell uname -m)
+_MAMBA_PLATFORM  = $(or $(if $(filter Linux-x86_64,$(_UNAME)),linux-64), \
                          $(if $(filter Linux-aarch64,$(_UNAME)),linux-aarch64), \
                          $(if $(filter Darwin-arm64,$(_UNAME)),osx-arm64),unsupported)
 _MAMBA           := MAMBA_ROOT_PREFIX=$(MAMBA_ROOT_PREFIX) $(_MICROMAMBA)
@@ -291,7 +325,7 @@ $(_CONDA_BUILD_DIR)/.configure-stamp: $(_CMAKE_INPUTS) environment-dev.yml $$(wi
 	cd cpp && $(_CONDA_RUN) cmake -DTEST=ON --preset $(CONDA_PRESET) .
 	@touch $@
 
-conda-configure: ## CMake configure in the conda env (CONDA_PRESET=, default linux-conda-debug)
+conda-configure: ## CMake configure in the conda env (CONDA_PRESET=, default auto by OS)
 	cd cpp && $(_CONDA_RUN) cmake -DTEST=ON --preset $(CONDA_PRESET) .
 	@touch $(_CONDA_BUILD_DIR)/.configure-stamp
 
@@ -304,7 +338,7 @@ conda-build: $(_CONDA_BUILD_DIR)/.configure-stamp ## Build arcticdb_ext in the c
 
 conda-test-cpp: $(_CONDA_BUILD_DIR)/.configure-stamp ## Build and run C++ unit tests in the conda env (FILTER= for gtest_filter)
 	$(_CONDA_RUN) cmake --build $(_CONDA_BUILD_DIR) -j $(CMAKE_JOBS) --target test_unit_arcticdb
-	$(_CONDA_RUN) $(_CONDA_BUILD_DIR)/arcticdb/test_unit_arcticdb $(if $(FILTER),--gtest_filter=$(FILTER))
+	$(_CONDA_RUN) $(_CONDA_BUILD_DIR)/arcticdb/test_unit_arcticdb $(if $(FILTER),'--gtest_filter=$(FILTER)')
 
 conda-test-py: ## Run Python tests in the conda env (TYPE=, FILE=, ARGS= as for test-py)
 	cd python && $(_CONDA_RUN) python -m pytest $(_TEST_TARGET) $(ARGS)

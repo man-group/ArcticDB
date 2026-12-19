@@ -35,6 +35,10 @@ struct VersionStoreTest : arcticdb::TestStore {
     std::string get_name() override { return "test.version_store"; }
 };
 
+static auto python_version_store_in_memory(const arcticdb::storage::LibraryDescriptor::VariantStoreConfig& cfg = {}) {
+    return arcticdb::version_store_in_memory<arcticdb::version_store::PythonVersionStore>(cfg);
+}
+
 static auto write_version_frame(
         const arcticdb::StreamId& stream_id, arcticdb::VersionId v_id, arcticdb::version_store::PythonVersionStore& pvs,
         size_t rows = 1000000, bool update_version_map = false, size_t start_val = 0,

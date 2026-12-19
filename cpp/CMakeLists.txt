@@ -10,6 +10,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Must precede project(), which is where the vcpkg toolchain reads VCPKG_MANIFEST_FEATURES
+# and VCPKG_MANIFEST_INSTALL.
+if(NOT DEFINED VCPKG_MANIFEST_INSTALL
+        AND DEFINED ENV{VCPKG_MANIFEST_INSTALL}
+        AND NOT "$ENV{VCPKG_MANIFEST_INSTALL}" STREQUAL "")
+    set(VCPKG_MANIFEST_INSTALL "$ENV{VCPKG_MANIFEST_INSTALL}" CACHE BOOL "Enable vcpkg manifest installation")
+endif()
 option(ARCTICDB_ENABLE_PERFORMANCE_SAMPLING "Build with Perfetto instrumented tracing" OFF)
 if(ARCTICDB_ENABLE_PERFORMANCE_SAMPLING)
     list(APPEND VCPKG_MANIFEST_FEATURES perfetto)
@@ -46,6 +52,48 @@ set(ARCTICDB_PYBIND11_INTERNALS_KIND "_arcticdb_mimalloc" CACHE STRING
 )
 option(ARCTICDB_KEEP_DEBUG_SYMBOLS "Whether to keep debug symbols in RelWithDebInfo builds." OFF)
 option(ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT "Enables pretty printing of segments. The printing can affect runtime" OFF)
+option(
+    ARCTICDB_DEV_SHARED_LIBS
+    "Link local dev binaries against a shared libarcticdb_core_dev (macOS/Linux dev only, never wheels/release)"
+    OFF
+)
+option(
+    ARCTICDB_SPLIT_CPP_TESTS
+    "Generate per-module C++ unit test targets (test_codec, test_column_store, ...)"
+    OFF
+)
+if(ARCTICDB_DEV_SHARED_LIBS)
+    if(CMAKE_VERSION VERSION_LESS 3.27)
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS requires CMake 3.27 or newer (uses $<COMPILE_ONLY:...>); found ${CMAKE_VERSION}."
+        )
+    endif()
+    if(WIN32)
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS is only supported on macOS and Linux (not Windows)."
+        )
+    endif()
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS is for standalone ArcticDB local development only "
+            "and cannot be used when ArcticDB is embedded as a subproject."
+        )
+    endif()
+    if(DEFINED ENV{CIBUILDWHEEL} OR DEFINED ENV{AUDITWHEEL_PLAT} OR DEFINED ENV{CONDA_BUILD})
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS is for local development only and cannot be used during wheel or conda packaging."
+        )
+    endif()
+    if(HIDE_LINKED_SYMBOLS)
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS=ON is incompatible with HIDE_LINKED_SYMBOLS=ON (release symbol hiding). "
+            "Pass -DHIDE_LINKED_SYMBOLS=OFF for local dev builds, or disable ARCTICDB_DEV_SHARED_LIBS for release/wheel packaging."
+        )
+    endif()
+    # Relinking libarcticdb_core_dev after an implementation-only .cpp edit does not need to relink
+    # downstream dev executables or arcticdb_ext.
+    set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
+endif()
 set(ARCTICDB_PDB_GENERATION_MODE "TARGET" CACHE STRING
     "Whether to generate PDB per translation unit or per target. Possible options are TARGET|TU. Windows only option \
     Generating PDB per TU does not work with PCH it will also force a single-threaded build for MSBuild even if /MP \
@@ -133,6 +181,33 @@ elseif(ARCTICDB_USE_MIMALLOC AND PROJECT_IS_TOP_LEVEL AND WIN32 AND NOT ARCTICDB
     message(STATUS "Building ArcticDB with mimalloc allocator (operator new/delete: ${ARCTICDB_MIMALLOC_NEW_DELETE})")
 endif()
 
+function(_arcticdb_lld_supports_no_index out_var)
+    set(${out_var} FALSE PARENT_SCOPE)
+    if(NOT LLD_PROGRAM)
+        if(ARCTICDB_USING_CONDA)
+            if(DEFINED ENV{CONDA_PREFIX} AND NOT "$ENV{CONDA_PREFIX}" STREQUAL "")
+                find_program(LLD_PROGRAM NAMES ld.lld lld PATHS "$ENV{CONDA_PREFIX}/bin" NO_DEFAULT_PATH)
+            endif()
+        else()
+            find_program(LLD_PROGRAM NAMES ld.lld lld)
+        endif()
+    endif()
+    if(LLD_PROGRAM)
+        execute_process(
+            COMMAND "${LLD_PROGRAM}" --version
+            OUTPUT_VARIABLE _lld_version_out
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _lld_version_rc
+        )
+        # ld.lld added support for index-less thin archives (ar qcST) in LLVM 15.
+        if(_lld_version_rc EQUAL 0 AND _lld_version_out MATCHES "LLD ([0-9]+)\\." AND CMAKE_MATCH_1 GREATER_EQUAL 15)
+            set(${out_var} TRUE PARENT_SCOPE)
+        endif()
+    endif()
+endfunction()
+
+set(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX FALSE)
 if(ARCTICDB_SANITIZER_FLAGS)
     if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
         message(STATUS "Sanitizers enabled: promoting ARCTICDB_DEBUG_INFO_MODE from NONE to LINE_TABLES for symbolized stack traces.")
@@ -146,6 +221,9 @@ if(ARCTICDB_SANITIZER_FLAGS)
     list(APPEND ARCTICDB_SANITIZER_FLAGS "${_arcticdb_sanitizer_debug_flag};-fno-omit-frame-pointer;-fno-optimize-sibling-calls;")
     if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         add_link_options(-fuse-ld=lld)
+        if(PROJECT_IS_TOP_LEVEL)
+            _arcticdb_lld_supports_no_index(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX)
+        endif()
         # According to clang's docs only LLD can be used for lining https://clang.llvm.org/docs/AddressSanitizer.html#usage
         message(STATUS "Clang compiler detected. Enforcing lld compiler.")
     else()
@@ -171,14 +249,14 @@ message(STATUS "ArcticDB debug info mode: ${ARCTICDB_DEBUG_INFO_MODE}")
 # Skipped when CMAKE_LINKER_TYPE is set — set that in CMakeUserPresets.json to use your own linker.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT CMAKE_LINKER_TYPE)
     include(CheckLinkerFlag)
-    set(_ARCTICDB_FAST_LINKER_SELECTED FALSE)
+    set(_ARCTICDB_FAST_LINKER_KIND "")
     find_program(MOLD_PROGRAM mold)
     if(MOLD_PROGRAM)
         check_linker_flag(CXX "-fuse-ld=mold" CXX_SUPPORTS_FUSE_LD_MOLD)
         if(CXX_SUPPORTS_FUSE_LD_MOLD)
             add_link_options(-fuse-ld=mold)
             message(STATUS "Using mold linker: ${MOLD_PROGRAM}")
-            set(_ARCTICDB_FAST_LINKER_SELECTED TRUE)
+            set(_ARCTICDB_FAST_LINKER_KIND "MOLD")
         else()
             # GCC < 12 doesn't support -fuse-ld=mold but can use mold via a -B shim directory
             # containing an `ld` symlink. mold --help prints "Usage: /real/path/to/mold ..." so
@@ -202,16 +280,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT C
                 if(EXISTS "${_MOLD_SHIM_CANDIDATE}/ld")
                     add_link_options("-B${_MOLD_SHIM_CANDIDATE}")
                     message(STATUS "Using mold linker via -B shim: ${_MOLD_SHIM_CANDIDATE}")
-                    set(_ARCTICDB_FAST_LINKER_SELECTED TRUE)
+                    set(_ARCTICDB_FAST_LINKER_KIND "MOLD")
                     break()
                 endif()
             endforeach()
-            if(NOT _ARCTICDB_FAST_LINKER_SELECTED)
+            if(NOT _ARCTICDB_FAST_LINKER_KIND)
                 message(STATUS "Mold linker found but skipped: compiler does not support -fuse-ld=mold and no -B shim found")
             endif()
         endif()
     endif()
-    if(NOT _ARCTICDB_FAST_LINKER_SELECTED)
+    if(NOT _ARCTICDB_FAST_LINKER_KIND)
         if(ARCTICDB_USING_CONDA)
             # Only use lld from the active conda env so we don't pair a host /usr/bin/ld.lld with conda's sysroot GCC.
             if(DEFINED ENV{CONDA_PREFIX} AND NOT "$ENV{CONDA_PREFIX}" STREQUAL "")
@@ -225,10 +303,33 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT C
             if(CXX_SUPPORTS_FUSE_LD_LLD)
                 add_link_options(-fuse-ld=lld)
                 message(STATUS "Using lld linker: ${LLD_PROGRAM}")
+                set(_ARCTICDB_FAST_LINKER_KIND "LLD")
             else()
                 message(STATUS "lld linker found (${LLD_PROGRAM}) but compiler does not support -fuse-ld=lld; using default linker")
             endif()
         endif()
+    endif()
+    # add_link_options() is directory-scoped and does not propagate to parent projects embedding ArcticDB.
+    if(PROJECT_IS_TOP_LEVEL)
+        if(_ARCTICDB_FAST_LINKER_KIND STREQUAL "MOLD")
+            set(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX TRUE)
+        elseif(_ARCTICDB_FAST_LINKER_KIND STREQUAL "LLD")
+            _arcticdb_lld_supports_no_index(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX)
+        endif()
+    endif()
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_THIN_ARCHIVE_SKIP_INDEX)
+    string(TOUPPER "${CMAKE_LINKER_TYPE}" _arcticdb_linker_type_upper)
+    if(_arcticdb_linker_type_upper STREQUAL "MOLD"
+        OR (CMAKE_EXE_LINKER_FLAGS MATCHES "-fuse-ld=mold"
+            AND CMAKE_SHARED_LINKER_FLAGS MATCHES "-fuse-ld=mold"
+            AND CMAKE_MODULE_LINKER_FLAGS MATCHES "-fuse-ld=mold"))
+        set(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX TRUE)
+    elseif(_arcticdb_linker_type_upper STREQUAL "LLD"
+        OR (CMAKE_EXE_LINKER_FLAGS MATCHES "-fuse-ld=lld"
+            AND CMAKE_SHARED_LINKER_FLAGS MATCHES "-fuse-ld=lld"
+            AND CMAKE_MODULE_LINKER_FLAGS MATCHES "-fuse-ld=lld"))
+        _arcticdb_lld_supports_no_index(ARCTICDB_THIN_ARCHIVE_SKIP_INDEX)
     endif()
 endif()
 
@@ -358,6 +459,22 @@ endif()
 if(NOT CMAKE_BUILD_TYPE)
     message(STATUS "Setting CMAKE_BUILD_TYPE to Release")
     set(CMAKE_BUILD_TYPE Release)
+endif()
+
+if(ARCTICDB_DEV_SHARED_LIBS)
+    if(CMAKE_CONFIGURATION_TYPES)
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS=ON is only supported with single-config generators in Debug mode "
+            "(multi-config generator '${CMAKE_GENERATOR}' is not allowed)."
+        )
+    endif()
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" _arcticdb_build_type_lower)
+    if(NOT _arcticdb_build_type_lower STREQUAL "debug")
+        message(FATAL_ERROR
+            "ARCTICDB_DEV_SHARED_LIBS=ON is for local Debug development builds only "
+            "(CMAKE_BUILD_TYPE='${CMAKE_BUILD_TYPE}' is not allowed; disable ARCTICDB_DEV_SHARED_LIBS for non-Debug/release/wheel builds)."
+        )
+    endif()
 endif()
 
 
