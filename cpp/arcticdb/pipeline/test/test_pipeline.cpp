@@ -8,14 +8,12 @@
 
 #include <gtest/gtest.h>
 
+#include <folly/executors/CPUThreadPoolExecutor.h>
 #include <folly/futures/Future.h>
+#include <folly/container/Enumerate.h>
 #include <arcticdb/util/preconditions.hpp>
-#include <unordered_map>
 #include <string>
-#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/util/test/generators.hpp>
-#include <variant>
-#include <arcticdb/stream/test/stream_test_common.hpp>
 
 namespace arcticdb {
 

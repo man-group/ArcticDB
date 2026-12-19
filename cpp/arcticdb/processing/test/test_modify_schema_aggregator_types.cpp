@@ -10,7 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <arcticdb/processing/clauses/aggregation.hpp>
-#include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/processing/test/clause_generators.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;
