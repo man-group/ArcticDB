@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/async/tasks.hpp>
+#include <arcticdb/processing/clause_utils.hpp>
 
 namespace arcticdb::async {
 
@@ -52,5 +53,24 @@ pipelines::SegmentAndSlice DecodeSliceTask::decode_into_slice(storage::KeySegmen
     segment_in_memory.set_row_data(std::max(segment_in_memory.row_count() - 1, ranges_and_key_.row_range().diff() - 1));
     segment_in_memory.mark_from_disk();
     return pipelines::SegmentAndSlice(std::move(ranges_and_key_), std::move(segment_in_memory));
+}
+
+std::vector<EntityId> MemSegmentProcessingTask::operator()() {
+    ARCTICDB_DEBUG_THROW(5)
+    const auto nanos_start = util::SysClock::coarse_nanos_since_epoch();
+    const auto time_in_queue = double(nanos_start - creation_time_) / BILLION;
+    ARCTICDB_RUNTIME_DEBUG(log::inmem(), "Segment processing task running after {}s queue time", time_in_queue);
+    for (auto it = clauses_.cbegin(); it != clauses_.cend(); ++it) {
+        entity_ids_ = (*it)->process(std::move(entity_ids_));
+
+        auto next_it = std::next(it);
+        if (next_it != clauses_.cend() &&
+            (*it)->clause_info().output_structure_ != (*next_it)->clause_info().input_structure_)
+            break;
+    }
+    const auto nanos_end = util::SysClock::coarse_nanos_since_epoch();
+    const auto time_taken = double(nanos_end - nanos_start) / BILLION;
+    ARCTICDB_RUNTIME_DEBUG(log::inmem(), "Segment processing task completed after {}s run time", time_taken);
+    return std::move(entity_ids_);
 }
 } // namespace arcticdb::async

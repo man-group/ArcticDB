@@ -18,6 +18,7 @@
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
 #include <arcticdb/stream/stream_source.hpp>
+#include <arcticdb/processing/clause_fwd.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/async/base_task.hpp>
@@ -499,24 +500,7 @@ struct MemSegmentProcessingTask : BaseTask {
 
     ARCTICDB_MOVE_ONLY_DEFAULT(MemSegmentProcessingTask)
 
-    std::vector<EntityId> operator()() {
-        ARCTICDB_DEBUG_THROW(5)
-        const auto nanos_start = util::SysClock::coarse_nanos_since_epoch();
-        const auto time_in_queue = double(nanos_start - creation_time_) / BILLION;
-        ARCTICDB_RUNTIME_DEBUG(log::inmem(), "Segment processing task running after {}s queue time", time_in_queue);
-        for (auto it = clauses_.cbegin(); it != clauses_.cend(); ++it) {
-            entity_ids_ = (*it)->process(std::move(entity_ids_));
-
-            auto next_it = std::next(it);
-            if (next_it != clauses_.cend() &&
-                (*it)->clause_info().output_structure_ != (*next_it)->clause_info().input_structure_)
-                break;
-        }
-        const auto nanos_end = util::SysClock::coarse_nanos_since_epoch();
-        const auto time_taken = double(nanos_end - nanos_start) / BILLION;
-        ARCTICDB_RUNTIME_DEBUG(log::inmem(), "Segment processing task completed after {}s run time", time_taken);
-        return std::move(entity_ids_);
-    }
+    std::vector<EntityId> operator()();
 };
 
 struct DecodeMetadataTask : BaseTask {

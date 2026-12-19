@@ -10,10 +10,11 @@
 
 #include <memory>
 
-#include <arcticdb/processing/expression_node.hpp>
 #include <arcticdb/util/constructors.hpp>
 
 namespace arcticdb {
+
+struct ExpressionNode;
 
 /*
  * An expression tree (an AST).

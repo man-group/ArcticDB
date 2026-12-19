@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/version/snapshot.hpp>
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/version/version_log.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>

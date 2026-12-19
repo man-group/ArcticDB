@@ -14,6 +14,7 @@
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/util/preconditions.hpp>
+#include <folly/container/Enumerate.h>
 #include <google/protobuf/any.pb.h>
 
 #include <algorithm>

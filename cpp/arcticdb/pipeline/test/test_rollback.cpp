@@ -10,6 +10,7 @@
 #include <optional>
 #include <type_traits>
 #include <util/test/generators.hpp>
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/version/versioned_engine.hpp>
 

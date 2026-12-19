@@ -329,6 +329,7 @@ set(arcticdb_srcs
         pipeline/string_pool_utils.hpp
         pipeline/value.hpp
         pipeline/value_set.hpp
+        pipeline/version_query.hpp
         pipeline/write_frame.hpp
         pipeline/write_options.hpp
         pipeline/string_reducers.hpp
@@ -343,6 +344,7 @@ set(arcticdb_srcs
         processing/processing_unit.hpp
         processing/bucketizer.hpp
         processing/clause.hpp
+        processing/clause_fwd.hpp
         processing/clause_utils.hpp
         processing/clause_merge_update.hpp
         processing/clause_resample.hpp
@@ -352,6 +354,7 @@ set(arcticdb_srcs
         processing/expression_node.hpp
         processing/query_planner.hpp
         processing/sorted_aggregation.hpp
+        processing/sorted_aggregation_impl.hpp
         processing/ternary_utils.hpp
         processing/unsorted_aggregation.hpp
         storage/async_storage.hpp
@@ -481,6 +484,7 @@ set(arcticdb_srcs
         version/snapshot.hpp
         version/version_constants.hpp
         version/version_core.hpp
+        version/version_core_internal.hpp
         version/versioned_engine.hpp
         version/version_functions.hpp
         version/version_log.hpp
@@ -581,6 +585,13 @@ set(arcticdb_srcs
         processing/operation_dispatch_ternary.cpp
         processing/query_planner.cpp
         processing/sorted_aggregation.cpp
+        processing/sorted_aggregation_count.cpp
+        processing/sorted_aggregation_first.cpp
+        processing/sorted_aggregation_last.cpp
+        processing/sorted_aggregation_max.cpp
+        processing/sorted_aggregation_mean.cpp
+        processing/sorted_aggregation_min.cpp
+        processing/sorted_aggregation_sum.cpp
         processing/unsorted_aggregation.cpp
         storage/config_resolvers.cpp
         storage/azure/azure_storage.cpp
@@ -645,6 +656,11 @@ set(arcticdb_srcs
         version/snapshot.cpp
         version/symbol_list.cpp
         version/version_core.cpp
+        version/version_core_compaction.cpp
+        version/version_core_maintenance.cpp
+        version/version_core_merge_update.cpp
+        version/version_core_read.cpp
+        version/version_core_write.cpp
         version/version_utils.cpp
         version/version_map_batch_methods.cpp
         version/version_tasks.cpp
@@ -1439,6 +1455,7 @@ if(${TEST})
             arrow/test/arrow_test_utils.cpp
             storage/test/faulty_posix.cpp
             stream/test/stream_test_common.cpp
+            util/test/gtest_custom_formatters.cpp
             util/test/segment_generation_utils.hpp
             util/test/segment_generation_utils.cpp
             util/test/test_utils.cpp

@@ -13,6 +13,7 @@
 #include <aws/identity-management/auth/STSProfileCredentialsProvider.h>
 #include <aws/sts/STSEndpointProvider.h>
 
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/storage/s3/s3_api.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
@@ -31,6 +32,12 @@ namespace arcticdb::storage {
 using namespace object_store_utils;
 
 namespace s3 {
+
+int64_t get_s3_max_connections() {
+    return ConfigsMap::instance()->get_int(
+            "S3Storage.MaxConnections", static_cast<int64_t>(async::TaskScheduler::instance()->io_thread_count())
+    );
+}
 
 std::string S3Storage::name() const { return fmt::format("s3_storage-{}/{}/{}", region_, bucket_name_, root_folder_); }
 

@@ -14,13 +14,13 @@
 #include <arcticdb/entity/data_error.hpp>
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/entity/index_range.hpp>
-#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/named_aggregator.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
 #include <arcticdb/python/tensor_to_py_array.hpp>
 #include <arcticdb/column_store/row_ref.hpp>
+#include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb::python_util {

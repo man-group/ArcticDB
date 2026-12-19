@@ -9,7 +9,6 @@
 #pragma once
 
 #include <fmt/core.h>
-#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/expression_context.hpp>
@@ -108,6 +107,8 @@ struct ProcessingUnit {
 
 std::vector<ProcessingUnit> split_by_row_slice(ProcessingUnit&& proc);
 
+int64_t get_partition_num_buckets();
+
 inline std::vector<pipelines::SliceAndKey> collect_segments(ProcessingUnit&& proc) {
     std::vector<pipelines::SliceAndKey> output;
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
@@ -181,17 +182,7 @@ std::vector<ProcessingUnit> partition_processing_segment(
                     // Partitioning on an empty column should return an empty composite
                     if constexpr (!is_empty_type(TagType::data_type)) {
                         ResolvedGrouperType grouper;
-                        auto num_buckets = ConfigsMap::instance()->get_int(
-                                "Partition.NumBuckets", async::TaskScheduler::instance()->cpu_thread_count()
-                        );
-                        if (num_buckets > std::numeric_limits<bucket_id>::max()) {
-                            log::version().warn(
-                                    "GroupBy partitioning buckets capped at {} (received {})",
-                                    std::numeric_limits<bucket_id>::max(),
-                                    num_buckets
-                            );
-                            num_buckets = std::numeric_limits<bucket_id>::max();
-                        }
+                        auto num_buckets = get_partition_num_buckets();
                         std::vector<ProcessingUnit> procs{static_cast<bucket_id>(num_buckets)};
                         BucketizerType bucketizer(num_buckets);
                         auto [row_to_bucket, bucket_counts] = get_buckets(partitioning_column, grouper, bucketizer);

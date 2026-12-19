@@ -19,6 +19,7 @@
 #include <arcticdb/util/simple_string_hash.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
 #include <arcticdb/pipeline/read_query.hpp>
+#include <arcticdb/pipeline/version_query.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
 #include <algorithm>
 #include <vector>
@@ -27,20 +28,6 @@
 #include <span>
 
 namespace arcticdb::pipelines {
-
-struct SnapshotVersionQuery {
-    SnapshotId name_;
-};
-
-struct TimestampVersionQuery {
-    timestamp timestamp_;
-    bool iterate_snapshots_if_tombstoned;
-};
-
-struct SpecificVersionQuery {
-    SignedVersionId version_id_;
-    bool iterate_snapshots_if_tombstoned;
-};
 
 // Similar to IndexInformation. See comment on IndexInformation for why both are useful.
 struct PreloadedIndexQuery {
@@ -55,28 +42,6 @@ struct PreloadedIndexQuery {
     const AtomKey index_key_;
     const SegmentInMemory index_seg_;
     const std::shared_ptr<Segment> column_stats_seg_;
-};
-
-using VersionQueryType = std::variant<
-        std::monostate, // Represents "latest"
-        SnapshotVersionQuery, TimestampVersionQuery, SpecificVersionQuery, std::shared_ptr<PreloadedIndexQuery>>;
-
-struct VersionQuery {
-    VersionQueryType content_;
-
-    void set_snap_name(const std::string& snap_name) { content_ = SnapshotVersionQuery{snap_name}; }
-
-    void set_timestamp(timestamp ts, bool iterate_snapshots_if_tombstoned) {
-        content_ = TimestampVersionQuery{ts, iterate_snapshots_if_tombstoned};
-    }
-
-    void set_version(SignedVersionId version, bool iterate_snapshots_if_tombstoned) {
-        content_ = SpecificVersionQuery{version, iterate_snapshots_if_tombstoned};
-    }
-
-    void set_preloaded_index(std::shared_ptr<PreloadedIndexQuery> preloaded_index_query) {
-        content_ = preloaded_index_query;
-    }
 };
 
 using FilterQuery = folly::Function<
@@ -387,7 +352,7 @@ struct formatter<VersionQuery> {
                 },
                 [&ctx](const SnapshotVersionQuery& s) { return fmt::format_to(ctx.out(), "snapshot '{}'", s.name_); },
                 [&ctx](const TimestampVersionQuery& t) { return fmt::format_to(ctx.out(), "{}", t.timestamp_); },
-                [&ctx](const std::shared_ptr<arcticdb::PreloadedIndexQuery>& p) {
+                [&ctx](const std::shared_ptr<arcticdb::pipelines::PreloadedIndexQuery>& p) {
                     return fmt::format_to(ctx.out(), "PreloadedIndexQuery({})", p->index_key_);
                 },
                 [&ctx](const std::monostate&) { return fmt::format_to(ctx.out(), "latest"); }

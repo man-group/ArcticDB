@@ -271,6 +271,8 @@ inline void configure_s3_checksum_validation() {
     }
 }
 
+int64_t get_s3_max_connections();
+
 template<typename ConfigType>
 auto get_s3_config_and_set_env_var(const ConfigType& conf) {
     configure_s3_checksum_validation();
@@ -296,9 +298,7 @@ auto get_s3_config_and_set_env_var(const ConfigType& conf) {
         client_configuration.caPath = conf.ca_cert_dir();
     }
 
-    client_configuration.maxConnections = ConfigsMap::instance()->get_int(
-            "S3Storage.MaxConnections", async::TaskScheduler::instance()->io_thread_count()
-    );
+    client_configuration.maxConnections = get_s3_max_connections();
     client_configuration.connectTimeoutMs = ConfigsMap::instance()->get_int(
             "S3Storage.ConnectTimeoutMs", conf.connect_timeout() == 0 ? 30000 : conf.connect_timeout()
     );

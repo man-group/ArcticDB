@@ -182,9 +182,9 @@ void delete_incomplete_keys_for_stage_results(
  * been finalised).
  */
 std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
-        const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::vector<StageResult>& stage_results, const ReadQuery& read_query, const ReadIncompletesFlags& flags,
-        bool load_data
+        const std::shared_ptr<Store>& store, const std::shared_ptr<pipelines::PipelineContext>& pipeline_context,
+        const std::vector<StageResult>& stage_results, const pipelines::ReadQuery& read_query,
+        const ReadIncompletesFlags& flags, bool load_data
 );
 
 } // namespace arcticdb

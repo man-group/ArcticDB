@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <arcticdb/pipeline/column_stats.hpp>
+#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/aggregation_interface.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
 #include <arcticdb/entity/timeseries_descriptor.hpp>

@@ -1,17 +1,20 @@
 #pragma once
 
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_fwd.hpp>
 #include <arcticdb/pipeline/column_stats_types.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
 #include <column_stats.pb.h>
 #include <ankerl/unordered_dense.h>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace arcticdb {
 

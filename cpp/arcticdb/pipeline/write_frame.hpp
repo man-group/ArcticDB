@@ -9,6 +9,7 @@
 #pragma once
 
 #include "column_store/memory_segment.hpp"
+#include <arcticdb/async/base_task.hpp>
 #include <arcticdb/entity/index_range.hpp>
 
 #include <arcticdb/pipeline/input_frame.hpp>
@@ -101,6 +102,8 @@ std::vector<SliceAndKey> flatten_and_fix_rows(
         const std::array<std::vector<SliceAndKey>, 5>& groups, size_t& global_count
 );
 
+folly::Executor* rollback_cpu_executor();
+
 template<typename T>
 requires std::is_same_v<T, SliceAndKey> || std::is_same_v<T, std::vector<SliceAndKey>>
 folly::SemiFuture<std::vector<T>> rollback_on_quota_exceeded(
@@ -125,7 +128,7 @@ folly::SemiFuture<std::vector<T>> rollback_on_quota_exceeded(
     }
 
     if (has_quota_limit_exceeded) {
-        return std::move(remove_future)(std::move(succeeded)).via(&async::cpu_executor()).thenValue([](auto&&) {
+        return std::move(remove_future)(std::move(succeeded)).via(rollback_cpu_executor()).thenValue([](auto&&) {
             return folly::makeSemiFuture<std::vector<T>>(
                     QuotaExceededException("Quota has been exceeded. Orphaned keys have been deleted.")
             );

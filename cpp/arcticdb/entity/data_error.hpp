@@ -8,9 +8,15 @@
 
 #pragma once
 
-#include <string>
+#include <arcticdb/entity/types.hpp>
+#include <arcticdb/pipeline/version_query.hpp>
+#include <arcticdb/util/constructors.hpp>
+#include <arcticdb/util/error_code.hpp>
 
-#include <arcticdb/pipeline/query.hpp>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
 
 namespace arcticdb::entity {
 

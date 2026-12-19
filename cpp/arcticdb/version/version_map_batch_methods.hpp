@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/version/version_tasks.hpp>
 #include <arcticdb/version/version_store_objects.hpp>

@@ -7,7 +7,10 @@
  */
 
 #include <arcticdb/processing/processing_unit.hpp>
+#include <arcticdb/async/task_scheduler.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
+#include <limits>
 #include <ranges>
 
 namespace arcticdb {
@@ -160,6 +163,21 @@ std::vector<ProcessingUnit> split_by_row_slice(ProcessingUnit&& proc) {
     }
 
     return output;
+}
+
+int64_t get_partition_num_buckets() {
+    auto num_buckets = ConfigsMap::instance()->get_int(
+            "Partition.NumBuckets", static_cast<int64_t>(async::TaskScheduler::instance()->cpu_thread_count())
+    );
+    if (num_buckets > std::numeric_limits<bucket_id>::max()) {
+        log::version().warn(
+                "GroupBy partitioning buckets capped at {} (received {})",
+                std::numeric_limits<bucket_id>::max(),
+                num_buckets
+        );
+        num_buckets = std::numeric_limits<bucket_id>::max();
+    }
+    return num_buckets;
 }
 
 } // namespace arcticdb

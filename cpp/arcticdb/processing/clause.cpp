@@ -9,6 +9,7 @@
 #include <vector>
 #include <variant>
 
+#include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/segment_reslicer.hpp>

@@ -10,10 +10,13 @@
 
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_fwd.hpp>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <variant>
+#include <vector>
 
 namespace arcticdb::pipelines {
 

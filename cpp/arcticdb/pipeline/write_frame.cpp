@@ -29,6 +29,8 @@
 
 namespace arcticdb::pipelines {
 
+folly::Executor* rollback_cpu_executor() { return &async::cpu_executor(); }
+
 using namespace arcticdb::entity;
 using namespace arcticdb::stream;
 namespace ranges = std::ranges;

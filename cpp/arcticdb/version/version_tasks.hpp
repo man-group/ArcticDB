@@ -97,46 +97,7 @@ struct AsyncRestoreVersionTask : async::BaseTask {
         index_key_(std::move(index_key)),
         maybe_prev_(std::move(maybe_prev)) {}
 
-    folly::Future<std::pair<VersionedItem, TimeseriesDescriptor>> operator()() {
-        using namespace arcticdb::pipelines;
-        auto [index_segment_reader, slice_and_keys] = index::read_index_to_vector(store_, index_key_);
-
-        if (maybe_prev_ && !maybe_prev_->deleted && maybe_prev_->key.version_id() == index_key_.version_id()) {
-            folly::Promise<std::pair<VersionedItem, TimeseriesDescriptor>> promise;
-            auto future = promise.getFuture();
-            promise.setTry(folly::Try(std::make_pair(VersionedItem{index_key_}, index_segment_reader.tsd())));
-            return future;
-        }
-
-        auto tsd = std::make_shared<TimeseriesDescriptor>(index_segment_reader.tsd().clone());
-        auto sk = std::make_shared<std::vector<SliceAndKey>>(std::move(slice_and_keys));
-        auto version_id = get_next_version_from_key(maybe_prev_->key);
-        std::vector<folly::Future<VariantKey>> fut_keys;
-        for (const auto& slice_and_key : *sk)
-            fut_keys.emplace_back(store_->copy(slice_and_key.key().type(), stream_id_, version_id, slice_and_key.key())
-            );
-
-        return folly::collect(fut_keys)
-                .via(&async::io_executor())
-                .thenValue([sk](auto keys) {
-                    std::vector<SliceAndKey> res;
-                    res.reserve(keys.size());
-                    for (std::size_t i = 0; i < res.capacity(); ++i) {
-                        res.emplace_back(SliceAndKey{(*sk)[i].slice_, std::move(to_atom(keys[i]))});
-                    }
-                    return res;
-                })
-                .thenValue([store = store_, version_map = version_map_, tsd = tsd, stream_id = stream_id_, version_id](
-                                   auto&& new_slice_and_keys
-                           ) {
-                    auto index = index_type_from_descriptor(tsd->as_stream_descriptor());
-                    return index::index_and_version(index, store, *tsd, new_slice_and_keys, stream_id, version_id);
-                })
-                .thenValue([store = store_, version_map = version_map_, tsd = tsd](auto versioned_item) {
-                    version_map->write_version(store, versioned_item.key_, std::nullopt);
-                    return std::make_pair(versioned_item, *tsd);
-                });
-    }
+    folly::Future<std::pair<VersionedItem, TimeseriesDescriptor>> operator()();
 };
 
 struct CheckReloadTask : async::BaseTask {
@@ -162,19 +123,19 @@ struct CheckReloadTask : async::BaseTask {
 struct SetupPipelineContextTask : async::BaseTask {
     const std::shared_ptr<Store> store_;
     VersionIdentifier version_info_;
-    const std::shared_ptr<ReadQuery> read_query_;
+    const std::shared_ptr<pipelines::ReadQuery> read_query_;
     const ReadOptions read_options_;
 
     SetupPipelineContextTask(
-            std::shared_ptr<Store> store, VersionIdentifier version_info, std::shared_ptr<ReadQuery> read_query,
-            ReadOptions read_options
+            std::shared_ptr<Store> store, VersionIdentifier version_info,
+            std::shared_ptr<pipelines::ReadQuery> read_query, ReadOptions read_options
     ) :
         store_(std::move(store)),
         version_info_(std::move(version_info)),
         read_query_(std::move(read_query)),
         read_options_(std::move(read_options)) {}
 
-    std::shared_ptr<PipelineContext> operator()();
+    std::shared_ptr<pipelines::PipelineContext> operator()();
 };
 
 struct WriteVersionTask : async::BaseTask {

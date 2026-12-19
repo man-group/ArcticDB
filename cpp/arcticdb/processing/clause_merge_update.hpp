@@ -8,6 +8,7 @@
 
 #pragma once
 #include <arcticdb/processing/clause_utils.hpp>
+#include <arcticdb/util/string_utils.hpp>
 #include <arcticdb/version/merge_options.hpp>
 
 #include <optional>

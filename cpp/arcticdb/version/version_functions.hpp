@@ -236,60 +236,24 @@ inline folly::Future<version_store::TombstoneVersionResult> finalize_tombstone_a
     return res;
 }
 
-inline folly::Future<version_store::TombstoneVersionResult> process_tombstone_all_versions(
+folly::Future<version_store::TombstoneVersionResult> process_tombstone_all_versions(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id,
         std::shared_ptr<VersionMapEntry> entry
-) {
-    // Submit the write tombstone task
-    return async::submit_io_task(TombstoneAllTask{store, version_map, stream_id, std::nullopt, entry})
-            .thenValue([version_map,
-                        e = std::move(entry)](std::pair<VersionId, std::vector<AtomKey>>&& tombstone_result) mutable {
-                return finalize_tombstone_all_result(version_map, std::move(e), std::move(tombstone_result));
-            });
-}
+);
 
-inline folly::Future<version_store::TombstoneVersionResult> process_tombstone_versions(
+folly::Future<version_store::TombstoneVersionResult> process_tombstone_versions(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id,
         const std::unordered_set<VersionId>& version_ids, std::shared_ptr<VersionMapEntry> entry
-) {
-    // Populate the tombstone result
-    version_store::TombstoneVersionResult res = populate_tombstone_result(entry, version_ids, stream_id, store);
+);
 
-    // Submit the write tombstone task
-    return async::submit_io_task(WriteTombstonesTask{store, version_map, res.keys_to_delete, stream_id, entry})
-            .thenValue([res = std::move(res), version_map, e = std::move(entry)](AtomKey&& tombstone_key) mutable {
-                return finalize_tombstone_result(std::move(res), version_map, std::move(e), std::move(tombstone_key));
-            });
-}
-
-inline folly::Future<version_store::TombstoneVersionResult> tombstone_versions_async(
+folly::Future<version_store::TombstoneVersionResult> tombstone_versions_async(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id,
         const std::unordered_set<VersionId>& version_ids
-) {
-    ARCTICDB_DEBUG(log::version(), "Tombstoning versions {} for stream {}", version_ids, stream_id);
+);
 
-    return async::submit_io_task(
-                   CheckReloadTask{
-                           store, version_map, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::UNDELETED_ONLY}
-                   }
-    ).thenValue([store, version_map, stream_id, version_ids](std::shared_ptr<VersionMapEntry>&& entry) {
-        return process_tombstone_versions(store, version_map, stream_id, version_ids, std::move(entry));
-    });
-}
-
-inline folly::Future<version_store::TombstoneVersionResult> tombstone_all_async(
+folly::Future<version_store::TombstoneVersionResult> tombstone_all_async(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id
-) {
-    ARCTICDB_DEBUG(log::version(), "Tombstoning all versions for stream {}", stream_id);
-
-    return async::submit_io_task(
-                   CheckReloadTask{
-                           store, version_map, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::UNDELETED_ONLY}
-                   }
-    ).thenValue([store, version_map, stream_id](std::shared_ptr<VersionMapEntry>&& entry) {
-        return process_tombstone_all_versions(store, version_map, stream_id, std::move(entry));
-    });
-}
+);
 
 inline version_store::TombstoneVersionResult tombstone_versions(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id,

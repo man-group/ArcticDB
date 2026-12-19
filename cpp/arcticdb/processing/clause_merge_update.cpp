@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/clause_merge_update.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/column_store/string_pool.hpp>

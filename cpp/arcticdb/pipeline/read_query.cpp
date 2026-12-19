@@ -8,6 +8,7 @@
 
 #include <arcticdb/pipeline/read_query.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/query_planner.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
