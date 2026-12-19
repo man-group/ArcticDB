@@ -9,6 +9,7 @@
 #pragma once
 
 #include <pybind11/pybind11.h>
+#include <arcticdb/util/error_code.hpp>
 
 namespace arcticdb::toolbox::apy {
 

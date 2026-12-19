@@ -8,6 +8,7 @@
 #pragma once
 
 #include <arcticdb/entity/types.hpp>
+#include <arcticdb/python/python_gil_hooks.hpp>
 #include <arcticdb/util/type_handler.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
 
@@ -151,6 +152,7 @@ inline void register_python_string_types() {
 }
 
 inline void register_python_handler_data_factory() {
+    register_python_gil_hooks();
     TypeHandlerRegistry::instance()->set_handler_data(
             OutputFormat::PANDAS, std::make_unique<PythonHandlerDataFactory>()
     );

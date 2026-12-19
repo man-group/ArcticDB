@@ -12,7 +12,7 @@
 #include <sparrow/record_batch.hpp>
 
 #include <arcticdb/pipeline/column_mapping.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/arrow/test/arrow_test_utils.hpp>
 #include <arcticdb/arrow/arrow_utils.hpp>
 #include <arcticdb/arrow/arrow_handlers.hpp>

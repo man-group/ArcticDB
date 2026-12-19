@@ -7,6 +7,8 @@
  */
 
 #include <arcticdb/storage/python_bindings_common.hpp>
+#include <pybind11/stl.h>
+#include <arcticdb/python/python_gil_hooks.hpp>
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/library_index.hpp>
@@ -85,6 +87,7 @@ py::tuple to_tuple(const s3::S3Settings& settings) {
 }
 
 void register_common_storage_bindings(py::module& storage, BindingScope scope) {
+    register_python_gil_hooks();
     bool local_bindings = (scope == BindingScope::LOCAL);
     py::enum_<NativeVariantStorageContentType>(
             storage, "NativeVariantStorageContentType", py::module_local(local_bindings)

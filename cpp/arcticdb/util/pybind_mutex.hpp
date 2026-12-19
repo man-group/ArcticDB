@@ -20,7 +20,7 @@ class SingleThreadMutexHolder {
     inline static std::unique_ptr<std::mutex> single_thread_mutex = std::make_unique<std::mutex>();
 
     [[nodiscard]] static std::lock_guard<std::mutex> ensure_single_thread_cpp_pybind_entry() {
-        py::gil_scoped_release release;
+        pybind11::gil_scoped_release release;
         single_thread_mutex->lock(); // This is a hack for the mandatory std::adopt_lock below
         return {*single_thread_mutex, std::adopt_lock
         }; // Copy list-initialization will be used if the list is incomplete.

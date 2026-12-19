@@ -19,6 +19,10 @@
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/entity/read_result.hpp>
+#include <arcticdb/python/python_gil_hooks.hpp>
+#include <arcticdb/python/python_to_tensor_frame.hpp>
+#include <arcticdb/python/python_utils.hpp>
+#include <arcticdb/python/python_write_handlers.hpp>
 
 namespace arcticdb::version_store {
 
@@ -36,11 +40,17 @@ class PythonVersionStore : public LocalVersionedEngine {
     explicit PythonVersionStore(
             const std::shared_ptr<storage::Library>& library, const ClockType& ct = util::SysClock{}
     ) :
-        LocalVersionedEngine(library, ct) {}
+        LocalVersionedEngine(library, ct) {
+        register_python_gil_hooks();
+        register_python_object_tensor_writer();
+    }
 
     template<class ClockType = util::SysClock>
     explicit PythonVersionStore(const std::shared_ptr<Store>& store, const ClockType& ct = util::SysClock{}) :
-        LocalVersionedEngine(store, ct) {}
+        LocalVersionedEngine(store, ct) {
+        register_python_gil_hooks();
+        register_python_object_tensor_writer();
+    }
 
     VersionedItem write_dataframe_specific_version(
             const StreamId& stream_id, const std::shared_ptr<convert::PandasData>& item, const py::object& norm,

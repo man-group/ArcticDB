@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/entity/python_bindings_common.hpp>
+#include <arcticdb/python/python_gil_hooks.hpp>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/entity/types.hpp>
@@ -21,6 +22,7 @@ namespace py = pybind11;
 namespace arcticdb::entity::apy {
 
 void register_common_entity_bindings(py::module& m, BindingScope scope) {
+    register_python_gil_hooks();
     bool local_bindings = (scope == BindingScope::LOCAL);
 
     py::class_<RefKey, std::shared_ptr<RefKey>>(m, "RefKey", py::module_local(local_bindings))

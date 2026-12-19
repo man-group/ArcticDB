@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/storage/python_bindings.hpp>
+#include <pybind11/stl.h>
 #include <arcticdb/python/python_utils.hpp>
 
 #include <arcticdb/util/variant.hpp>

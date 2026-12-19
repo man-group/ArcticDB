@@ -7,7 +7,9 @@
  */
 
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 #include <arcticdb/python/python_bindings_common.hpp>
+#include <arcticdb/python/python_gil_hooks.hpp>
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/entity/metrics.hpp>
 #include <arcticdb/log/log.hpp>
@@ -17,6 +19,7 @@
 namespace py = pybind11;
 
 void register_metrics(py::module&& m, arcticdb::BindingScope scope) {
+    arcticdb::register_python_gil_hooks();
     bool local_bindings = (scope == arcticdb::BindingScope::LOCAL);
     auto prometheus = m.def_submodule("prometheus");
     py::class_<arcticdb::PrometheusInstance, std::shared_ptr<arcticdb::PrometheusInstance>>(
@@ -51,6 +54,7 @@ void register_metrics(py::module&& m, arcticdb::BindingScope scope) {
 
 void register_log(py::module&& log, arcticdb::BindingScope scope) {
     using arcticdb::LoggerId;
+    arcticdb::register_python_gil_hooks();
     bool local_bindings = (scope == arcticdb::BindingScope::LOCAL);
 
     log.def(

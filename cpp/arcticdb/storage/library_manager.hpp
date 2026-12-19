@@ -14,8 +14,10 @@
 #include <arcticdb/storage/storage_override.hpp>
 #include <arcticdb/util/lru_cache.hpp>
 #include <arcticdb/entity/protobufs.hpp>
+#include <pybind11/pybind11.h>
 
 namespace arcticdb::storage {
+namespace py = pybind11;
 enum class ModifiableLibraryOption {
     DEDUP = 1,
     ROWS_PER_SEGMENT = 2,

@@ -20,7 +20,6 @@
 #include <fmt/ranges.h>
 
 #include <bitmagic/bmserial.h>
-#include <Python.h>
 
 namespace arcticdb::util {
 
@@ -116,8 +115,6 @@ void initialize(ChunkedBuffer& buffer, size_t offset, size_t bytes, const std::o
         initialize<TagType>(data, size, default_value);
     }
 }
-
-[[nodiscard]] util::BitSet scan_object_type_to_sparse(const PyObject* const* ptr, size_t rows_to_write);
 
 template<typename RawType>
 ChunkedBuffer scan_floating_point_to_sparse(RawType* ptr, size_t rows_to_write, util::BitMagic& block_bitset) {

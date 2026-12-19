@@ -11,7 +11,7 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/processing/clause.hpp>
-#include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/processing/grouper.hpp>
 
 using namespace arcticdb;

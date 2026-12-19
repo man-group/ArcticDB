@@ -100,4 +100,6 @@ struct InputFrame {
     bool has_only_tensors_{true};
 };
 
+std::shared_ptr<InputFrame> make_none_input_frame();
+
 } // namespace arcticdb::pipelines

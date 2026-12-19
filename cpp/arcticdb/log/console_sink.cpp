@@ -66,8 +66,10 @@ std::optional<CrtFdTable> shared_crt() {
 }
 
 // Resolved once: GetModuleHandleEx/GetProcAddress take the loader lock, which would serialise logging threads if
-// done per line. In every binary this repository builds, ucrtbase.dll is an import-time dependency (through
-// python3X.dll, which arcticdb_core_static links), so it is loaded before the first log line and cannot appear later.
+// done per line. In Python-linked binaries (arcticdb_ext and test_unit_arcticdb), ucrtbase.dll is an import-time
+// dependency through python3X.dll, so it is loaded before the first log line and cannot appear later; pure-C++
+// binaries (benchmarks, arcticdb_rapidcheck_tests) do not link python3X.dll and fall back to static_crt() when no
+// shared UCRT DLL is loaded.
 const CrtFdTable& console_crt() {
     static const CrtFdTable crt = shared_crt().value_or(static_crt());
     return crt;

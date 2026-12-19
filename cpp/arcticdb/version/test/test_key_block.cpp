@@ -10,6 +10,7 @@
 
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/version/key_block.hpp>
 
 using namespace arcticdb;

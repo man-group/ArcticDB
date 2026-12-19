@@ -21,6 +21,8 @@
 #include <arcticdb/stream/incompletes.hpp>
 #include <arcticdb/entity/protobuf_mappings.hpp>
 #include <arcticdb/python/adapt_read_dataframe.hpp>
+#include <arcticdb/python/python_gil_hooks.hpp>
+#include <arcticdb/python/python_write_handlers.hpp>
 #include <arcticdb/util/storage_lock.hpp>
 #include <cstdlib>
 
@@ -28,7 +30,10 @@ namespace arcticdb::toolbox::apy {
 
 using namespace arcticdb::entity;
 
-LibraryTool::LibraryTool(std::shared_ptr<storage::Library> lib) : engine_(lib, util::SysClock()) {}
+LibraryTool::LibraryTool(std::shared_ptr<storage::Library> lib) : engine_(lib, util::SysClock()) {
+    register_python_gil_hooks();
+    register_python_object_tensor_writer();
+}
 
 std::shared_ptr<Store> LibraryTool::store() { return engine_._test_get_store(); }
 

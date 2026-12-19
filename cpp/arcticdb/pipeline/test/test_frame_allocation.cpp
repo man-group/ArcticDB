@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <arcticdb/pipeline/frame_utils.hpp>
 #include <arcticdb/pipeline/read_frame.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
+
+#include <folly/ScopeGuard.h>
 
 TEST(OutputFrame, AllocateChunked) {
     using namespace arcticdb;
@@ -112,4 +115,63 @@ TEST(OutputFrame, AllocateMixedNumpyArrow) {
     ASSERT_EQ(frame.column(0u).num_blocks(), 1);
     ASSERT_EQ(frame.column(1u).num_blocks(), 3);
     ASSERT_EQ(frame.column(2u).num_blocks(), 1);
+}
+
+TEST(ObjectTensorWriter, DispatchesAndChecksNullWriter) {
+    using namespace arcticdb;
+
+    struct CallRecord {
+        TypeDescriptor type_desc;
+        const entity::NativeTensor* tensor = nullptr;
+        const SegmentInMemory* seg = nullptr;
+        size_t col = 0;
+        size_t rows_to_write = 0;
+        size_t row = 0;
+        std::string column_name;
+        int calls = 0;
+    };
+    static CallRecord record;
+    record = {};
+
+    auto mock_writer = [](const ObjectTensorWriteRequest& req) {
+        record.type_desc = req.type_desc;
+        record.tensor = &req.tensor;
+        record.seg = &req.seg;
+        record.col = req.col;
+        record.rows_to_write = req.rows_to_write;
+        record.row = req.row;
+        record.column_name = std::string(req.column_name);
+        ++record.calls;
+    };
+
+    const auto prev = register_object_tensor_writer(mock_writer);
+    SCOPE_EXIT { register_object_tensor_writer(prev); };
+
+    const shape_t shape = 3;
+    const stride_t stride = sizeof(void*);
+    const entity::NativeTensor tensor{
+            static_cast<int64_t>(shape * stride), 1, &stride, &shape, DataType::UTF_DYNAMIC64, stride, nullptr, 1
+    };
+    SegmentInMemory seg;
+    const TypeDescriptor td{DataType::UTF_DYNAMIC64, Dimension::Dim0};
+
+    write_object_tensor({td, tensor, seg, 2, 3, 1, "dyn_str"});
+    EXPECT_EQ(record.calls, 1);
+    EXPECT_EQ(record.type_desc, td);
+    EXPECT_EQ(record.tensor, &tensor);
+    EXPECT_EQ(record.seg, &seg);
+    EXPECT_EQ(record.col, 2u);
+    EXPECT_EQ(record.rows_to_write, 3u);
+    EXPECT_EQ(record.row, 1u);
+    EXPECT_EQ(record.column_name, "dyn_str");
+
+    segment_set_data(td, tensor, seg, 4, 2, 0, false, CopyMode::IF_NEEDED, "via_segment");
+    EXPECT_EQ(record.calls, 2);
+    EXPECT_EQ(record.col, 4u);
+    EXPECT_EQ(record.rows_to_write, 2u);
+    EXPECT_EQ(record.row, 0u);
+    EXPECT_EQ(record.column_name, "via_segment");
+
+    register_object_tensor_writer(nullptr);
+    EXPECT_THROW(write_object_tensor({td, tensor, seg, 0, 1, 0, "null_writer"}), ArcticException);
 }

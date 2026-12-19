@@ -90,15 +90,9 @@ class SegmentInMemory {
 
     void init_column_map() const;
 
-    template<class T, template<class> class Tensor>
-    requires std::integral<T> || std::floating_point<T>
-    void set_array(size_t pos, Tensor<T>& val) {
-        impl_->set_array(pos, val);
-    }
-
-    template<class T>
-    requires std::integral<T> || std::floating_point<T>
-    void set_array(size_t pos, py::array_t<T>& val) {
+    template<typename Tensor>
+    requires std::integral<typename Tensor::value_type> || std::floating_point<typename Tensor::value_type>
+    void set_array(size_t pos, Tensor& val) {
         impl_->set_array(pos, val);
     }
 

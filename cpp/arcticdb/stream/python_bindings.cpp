@@ -9,7 +9,10 @@
 #include <algorithm>
 #include <arcticdb/stream/python_bindings.hpp>
 
+#include <pybind11/numpy.h>
 #include <pybind11/operators.h>
+#include <pybind11/stl.h>
+#include <arcticdb/python/python_types.hpp>
 #include <arcticdb/python/reader.hpp>
 
 #include <arcticdb/python/python_utils.hpp>
@@ -149,13 +152,31 @@ void register_types(py::module& m) {
 
 namespace arcticdb::stream {
 
+namespace {
+using FixedTickRowBuilder = FixedTimestampAggregator::RowBuilderType;
+
+template<typename T>
+void set_py_array(FixedTickRowBuilder& self, std::size_t pos, py::array_t<T>& val) {
+    auto info = val.request();
+    auto td = get_type_descriptor(info);
+    self.set_array(pos, td, val);
+}
+
+void set_py_string_array(FixedTickRowBuilder& self, std::size_t pos, py::array& arr) {
+    auto info = arr.request();
+    util::check_arg(info.strides.size() == 1, "Assumed numpy string array has no strides");
+    util::check_arg(info.shape.size() == 1, "Assumed numpy string array has no shapes");
+    util::check_arg(info.itemsize == info.strides[0], "Non-contiguous string arrays not currently supported");
+    self.set_string_array(pos, info.itemsize, info.shape[0], reinterpret_cast<char*>(info.ptr));
+}
+} // namespace
+
 struct SegmentHolder {
     SegmentInMemory segment;
 };
 
 void register_stream_bindings(py::module& m) {
     using Agg = FixedTimestampAggregator;
-    using FixedTickRowBuilder = typename Agg::RowBuilderType;
 
     py::class_<SegmentInMemory>(m, "SegmentInMemory")
             .def(py::init<>())
@@ -214,13 +235,13 @@ void register_stream_bindings(py::module& m) {
                   Convenience method that will go through the list of overloaded methods \n
                   until it finds one that is compatible. If you know the type beforehand, please use \n
                   the non-overloaded version)pydoc") \\\n
-                .def("set_array", &FixedTickRowBuilder::set_array<{cpp_type}>, \\\n
+                .def("set_array", &set_py_array<{cpp_type}>, \\\n
                  R"pydoc(set_array value at position in the row builder \n
                   Convenience method that will go through the list of overloaded methods \n
                   until it finds one that is compatible. If you know the type beforehand, please use \n
                   the non-overloaded version)pydoc" ) \\\n
                 .def("set_scalar_{name}", &FixedTickRowBuilder::set_scalar<{cpp_type}>) \n
-                .def("set_array_{name}", &FixedTickRowBuilder::set_array<{cpp_type}>) \n""".format(name=name,cpp_type=cpp_type).split('\n')[::2])
+                .def("set_array_{name}", &set_py_array<{cpp_type}>) \n""".format(name=name,cpp_type=cpp_type).split('\n')[::2])
 
         for t in ['uint8', 'uint16', 'uint32', 'uint64', 'int8', 'int16', 'int32', 'int64']:
             print(gen_methods(t,'std::%s_t' % t))
@@ -236,13 +257,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::uint8_t>,
+                 &set_py_array<std::uint8_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_uint8", &FixedTickRowBuilder::set_scalar<std::uint8_t>)
-            .def("set_array_uint8", &FixedTickRowBuilder::set_array<std::uint8_t>)
+            .def("set_array_uint8", &set_py_array<std::uint8_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::uint16_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -250,13 +271,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::uint16_t>,
+                 &set_py_array<std::uint16_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_uint16", &FixedTickRowBuilder::set_scalar<std::uint16_t>)
-            .def("set_array_uint16", &FixedTickRowBuilder::set_array<std::uint16_t>)
+            .def("set_array_uint16", &set_py_array<std::uint16_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::uint32_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -264,13 +285,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::uint32_t>,
+                 &set_py_array<std::uint32_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_uint32", &FixedTickRowBuilder::set_scalar<std::uint32_t>)
-            .def("set_array_uint32", &FixedTickRowBuilder::set_array<std::uint32_t>)
+            .def("set_array_uint32", &set_py_array<std::uint32_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::uint64_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -278,13 +299,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::uint64_t>,
+                 &set_py_array<std::uint64_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_uint64", &FixedTickRowBuilder::set_scalar<std::uint64_t>)
-            .def("set_array_uint64", &FixedTickRowBuilder::set_array<std::uint64_t>)
+            .def("set_array_uint64", &set_py_array<std::uint64_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::int8_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -292,13 +313,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::int8_t>,
+                 &set_py_array<std::int8_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_int8", &FixedTickRowBuilder::set_scalar<std::int8_t>)
-            .def("set_array_int8", &FixedTickRowBuilder::set_array<std::int8_t>)
+            .def("set_array_int8", &set_py_array<std::int8_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::int16_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -306,13 +327,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::int16_t>,
+                 &set_py_array<std::int16_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_int16", &FixedTickRowBuilder::set_scalar<std::int16_t>)
-            .def("set_array_int16", &FixedTickRowBuilder::set_array<std::int16_t>)
+            .def("set_array_int16", &set_py_array<std::int16_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::int32_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -320,13 +341,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::int32_t>,
+                 &set_py_array<std::int32_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_int32", &FixedTickRowBuilder::set_scalar<std::int32_t>)
-            .def("set_array_int32", &FixedTickRowBuilder::set_array<std::int32_t>)
+            .def("set_array_int32", &set_py_array<std::int32_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<std::int64_t>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -334,13 +355,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<std::int64_t>,
+                 &set_py_array<std::int64_t>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_int64", &FixedTickRowBuilder::set_scalar<std::int64_t>)
-            .def("set_array_int64", &FixedTickRowBuilder::set_array<std::int64_t>)
+            .def("set_array_int64", &set_py_array<std::int64_t>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<float>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -348,13 +369,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<float>,
+                 &set_py_array<float>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_float", &FixedTickRowBuilder::set_scalar<float>)
-            .def("set_array_float", &FixedTickRowBuilder::set_array<float>)
+            .def("set_array_float", &set_py_array<float>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<double>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -362,13 +383,13 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<double>,
+                 &set_py_array<double>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_double", &FixedTickRowBuilder::set_scalar<double>)
-            .def("set_array_double", &FixedTickRowBuilder::set_array<double>)
+            .def("set_array_double", &set_py_array<double>)
             .def("set_scalar",
                  &FixedTickRowBuilder::set_scalar<bool>,
                  R"pydoc(set_scalar value at position in the row builder
@@ -376,16 +397,16 @@ void register_stream_bindings(py::module& m) {
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_array",
-                 &FixedTickRowBuilder::set_array<bool>,
+                 &set_py_array<bool>,
                  R"pydoc(set_array value at position in the row builder
           Convenience method that will go through the list of overloaded methods
           until it finds one that is compatible. If you know the type beforehand, please use
           the non-overloaded version)pydoc")
             .def("set_scalar_bool", &FixedTickRowBuilder::set_scalar<bool>)
-            .def("set_array_bool", &FixedTickRowBuilder::set_array<bool>)
+            .def("set_array_bool", &set_py_array<bool>)
 
             .def("set_string", &FixedTickRowBuilder::set_string)
-            .def("set_string_array", &FixedTickRowBuilder::set_string_array)
+            .def("set_string_array", &set_py_string_array)
             .def("set_string_list", &FixedTickRowBuilder::set_string_list);
 
     py::class_<TickReader, std::shared_ptr<TickReader>>(m, "TickReader")

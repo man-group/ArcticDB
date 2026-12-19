@@ -9,6 +9,7 @@
 #include "util/variant.hpp"
 #include "fmt/format.h"
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 #include "async/async_store.hpp"
 #include "version/version_map.hpp"
 #include <util/timer.hpp>

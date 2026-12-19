@@ -9,6 +9,7 @@
 #include <sparrow/record_batch.hpp>
 
 #include <arcticdb/pipeline/input_frame.hpp>
+#include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/stream/index.hpp>
@@ -18,6 +19,9 @@
 namespace arcticdb::pipelines {
 
 namespace {
+alignas(uint64_t) constexpr const
+        char kNoneMsgPackBytes[8] = {'\300', '\000', '\000', '\000', '\000', '\000', '\000', '\000'};
+
 SortedValue compute_index_sortedness(const Column& index_column) {
     using TimeseriesTDT = stream::TimeseriesIndex::TypeDescTag;
     auto column_data = index_column.data();
@@ -216,6 +220,37 @@ const Column& InputFrame::get_column(size_t idx) const {
             idx
     );
     return std::get<Column>(variant_column);
+}
+
+std::shared_ptr<InputFrame> make_none_input_frame() {
+    ARCTICDB_SUBSAMPLE_DEFAULT(NormalizeNoneFrame)
+    auto res = std::make_shared<InputFrame>();
+    res->num_rows = 0u;
+
+    arcticdb::proto::descriptors::NormalizationMetadata::MsgPackFrame msg;
+    msg.set_size_bytes(1);
+    msg.set_version(1);
+    res->norm_meta.mutable_msg_pack_frame()->CopyFrom(msg);
+
+    res->index = stream::RowCountIndex();
+    StreamDescriptor desc;
+    desc.set_index_type(IndexDescriptorImpl::Type::ROWCOUNT);
+    desc.set_sorted(SortedValue::UNKNOWN);
+
+    auto col_name = "bytes";
+
+    const stride_t strides = 8;
+    const shape_t shapes = 1;
+    constexpr int ndim = 1;
+    auto tensor = NativeTensor{8, ndim, &strides, &shapes, DataType::UINT64, 8, kNoneMsgPackBytes, ndim};
+    res->num_rows = std::max(res->num_rows, static_cast<size_t>(tensor.shape(0)));
+    desc.add_field(scalar_field(tensor.data_type(), col_name));
+
+    res->set_from_tensors(std::move(desc), {tensor});
+
+    ARCTICDB_DEBUG(log::version(), "Received frame with descriptor {}", res->desc());
+    res->set_index_range();
+    return res;
 }
 
 } // namespace arcticdb::pipelines

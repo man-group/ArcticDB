@@ -14,8 +14,11 @@
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/python/python_types.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
+#include <folly/concurrency/ConcurrentHashMap.h>
 
 namespace arcticdb {
+
+using UniqueStringMapType = folly::ConcurrentHashMap<std::string_view, PyObject*>;
 
 struct UnicodeFromUnicodeCreator {
     static PyObject* create(std::string_view sv, bool) {
@@ -146,7 +149,7 @@ static ankerl::unordered_dense::map<entity::position_t, PyObject*> get_allocated
         const DecodePathData& shared_data, const StringPool& string_pool
 ) {
     ankerl::unordered_dense::map<entity::position_t, PyObject*> output;
-    const auto& shared_map = *shared_data.unique_string_map();
+    const auto& shared_map = *shared_data.unique_string_map<UniqueStringMapType>();
     for (auto& pair : unique_counts) {
         auto offset = pair.first;
 
@@ -165,7 +168,7 @@ static void assign_strings_shared(
     ARCTICDB_SAMPLE(AssignStringsShared, 0)
     auto unique_counts = get_unique_counts(source_column);
     auto allocated = get_allocated_strings(unique_counts, shared_data, string_pool);
-    auto& shared_map = *shared_data.unique_string_map();
+    auto& shared_map = *shared_data.unique_string_map<UniqueStringMapType>();
     {
         py::gil_scoped_acquire acquire_gil;
         PyObject* obj{};

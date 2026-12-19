@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/toolbox/python_bindings.hpp>
+#include <pybind11/stl.h>
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/s3/s3_storage_tool.hpp>
 #include <arcticdb/version/symbol_list.hpp>
@@ -18,7 +20,6 @@
 #include <arcticdb/toolbox/storage_mover.hpp>
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/entity/protobufs.hpp>
-#include <arcticdb/toolbox/python_bindings.hpp>
 
 namespace arcticdb::toolbox::apy {
 

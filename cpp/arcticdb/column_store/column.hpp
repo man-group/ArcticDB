@@ -29,21 +29,12 @@
 #ifdef __APPLE__
 #include <cstdio>
 #endif
-#include <pybind11/numpy.h>
 #include <concepts>
 #include <numeric>
 #include <optional>
 #include <shared_mutex>
 
-namespace py = pybind11;
-
 namespace arcticdb {
-
-// this is needed to make templates of templates work
-// since py::array_t has more than one template parameter
-// (the rest are defaulted)
-template<class T>
-using py_array_t = py::array_t<T>;
 
 using namespace arcticdb::entity;
 
@@ -360,9 +351,10 @@ class Column {
 
     Buffer&& release_shapes();
 
-    template<class T, template<class> class Tensor>
-    requires std::is_integral_v<T> || std::is_floating_point_v<T>
-    void set_array(ssize_t row_offset, Tensor<T>& val) {
+    template<typename Tensor>
+    requires std::is_integral_v<typename Tensor::value_type> || std::is_floating_point_v<typename Tensor::value_type>
+    void set_array(ssize_t row_offset, Tensor& val) {
+        using T = typename Tensor::value_type;
         ARCTICDB_SAMPLE(ColumnSetArray, RMTSF_Aggregate)
         magic_.check();
         util::check_arg(
@@ -381,32 +373,6 @@ class Column {
         update_offsets(val.nbytes());
         data_.commit();
         shapes_.commit();
-        ++last_logical_row_;
-    }
-
-    template<class T>
-    requires std::is_integral_v<T> || std::is_floating_point_v<T>
-    void set_array(ssize_t row_offset, py::array_t<T>& val) {
-        ARCTICDB_SAMPLE(ColumnSetArray, RMTSF_Aggregate)
-        magic_.check();
-        util::check_arg(
-                last_logical_row_ + 1 == row_offset,
-                "set_array expected row {}, actual {} ",
-                last_logical_row_ + 1,
-                row_offset
-        );
-        data_.ensure_bytes(val.nbytes());
-        shapes_.ensure<shape_t>(val.ndim());
-        memcpy(shapes_.cursor(), val.shape(), val.ndim() * sizeof(shape_t));
-        auto info = val.request();
-        util::FlattenHelper<T, py_array_t> flatten(val);
-        auto data_ptr = reinterpret_cast<T*>(data_.cursor());
-        flatten.flatten(data_ptr, reinterpret_cast<const T*>(info.ptr));
-        update_offsets(val.nbytes());
-        data_.commit();
-        shapes_.commit();
-        // This seems incorrect for when Fortran-ordered is being set this way. last_physical_row_ is also not updated
-        // at all
         ++last_logical_row_;
     }
 

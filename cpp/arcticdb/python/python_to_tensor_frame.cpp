@@ -18,7 +18,6 @@
 #include <sparrow/record_batch.hpp>
 
 namespace arcticdb::convert {
-constexpr const char none_char[8] = {'\300', '\000', '\000', '\000', '\000', '\000', '\000', '\000'};
 
 using namespace arcticdb::pipelines;
 using namespace arcticdb::stream;
@@ -446,39 +445,6 @@ std::shared_ptr<InputFrame> py_input_item_to_frame(
     res->set_index_range();
     res->desc().set_id(stream_name);
     ARCTICDB_DEBUG(log::version(), "Received frame with descriptor {}", res->desc());
-    return res;
-}
-
-std::shared_ptr<InputFrame> py_none_to_frame() {
-    ARCTICDB_SUBSAMPLE_DEFAULT(NormalizeNoneFrame)
-    auto res = std::make_shared<InputFrame>();
-    res->num_rows = 0u;
-
-    arcticdb::proto::descriptors::NormalizationMetadata::MsgPackFrame msg;
-    msg.set_size_bytes(1);
-    msg.set_version(1);
-    res->norm_meta.mutable_msg_pack_frame()->CopyFrom(msg);
-
-    // Fill index
-    res->index = stream::RowCountIndex();
-    StreamDescriptor desc;
-    desc.set_index_type(IndexDescriptorImpl::Type::ROWCOUNT);
-    desc.set_sorted(SortedValue::UNKNOWN);
-
-    // Fill tensors
-    auto col_name = "bytes";
-
-    const stride_t strides = 8;
-    const shape_t shapes = 1;
-    constexpr int ndim = 1;
-    auto tensor = NativeTensor{8, ndim, &strides, &shapes, DataType::UINT64, 8, none_char, ndim};
-    res->num_rows = std::max(res->num_rows, static_cast<size_t>(tensor.shape(0)));
-    desc.add_field(scalar_field(tensor.data_type(), col_name));
-
-    res->set_from_tensors(std::move(desc), {tensor});
-
-    ARCTICDB_DEBUG(log::version(), "Received frame with descriptor {}", res->desc());
-    res->set_index_range();
     return res;
 }
 

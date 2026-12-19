@@ -11,7 +11,6 @@
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/stream/protobuf_mappings.hpp>
-#include <arcticdb/python/python_utils.hpp>
 
 namespace arcticdb {
 
@@ -21,7 +20,8 @@ using namespace arcticdb::stream;
 
 VariantKey write_multi_index_entry(
         std::shared_ptr<StreamSink> store, std::vector<AtomKey>& keys, const StreamId& stream_id,
-        const py::object& metastruct, const py::object& user_meta, VersionId version_id
+        std::optional<arcticdb::proto::descriptors::UserDefinedMetadata> multi_key_proto,
+        std::optional<arcticdb::proto::descriptors::UserDefinedMetadata> user_meta_proto, VersionId version_id
 ) {
     ARCTICDB_SAMPLE(WriteJournalEntry, 0)
     ARCTICDB_DEBUG(log::version(), "Version map writing multi key");
@@ -46,15 +46,11 @@ VariantKey write_multi_index_entry(
     }
     TimeseriesDescriptor timeseries_descriptor;
 
-    if (!metastruct.is_none()) {
-        arcticdb::proto::descriptors::UserDefinedMetadata multi_key_proto;
-        python_util::pb_from_python(metastruct, multi_key_proto);
-        timeseries_descriptor.set_multi_key_metadata(std::move(multi_key_proto));
+    if (multi_key_proto.has_value()) {
+        timeseries_descriptor.set_multi_key_metadata(std::move(*multi_key_proto));
     }
-    if (!user_meta.is_none()) {
-        arcticdb::proto::descriptors::UserDefinedMetadata user_meta_proto;
-        python_util::pb_from_python(user_meta, user_meta_proto);
-        timeseries_descriptor.set_user_metadata(std::move(user_meta_proto));
+    if (user_meta_proto.has_value()) {
+        timeseries_descriptor.set_user_metadata(std::move(*user_meta_proto));
     }
     multi_index_agg.set_timeseries_descriptor(timeseries_descriptor);
     multi_index_agg.commit();

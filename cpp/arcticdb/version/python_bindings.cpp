@@ -47,6 +47,35 @@ static std::shared_ptr<std::any> make_handler_data() {
 }
 
 template<typename T>
+static std::shared_ptr<ValueSet> try_make_numeric_value_set(const py::array& value_list) {
+    if (!py::isinstance<py::array_t<T>>(value_list)) {
+        return nullptr;
+    }
+    auto arr = value_list.unchecked<T, 1>();
+    auto set = std::make_shared<std::unordered_set<T>>();
+    set->reserve(static_cast<size_t>(arr.shape(0)));
+    for (py::ssize_t i = 0; i < arr.shape(0); ++i) {
+        set->insert(arr(i));
+    }
+    return std::make_shared<ValueSet>(NumericSetType{std::move(set)});
+}
+
+template<typename Variant>
+struct NumericValueSetBuilder;
+
+template<typename... Ts>
+struct NumericValueSetBuilder<std::variant<std::shared_ptr<std::unordered_set<Ts>>...>> {
+    static std::shared_ptr<ValueSet> build(const py::array& value_list) {
+        std::shared_ptr<ValueSet> result;
+        const bool matched = (((result = try_make_numeric_value_set<Ts>(value_list)) != nullptr) || ...);
+        if (matched) {
+            return result;
+        }
+        util::raise_rte("Unexpected numpy array type passed to ValueSet constructor");
+    }
+};
+
+template<typename T>
 requires std::integral<T>
 [[nodiscard]] static T python_mod(T a, T b) {
     return (a % b + b) % b;
@@ -212,7 +241,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(py::init([](std::vector<std::string>&& value_list) {
                 return std::make_shared<ValueSet>(std::move(value_list));
             }))
-            .def(py::init([](py::array value_list) { return std::make_shared<ValueSet>(value_list); }));
+            .def(py::init(&NumericValueSetBuilder<NumericSetType>::build));
 
     py::class_<storage::KeySegmentPair>(version, "KeySegmentPair").def(py::init<>());
 

@@ -15,10 +15,6 @@
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/util/magic_num.hpp>
 #include <arcticdb/util/preprocess.hpp>
-#include <arcticdb/python/python_types.hpp>
-#include <pybind11/pybind11.h>
-#include <pybind11/numpy.h>
-#include <pybind11/stl.h> // for auto return type conversion
 
 #include <folly/Function.h>
 #include <folly/ScopeGuard.h>
@@ -89,13 +85,11 @@ class RowBuilder {
         return descriptor().find_field(field_name);
     }
 
-    template<typename T>
-    requires std::integral<T> || std::floating_point<T>
-    void set_array(std::size_t pos, py::array_t<T>& val) {
+    template<typename Tensor>
+    requires std::integral<typename Tensor::value_type> || std::floating_point<typename Tensor::value_type>
+    void set_array(std::size_t pos, const TypeDescriptor& td, Tensor& val) {
         ARCTICDB_SAMPLE(RowBuilderSetArray, 0)
         magic_.check();
-        auto info(val.request());
-        auto td = get_type_descriptor(info);
         util::check_arg(
                 pos >= index().field_count(),
                 "expected position > {} (field count), actual {} in set_array",
@@ -146,13 +140,9 @@ class RowBuilder {
 
     void set_string_impl(std::size_t pos, const std::string& str) { aggregator_.set_string(pos, str); }
 
-    void set_string_array(std::size_t pos, py::array& arr) {
-        auto info = arr.request();
+    void set_string_array(std::size_t pos, size_t string_size, size_t num_strings, char* data) {
         schema_.check(pos, TypeDescriptor(DataType::ASCII_FIXED64, Dimension::Dim1));
-        util::check_arg(info.strides.size() == 1, "Assumed numpy string array has no strides");
-        util::check_arg(info.shape.size() == 1, "Assumed numpy string array has no shapes");
-        util::check_arg(info.itemsize == info.strides[0], "Non-contiguous string arrays not currently supported");
-        aggregator_.set_string_array(pos, info.itemsize, info.shape[0], reinterpret_cast<char*>(info.ptr));
+        aggregator_.set_string_array(pos, string_size, num_strings, data);
     }
 
     void set_string_list(std::size_t pos, std::vector<std::string> input) {

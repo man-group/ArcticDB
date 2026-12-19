@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/codec/python_bindings.hpp>
+#include <pybind11/stl.h>
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/column_store/column_data.hpp>

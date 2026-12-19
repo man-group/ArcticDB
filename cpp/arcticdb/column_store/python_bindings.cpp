@@ -24,7 +24,12 @@ void register_column_store(py::module& m) {
     py::class_<StringPool>(m, "StringPool")
             .def(py::init())
             .def_property_readonly("nbytes", &StringPool::size)
-            .def("as_buffer_info", &StringPool::as_buffer_info);
+            .def("as_buffer_info", [](StringPool& self) {
+                const auto view = self.get_view(0);
+                return py::buffer_info{
+                        const_cast<char*>(view.data()), 1, py::format_descriptor<char>::format(), ssize_t(view.size())
+                };
+            });
 }
 
 } // namespace arcticdb::column_store

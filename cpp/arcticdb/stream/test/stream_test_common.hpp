@@ -17,7 +17,7 @@
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/lmdb/lmdb_storage.hpp>
-#include <arcticdb/version/version_store_api.hpp>
+#include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/stream/piloted_clock.hpp>
@@ -337,27 +337,5 @@ inline std::shared_ptr<storage::Library> test_library(const std::string& lib_nam
     auto [lib_path, config] = test_config(lib_name);
     return test_library_from_config(lib_path, config);
 }
-
-/**
- * Creates a PythonVersionStore with test_library() (LMDB storage and monostate VariantStoreConfig).
- *
- * See generators.hpp for various in-memory alternatives.
- */
-inline auto test_store(const std::string& lib_name) {
-    auto library = test_library(lib_name);
-    auto version_store = std::make_shared<version_store::PythonVersionStore>(library);
-    return version_store;
-}
-
-struct TestStore : ::testing::Test {
-  protected:
-    virtual std::string get_name() = 0;
-
-    void SetUp() override { test_store_ = test_store(get_name()); }
-
-    void TearDown() override { test_store_->clear(); }
-
-    std::shared_ptr<arcticdb::version_store::PythonVersionStore> test_store_;
-};
 
 } // namespace arcticdb

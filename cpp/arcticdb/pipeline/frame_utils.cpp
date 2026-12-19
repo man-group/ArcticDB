@@ -10,7 +10,27 @@
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/entity/protobuf_mappings.hpp>
 
+#include <atomic>
+
 namespace arcticdb {
+
+namespace {
+std::atomic<ObjectTensorWriterFn> g_object_tensor_writer{nullptr};
+} // namespace
+
+ObjectTensorWriterFn register_object_tensor_writer(ObjectTensorWriterFn writer) noexcept {
+    auto prev = g_object_tensor_writer.load(std::memory_order_acquire);
+    if (prev != writer) {
+        prev = g_object_tensor_writer.exchange(writer, std::memory_order_acq_rel);
+    }
+    return prev;
+}
+
+void write_object_tensor(const ObjectTensorWriteRequest& request) {
+    auto writer = g_object_tensor_writer.load(std::memory_order_acquire);
+    util::check(writer != nullptr, "No object tensor writer registered");
+    writer(request);
+}
 
 TimeseriesDescriptor make_timeseries_descriptor(
         // TODO: It would be more explicit to use uint64_t instead of size_t. Not doing now as it involves a lot of type

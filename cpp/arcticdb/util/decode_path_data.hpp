@@ -8,25 +8,26 @@
 
 #pragma once
 
-#include <arcticdb/util/lazy.hpp>
-
-#include <folly/concurrency/ConcurrentHashMap.h>
-
-#include <Python.h>
+#include <any>
+#include <memory>
+#include <mutex>
 
 namespace arcticdb {
 
-using UniqueStringMapType = folly::ConcurrentHashMap<std::string_view, PyObject*>;
-
 struct DecodePathDataImpl {
-    LazyInit<UniqueStringMapType> unique_string_map_;
+    std::once_flag unique_string_map_flag_;
+    std::any unique_string_map_;
     bool optimize_for_memory_ = false;
 };
 
 struct DecodePathData {
   public:
-    [[nodiscard]] const std::shared_ptr<UniqueStringMapType>& unique_string_map() const {
-        return data_->unique_string_map_.instance();
+    template<typename MapType>
+    [[nodiscard]] const std::shared_ptr<MapType>& unique_string_map() const {
+        std::call_once(data_->unique_string_map_flag_, [this] {
+            data_->unique_string_map_ = std::make_shared<MapType>();
+        });
+        return std::any_cast<const std::shared_ptr<MapType>&>(data_->unique_string_map_);
     }
 
     [[nodiscard]] bool optimize_for_memory() const { return data_->optimize_for_memory_; }

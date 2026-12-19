@@ -13,7 +13,7 @@
 #include <arcticdb/stream/schema.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/util/test/generators.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/python/python_to_tensor_frame.hpp>
 #include <arcticdb/python/python_handlers.hpp>
 #include <arcticdb/python/python_strings.hpp>

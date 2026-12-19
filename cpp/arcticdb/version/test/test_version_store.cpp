@@ -12,7 +12,7 @@
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/storage/memory/memory_storage.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/version/version_functions.hpp>
@@ -22,6 +22,7 @@
 #include <arcticdb/version/version_store_objects.hpp>
 #include <arcticdb/util/native_handler.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/util/gil_release.hpp>
 #include <arcticdb/util/key_utils.hpp>
 
 #include <chrono>
@@ -119,10 +120,7 @@ TEST(PythonVersionStore, DeleteAllVersions) {
 
 template<typename Fn>
 static decltype(auto) run_on_thread_without_gil(Fn&& fn) {
-    std::optional<py::gil_scoped_release> release_gil;
-    if (Py_IsInitialized() && PyGILState_Check()) {
-        release_gil.emplace();
-    }
+    arcticdb::ScopedGilRelease release_gil;
     return std::async(std::launch::async, std::forward<Fn>(fn)).get();
 }
 

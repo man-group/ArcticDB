@@ -18,7 +18,9 @@
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/util/optional_defaults.hpp>
+#include <arcticdb/python/python_gil_hooks.hpp>
 #include <arcticdb/python/python_to_tensor_frame.hpp>
+#include <arcticdb/python/python_write_handlers.hpp>
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/version/version_utils.hpp>
 #include <arcticdb/pipeline/pipeline_utils.hpp>
@@ -783,14 +785,20 @@ VersionedItem PythonVersionStore::write_versioned_composite_data(
             cfg().write_options().empty_types(),
             pipelines::SortednessScan::SKIP
     );
-    // Need to hold the GIL up to this point as we will call pb_from_python
-    auto release_gil = std::make_unique<py::gil_scoped_release>();
+    auto multi_key_proto = python_util::maybe_pb_from_python<proto::descriptors::UserDefinedMetadata>(metastruct);
+    auto user_meta_proto = python_util::maybe_pb_from_python<proto::descriptors::UserDefinedMetadata>(user_meta);
+    // Need to hold the GIL up to this point as we call pb_from_python above.
+    py::gil_scoped_release release_gil;
     auto index_keys =
             batch_write_internal(std::move(version_ids), sub_keys, std::move(frames), std::move(de_dup_maps), false)
                     .get();
-    release_gil.reset();
     auto multi_key = write_multi_index_entry(
-            store(), index_keys, stream_id, metastruct, user_meta, update_info.next_version_id_
+            store(),
+            index_keys,
+            stream_id,
+            std::move(multi_key_proto),
+            std::move(user_meta_proto),
+            update_info.next_version_id_
     );
     auto versioned_item = VersionedItem(to_atom(std::move(multi_key)));
     write_version_and_prune_previous(prune_previous_versions, versioned_item.key_, update_info.previous_index_key_);
@@ -1550,6 +1558,8 @@ void write_dataframe_to_file(
         const py::object& norm, const py::object& user_meta
 ) {
     ARCTICDB_SAMPLE(WriteDataframeToFile, 0)
+    register_python_gil_hooks();
+    register_python_object_tensor_writer();
     auto frame =
             convert::py_input_item_to_frame(stream_id, item, norm, user_meta, false, pipelines::SortednessScan::SKIP);
     write_dataframe_to_file_internal(

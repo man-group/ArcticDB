@@ -7,6 +7,9 @@
  */
 
 #include <arcticdb/version/python_bindings_common.hpp>
+#include <pybind11/stl.h>
+#include <arcticdb/python/python_gil_hooks.hpp>
+#include <arcticdb/python/python_write_handlers.hpp>
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/python/numpy_buffer_holder.hpp>
 #include <arcticdb/pipeline/pandas_output_frame.hpp>
@@ -15,6 +18,8 @@
 namespace arcticdb::version_store {
 
 void register_version_store_common_bindings(py::module& version, BindingScope scope) {
+    register_python_gil_hooks();
+    register_python_object_tensor_writer();
     bool local_bindings = (scope == BindingScope::LOCAL);
     py::class_<NumpyBufferHolder, std::shared_ptr<NumpyBufferHolder>>(
             version, "NumpyBufferHolder", py::module_local(local_bindings)

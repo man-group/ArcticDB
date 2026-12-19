@@ -24,6 +24,7 @@
 #include <arcticdb/stream/piloted_clock.hpp>
 #include <arcticdb/entity/serialized_key.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/util/gil_release.hpp>
 
 namespace arcticdb {
 
@@ -60,7 +61,7 @@ void write_dataframe_to_file_internal(
         EncodingVersion encoding_version
 ) {
     ARCTICDB_SAMPLE(WriteDataFrameToFile, 0)
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: write_dataframe_to_file");
     frame->set_bucketize_dynamic(options.bucketize_dynamic);
     auto slicing = get_slicing_policy(options, *frame);

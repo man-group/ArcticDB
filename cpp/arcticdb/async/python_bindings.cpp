@@ -8,6 +8,7 @@
 
 #include <arcticdb/async/python_bindings.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
+#include <pybind11/stl.h>
 
 namespace py = pybind11;
 

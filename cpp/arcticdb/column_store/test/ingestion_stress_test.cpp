@@ -14,7 +14,7 @@
 #include <arcticdb/util/timer.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/stream/row_builder.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/util/native_handler.hpp>

@@ -250,15 +250,9 @@ class Aggregator {
         segment_.end_block_write(size);
     }
 
-    template<typename T, template<typename> typename Tensor>
-    requires std::integral<T> || std::floating_point<T>
-    void set_array(size_t pos, Tensor<T>& val) {
-        segment_.set_array(pos, val);
-    }
-
-    template<typename T>
-    requires std::integral<T> || std::floating_point<T>
-    void set_array(size_t pos, py::array_t<T>& val) {
+    template<typename Tensor>
+    requires std::integral<typename Tensor::value_type> || std::floating_point<typename Tensor::value_type>
+    void set_array(size_t pos, Tensor& val) {
         segment_.set_array(pos, val);
     }
 

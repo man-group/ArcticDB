@@ -7,6 +7,7 @@
  */
 
 #include <arcticdb/util/python_bindings.hpp>
+#include <pybind11/stl.h>
 #include <arcticdb/util/regex_filter.hpp>
 #include <arcticdb/util/segment_residency_tracker.hpp>
 

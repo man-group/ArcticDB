@@ -116,6 +116,4 @@ std::shared_ptr<pipelines::InputFrame> py_input_item_to_frame(
         bool empty_types, pipelines::SortednessScan sortedness_scan
 );
 
-std::shared_ptr<pipelines::InputFrame> py_none_to_frame();
-
 } // namespace arcticdb::convert

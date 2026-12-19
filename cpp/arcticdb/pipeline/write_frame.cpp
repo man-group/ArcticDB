@@ -398,11 +398,9 @@ SegmentInMemory WriteToSegmentTask::slice() const {
                 FieldRef{fd.type(), fd.name()},
                 std::make_shared<Column>(fd.type(), 0, AllocationType::DYNAMIC, Sparsity::NOT_PERMITTED)
         );
-        auto opt_error =
-                segment_set_data(fd.type(), tensor, seg, abs_col, rows_to_write, offset_in_frame, sparsify, copy_mode_);
-        if (opt_error.has_value()) {
-            opt_error->raise(fd.name(), offset_in_frame);
-        }
+        segment_set_data(
+                fd.type(), tensor, seg, abs_col, rows_to_write, offset_in_frame, sparsify, copy_mode_, fd.name()
+        );
     };
 
     auto add_arrow_column = [&](const Column& source_column, const Field& fd) {

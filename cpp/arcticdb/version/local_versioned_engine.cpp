@@ -24,7 +24,9 @@
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/util/container_filter_wrapper.hpp>
 #include <arcticdb/version/version_functions.hpp>
+#include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
+#include <arcticdb/util/gil_release.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/exception_utils.hpp>
@@ -600,7 +602,7 @@ ReadVersionWithNodesOutput LocalVersionedEngine::read_dataframe_version_internal
         const StreamId& stream_id, const VersionQuery& version_query, const std::shared_ptr<ReadQuery>& read_query,
         const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     const auto identifier = util::variant_match(
             version_query.content_,
 
@@ -645,7 +647,7 @@ VersionedItem LocalVersionedEngine::read_modify_write_internal(
         const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options, bool prune_previous_versions,
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
 
     std::optional<VersionedItem> source_version = get_version_to_read(source_stream, version_query);
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -898,7 +900,7 @@ VersionedItem LocalVersionedEngine::update_internal(
         bool dynamic_schema, bool prune_previous_versions
 ) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: update");
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     return async_update_internal(
                    stream_id, std::move(update_info), query, frame, upsert, dynamic_schema, prune_previous_versions
@@ -910,7 +912,7 @@ VersionedItem LocalVersionedEngine::write_versioned_metadata_internal(
         const StreamId& stream_id, bool prune_previous_versions,
         arcticdb::proto::descriptors::UserDefinedMetadata&& user_meta
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     return async_write_versioned_metadata_internal(
                    stream_id, std::move(update_info), std::move(user_meta), prune_previous_versions
@@ -922,7 +924,7 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
         const std::vector<StreamId>& stream_ids, bool prune_previous_versions, bool throw_on_error,
         std::vector<arcticdb::proto::descriptors::UserDefinedMetadata>&& user_meta_protos
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     check_for_duplicated_symbols(stream_ids, "write_metadata");
     auto stream_update_info_futures =
             batch_get_next_version_id_and_optionally_latest_undeleted_version_async(store(), version_map(), stream_ids);
@@ -959,7 +961,7 @@ VersionedItem LocalVersionedEngine::write_versioned_dataframe_internal(
         bool allow_sparse, bool validate_index
 ) {
     ARCTICDB_SAMPLE(WriteVersionedDataFrame, 0)
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: write_versioned_dataframe");
     // We don't need to load the latest live version unless dedup is enabled. If dedup is disabled, we only care about
     // the next version ID, which can save some IO traversing the version chain
@@ -1377,7 +1379,7 @@ StageResult LocalVersionedEngine::write_parallel_frame(
         const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame, bool validate_index, bool sort_on_index,
         const std::optional<std::vector<std::string>>& sort_columns
 ) const {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     WriteIncompleteOptions options{
             .validate_index = validate_index,
             .write_options = write_options_,
@@ -1441,7 +1443,7 @@ CompactDataInfo LocalVersionedEngine::compact_data_explain_plan_internal(
         const StreamId& stream_id, std::optional<uint64_t> rows_per_segment
 ) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: compact_data_explain_plan");
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     compact_data_checks(stream_id, update_info);
     return compact_data_explain_plan_impl(
@@ -1454,7 +1456,7 @@ VersionedItem LocalVersionedEngine::compact_data_internal(
         const StreamId& stream_id, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions
 ) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: compact_data");
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     compact_data_checks(stream_id, update_info);
     return async_compact_data_internal(
@@ -1470,7 +1472,7 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
         bool throw_on_error
 ) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: batch_compact_data");
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     check_for_duplicated_symbols(stream_ids, "compact_data");
     auto update_info_futs =
             batch_get_next_version_id_and_optionally_latest_undeleted_version_async(store(), version_map(), stream_ids);
@@ -1537,7 +1539,7 @@ std::vector<std::variant<ReadVersionWithNodesOutput, DataError>> LocalVersionedE
         std::vector<std::shared_ptr<ReadQuery>>& read_queries, const BatchReadOptions& batch_read_options,
         std::shared_ptr<std::any> handler_data
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     if (stream_ids.empty()) {
         return {};
     }
@@ -1668,7 +1670,7 @@ MultiSymbolReadOutput LocalVersionedEngine::batch_read_and_join_internal(
         std::vector<std::shared_ptr<ReadQuery>>& read_queries, const ReadOptions& read_options,
         std::vector<std::shared_ptr<Clause>>&& clauses, std::shared_ptr<std::any> handler_data
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     util::check(!clauses.empty(), "Cannot join with no joining clause provided");
     clauses = plan_query(std::move(clauses));
     // Reuse loaded indexes and resolve only the remaining requests
@@ -2005,7 +2007,7 @@ folly::Future<VersionedItem> LocalVersionedEngine::async_write_versioned_metadat
     if (update_info.previous_index_key_.has_value()) {
         index_key_fut = async_write_metadata_impl(store(), update_info, std::move(user_meta));
     } else {
-        auto frame = convert::py_none_to_frame();
+        auto frame = pipelines::make_none_input_frame();
         frame->desc().set_id(stream_id);
         frame->user_meta = std::move(user_meta);
         index_key_fut = async_write_dataframe_impl(store(), update_info.next_version_id_, frame, write_options_);
@@ -2078,7 +2080,7 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
         const std::vector<StreamId>& stream_ids, std::vector<std::shared_ptr<pipelines::InputFrame>>&& frames,
         bool prune_previous_versions, bool validate_index, bool throw_on_error
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     check_for_duplicated_symbols(stream_ids, "write");
 
     auto update_info_futs = batch_get_next_version_id_and_optionally_latest_undeleted_version_async(
@@ -2166,7 +2168,7 @@ std::vector<std::variant<folly::Unit, DataError>> LocalVersionedEngine::batch_de
 VersionedItem LocalVersionedEngine::append_internal(
         const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame, const AppendOptions& append_options
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     return async_append_internal(stream_id, std::move(update_info), frame, append_options).get();
 }
@@ -2175,7 +2177,7 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
         const std::vector<StreamId>& stream_ids, std::vector<std::shared_ptr<pipelines::InputFrame>>&& frames,
         const AppendOptions& append_options, bool throw_on_error
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     check_for_duplicated_symbols(stream_ids, "append");
 
     auto stream_update_info_futures =
@@ -2210,7 +2212,7 @@ std::vector<std::variant<VersionedItem, DataError>> LocalVersionedEngine::batch_
         const std::vector<StreamId>& stream_ids, std::vector<std::shared_ptr<InputFrame>>&& frames,
         const std::vector<UpdateQuery>& update_queries, bool prune_previous_versions, bool upsert
 ) {
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     check_for_duplicated_symbols(stream_ids, "update");
 
     auto stream_update_info_futures =
@@ -2528,7 +2530,7 @@ VersionedItem LocalVersionedEngine::rename_columns_arrow_compat_internal(
         const bool prune_previous_versions
 ) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: rename_columns_arrow_compat");
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
             update_info.previous_index_key_.has_value(),
@@ -2722,7 +2724,7 @@ VersionedItem LocalVersionedEngine::merge_internal(
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             is_valid_merge_strategy(strategy), "Invalid merge strategy: {}", strategy
     );
-    py::gil_scoped_release release_gil;
+    ScopedGilRelease release_gil;
     auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
     auto index_key_fut = folly::Future<AtomKey>::makeEmpty();
     const bool add_new_symbol_list_entry = !update_info.previous_index_key_.has_value() && cfg().symbol_list();

@@ -18,7 +18,7 @@
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/admission_handler.hpp>
-#include <arcticdb/stream/test/stream_test_common.hpp>
+#include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
