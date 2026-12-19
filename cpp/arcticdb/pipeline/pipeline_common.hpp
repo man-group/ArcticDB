@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <arcticdb/entity/key.hpp>
 #include <arcticdb/entity/types.hpp>
 
 namespace arcticdb::pipelines {

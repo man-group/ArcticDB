@@ -9,7 +9,8 @@
 #include <google/protobuf/util/message_differencer.h>
 
 #include <gtest/gtest.h>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/filter.hpp>
+#include <arcticdb/processing/clauses/project.hpp>
 #include <arcticdb/processing/test/ast_test_helpers.hpp>
 
 using namespace arcticdb;

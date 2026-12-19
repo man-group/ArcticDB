@@ -7,13 +7,12 @@
  */
 
 #include <algorithm>
-#include <random>
 
 #include "gtest/gtest.h"
 #include <arcticdb/util/test/rapidcheck.hpp>
 
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/compact_data.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 using namespace arcticdb;

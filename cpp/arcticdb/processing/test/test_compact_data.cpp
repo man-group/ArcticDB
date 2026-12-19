@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/compact_data.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;
