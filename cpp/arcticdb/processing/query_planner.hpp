@@ -12,7 +12,14 @@
 #include <vector>
 
 #include <arcticdb/processing/clause.hpp>
-#include <arcticdb/processing/clause_resample.hpp>
+#include <arcticdb/processing/clauses/aggregation.hpp>
+#include <arcticdb/processing/clauses/concat.hpp>
+#include <arcticdb/processing/clauses/date_range.hpp>
+#include <arcticdb/processing/clauses/filter.hpp>
+#include <arcticdb/processing/clauses/partition.hpp>
+#include <arcticdb/processing/clauses/project.hpp>
+#include <arcticdb/processing/clauses/resample.hpp>
+#include <arcticdb/processing/clauses/row_range.hpp>
 #include <arcticdb/processing/grouper.hpp>
 
 namespace arcticdb {

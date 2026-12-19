@@ -11,6 +11,7 @@
 #include <folly/Poly.h>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/pipeline/column_stats_types.hpp>
+#include <arcticdb/processing/expression_node.hpp>
 
 namespace arcticdb {
 

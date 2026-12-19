@@ -14,6 +14,7 @@
 #include <arcticdb/pipeline/read_query.hpp>
 #include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/pipeline/pipeline_context.hpp>
+#include <arcticdb/stream/index.hpp>
 
 #include <algorithm>
 #include <span>

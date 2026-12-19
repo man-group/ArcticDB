@@ -10,6 +10,17 @@
 
 #include <gtest/gtest.h>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/aggregation.hpp>
+#include <arcticdb/processing/clauses/concat.hpp>
+#include <arcticdb/processing/clauses/date_range.hpp>
+#include <arcticdb/processing/clauses/filter.hpp>
+#include <arcticdb/processing/clauses/merge.hpp>
+#include <arcticdb/processing/clauses/partition.hpp>
+#include <arcticdb/processing/clauses/project.hpp>
+#include <arcticdb/processing/clauses/row_range.hpp>
+#include <arcticdb/processing/clauses/remove_column.hpp>
+#include <arcticdb/processing/clauses/split.hpp>
+#include <arcticdb/processing/clauses/sort.hpp>
 #include <arcticdb/processing/test/ast_test_helpers.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/processing/grouper.hpp>
