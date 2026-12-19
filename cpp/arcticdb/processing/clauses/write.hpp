@@ -14,6 +14,10 @@
 
 namespace arcticdb {
 
+namespace stream {
+struct PartialKey;
+} // namespace stream
+
 class DeDupMap;
 
 struct WriteClause {

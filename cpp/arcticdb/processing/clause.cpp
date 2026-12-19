@@ -23,6 +23,7 @@
 #include <arcticdb/processing/clauses/date_range.hpp>
 #include <arcticdb/processing/clauses/filter.hpp>
 #include <arcticdb/processing/clauses/merge.hpp>
+#include <arcticdb/processing/clauses/passthrough.hpp>
 #include <arcticdb/processing/clauses/project.hpp>
 #include <arcticdb/processing/clauses/remove_column.hpp>
 #include <arcticdb/processing/clauses/row_range.hpp>
