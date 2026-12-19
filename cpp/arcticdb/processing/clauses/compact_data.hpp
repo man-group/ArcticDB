@@ -12,6 +12,10 @@
 
 namespace arcticdb {
 
+namespace pipelines {
+struct InputFrame;
+}
+
 struct CompactDataClause {
     /*
      * The algorithm chosen identifies collections of row slices that can be combined and/or split such that the
