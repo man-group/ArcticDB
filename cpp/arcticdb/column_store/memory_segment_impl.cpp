@@ -777,16 +777,30 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
                         output_columns.at(segment.index) = (*segment)->column_ptr(column.index);
                     }
                 }
-                for (const auto& segment_idx : folly::enumerate(row_to_segment)) {
-                    if (*segment_idx != std::numeric_limits<uint8_t>::max()) {
-                        auto opt_value = (*column)->scalar_at<typename type_info::RawType>(segment_idx.index);
-                        if (opt_value.has_value()) {
-                            output_columns[*segment_idx]->push_back(*opt_value);
-                        } else {
-                            output_columns[*segment_idx]->mark_absent_rows(1);
+                // Walk the set bits once rather than calling scalar_at per row, which rebuilds the rank index of
+                // the sparse map on every call
+                size_t next_row = 0;
+                auto mark_absent_up_to = [&](size_t end_row) {
+                    for (; next_row < end_row; ++next_row) {
+                        if (const auto segment_idx = row_to_segment[next_row];
+                            segment_idx != std::numeric_limits<uint8_t>::max()) {
+                            output_columns[segment_idx]->mark_absent_rows(1);
                         }
                     }
-                }
+                };
+                arcticdb::for_each_enumerated<typename type_info::TDT>(**column, [&](auto enumerating_it) {
+                    const auto row = static_cast<size_t>(enumerating_it.idx());
+                    if (row >= row_to_segment.size()) {
+                        return;
+                    }
+                    mark_absent_up_to(row);
+                    if (const auto segment_idx = row_to_segment[row];
+                        segment_idx != std::numeric_limits<uint8_t>::max()) {
+                        output_columns[segment_idx]->push_back(enumerating_it.value());
+                    }
+                    next_row = row + 1;
+                });
+                mark_absent_up_to(row_to_segment.size());
             } else {
                 std::vector<typename type_info::RawType*> output_ptrs{output.size(), nullptr};
                 for (const auto& segment : folly::enumerate(output)) {
