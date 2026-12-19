@@ -616,25 +616,118 @@ jobs:
           path: wheelhouse/*.whl
 
       - name: Discover test directory names
+        id: discover_tests
         if: inputs.job_type == 'build-python-wheels'
-        # We only run the compat tests on for newer python versions.
+        # We only run the compat tests on newer python versions.
         # There are so few nonreg and enduser tests, run them in the hypothesis runner: a job of its own costs
         # ~2.5 min of runner setup for ~6s of tests, and one less job per matrix entry means less runner contention.
+        # The stress suite has caught nothing in 90 days: 1 failure in 2465 jobs across 176 master runs, and that
+        # one was "the runner has received a shutdown signal". It is the second most expensive type in the run, so
+        # pull requests run it on Linux only (the cheapest lane, and races are not OS-specific); master, the
+        # nightly and manual dispatches still run it on every OS.
+        # Only integration and stress are split into 2 shards; every other suite (including custom TEST_DIRS_OVERRIDE)
+        # emits a single unsharded entry with shard: "".
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_OS: ${{ matrix.os }}
+          PYTHON3_MINOR: ${{ inputs.python3 }}
+          PYTHON_IMPL_NAME: ${{ env.python_impl_name }}
+          TEST_DIRS_OVERRIDE: ${{ vars.TEST_DIRS_OVERRIDE }}
+          PYTHON_DEPS_IDS: ${{ inputs.python_deps_ids }}
+          INFER_STRING_IDS: ${{ inputs.infer_string_ids }}
+          VERSION_CACHE_FULL_TEST: ${{ inputs.version_cache_full_test }}
+          VERSION_CACHE_TEST: ${{ inputs.version_cache_test }}
+          SERIAL_ADMISSION_TEST: ${{ inputs.serial_admission_test }}
+          INPUT_MATRIX: ${{ inputs.matrix }}
         run: |
-          # The stress suite has caught nothing in 90 days: 1 failure in 2465 jobs across 176 master runs, and that
-          # one was "the runner has received a shutdown signal". It is the second most expensive type in the run, so
-          # pull requests run it on Linux only (the cheapest lane, and races are not OS-specific); master, the
-          # nightly and manual dispatches still run it on every OS.
-          drop_stress=''
-          if [ "${{github.event_name}}" = 'pull_request' ] && [ "${{matrix.os}}" != 'linux' ]; then drop_stress='s/"stress",// ; s/,"stress"//'; fi
-          if [ ${{inputs.python3}} -gt 8 ]
-          then
-            find python/tests/* -maxdepth 0 -type d -not \( -name "__pycache__" -o -name "util" -o -name "nonreg" -o -name "scripts" -o -name "sanitizers" -o -name "enduser" \) -exec basename {} \; | tr '\n' ',' |
-              sed 's/^/test_dirs=["/ ; s/,$/"]/ ; s/,/","/g ; s/"hypothesis"/"{hypothesis,nonreg,scripts,sanitizers,enduser}"/' | sed "$drop_stress" | tee -a $GITHUB_ENV
-          else
-            find python/tests/* -maxdepth 0 -type d -not \( -name "__pycache__" -o -name "util" -o -name "nonreg" -o -name "scripts" -o -name "compat" -o -name "sanitizers" -o -name "enduser" \) -exec basename {} \; | tr '\n' ',' |
-              sed 's/^/test_dirs=["/ ; s/,$/"]/ ; s/,/","/g ; s/"hypothesis"/"{hypothesis,nonreg,scripts,sanitizers,enduser}"/' | sed "$drop_stress" | tee -a $GITHUB_ENV
-          fi
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          override = os.environ.get("TEST_DIRS_OVERRIDE", "").strip()
+          if override:
+              test_dirs = json.loads(override)
+          else:
+              excluded_dirs = {"__pycache__", "util", "nonreg", "scripts", "sanitizers", "enduser"}
+              if int(os.environ["PYTHON3_MINOR"]) <= 8:
+                  excluded_dirs.add("compat")
+              test_dirs = sorted(
+                  "{hypothesis,nonreg,scripts,sanitizers,enduser}" if p.name == "hypothesis" else p.name
+                  for p in Path("python/tests").iterdir()
+                  if p.is_dir() and p.name not in excluded_dirs
+              )
+              if os.environ["EVENT_NAME"] == "pull_request" and os.environ["TARGET_OS"] != "linux":
+                  test_dirs = [d for d in test_dirs if d != "stress"]
+
+          sharded_types = {"integration", "stress"}
+          test_entries = [
+              {"type": test_dir, "shard": shard}
+              for test_dir in test_dirs
+              for shard in (("1", "2") if test_dir in sharded_types else ("",))
+          ]
+
+          py_impl = os.environ["PYTHON_IMPL_NAME"]
+          python_deps_ids = json.loads(os.environ["PYTHON_DEPS_IDS"])
+          infer_string_ids = json.loads(os.environ["INFER_STRING_IDS"])
+          vc_full = os.environ["VERSION_CACHE_FULL_TEST"].lower() == "true"
+          vc_test = os.environ["VERSION_CACHE_TEST"].lower() == "true"
+          serial_test = os.environ["SERIAL_ADMISSION_TEST"].lower() == "true"
+
+          version_cache_timeouts = (
+              ["NoCache", "DefaultCache"] if (vc_full or (vc_test and py_impl == "cp311")) else ["DefaultCache"]
+          )
+          admission_limits = ["Serial", "Default"] if (serial_test and py_impl == "cp311") else ["Default"]
+          matrix_overlays = json.loads(os.environ["INPUT_MATRIX"])
+
+          # Exclusion rules preserve matrix coverage without cross-producting unrelated axes:
+          # - Serial admission limit only runs with DefaultCache, default deps, default string dtype, and non-stress
+          #   (NumProcessingUnitsLive=1 collapses read concurrency, costing stress ~15 min for no extra signal).
+          # - -inferstr only runs with DefaultCache, default deps, and Default admission limit.
+          # - -compat311 only runs with DefaultCache, default string dtype, Default admission limit, and non-stress
+          #   (compat311 pins exercise the numpy 1 / pandas 2.1 normalization surface, not C++ scale/throughput).
+          rows = []
+          for entry in test_entries:
+              test_type = entry["type"]
+              for python_deps_id in python_deps_ids:
+                  for infer_string_id in infer_string_ids:
+                      for version_cache_timeout in version_cache_timeouts:
+                          for admission_limit in admission_limits:
+                              if version_cache_timeout == "NoCache" and admission_limit == "Serial":
+                                  continue
+                              if python_deps_id == "-compat311" and (
+                                  admission_limit == "Serial"
+                                  or infer_string_id == "-inferstr"
+                                  or version_cache_timeout == "NoCache"
+                                  or test_type == "stress"
+                              ):
+                                  continue
+                              if infer_string_id == "-inferstr" and (
+                                  version_cache_timeout == "NoCache" or admission_limit == "Serial"
+                              ):
+                                  continue
+                              if test_type == "stress" and admission_limit == "Serial":
+                                  continue
+                              row = {
+                                  "type": test_type,
+                                  "shard": entry["shard"],
+                                  "python_deps_id": python_deps_id,
+                                  "infer_string_id": infer_string_id,
+                                  "version_cache_timeout": version_cache_timeout,
+                                  "admission_limit": admission_limit,
+                              }
+                              for overlay in matrix_overlays:
+                                  if all(row[k] == v for k, v in overlay.items() if k in row):
+                                      row.update(overlay)
+                              rows.append(row)
+
+          if not rows:
+              raise SystemExit("Generated empty python_tests matrix")
+          payload = json.dumps(rows, separators=(",", ":"))
+          print(f"Generated {len(rows)} python_tests matrix entries")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"test_matrix={payload}\n")
+          PY
 
       # ========================= Common =========================
       - name: Show sccache stats
@@ -672,7 +765,7 @@ jobs:
     outputs:
       manylinux_image: ${{env.manylinux_image}}
       python_impl_name: ${{env.python_impl_name}}
-      test_dirs: ${{env.test_dirs}}
+      test_matrix: ${{steps.discover_tests.outputs.test_matrix}}
       cibw_build: ${{env.CIBW_BUILD}}
 
   python_tests:
@@ -682,37 +775,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        type: ${{fromJSON(vars.TEST_DIRS_OVERRIDE || needs.compile.outputs.test_dirs)}}
-        python_deps_id: ${{fromJson(inputs.python_deps_ids)}}
-        infer_string_id: ${{fromJson(inputs.infer_string_ids)}}
-        # Always run with both for cp311
-        version_cache_timeout: ${{ fromJSON((inputs.version_cache_full_test || (inputs.version_cache_test && needs.compile.outputs.python_impl_name == 'cp311')) && '["NoCache", "DefaultCache"]' || '["DefaultCache"]') }}
-        admission_limit: ${{ fromJSON((inputs.serial_admission_test && needs.compile.outputs.python_impl_name == 'cp311') && '["Serial", "Default"]' || '["Default"]') }}
-        # The admission limit is unrelated to the version cache and to the dependency pins, so Serial only runs
-        # against the default cache and the default dependencies
-        exclude:
-          - version_cache_timeout: NoCache
-            admission_limit: Serial
-          - python_deps_id: -compat311
-            admission_limit: Serial
-          # infer_string variant only runs with the default deps and default cache, and is likewise unrelated
-          # to the admission limit
-          - {python_deps_id: -compat311, infer_string_id: -inferstr}
-          - {version_cache_timeout: NoCache, infer_string_id: -inferstr}
-          # The dependency pins are unrelated to the version cache reload interval
-          - {python_deps_id: -compat311, version_cache_timeout: NoCache}
-          # The compat311 pins exist for the numpy 1 / pandas 2.1 normalization surface, which unit, integration
-          # and compat cover. The stress suite exercises C++ scale and storage throughput, where the pins make no
-          # difference (~18% slower, same 152 tests), and it is the longest job in the run.
-          - {python_deps_id: -compat311, type: stress}
-          - {infer_string_id: -inferstr, admission_limit: Serial}
-          # NumProcessingUnitsLive=1 collapses read concurrency, which costs the stress suite 15 min for no signal:
-          # the five heavy tests take 2-10x longer while the rest of the suite is unaffected, and Serial is still
-          # covered by unit, integration, compat and the hypothesis bundle plus the dedicated residency tests.
-          - {type: stress, admission_limit: Serial}
-        include:
-          ${{fromJSON(inputs.matrix)}}
-    name: ${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}
+        include: ${{fromJSON(needs.compile.outputs.test_matrix)}}
+    name: ${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}${{matrix.shard != '' && format('-shard{0}', matrix.shard) || ''}}
     runs-on: ${{matrix.distro}}
     container: ${{matrix.os == 'linux' &&  matrix.container || null}}
     defaults:
@@ -723,7 +787,7 @@ jobs:
       # Put Windows pytest temp/LMDB dirs on the faster D: NVMe SSD instead of the C: OS disk.
       PARALLEL_TEST_ROOT: ${{ matrix.os == 'windows' && 'D:/temp/parallel_test' || '/tmp/parallel_test' }}
       python_impl_name: ${{needs.compile.outputs.python_impl_name}}
-      distinguishing_name: ${{matrix.os}}-${{needs.compile.outputs.python_impl_name}}-${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}
+      distinguishing_name: ${{matrix.os}}-${{needs.compile.outputs.python_impl_name}}-${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}${{matrix.shard != '' && format('-shard{0}', matrix.shard) || ''}}
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       real_tests_storage_type: ${{matrix.admission_limit != 'Serial' && (inputs.run_full_matrix_of_persistent_tests || needs.compile.outputs.python_impl_name == 'cp311') && inputs.persistent_storage || 'no'}}
     steps:
@@ -914,6 +978,7 @@ jobs:
           # list file descriptors and other limits of the runner
           ulimit -a
           if [[ "$(echo "$ARCTICDB_PYTEST_ARGS" | xargs)" == pytest* ]]; then
+            unset ARCTICDB_PYTEST_SHARD
             python -m pip  install pytest-repeat setuptools wheel
             python setup.py protoc --build-lib python
             echo "Run custom pytest command: $ARCTICDB_PYTEST_ARGS"
@@ -932,6 +997,7 @@ jobs:
           # loadgroup also keeps them on one worker where xdist honours xdist_group, so they rarely wait on the lock.
           PYTEST_XDIST_MODE: ${{matrix.type != 'stress' && inputs.pytest_xdist_mode || (matrix.os == 'linux' && '-n 4 --dist loadgroup' || '-n 0')}}
           ARCTICDB_PYTEST_ARGS: ${{inputs.pytest_args}}
+          ARCTICDB_PYTEST_SHARD: ${{matrix.shard != '' && format('{0}/2', matrix.shard) || ''}}
           STORAGE_TYPE: ${{ env.real_tests_storage_type }}
           # Testing with 0(no version cache) and -1(will use default timeout)
           VERSION_MAP_RELOAD_INTERVAL: ${{matrix.version_cache_timeout == 'NoCache' && '0' || -1}}

@@ -1,17 +1,27 @@
-import subprocess
+import csv
 import json
+import os
+import re
 import shutil
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from arcticdb.storage_fixtures.s3 import real_s3_from_environment_variables
+import stat
+import subprocess
 import time
-from pathlib import Path
+import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path, PurePosixPath
+from typing import Dict, List
+
+import click
 import pandas as pd
 from arcticdb import Arctic
-import click
-from typing import Dict, List
-import xml.etree.ElementTree as ET
-import csv
+from arcticdb.storage_fixtures.s3 import real_s3_from_environment_variables
+
+ALLOWED_WORKFLOW_PATHS = frozenset({".github/workflows/build.yml", ".github/workflows/build_with_conda.yml"})
+PUBLISHABLE_CONCLUSIONS = frozenset({"success", "failure", "timed_out"})
+MAX_EXTRACT_BYTES = 500 * 1024 * 1024
+MAX_EXTRACT_FILES = 5000
+ALLOWED_EXTRACT_SUFFIXES = frozenset({".xml", ".log", ".txt"})
 
 
 def fetch_page(page, per_page=100):
@@ -77,9 +87,10 @@ def get_total_runs_and_pages(per_page=100):
 class Run:
     def __init__(self, run):
         self.run_id = run["id"]
-        self.branch = run["head_branch"]
-        self.timestamp = pd.to_datetime(run["run_started_at"])
-        self.commit_hash = run["head_commit"]["id"]
+        self.branch = run.get("head_branch") or "unknown"
+        self.timestamp = pd.to_datetime(run.get("run_started_at") or run["created_at"])
+        head_commit = run.get("head_commit") or {}
+        self.commit_hash = head_commit.get("id") or run["head_sha"]
         self.run_status = run.get("status", "Unknown")
         self.run_conclusion = run.get("conclusion", "Unknown")
         self.artifacts_url = run.get("artifacts_url", "")
@@ -101,9 +112,54 @@ class Run:
         return self.__str__()
 
 
-def create_run_from_github_actions():
-    import os
+def fetch_run_by_id(run_id, repo=None) -> Run:
+    """Fetch metadata for a single completed GitHub Actions workflow run."""
+    run_id_str = str(run_id).strip()
+    if not re.fullmatch(r"[0-9]+", run_id_str):
+        raise ValueError(f"Invalid GitHub Actions run ID: {run_id!r}")
+    repo = repo or os.environ.get("GITHUB_REPOSITORY", "man-group/ArcticDB")
+    cmd = [
+        "gh",
+        "api",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        f"/repos/{repo}/actions/runs/{run_id_str}",
+    ]
+    try:
+        output = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    except subprocess.CalledProcessError as e:
+        print(f"Error running command: {' '.join(cmd)}")
+        print(f"Return code: {e.returncode}")
+        print(f"Error output: {e.stderr}")
+        raise
 
+    data = json.loads(output.stdout)
+    head_repo = (data.get("head_repository") or {}).get("full_name")
+    if head_repo != repo:
+        raise ValueError(f"Refusing to publish run {run_id_str}: head_repository {head_repo!r} does not match {repo!r}")
+
+    workflow_path = data.get("path")
+    if workflow_path not in ALLOWED_WORKFLOW_PATHS:
+        raise ValueError(
+            f"Refusing to publish run {run_id_str}: workflow path {workflow_path!r} is not in "
+            f"{sorted(ALLOWED_WORKFLOW_PATHS)}"
+        )
+
+    status = (data.get("status") or "").lower()
+    conclusion = (data.get("conclusion") or "").lower()
+    if status != "completed" or conclusion not in PUBLISHABLE_CONCLUSIONS:
+        raise ValueError(
+            f"Refusing to publish run {run_id_str}: status={data.get('status')!r}, "
+            f"conclusion={data.get('conclusion')!r} (expected completed with conclusion in "
+            f"{sorted(PUBLISHABLE_CONCLUSIONS)})"
+        )
+
+    return Run(data)
+
+
+def create_run_from_github_actions():
     run_id = os.environ.get("GITHUB_RUN_ID")
     branch = os.environ.get("GITHUB_REF_NAME")
     commit_hash = os.environ.get("GITHUB_SHA")
@@ -164,10 +220,9 @@ def get_artifacts_for_run(artifact_download_url):
         while idx < len(text) and text[idx] in " \n\r\t":
             idx += 1
 
-    # The pages are offset windows over a list that is still growing - this job publishes the run it belongs to, so
-    # jobs are uploading while we walk. Each upload shifts everything down one place, and an artifact on a page
-    # boundary comes back on the next page too. Keep the first sighting: the listing is newest first, and two
-    # downloads of one name would race on the same directory.
+    # Under --use-github-actions, jobs may still be uploading while we walk paginated offset windows, shifting
+    # artifacts across page boundaries (completed runs fetched via --run-id are static, so dedup is a cheap no-op).
+    # Keep the first sighting: the listing is newest first, and two downloads of one name would race on one dir.
     seen, unique = set(), []
     for artifact in artifacts:
         key = artifact["name"]
@@ -188,6 +243,13 @@ def download_artifact(run: Run, artifact: dict, download_dir: Path) -> Path:
         # print(f"Artifact {artifact_name} does not contain pytest, skipping...")
         return None
 
+    if artifact.get("expired"):
+        print(f"Artifact {artifact_name} is expired, skipping...")
+        return None
+
+    if "/" in artifact_name or "\\" in artifact_name or ".." in artifact_name:
+        raise ValueError(f"Invalid artifact name: {artifact_name!r}")
+
     # Create directory for this artifact
     artifact_dir = download_dir / f"run_{run.run_id}_{artifact_name}"
 
@@ -204,6 +266,7 @@ def download_artifact(run: Run, artifact: dict, download_dir: Path) -> Path:
 
     # Use gh CLI to download (it handles authentication)
     # Redirect output to file instead of using --output flag
+    repo = os.environ.get("GITHUB_REPOSITORY", "man-group/ArcticDB")
     with open(zip_path, "wb") as f:
         cmd = [
             "gh",
@@ -212,7 +275,7 @@ def download_artifact(run: Run, artifact: dict, download_dir: Path) -> Path:
             "Accept: application/vnd.github+json",
             "-H",
             "X-GitHub-Api-Version: 2022-11-28",
-            f"/repos/man-group/ArcticDB/actions/artifacts/{artifact_id}/zip",
+            f"/repos/{repo}/actions/artifacts/{artifact_id}/zip",
         ]
 
         try:
@@ -226,70 +289,124 @@ def download_artifact(run: Run, artifact: dict, download_dir: Path) -> Path:
     return zip_path
 
 
-def extract_zip(zip_path, extract_dir):
-    """Extract a zip file"""
+def _validated_zip_members(zip_ref, zip_path: Path, extract_root: Path, max_total_size: int, max_files: int):
+    infos = zip_ref.infolist()
+    if len(infos) > max_files:
+        raise ValueError(f"Zip {zip_path} has {len(infos)} entries, exceeding limit of {max_files}")
+
+    declared_total = sum(info.file_size for info in infos)
+    if declared_total > max_total_size:
+        raise ValueError(f"Zip {zip_path} uncompressed size {declared_total} exceeds limit of {max_total_size} bytes")
+
+    members = []
+    for info in infos:
+        norm_name = info.filename.replace("\\", "/")
+        rel_path = PurePosixPath(norm_name)
+        if not norm_name or rel_path.is_absolute() or ".." in rel_path.parts or re.match(r"^[A-Za-z]:", norm_name):
+            raise ValueError(f"Unsafe zip member path in {zip_path}: {info.filename!r}")
+        if info.is_dir():
+            continue
+        if stat.S_ISLNK(info.external_attr >> 16):
+            raise ValueError(f"Refusing to extract symlink from {zip_path}: {info.filename!r}")
+        if rel_path.suffix.lower() not in ALLOWED_EXTRACT_SUFFIXES:
+            continue
+        target_path = (extract_root / Path(*rel_path.parts)).resolve()
+        if not target_path.is_relative_to(extract_root):
+            raise ValueError(f"Zip member escapes extract_dir: {info.filename!r}")
+        members.append((info, target_path))
+    return members
+
+
+def _copy_member_bounded(src, dst, bytes_written: int, max_total_size: int, zip_path: Path) -> int:
+    while True:
+        chunk = src.read(65536)
+        if not chunk:
+            return bytes_written
+        bytes_written += len(chunk)
+        if bytes_written > max_total_size:
+            raise ValueError(f"Zip {zip_path} actual uncompressed size exceeds limit of {max_total_size} bytes")
+        dst.write(chunk)
+
+
+def extract_zip(zip_path, extract_dir, max_total_size=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
+    """Extract allowed text/XML members from a zip file with zip-slip and size/count caps."""
+    zip_path = Path(zip_path)
+    extract_root = Path(extract_dir).resolve()
+
     try:
         with zipfile.ZipFile(zip_path, "r") as zip_ref:
-            zip_ref.extractall(extract_dir)
-        # print(f"Extracted {zip_path} to {extract_dir}")
-
-        # remove the zip file
-        zip_path.unlink(missing_ok=True)
-
-        return True
-    except Exception as e:
+            members = _validated_zip_members(zip_ref, zip_path, extract_root, max_total_size, max_files)
+            extract_root.mkdir(parents=True, exist_ok=True)
+            bytes_written = 0
+            for info, target_path in members:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                with zip_ref.open(info, "r") as src, open(target_path, "wb") as dst:
+                    bytes_written = _copy_member_bounded(src, dst, bytes_written, max_total_size, zip_path)
+    except ValueError:
+        shutil.rmtree(extract_root, ignore_errors=True)
+        raise
+    except (zipfile.BadZipFile, OSError) as e:
         print(f"Error extracting {zip_path}: {e}")
         return False
+
+    zip_path.unlink(missing_ok=True)
+    return True
+
+
+def parse_artifact_info_from_path(file_path: Path, run_id):
+    """Extract (python_version, test_type, cache_type) from a downloaded pytest XML path."""
+    # Examples:
+    #   run_16522631587_pytest-linux-cp311-{hypothesis,nonreg,scripts}-DefaultCache/extracted/pytest.xml
+    #   run_16522631587_pytest-linux-cp311-integration-DefaultCache-shard1/extracted/pytest..xml
+    #   run_16522631587_conda_pytest-linux_64-cp313-integration-shard2/extracted/pytest.xml
+    path_parts = file_path.parts
+
+    # Find the innermost directory component that identifies the artifact (contains "pytest-"),
+    # ignoring outer directories like pytest's tmp_path (e.g. "pytest-of-user").
+    run_dir = None
+    for part in reversed(path_parts[:-1]):
+        if "pytest-" in part:
+            run_dir = part
+            break
+
+    if not run_dir:
+        return None, None, None
+
+    # Strip the run_<id>_ prefix added by the manual download path
+    # e.g. run_16522631587_pytest-linux-cp311-integration-DefaultCache -> pytest-linux-cp311-integration-DefaultCache
+    artifact_name = run_dir.replace(f"run_{run_id}_", "")
+
+    py_match = re.search(r"cp(\d+)", artifact_name)
+    # Drop shard suffixes (e.g. -shard1, -shard2) so sharded runs keep the exact same test_type/cache_type schema.
+    test_data = [part for part in artifact_name.split("-") if not re.fullmatch(r"shard\d+", part)]
+    test_type = test_data[3]
+    cache_type = test_data[4] if len(test_data) > 4 else "DefaultCache"
+
+    if py_match:
+        version_digits = py_match.group(1)
+        subversion = version_digits[1:]
+        assert subversion in ["9", "10", "11", "12", "13", "14"], version_digits
+        base_version = f"3.{subversion}"
+        is_conda = "conda" in artifact_name
+        python_version = f"conda-{base_version}" if is_conda else base_version
+        return python_version, test_type, cache_type
+
+    return None, None, None
+
+
+def find_pytest_xml_files(run_id, download_dir: Path) -> List[Path]:
+    """Return pytest XML files belonging to run_id under download_dir."""
+    run_id_str = str(run_id)
+    return [
+        xml_file
+        for xml_file in download_dir.glob("**/*.xml")
+        if xml_file.is_file() and "pytest" in xml_file.name and run_id_str in str(xml_file)
+    ]
 
 
 def unify_xml_for_run(run_id, download_dir):
     """Unify all XML files for a specific run into a single XML file"""
-    import xml.etree.ElementTree as ET
-    from pathlib import Path
-    import re
-
-    def parse_artifact_info_from_path(file_path):
-        """Extract artifact information from the file path"""
-        # Examples:
-        #   run_16522631587_pytest-linux-cp311-{hypothesis,nonreg,scripts}-DefaultCache/extracted/pytest.xml
-        #   run_16522631587_conda_pytest-linux_64-cp311-integration/pytest.xml
-        path_parts = file_path.parts
-
-        # Find the path component that identifies the artifact (contains "pytest-")
-        run_dir = None
-        for part in path_parts:
-            if "pytest-" in part:
-                run_dir = part
-                break
-
-        if not run_dir:
-            return None, None, None
-
-        # Strip the run_<id>_ prefix added by the manual download path
-        # e.g. run_16522631587_pytest-linux-cp311-integration-DefaultCache -> pytest-linux-cp311-integration-DefaultCache
-        artifact_name = run_dir.replace(f"run_{run_id}_", "")
-
-        py_match = re.search(r"cp(\d+)", artifact_name)
-        test_data = artifact_name.split("-")
-        test_type = test_data[3]
-        cache_type = test_data[4] if len(test_data) > 4 else "DefaultCache"
-
-        if py_match:
-            version_digits = py_match.group(1)
-            subversion = version_digits[1:]
-            assert subversion in ["9", "10", "11", "12", "13", "14"], version_digits
-            base_version = f"3.{subversion}"
-            is_conda = "conda" in artifact_name
-            python_version = f"conda-{base_version}" if is_conda else base_version
-            return python_version, test_type, cache_type
-
-        return None, None, None
-
-    xml_files = []
-
-    for xml_file in download_dir.glob("**/*.xml"):
-        if xml_file.is_file() and "pytest" in xml_file.name and str(run_id) in str(xml_file):
-            xml_files.append(xml_file)
+    xml_files = find_pytest_xml_files(run_id, download_dir)
 
     if not xml_files:
         print(f"No XML files found for run {run_id}")
@@ -310,7 +427,7 @@ def unify_xml_for_run(run_id, download_dir):
 
     # Process each XML file
     for xml_file in xml_files:
-        python_version, test_type, cache_type = parse_artifact_info_from_path(xml_file)
+        python_version, test_type, cache_type = parse_artifact_info_from_path(xml_file, run_id)
 
         try:
             tree = ET.parse(xml_file)
@@ -500,8 +617,8 @@ def process_workflow_run(
 ) -> Dict[str, Path]:
     """Process a single workflow run - get artifacts and download them.
 
-    check_status is off when we are publishing the run we are part of: such a run is in progress by definition,
-    since this job is one of its jobs.
+    check_status is off under --use-github-actions (where this job belongs to an in-progress run);
+    --run-id validates completed status/conclusion in fetch_run_by_id and keeps check_status enabled.
     """
 
     if check_status:
@@ -601,6 +718,33 @@ def save_csv_files_to_lib(run_ids, csv_files):
         lib.write(symbol, df)
 
 
+def _resolve_single_run(run_id, download_dir: Path, max_workers: int):
+    if run_id:
+        run_obj = fetch_run_by_id(run_id)
+        print(f"Fetched Run object from GitHub API: {run_obj}")
+    else:
+        run_obj = create_run_from_github_actions()
+        print(f"Created Run object from GitHub Actions environment: {run_obj}")
+
+    if not find_pytest_xml_files(run_obj.run_id, download_dir):
+        # Nothing has been downloaded for us, so fetch this run's artifacts ourselves. actions/download-artifact
+        # walks them one at a time, which costs ~20 minutes for ~100 small artifacts.
+        print(f"Downloading artifacts for run {run_obj.run_id} with {max_workers} workers...")
+        start_time = time.time()
+        download_dir.mkdir(parents=True, exist_ok=True)
+        process_workflow_run(run_obj, download_dir, max_workers, check_status=bool(run_id))
+        print(f"Time taken: {time.time() - start_time:.2f} seconds")
+
+    if not find_pytest_xml_files(run_obj.run_id, download_dir):
+        # Docs-only runs or runs that failed before any pytest job ran upload no pytest XMLs.
+        print(f"No pytest XML artifacts found for run {run_obj.run_id}; skipping publish.")
+        if download_dir.exists():
+            shutil.rmtree(download_dir)
+        return None
+
+    return {str(run_obj.run_id): run_obj}
+
+
 @click.command()
 @click.option("--max-workers", type=int, default=16)
 @click.option("--download-dir", type=str, default="gh_artifacts")
@@ -616,26 +760,19 @@ def save_csv_files_to_lib(run_ids, csv_files):
     default=False,
     help="Automatically use GitHub Actions environment variables to construct Run object",
 )
-def main(max_workers, download_dir, max_pages, use_github_actions):
+@click.option(
+    "--run-id",
+    type=str,
+    default=None,
+    help="Fetch and publish pytest XML artifacts for a specific GitHub Actions workflow run ID",
+)
+def main(max_workers, download_dir, max_pages, use_github_actions, run_id):
     download_dir = Path(download_dir)
 
-    if use_github_actions:
-        try:
-            run_obj = create_run_from_github_actions()
-            print(f"Created Run object from GitHub Actions environment: {run_obj}")
-            all_runs = {str(run_obj.run_id): run_obj}
-        except Exception as e:
-            print(f"Error creating Run object from GitHub Actions environment: {e}")
-            raise
-
-        if not any(download_dir.glob("**/*.xml")):
-            # Nothing has been downloaded for us, so fetch this run's artifacts ourselves. actions/download-artifact
-            # walks them one at a time, which costs ~20 minutes for ~100 small artifacts.
-            print(f"Downloading artifacts for run {run_obj.run_id} with {max_workers} workers...")
-            start_time = time.time()
-            download_dir.mkdir(parents=True, exist_ok=True)
-            process_workflow_run(run_obj, download_dir, max_workers, check_status=False)
-            print(f"Time taken: {time.time() - start_time:.2f} seconds")
+    if run_id or use_github_actions:
+        all_runs = _resolve_single_run(run_id, download_dir, max_workers)
+        if not all_runs:
+            return
     else:
         # Get workflow runs
         print("Fetching workflow runs...")

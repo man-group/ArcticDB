@@ -1,66 +1,118 @@
 name: Publish pytest data to S3
 on:
-  workflow_call:
+  workflow_run:
+    workflows: ["Build and Test", "Build with conda"]
+    types: [completed]
   workflow_dispatch:
     inputs:
-      run_id: { type: number, required: true }
-run-name: Publish ${{github.ref}} to arcticdb-pytest-data
+      run_id:
+        description: "Workflow run ID to publish pytest XMLs from"
+        type: string
+        required: true
+run-name: Publish pytest data for run ${{ github.event.workflow_run.id || inputs.run_id }} (${{ github.event.workflow_run.head_branch || github.ref_name }})
 permissions:
   contents: read
+  actions: read
 jobs:
   sync_pytest_xmls:
+    # Decoupled from build.yml / build_with_conda.yml so S3 telemetry never extends CI run wall time.
+    # Restrict workflow_run to same-repo runs so fork PR artifacts never reach S3 credentials.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (
+          github.event.workflow_run.conclusion == 'success' ||
+          github.event.workflow_run.conclusion == 'failure' ||
+          github.event.workflow_run.conclusion == 'timed_out'
+        )
+      )
     runs-on: ubuntu-22.04
     container:
       image: ubuntu:22.04 # Native runner doesn't allow setting up the ca softlinks required below
+    env:
+      TARGET_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
     steps:
+      - name: Validate target run ID
+        run: |
+          if [[ ! "${TARGET_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid target run ID: ${TARGET_RUN_ID}"
+            exit 1
+          fi
+
+      - name: Install gh CLI
+        # The bare ubuntu:22.04 container image lacks git, curl, ca-certificates, and gh.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git curl ca-certificates
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+          apt-get update
+          apt-get install -y --no-install-recommends gh
+
+      # Exit fast on docs-only or early-failed runs (0 active pytest artifacts) before installing arcticdb[Testing].
+      - name: Check for pytest artifacts
+        id: check_artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          count=$(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${TARGET_RUN_ID}/artifacts?per_page=100" \
+              --jq '[.artifacts[] | select(.expired == false and (.name | test("pytest")))] | length' \
+              | awk '{s += $1} END {print s + 0}'
+          )
+          echo "Found ${count} active pytest artifact(s) for run ${TARGET_RUN_ID}"
+          if [[ "${count}" -gt 0 ]]; then
+            echo "has_pytest_artifacts=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_pytest_artifacts=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Select Python
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
         uses: actions/setup-python@v4.7.1
         with:
           python-version: "3.11"
 
-      - name: Setup env vars
-        run: |
-          # We are using an absolute path here because for some reason the upload-artifact action
-          # does not work correctly with a relative path.
-          echo "ARTEFACT_PATH=/tmp/${{ github.run_id }}" >> $GITHUB_ENV
-          # get the current date and time in UTC
-          echo "GITHUB_RUN_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_ENV
-
       - name: Checkout
-        uses: actions/checkout@v3.3.0
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Install requirements
-        run: |
-          apt update
-          apt install -y git curl
-          # gh, for the artifact downloads in process_pytest_artifacts.py
-          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
-          apt update
-          apt install -y gh
-          python3 -m pip install arcticdb[Testing] click "pandas<3" pytz
+      - name: Install Python requirements
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
+        run: python3 -m pip install --prefer-binary "arcticdb[Testing]" click "pandas<3" pytz
 
       - name: Setup softlink for SSL
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
         shell: bash -el {0}
         run: |
-            mkdir -p /etc/pki/tls
-            ln -s /usr/lib/ssl/certs /etc/pki/tls/certs
-            ln -s /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
+          mkdir -p /etc/pki/tls
+          ln -s /usr/lib/ssl/certs /etc/pki/tls/certs
+          ln -s /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
+
+      - name: Test the artifact processing script
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
+        run: python3 -m pytest build_tooling/test_process_pytest_artifacts.py
 
       - name: Set persistent storage variables
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
         uses: ./.github/actions/set_persistent_storage_env_vars
         with:
           bucket: "arcticdb-ci-pytest-results"
           aws_access_key: "${{ secrets.AWS_S3_ACCESS_KEY }}"
           aws_secret_key: "${{ secrets.AWS_S3_SECRET_KEY }}"
 
-      - name: Test the artifact processing script
-        run: python3 -m pytest build_tooling/test_process_pytest_artifacts.py
-
-      # The script fetches this run's artifacts itself, several at a time. actions/download-artifact walks them one
-      # at a time, which took ~20 min for the ~100 small artifacts a run produces - longer than the tests themselves.
-      - name: Gather and process pytest xmls from run ${{ github.run_id }}
+      # The script fetches the triggering run's artifacts itself, several at a time. actions/download-artifact walks
+      # them one at a time, which took ~20 min for the ~100 small artifacts a run produces - longer than the tests.
+      - name: Gather and process pytest xmls from run ${{ env.TARGET_RUN_ID }}
+        if: steps.check_artifacts.outputs.has_pytest_artifacts == 'true'
         env:
-          GH_TOKEN: ${{github.token}}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 build_tooling/process_pytest_artifacts.py --download-dir ${{ env.ARTEFACT_PATH }} --use-github-actions --max-workers 16
+          python3 build_tooling/process_pytest_artifacts.py \
+            --download-dir "/tmp/${TARGET_RUN_ID}" \
+            --run-id "${TARGET_RUN_ID}" \
+            --max-workers 16

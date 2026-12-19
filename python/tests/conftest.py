@@ -63,6 +63,7 @@ from arcticdb.version_store._string_dtype import _ARROW_BACKED_STR_DTYPE_SUPPORT
 from arcticdb.util.test import create_df, CustomThing, TestCustomNormalizer
 from arcticdb.arctic import Arctic
 from tests.util.marking import Mark
+from tests.util.sharding import PytestShardPlugin, SHARD_ENV_VAR, parse_shard_spec
 from tests.util.shared_venv import get_or_create_shared_venv, shared_compat_venvs_dir
 from tests.util.stress_heavy_lock import serialise_stress_heavy_tests  # noqa: F401 (autouse fixture)
 from .util.mark import (
@@ -154,6 +155,15 @@ def pytest_configure(config):
                 f"but found pandas {pd.__version__}"
             )
         pd.set_option("future.infer_string", True)
+
+    raw_shard = os.environ.get(SHARD_ENV_VAR, "").strip()
+    if raw_shard:
+        try:
+            shard_index, shard_count = parse_shard_spec(raw_shard)
+        except ValueError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+        if not config.pluginmanager.has_plugin("arcticdb_shard"):
+            config.pluginmanager.register(PytestShardPlugin(shard_index, shard_count), name="arcticdb_shard")
 
     config.addinivalue_line("markers", "storage: Mark tests related to storage functionality")
     config.addinivalue_line("markers", "authentication: Mark tests related to authentication functionality")

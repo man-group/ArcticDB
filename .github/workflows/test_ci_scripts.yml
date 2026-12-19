@@ -4,10 +4,12 @@ on:
     paths:
       - ".github/scripts/**"
       - ".github/workflows/test_ci_scripts.yml"
+      - "build_tooling/**"
   push:
     branches: [master]
     paths:
       - ".github/scripts/**"
+      - "build_tooling/**"
 
 permissions:
   contents: read
@@ -18,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -30,3 +34,23 @@ jobs:
       - name: Run tests
         working-directory: .github/scripts
         run: python -m pytest tests/ -v
+
+  test-build-tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        # ubuntu-latest does not ship arcticdb[Testing] or click (imported by process_pytest_artifacts.py).
+        run: pip install --prefer-binary pytest click "pandas<3" pytz "arcticdb[Testing]"
+
+      - name: Run build_tooling tests
+        run: python -m pytest build_tooling/ -v

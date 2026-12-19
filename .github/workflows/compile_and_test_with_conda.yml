@@ -239,14 +239,22 @@ jobs:
 
   # ==================== JOB 3: PYTHON TESTS ====================
   python_tests:
-    name: Python Tests (${{inputs.platform}}) - ${{matrix.type}}
+    name: Python Tests (${{inputs.platform}}) - ${{matrix.label}}
     needs: [compile]
     runs-on: ${{inputs.os}}
     strategy:
       fail-fast: false
       matrix:
         # enduser is folded into hypothesis below (all tests skip without real S3/GCP credentials).
-        type: [unit, integration, hypothesis, stress, compat]
+        # integration and stress are split into 2 shards each to keep every job under ~7.5 min.
+        include:
+          - {type: unit,        shard: '',    label: unit}
+          - {type: integration, shard: '1/2', label: integration-shard1}
+          - {type: integration, shard: '2/2', label: integration-shard2}
+          - {type: hypothesis,  shard: '',    label: hypothesis}
+          - {type: stress,      shard: '1/2', label: stress-shard1}
+          - {type: stress,      shard: '2/2', label: stress-shard2}
+          - {type: compat,      shard: '',    label: compat}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
@@ -365,6 +373,7 @@ jobs:
           export ARCTICDB_RAND_SEED=$RANDOM
           python setup.py protoc --build-lib python
           if [[ "$(echo "$ARCTICDB_PYTEST_ARGS" | xargs)" == pytest* ]]; then
+            unset ARCTICDB_PYTEST_SHARD
             echo "Run custom pytest command: $ARCTICDB_PYTEST_ARGS"
             eval "$ARCTICDB_PYTEST_ARGS"
           else
@@ -389,6 +398,7 @@ jobs:
           CI_MONGO_HOST: ${{inputs.install_mongodb && 'localhost' || ''}}
           HYPOTHESIS_PROFILE: ${{inputs.hypothesis_profile || 'dev'}}
           ARCTICDB_PYTEST_ARGS: ${{inputs.run_custom_pytest_command}}
+          ARCTICDB_PYTEST_SHARD: ${{matrix.shard}}
           STORAGE_TYPE: ${{inputs.persistent_storage == 'no' && 'LMDB' || inputs.persistent_storage}}
           NODE_OPTIONS: --openssl-legacy-provider
           ARCTICDB_WARN_ON_WRITING_EMPTY_DATAFRAME: 0
@@ -400,7 +410,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: conda_pytest-${{inputs.platform}}-${{steps.pyver.outputs.impl}}-${{matrix.type}}
+          name: conda_pytest-${{inputs.platform}}-${{steps.pyver.outputs.impl}}-${{matrix.label}}
           path: ${{ runner.temp }}/pytest.xml
         continue-on-error: true
 
