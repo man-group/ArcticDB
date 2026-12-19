@@ -603,10 +603,22 @@ set(arcticdb_srcs
         processing/processing_unit.cpp
         processing/aggregation_utils.cpp
         processing/clause.cpp
+        processing/clauses/aggregation.cpp
         processing/clauses/compact_data.cpp
+        processing/clauses/concat.cpp
+        processing/clauses/date_range.cpp
+        processing/clauses/filter.cpp
+        processing/clauses/merge.cpp
         processing/clauses/merge_update.cpp
+        processing/clauses/project.cpp
+        processing/clauses/remove_column.cpp
         processing/clauses/rename_columns.cpp
         processing/clauses/resample.cpp
+        processing/clauses/row_range.cpp
+        processing/clauses/sort.cpp
+        processing/clauses/split.cpp
+        processing/clauses/stats_generation.cpp
+        processing/clauses/write.cpp
         processing/clause_utils.cpp
         processing/schema_combine.cpp
         processing/component_manager.cpp
