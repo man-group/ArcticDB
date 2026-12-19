@@ -484,6 +484,7 @@ set(arcticdb_srcs
         util/reliable_storage_lock-inl.hpp
         util/string_stat_encoding.hpp
         util/string_utils.hpp
+        util/text_encoding_conversion.hpp
         util/thread_cached_int.hpp
         util/timeouts.hpp
         util/timer.hpp
@@ -671,6 +672,7 @@ set(arcticdb_srcs
         util/sparse_utils.cpp
         util/string_stat_encoding.cpp
         util/string_utils.cpp
+        util/text_encoding_conversion.cpp
         util/trace.cpp
         util/type_handler.cpp
         util/format_date.cpp

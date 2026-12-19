@@ -9,6 +9,8 @@
 #include <arcticdb/processing/test/benchmark_common.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
 
+#include <boost/locale.hpp>
+
 namespace arcticdb {
 
 static std::random_device rd;
