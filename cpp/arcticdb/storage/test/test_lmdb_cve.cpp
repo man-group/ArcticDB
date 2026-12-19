@@ -65,6 +65,7 @@
 
 #include <gtest/gtest.h>
 
+#include <arcticdb/util/test/gtest_utils.hpp>
 #include <lmdb.h>
 
 #include <cstdint>
@@ -127,7 +128,7 @@ struct TempLmdbEnv {
     uint32_t psize = 0;
 
     explicit TempLmdbEnv(std::string_view name) {
-        dir = fs::temp_directory_path() / ("arcticdb_lmdb_cve_" + std::string(name));
+        dir = arcticdb::test::unique_temp_path("arcticdb_lmdb_cve_" + std::string(name));
         fs::remove_all(dir);
         fs::create_directories(dir);
         db_path = dir / "data.mdb";

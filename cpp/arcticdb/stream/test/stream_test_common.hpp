@@ -10,6 +10,7 @@
 
 #include <concepts>
 #include <arcticdb/util/test/gtest.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_writer.hpp>
 #include <arcticdb/pipeline/slicing.hpp>
@@ -281,7 +282,14 @@ inline auto get_test_simple_frame(const StreamId& id, size_t num_rows, size_t st
 
 inline std::pair<storage::LibraryPath, arcticdb::proto::storage::LibraryConfig> test_config(const std::string& lib_name
 ) {
-    auto unique_lib_name = fmt::format("{}_{}", lib_name, util::SysClock::nanos_since_epoch());
+    static std::atomic<uint64_t> counter{0};
+    auto unique_lib_name = fmt::format(
+            "{}_{}_{}_{}",
+            lib_name,
+            arcticdb::test::current_pid(),
+            util::SysClock::nanos_since_epoch(),
+            counter.fetch_add(1, std::memory_order_relaxed)
+    );
     arcticdb::proto::storage::LibraryConfig config;
 
     config.mutable_lib_desc()->set_name(unique_lib_name);

@@ -242,6 +242,19 @@ class CMakeExtension(Extension):
         self.sourcedir = os.path.abspath(sourcedir)
 
 
+def _cmake_env_args():
+    args = []
+    for env_name, cmake_var in (
+        ("ARCTICDB_VCPKG_INSTALLED_DIR", "VCPKG_INSTALLED_DIR"),
+        ("ARCTICDB_DEBUG_INFO_MODE", "ARCTICDB_DEBUG_INFO_MODE"),
+    ):
+        value = os.getenv(env_name)
+        print(f"{env_name}={value}")
+        if value:
+            args.append(f"-D{cmake_var}={value}")
+    return args
+
+
 class CMakeBuild(build_ext):
     def run(self):
         for ext in self.extensions:
@@ -280,10 +293,7 @@ class CMakeBuild(build_ext):
             "--preset",
             preset,
         ]
-        vcpkg_installed_dir = os.getenv("ARCTICDB_VCPKG_INSTALLED_DIR")
-        print(f"ARCTICDB_VCPKG_INSTALLED_DIR={vcpkg_installed_dir}")
-        if vcpkg_installed_dir:
-            cmd.append(f"-DVCPKG_INSTALLED_DIR={vcpkg_installed_dir}")
+        cmd.extend(_cmake_env_args())
 
         _log_and_run(*cmd, cwd="cpp")
 

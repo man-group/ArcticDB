@@ -27,6 +27,7 @@
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/util/clock.hpp>
 #include <arcticdb/util/error_code.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/scope_exit.hpp>
@@ -59,7 +60,11 @@ class TempDir {
   public:
     TempDir(const ::testing::TestInfo& info) {
         std::string subdir = fmt::format(
-                "arcticdb_{}_{}_{}", info.test_suite_name(), info.name(), util::SysClock::nanos_since_epoch()
+                "arcticdb_{}_{}_{}_{}",
+                info.test_suite_name(),
+                info.name(),
+                arcticdb::test::current_pid(),
+                util::SysClock::nanos_since_epoch()
         );
         // Instantiated test suites contain slashes.
         boost::algorithm::replace_all(subdir, "/", "_");

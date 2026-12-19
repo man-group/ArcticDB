@@ -13,6 +13,7 @@
 #include <arcticdb/storage/lmdb/lmdb_storage.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/configs_map.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 #include <filesystem>
 
@@ -34,8 +35,8 @@ TEST(LmdbFlags, ExtraFlagsComeFromConfigsMap) {
 
 TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
     ac::ScopedConfig extra("LMDBStorage.ExtraFlags", WRITEMAP_NOSYNC);
-    const auto db_path = std::filesystem::temp_directory_path() / "arcticdb_test_lmdb_flags";
-    std::filesystem::remove_all(db_path);
+    const ac::test::ScopedTempPath temp_dir(ac::test::unique_temp_path("arcticdb_test_lmdb_flags"));
+    const auto& db_path = temp_dir.path;
     std::filesystem::create_directories(db_path);
 
     LmdbStorage::Config cfg;
@@ -56,8 +57,6 @@ TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
         lmdb_storage.write(std::move(kv));
         ASSERT_TRUE(lmdb_storage.key_exists(k));
     }
-
-    std::filesystem::remove_all(db_path);
 }
 
 } // namespace
@@ -65,8 +64,8 @@ TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
 namespace {
 
 TEST(LmdbDiagnostics, FileMetaPagesAgreeWithEnvInfo) {
-    const auto db_path = std::filesystem::temp_directory_path() / "arcticdb_test_lmdb_diagnostics";
-    std::filesystem::remove_all(db_path);
+    const ac::test::ScopedTempPath temp_dir(ac::test::unique_temp_path("arcticdb_test_lmdb_diagnostics"));
+    const auto& db_path = temp_dir.path;
     std::filesystem::create_directories(db_path);
 
     LmdbStorage::Config cfg;
@@ -107,7 +106,6 @@ TEST(LmdbDiagnostics, FileMetaPagesAgreeWithEnvInfo) {
         ASSERT_NE(text.find("last_txnid="), std::string::npos) << text;
         ASSERT_NE(text.find("meta0={magic="), std::string::npos) << text;
     }
-    std::filesystem::remove_all(db_path);
 }
 
 TEST(LmdbDiagnostics, DisabledByDefault) {

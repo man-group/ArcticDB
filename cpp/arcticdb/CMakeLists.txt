@@ -201,7 +201,7 @@ if (NOT MSVC)
         # For now, we do not want to treat warnings as errors for those builds.
         add_compile_options("-Werror")
     endif()
-    add_compile_options("-ggdb")
+    add_compile_options("${ARCTICDB_DEBUG_INFO_FLAG}")
     if (NOT ${ARCTICDB_USING_CONDA} OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         add_compile_options("-fvisibility=hidden")
     endif()
@@ -386,7 +386,6 @@ set(arcticdb_srcs
         storage/object_store_utils.hpp
         storage/file/file_store.hpp
         storage/file/mapped_file_storage.hpp
-        storage/file/file_store.hpp
         storage/file_backed/file_backed_storage.hpp
         storage/file_backed/posix_interface.hpp
         storage/file_backed/real_posix.hpp
@@ -411,8 +410,6 @@ set(arcticdb_srcs
         stream/piloted_clock.hpp
         stream/index_aggregator.hpp
         stream/index.hpp
-        stream/merge.hpp
-        stream/merge.hpp
         stream/merge.hpp
         stream/protobuf_mappings.hpp
         stream/row_builder.hpp
@@ -454,7 +451,6 @@ set(arcticdb_srcs
         util/lru_cache.hpp
         util/magic_num.hpp
         util/movable_priority_queue.hpp
-        util/movable_priority_queue.hpp
         util/memory_mapped_file.hpp
         util/name_validation.hpp
         util/native_handler.hpp
@@ -495,7 +491,6 @@ set(arcticdb_srcs
         version/version_log.hpp
         version/version_map_batch_methods.hpp
         version/version_map_entry.hpp
-        version/version_map_entry.hpp
         version/version_map.hpp
         version/version_store_api.hpp
         version/version_store_objects.hpp
@@ -526,7 +521,6 @@ set(arcticdb_srcs
         column_store/column_data_random_accessor.cpp
         column_store/key_segment.cpp
         column_store/memory_segment.cpp
-        column_store/memory_segment_impl.cpp
         column_store/memory_segment_impl.cpp
         column_store/segment_reslicer.cpp
         column_store/segment_utils.cpp
@@ -649,7 +643,6 @@ set(arcticdb_srcs
         util/error_code.cpp
         util/global_lifetimes.cpp
         util/lambda_inlining.hpp
-        util/memory_mapped_file.hpp
         util/name_validation.cpp
         util/offset_string.cpp
         util/perfetto_utils.cpp
@@ -671,11 +664,9 @@ set(arcticdb_srcs
         version/version_core.cpp
         version/version_store_api.cpp
         version/version_utils.cpp
-        version/symbol_list.cpp
         version/version_map_batch_methods.cpp
         version/version_tasks.cpp
         version/python_bindings_common.cpp
-        storage/s3/ec2_utils.cpp
 )
 if (WIN32)
     list(APPEND arcticdb_srcs log/console_sink.cpp)
@@ -968,10 +959,9 @@ endif()
 
 if(ARCTICDB_THIN_ARCHIVES)
     # Override archive creation to use thin archives (store paths, not data).
-    # Skip ranlib: the symbol index is unnecessary because arcticdb_core_static contributes
-    # nearly all its members to arcticdb_ext.so (mold reads all members directly; GNU ld
-    # selects them all via symbol resolution since almost every symbol is referenced).
-    # Saves ~26s per incremental build (ar: 14s + ranlib: 12s → ar qcT: 3.5s + no ranlib).
+    # Skip ranlib: the symbol index is unnecessary for in-tree C++ test and benchmark targets
+    # that consume nearly all members of arcticdb_core_static (mold/lld read members directly;
+    # GNU ld resolves symbols via linear scan). Saves ~26s per incremental build.
     set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
     set(CMAKE_CXX_ARCHIVE_FINISH "true")
     set(CMAKE_C_ARCHIVE_CREATE   "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
@@ -989,6 +979,18 @@ target_include_directories(arcticdb_core_static PUBLIC
         )
 
 target_link_libraries(arcticdb_core_static PUBLIC ${arcticdb_core_libraries})
+
+# The usage requirements of arcticdb_core_static without its sources, for intermediate targets that must compile
+# against the core but must not carry a second copy of its objects. The generator expressions are evaluated after
+# the whole project is configured, so they also pick up what the top level CMakeLists.txt adds.
+add_library(arcticdb_core_usage INTERFACE)
+target_include_directories(
+        arcticdb_core_usage INTERFACE $<TARGET_PROPERTY:arcticdb_core_static,INTERFACE_INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(
+        arcticdb_core_usage INTERFACE $<TARGET_PROPERTY:arcticdb_core_static,INTERFACE_COMPILE_DEFINITIONS>
+)
+target_link_libraries(arcticdb_core_usage INTERFACE ${arcticdb_core_libraries})
 
 add_library(arcticdb_core SHARED $<TARGET_OBJECTS:arcticdb_core_object>)
 
@@ -1041,7 +1043,9 @@ set(arcticdb_python_headers
     python/adapt_read_dataframe.hpp
 )
 set_pdb_name_per_translation_unit(${arcticdb_python_srcs})
-add_library(arcticdb_python STATIC ${arcticdb_python_srcs} ${arcticdb_python_headers})
+# OBJECT, not STATIC: arcticdb_ext is its only consumer, so skip archiving libarcticdb_python.a and feed
+# its objects directly into arcticdb_ext.
+add_library(arcticdb_python OBJECT ${arcticdb_python_srcs} ${arcticdb_python_headers})
 if(${ARCTICDB_USE_PCH})
     message(STATUS "Using precompiled headers for target arcticdb_python")
     target_precompile_headers(
@@ -1054,10 +1058,14 @@ if(${ARCTICDB_USE_PCH})
     )
 endif()
 
+# arcticdb_core_usage rather than arcticdb_core_static: arcticdb_ext consumes $<TARGET_OBJECTS:arcticdb_core_object>
+# directly, avoiding building/archiving arcticdb_core_static.a only to unpack it. arcticdb_core_static stays intact
+# for C++ test binaries and external C++ consumers. Order AWSSDK before arcticdb_core_usage so AWS static libs precede
+# their transitive deps (libcurl, OpenSSL, zlib, Threads) on single-pass static linkers.
 target_link_libraries(arcticdb_python
         PUBLIC
-        arcticdb_core_static
         ${AWSSDK_LINK_LIBRARIES}
+        arcticdb_core_usage
         )
 
 target_include_directories(arcticdb_python PRIVATE
@@ -1113,19 +1121,29 @@ if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
             -Wl,-dead_strip
             -Wl,-exported_symbols_list,${_arcticdb_exported_symbols})
     else()
+        # arcticdb_ext links arcticdb_core_object and arcticdb_python as direct OBJECT
+        # files (not .a archives), which --exclude-libs,ALL does not hide. Restrict dynamic
+        # exports to the module init symbol so internal symbols stay hidden on ELF too.
+        set(_arcticdb_version_script "${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.map")
+        file(GENERATE OUTPUT "${_arcticdb_version_script}" CONTENT "{\n  global:\n    PyInit_arcticdb_ext;\n  local:\n    *;\n};\n")
+        set_property(TARGET arcticdb_ext APPEND PROPERTY LINK_DEPENDS "${_arcticdb_version_script}")
         target_link_options(arcticdb_ext PRIVATE
             -Wl,--exclude-libs,ALL
-            -Wl,--gc-sections)
+            -Wl,--gc-sections
+            -Wl,--version-script,${_arcticdb_version_script})
     endif()
 endif()
 
+target_sources(arcticdb_ext PRIVATE $<TARGET_OBJECTS:arcticdb_core_object>)
 target_link_libraries(arcticdb_ext
         PRIVATE
         arcticdb_python)
 
 if (WIN32)
-    target_link_options(arcticdb_ext
-            PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF>)
+    if(NOT ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+        target_link_options(arcticdb_ext PRIVATE $<$<CONFIG:Release>:/DEBUG>)
+    endif()
+    target_link_options(arcticdb_ext PRIVATE $<$<CONFIG:Release>:/OPT:REF>)
 endif()
 
 target_include_directories(arcticdb_ext
@@ -1186,7 +1204,9 @@ if(${TEST})
             set(BUILD_SHARED_LIBS OFF)
             set(RC_ENABLE_GTEST ON CACHE BOOL "" FORCE)
             # /Zi would write every object's debug info to one .pdb, which breaks parallel and sccache builds
-            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            if(NOT ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+                set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            endif()
             add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/rapidcheck ${CMAKE_BINARY_DIR}/third_party/rapidcheck EXCLUDE_FROM_ALL)
         endblock()
     else()
@@ -1278,7 +1298,6 @@ if(${TEST})
             storage/test/test_azure_transport.cpp
             storage/test/test_mongo_client.cpp
             storage/test/test_path_validation.cpp
-            storage/test/common.hpp
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
             storage/test/test_file_backed_storage.cpp

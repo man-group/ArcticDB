@@ -61,6 +61,21 @@ set(ARCTICDB_COMPILER_CACHE "AUTO" CACHE STRING
 set(ARCTICDB_COMPILER_CACHE_PATH "" CACHE FILEPATH
     "Path to compiler cache executable. In order to use it ARCTICDB_COMPILER_CACHE must be set to CUSTOM"
 )
+set(_arcticdb_debug_info_mode_default "FULL")
+if(DEFINED ENV{ARCTICDB_DEBUG_INFO_MODE} AND NOT "$ENV{ARCTICDB_DEBUG_INFO_MODE}" STREQUAL "")
+    set(_arcticdb_debug_info_mode_default "$ENV{ARCTICDB_DEBUG_INFO_MODE}")
+endif()
+set(ARCTICDB_DEBUG_INFO_MODE "${_arcticdb_debug_info_mode_default}" CACHE STRING
+    "Debug info level: FULL (default: -ggdb / MSVC /Zi + Release /DEBUG), LINE_TABLES (-g1 on GCC/Clang; FULL on MSVC), or NONE (-g0 / no MSVC /Zi, per-TU PDB, or Release /DEBUG)."
+)
+set_property(CACHE ARCTICDB_DEBUG_INFO_MODE PROPERTY STRINGS FULL LINE_TABLES NONE)
+string(TOUPPER "${ARCTICDB_DEBUG_INFO_MODE}" ARCTICDB_DEBUG_INFO_MODE)
+set(_arcticdb_debug_info_allowed_values "FULL" "LINE_TABLES" "NONE")
+if(NOT ARCTICDB_DEBUG_INFO_MODE IN_LIST _arcticdb_debug_info_allowed_values)
+    message(FATAL_ERROR
+        "Invalid ARCTICDB_DEBUG_INFO_MODE='${ARCTICDB_DEBUG_INFO_MODE}'. Expected one of: FULL, LINE_TABLES, NONE."
+    )
+endif()
 
 set_arcticdb_compiler_cache()
 
@@ -119,7 +134,16 @@ elseif(ARCTICDB_USE_MIMALLOC AND PROJECT_IS_TOP_LEVEL AND WIN32 AND NOT ARCTICDB
 endif()
 
 if(ARCTICDB_SANITIZER_FLAGS)
-    list(APPEND ARCTICDB_SANITIZER_FLAGS "-g;-fno-omit-frame-pointer;-fno-optimize-sibling-calls;")
+    if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+        message(STATUS "Sanitizers enabled: promoting ARCTICDB_DEBUG_INFO_MODE from NONE to LINE_TABLES for symbolized stack traces.")
+        set(ARCTICDB_DEBUG_INFO_MODE "LINE_TABLES")
+    endif()
+    if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "LINE_TABLES")
+        set(_arcticdb_sanitizer_debug_flag "-g1")
+    else()
+        set(_arcticdb_sanitizer_debug_flag "-g")
+    endif()
+    list(APPEND ARCTICDB_SANITIZER_FLAGS "${_arcticdb_sanitizer_debug_flag};-fno-omit-frame-pointer;-fno-optimize-sibling-calls;")
     if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         add_link_options(-fuse-ld=lld)
         # According to clang's docs only LLD can be used for lining https://clang.llvm.org/docs/AddressSanitizer.html#usage
@@ -133,17 +157,28 @@ if(ARCTICDB_SANITIZER_FLAGS)
     message(STATUS "Building ArcticDB with sanitizers. Compiler flags: ${ARCTICDB_SANITIZER_FLAGS}")
 endif()
 
-# Use mold linker if available on Linux (faster linking via async I/O; ~30% speedup over GNU ld)
-# Skipped when sanitizers are active (Clang sanitizer builds require lld).
+if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "FULL")
+    set(ARCTICDB_DEBUG_INFO_FLAG "-ggdb")
+elseif(ARCTICDB_DEBUG_INFO_MODE STREQUAL "LINE_TABLES")
+    set(ARCTICDB_DEBUG_INFO_FLAG "-g1")
+else()
+    set(ARCTICDB_DEBUG_INFO_FLAG "-g0")
+endif()
+message(STATUS "ArcticDB debug info mode: ${ARCTICDB_DEBUG_INFO_MODE}")
+
+# Use mold linker if available on Linux, falling back to lld when mold is absent (faster linking than GNU ld).
+# Skipped when sanitizers are active (Clang sanitizer builds require lld above).
 # Skipped when CMAKE_LINKER_TYPE is set — set that in CMakeUserPresets.json to use your own linker.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT CMAKE_LINKER_TYPE)
+    include(CheckLinkerFlag)
+    set(_ARCTICDB_FAST_LINKER_SELECTED FALSE)
     find_program(MOLD_PROGRAM mold)
     if(MOLD_PROGRAM)
-        include(CheckLinkerFlag)
         check_linker_flag(CXX "-fuse-ld=mold" CXX_SUPPORTS_FUSE_LD_MOLD)
         if(CXX_SUPPORTS_FUSE_LD_MOLD)
             add_link_options(-fuse-ld=mold)
             message(STATUS "Using mold linker: ${MOLD_PROGRAM}")
+            set(_ARCTICDB_FAST_LINKER_SELECTED TRUE)
         else()
             # GCC < 12 doesn't support -fuse-ld=mold but can use mold via a -B shim directory
             # containing an `ld` symlink. mold --help prints "Usage: /real/path/to/mold ..." so
@@ -159,7 +194,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT C
             else()
                 get_filename_component(_MOLD_REAL_BIN_DIR "${MOLD_PROGRAM}" DIRECTORY)
             endif()
-            set(_MOLD_SHIM_FOUND FALSE)
             foreach(_MOLD_SHIM_CANDIDATE
                 "${_MOLD_REAL_BIN_DIR}/../libexec/mold"
                 "${_MOLD_REAL_BIN_DIR}/../lib/mold"
@@ -168,12 +202,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT C
                 if(EXISTS "${_MOLD_SHIM_CANDIDATE}/ld")
                     add_link_options("-B${_MOLD_SHIM_CANDIDATE}")
                     message(STATUS "Using mold linker via -B shim: ${_MOLD_SHIM_CANDIDATE}")
-                    set(_MOLD_SHIM_FOUND TRUE)
+                    set(_ARCTICDB_FAST_LINKER_SELECTED TRUE)
                     break()
                 endif()
             endforeach()
-            if(NOT _MOLD_SHIM_FOUND)
+            if(NOT _ARCTICDB_FAST_LINKER_SELECTED)
                 message(STATUS "Mold linker found but skipped: compiler does not support -fuse-ld=mold and no -B shim found")
+            endif()
+        endif()
+    endif()
+    if(NOT _ARCTICDB_FAST_LINKER_SELECTED)
+        if(ARCTICDB_USING_CONDA)
+            # Only use lld from the active conda env so we don't pair a host /usr/bin/ld.lld with conda's sysroot GCC.
+            if(DEFINED ENV{CONDA_PREFIX} AND NOT "$ENV{CONDA_PREFIX}" STREQUAL "")
+                find_program(LLD_PROGRAM NAMES ld.lld lld PATHS "$ENV{CONDA_PREFIX}/bin" NO_DEFAULT_PATH)
+            endif()
+        else()
+            find_program(LLD_PROGRAM NAMES ld.lld lld)
+        endif()
+        if(LLD_PROGRAM)
+            check_linker_flag(CXX "-fuse-ld=lld" CXX_SUPPORTS_FUSE_LD_LLD)
+            if(CXX_SUPPORTS_FUSE_LD_LLD)
+                add_link_options(-fuse-ld=lld)
+                message(STATUS "Using lld linker: ${LLD_PROGRAM}")
+            else()
+                message(STATUS "lld linker found (${LLD_PROGRAM}) but compiler does not support -fuse-ld=lld; using default linker")
             endif()
         endif()
     endif()
@@ -253,7 +306,11 @@ if(WIN32)
     # solved by using /Fd to generate .pdb file per TU which are then linked (see arcticdb/CMakeLists.txt). Downside
     # is that linking these files requires a lot of RAM. In case the CI starts OOM-ing we should drop this and give
     # on using sccache.
-    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
+    if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "")
+    else()
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
+    endif()
     # Guide to MSVC compilation warnings https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warnings-c4000-through-c4199?view=msvc-170
     add_compile_options(
         /DWIN32 /D_WINDOWS /GR /EHsc /bigobj /wd4244 /wd4267
@@ -285,12 +342,12 @@ else()
     else()
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
     endif()
-    set(CMAKE_CXX_FLAGS_DEBUG "-ggdb")
+    set(CMAKE_CXX_FLAGS_DEBUG "${ARCTICDB_DEBUG_INFO_FLAG}")
     if(DEFINED ENV{ARCTICDB_CODE_COVERAGE_BUILD})
         set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} --coverage -g -O0")
     endif()
     set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -ggdb")
+    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 ${ARCTICDB_DEBUG_INFO_FLAG}")
 endif()
 
 if(DEFINED ENV{CMAKE_BUILD_TYPE})

@@ -45,13 +45,14 @@ function(set_arcticdb_compiler_cache)
         endif()
     endif()
 
-    if(MSVC AND CACHE_PROGRAM_PATH AND NOT "${ARCTICDB_PDB_GENERATION_MODE}" STREQUAL "TU")
+    if(MSVC AND CACHE_PROGRAM_PATH AND NOT "${ARCTICDB_PDB_GENERATION_MODE}" STREQUAL "TU"
+            AND NOT "${ARCTICDB_DEBUG_INFO_MODE}" STREQUAL "NONE")
         if(${ARCTICDB_COMPILER_CACHE} STREQUAL "AUTO")
             return()
         endif()
         message(FATAL_ERROR
-            "In order to use a compiler cache with MSVC a .pdb must be generated per each TU. Consider setting "
-            "ARCTICDB_PDB_GENERATION_MODE to TU."
+            "In order to use a compiler cache with MSVC, debug info must be disabled or a .pdb must be generated per "
+            "each TU. Consider setting ARCTICDB_PDB_GENERATION_MODE=TU or ARCTICDB_DEBUG_INFO_MODE=NONE."
         )
     endif()
     

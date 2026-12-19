@@ -87,12 +87,10 @@ jobs:
         env:
           ARCTICDB_USING_CONDA: 1
           ARCTIC_CMAKE_PRESET: ${{inputs.preset}}
+          ARCTICDB_DEBUG_INFO_MODE: 'NONE'
           CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
           # Conda CI only uploads python/arcticdb_ext*, never arcticdb_ext.gz.
           ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: 'OFF'
-          # Conda CI only uploads python/arcticdb_ext*, never arcticdb_core_static.a, so Linux thin archives are safe
-          # (kept OFF in linux-conda-* presets for external C++ consumers per #3030).
-          ARCTICDB_THIN_ARCHIVES: ${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
 
       - name: Check the extension does not link against Homebrew
         if: runner.os == 'macOS'
@@ -205,6 +203,7 @@ jobs:
           ARCTICDB_USING_CONDA: 1
           # C++ tests link and run in-place without distributing arcticdb_core_static.a.
           ARCTICDB_THIN_ARCHIVES: ${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
+          ARCTICDB_DEBUG_INFO_MODE: ${{ runner.os == 'Windows' && 'NONE' || 'LINE_TABLES' }}
 
       - name: Build C++ Tests
         run: |
@@ -223,14 +222,20 @@ jobs:
       - name: Show sccache stats
         run: sccache --show-stats
 
-      # Invoke gtest binaries directly instead of serial ctest (1,300+ process spawns); ctest -j races on shared test dirs.
+      # Invoke gtest binaries directly instead of ctest (1,300+ process spawns); unit tests run across parallel shards.
       - name: Run C++ Rapidcheck Tests
         working-directory: cpp/out/${{inputs.preset}}-build
         run: ./arcticdb/arcticdb_rapidcheck_tests
 
       - name: Run C++ Unit Tests
-        working-directory: cpp/out/${{inputs.preset}}-build
-        run: ./arcticdb/test_unit_arcticdb
+        env:
+          GTEST_TOTAL_SHARDS: ${{ runner.os == 'macOS' && '3' || '4' }}
+        run: |
+          repo_root="$(pwd)"
+          cd "cpp/out/${{inputs.preset}}-build"
+          "${repo_root}/build_tooling/run_gtest_sharded.sh" \
+            --shards "${GTEST_TOTAL_SHARDS}" \
+            --binary ./arcticdb/test_unit_arcticdb
 
   # ==================== JOB 3: PYTHON TESTS ====================
   python_tests:

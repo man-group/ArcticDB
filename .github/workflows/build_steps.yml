@@ -72,9 +72,13 @@ jobs:
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
         ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_PACKAGES_DIR
         SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_REGION SCCACHE_S3_USE_SSL
-        X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS
+        X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS ARCTICDB_DEBUG_INFO_MODE
       # Only release tags archive unstripped Linux debug symbols (arcticdb_ext.gz) for GitHub Releases.
       ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: ${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }}
+      # Release tags keep full debug info (archived to GitHub Releases). Non-tag wheel builds and Windows
+      # C++ tests omit debug info (no -ggdb / no per-TU PDBs); Linux/macOS C++ tests (incl. sanitizers)
+      # keep line tables (-g1) for crash and sanitizer backtraces.
+      ARCTICDB_DEBUG_INFO_MODE: ${{ startsWith(github.ref, 'refs/tags/') && 'FULL' || ((inputs.job_type == 'build-python-wheels' || matrix.os == 'windows') && 'NONE' || 'LINE_TABLES') }}
       CIBW_ENVIRONMENT_LINUX: COPY_VCPKG_DOWNLOADS_TO_HOST=1
       ARCTICDB_DEBUG_FIND_PYTHON: ${{vars.ARCTICDB_DEBUG_FIND_PYTHON}}
       python_impl_name: ${{inputs.python3 > 0 && format('cp3{0}', inputs.python3) || 'default'}}
@@ -334,14 +338,16 @@ jobs:
       - name: C++ unit tests
         if: inputs.job_type == 'cpp-tests'
         run: |
-          cd cpp/out/${ARCTIC_CMAKE_PRESET}-build
-          arcticdb/test_unit_arcticdb --gtest_output=json:test_unit_arcticdb.json \
-            --gtest_filter=-TestNfsBackedStorage.*:TestS3Storage.* || true
-          [[ $(jq '.tests' test_unit_arcticdb.json) -gt 0 ]]
-          [[ $(jq '.failures' test_unit_arcticdb.json) -eq 0 ]]
-          [[ $(jq '.errors' test_unit_arcticdb.json) -eq 0 ]]
+          repo_root="$(pwd)"
+          cd "cpp/out/${ARCTIC_CMAKE_PRESET}-build"
+          "${repo_root}/build_tooling/run_gtest_sharded.sh" \
+            --shards "${GTEST_TOTAL_SHARDS}" \
+            --binary arcticdb/test_unit_arcticdb \
+            --json-prefix test_unit_arcticdb \
+            -- "--gtest_filter=-TestNfsBackedStorage.*:TestS3Storage.*"
         env:
           ARCTICDB_memory_loglevel: INFO
+          GTEST_TOTAL_SHARDS: ${{ env.ARCTICDB_USE_SANITIZER != '' && '2' || (matrix.os == 'macos' && '3' || '4') }}
 
       - name: Collect test_unit_arcticdb binary on failure
         if: failure()
@@ -354,9 +360,9 @@ jobs:
         if: inputs.job_type == 'cpp-tests'
         run: |
           # Only delete the test binary and output files, NOT CMake configuration files
-          rm -f cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/test_unit_arcticdb
-          rm -f cpp/out/${ARCTIC_CMAKE_PRESET}-build/test_unit_arcticdb.json
-          find cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/CMakeFiles -name "*test_unit*.o" -delete 2>/dev/null || true
+          rm -f "cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/test_unit_arcticdb"
+          rm -f "cpp/out/${ARCTIC_CMAKE_PRESET}-build"/test_unit_arcticdb*.json
+          find "cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/CMakeFiles" -name "*test_unit*.o" -delete 2>/dev/null || true
 
       # We don't do anything with the benchmarks automatically yet, but check that they at least compile and run.
       - name: Compile C++ Benchmarks
@@ -371,7 +377,19 @@ jobs:
         # took ~5.5 min of the C++ test job; the full count still runs on master and on the nightly schedule.
         # (Running until a time limit is reached is much slower for benchmarks that pause the timer, hence a fixed
         # iteration count rather than a duration.)
-        run: cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks --benchmark_time_unit=ms --benchmark_min_time=${{ github.event_name == 'pull_request' && '2x' || '20x' }}
+        run: |
+          BENCH_FILTER=()
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            # Skip million-entry setup sizes on PR smoke runs; the same benchmark functions still run at smaller
+            # sizes (100k/300k and 100x100), and full sizes still run on master and nightly.
+            BENCH_FILTER=("--benchmark_filter=-(BM_symbol_list_load/1000000|BM_symbol_list_load_many_entries/1000/1000)")
+          fi
+          "cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks" \
+            --benchmark_time_unit=ms \
+            --benchmark_min_time="${BENCH_MIN_TIME}" \
+            "${BENCH_FILTER[@]}"
+        env:
+          BENCH_MIN_TIME: ${{ github.event_name == 'pull_request' && '2x' || '20x' }}
 
       - name: Clean up benchmark binaries only
         if: inputs.job_type == 'cpp-tests'

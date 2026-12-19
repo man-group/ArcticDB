@@ -3,8 +3,16 @@ requires = ["setuptools", "wheel", "pip"]
 build-backend = "setuptools.build_meta"
 
 [tool.cibuildwheel]
-environment-pass = """ARCTIC_CMAKE_PRESET CMAKE_BUILD_PARALLEL_LEVEL\
-    VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN"""
+environment-pass = [
+    "ARCTIC_CMAKE_PRESET",
+    "CMAKE_BUILD_PARALLEL_LEVEL",
+    "ARCTICDB_DEBUG_INFO_MODE",
+    "VCPKG_BINARY_SOURCES",
+    "VCPKG_NUGET_USER",
+    "VCPKG_NUGET_TOKEN",
+    "VCPKG_MAN_NUGET_USER",
+    "VCPKG_MAN_NUGET_TOKEN",
+]
 build-frontend = "build"
 test-extras = "Testing"
 

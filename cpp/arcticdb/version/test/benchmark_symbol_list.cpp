@@ -204,7 +204,11 @@ static void BM_symbol_list_load_many_entries(benchmark::State& state) {
     }
 }
 
-BENCHMARK(BM_symbol_list_load_many_entries)->Args({1'000, 1'000})->Unit(benchmark::kMillisecond)->Iterations(1);
+BENCHMARK(BM_symbol_list_load_many_entries)
+        ->Args({100, 100})
+        ->Args({1'000, 1'000})
+        ->Unit(benchmark::kMillisecond)
+        ->Iterations(1);
 // Disabled in CI: 300K-symbol setup writes 600K journal entries (~25 s on CI hardware).
 // Run locally: make bench-cpp FILTER=BM_symbol_list_load_many_entries/300000
 // BENCHMARK(BM_symbol_list_load_many_entries)->Args({300'000, 1})->Unit(benchmark::kMillisecond)->Iterations(1);
