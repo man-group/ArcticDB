@@ -361,6 +361,7 @@ set(arcticdb_srcs
         processing/clauses/filter.hpp
         processing/clauses/merge.hpp
         processing/clauses/merge_update.hpp
+        processing/clauses/passthrough.hpp
         processing/clauses/partition.hpp
         processing/clauses/project.hpp
         processing/clauses/remove_column.hpp

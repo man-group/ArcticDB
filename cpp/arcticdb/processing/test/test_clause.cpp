@@ -8,10 +8,10 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock-matchers.h>
-#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/clauses/aggregation.hpp>
 #include <arcticdb/processing/clauses/merge.hpp>
 #include <arcticdb/processing/clauses/partition.hpp>
+#include <arcticdb/processing/clauses/passthrough.hpp>
 #include <arcticdb/processing/clauses/sort.hpp>
 #include <arcticdb/processing/clauses/split.hpp>
 #include <arcticdb/util/test/generators.hpp>
