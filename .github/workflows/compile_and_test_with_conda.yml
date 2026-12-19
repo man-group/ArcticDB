@@ -19,6 +19,7 @@ on:
       run_enable_logging:        {required: false, type: boolean, default: false, description: Enable ArcticDB debug logging}
       run_commandline:           {required: false, type: string,  default: '',    description: Custom commandline to run before tests}
       run_custom_pytest_command: {required: false, type: string,  default: '',    description: Custom pytest command or additional arguments}
+      use_prebuilt_cache:        {required: false, type: boolean, default: false, description: Reuse prebuilt extension and cpp-tests sentinel caches when C++ inputs are unchanged}
 
 jobs:
   # ==================== JOB 1: COMPILE ====================
@@ -28,6 +29,9 @@ jobs:
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
+      ARCTICDB_DEBUG_INFO_MODE: 'NONE'
+      # Conda CI only uploads python/arcticdb_ext*, never arcticdb_ext.gz.
+      ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: 'OFF'
     defaults:
       run:
         shell: bash -l {0}
@@ -45,16 +49,6 @@ jobs:
 
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb, lmdbxx and mimalloc submodules
-        run: git -c core.autocrlf=false submodule update --init --jobs 4 cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
-
-      - name: Configure sccache backend
-        uses: ./.github/actions/configure_sccache_backend
-        with:
-          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
-          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
-          gha_version: ${{ vars.SCCACHE_GHA_VERSION }}
-
       - name: Install Conda environment from environment-dev.yml
         uses: mamba-org/setup-micromamba@v2.0.6
         with:
@@ -66,34 +60,125 @@ jobs:
           post-cleanup: 'none'
           micromamba-version: '2.1.0-0'
 
+      - name: Compute prebuilt extension cache key
+        id: prebuilt_key
+        if: inputs.use_prebuilt_cache && github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          KEY_PREFIX: prebuilt-conda-ext-v1-${{ inputs.platform }}-${{ inputs.preset }}
+          EXTRA_OS: ${{ inputs.os }}
+          EXTRA_PLATFORM: ${{ inputs.platform }}
+          EXTRA_PRESET: ${{ inputs.preset }}
+        run: |
+          set -euo pipefail
+          IMAGE_VERSION="$(printf '%s' "${ImageVersion:-unknown}" | tr '\r\n' '  ')"
+          micromamba list -n arcticdb --json > "$RUNNER_TEMP/conda_env.json"
+          python build_tooling/compute_cpp_hash.py \
+            --mode conda \
+            --conda-list-json "$RUNNER_TEMP/conda_env.json" \
+            --key-prefix "$KEY_PREFIX" \
+            --extra "schema=v1" \
+            --extra "os=$EXTRA_OS" \
+            --extra "platform=$EXTRA_PLATFORM" \
+            --extra "preset=$EXTRA_PRESET" \
+            --extra "debug_info_mode=$ARCTICDB_DEBUG_INFO_MODE" \
+            --extra "archive_debug_symbols=$ARCTICDB_ARCHIVE_DEBUG_SYMBOLS" \
+            --extra "image_version=$IMAGE_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "cache_enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prebuilt extension cache
+        id: restore_prebuilt_ext
+        if: steps.prebuilt_key.outputs.cache_enabled == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .prebuilt_ext_cache
+          key: ${{ steps.prebuilt_key.outputs.cache_key }}
+
+      - name: Verify prebuilt extension
+        id: verify_prebuilt_ext
+        if: steps.restore_prebuilt_ext.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          verify_ext() {
+            shopt -s nullglob
+            local cached=(.prebuilt_ext_cache/arcticdb_ext*.so .prebuilt_ext_cache/arcticdb_ext*.pyd)
+            if [[ "${#cached[@]}" -ne 1 ]]; then
+              echo "Expected 1 cached extension (.so/.pyd) in .prebuilt_ext_cache, found ${#cached[@]}"
+              return 1
+            fi
+            if ! [[ -f "${cached[0]}" && ! -L "${cached[0]}" && -s "${cached[0]}" ]]; then
+              echo "Cached extension must be a non-empty regular file: ${cached[0]}"
+              return 1
+            fi
+            rm -f python/arcticdb_ext* || return 1
+            cp -p "${cached[0]}" python/ || return 1
+            local installed=(python/arcticdb_ext*.so python/arcticdb_ext*.pyd)
+            if [[ "${#installed[@]}" -ne 1 ]]; then
+              echo "Expected 1 extension in python/, found ${#installed[@]}"
+              return 1
+            fi
+            if ! [[ -f "${installed[0]}" && ! -L "${installed[0]}" && -s "${installed[0]}" ]]; then
+              echo "Installed extension must be a non-empty regular file: ${installed[0]}"
+              return 1
+            fi
+            PYTHONPATH=python python -c "import os, sys, arcticdb_ext; from pathlib import Path; p = Path(arcticdb_ext.__file__).resolve(); d = Path('python').resolve(); os.path.samefile(p.parent, d) or sys.exit(f'{p} not inside {d}'); print(p)" || return 1
+            if [[ "$RUNNER_OS" == "macOS" ]]; then
+              local otool_out
+              otool_out="$(otool -L "${installed[0]}")" || return 1
+              printf '%s\n' "$otool_out"
+              if grep -q /opt/homebrew <<< "$otool_out"; then
+                echo "Cached arcticdb_ext links against Homebrew libraries"
+                return 1
+              fi
+            fi
+          }
+
+          if verify_ext; then
+            echo "usable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Prebuilt conda extension cache invalid; falling back to full compile"
+            rm -rf python/arcticdb_ext* .prebuilt_ext_cache
+            echo "usable=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        if: steps.verify_prebuilt_ext.outputs.usable != 'true'
+        run: git -c core.autocrlf=false submodule update --init --jobs 4 cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
+
+      - name: Configure sccache backend
+        if: steps.verify_prebuilt_ext.outputs.usable != 'true'
+        uses: ./.github/actions/configure_sccache_backend
+        with:
+          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          gha_version: ${{ vars.SCCACHE_GHA_VERSION }}
+
       - name: Setup MSVC
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_prebuilt_ext.outputs.usable != 'true'
         uses: ilammy/msvc-dev-cmd@v1.13.0
 
       - name: Restore conda lib path for MSVC
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_prebuilt_ext.outputs.usable != 'true'
         shell: bash -l {0}
         run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> "$GITHUB_ENV"
 
       - name: Clear conda CMake overrides (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_prebuilt_ext.outputs.usable != 'true'
         run: |
           echo "CMAKE_GENERATOR_PLATFORM=" >> "$GITHUB_ENV"
           echo "CMAKE_GENERATOR_TOOLSET=" >> "$GITHUB_ENV"
 
       - name: Build ArcticDB with conda
+        if: steps.verify_prebuilt_ext.outputs.usable != 'true'
         run: |
           python -m pip install --no-build-isolation --no-deps --retries 3 --timeout 400 -v -e .
         env:
           ARCTICDB_USING_CONDA: 1
           ARCTIC_CMAKE_PRESET: ${{inputs.preset}}
-          ARCTICDB_DEBUG_INFO_MODE: 'NONE'
           CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
-          # Conda CI only uploads python/arcticdb_ext*, never arcticdb_ext.gz.
-          ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: 'OFF'
 
       - name: Check the extension does not link against Homebrew
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.verify_prebuilt_ext.outputs.usable != 'true'
         run: |
           otool -L python/arcticdb_ext*.so
           if otool -L python/arcticdb_ext*.so | grep -q /opt/homebrew; then
@@ -102,7 +187,44 @@ jobs:
           fi
 
       - name: Show sccache stats
+        if: steps.verify_prebuilt_ext.outputs.usable != 'true'
         run: sccache --show-stats
+
+      - name: Stage prebuilt extension for cache
+        id: stage_prebuilt_ext
+        if: >-
+          steps.prebuilt_key.outputs.cache_enabled == 'true' &&
+          steps.verify_prebuilt_ext.outputs.usable != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          exts=(python/arcticdb_ext*.so python/arcticdb_ext*.pyd)
+          if [[ "${#exts[@]}" -ne 1 ]]; then
+            echo "::warning::Expected 1 extension (.so/.pyd) in python/ to cache, found ${#exts[@]}"
+            exit 0
+          fi
+          if ! [[ -f "${exts[0]}" && ! -L "${exts[0]}" && -s "${exts[0]}" ]]; then
+            echo "::warning::Freshly built extension is not a non-empty regular file (${exts[0]}); skipping cache save"
+            exit 0
+          fi
+          rm -rf .prebuilt_ext_cache
+          mkdir -p .prebuilt_ext_cache
+          cp -p "${exts[0]}" .prebuilt_ext_cache/
+          ls -lh .prebuilt_ext_cache/
+          echo "staged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save prebuilt extension cache
+        if: >-
+          steps.stage_prebuilt_ext.outputs.staged == 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .prebuilt_ext_cache
+          key: ${{ steps.prebuilt_key.outputs.cache_key }}
 
       # Small extension-only artifact (~15-20 MB) consumed by python_tests and os_compat.
       - name: Archive extension artifact
@@ -121,6 +243,9 @@ jobs:
     runs-on: ${{inputs.os}}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+      # C++ tests link and run in-place without distributing arcticdb_core_static.a.
+      ARCTICDB_THIN_ARCHIVES: ${{ startsWith(inputs.platform, 'linux') && 'ON' || 'OFF' }}
+      ARCTICDB_DEBUG_INFO_MODE: ${{ startsWith(inputs.platform, 'win') && 'NONE' || 'LINE_TABLES' }}
     defaults:
       run:
         shell: bash -l {0}
@@ -138,17 +263,6 @@ jobs:
 
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb, lmdbxx, mimalloc and rapidcheck submodules
-        # rapidcheck is built from the submodule on Windows only
-        run: git -c core.autocrlf=false submodule update --init --jobs 4 cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc cpp/third_party/rapidcheck
-
-      - name: Configure sccache backend
-        uses: ./.github/actions/configure_sccache_backend
-        with:
-          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
-          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
-          gha_version: ${{ vars.SCCACHE_GHA_VERSION }}
-
       - name: Free disk space if low
         if: inputs.free_disk_space
         uses: ./.github/actions/free_disk_space_if_low
@@ -164,17 +278,79 @@ jobs:
           post-cleanup: 'none'
           micromamba-version: '2.1.0-0'
 
+      - name: Compute cpp-tests pass-sentinel cache key
+        id: cpp_tests_key
+        if: inputs.use_prebuilt_cache && github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          KEY_PREFIX: conda-cpp-tests-passed-v1-${{ inputs.platform }}-${{ inputs.preset }}
+          EXTRA_OS: ${{ inputs.os }}
+          EXTRA_PLATFORM: ${{ inputs.platform }}
+          EXTRA_PRESET: ${{ inputs.preset }}
+        run: |
+          set -euo pipefail
+          IMAGE_VERSION="$(printf '%s' "${ImageVersion:-unknown}" | tr '\r\n' '  ')"
+          micromamba list -n arcticdb --json > "$RUNNER_TEMP/conda_env.json"
+          python build_tooling/compute_cpp_hash.py \
+            --mode cpp-tests \
+            --conda-list-json "$RUNNER_TEMP/conda_env.json" \
+            --key-prefix "$KEY_PREFIX" \
+            --extra "schema=v1" \
+            --extra "os=$EXTRA_OS" \
+            --extra "platform=$EXTRA_PLATFORM" \
+            --extra "preset=$EXTRA_PRESET" \
+            --extra "debug_info_mode=$ARCTICDB_DEBUG_INFO_MODE" \
+            --extra "thin_archives=$ARCTICDB_THIN_ARCHIVES" \
+            --extra "image_version=$IMAGE_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "cache_enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cpp-tests pass-sentinel cache
+        id: restore_cpp_tests_cache
+        if: steps.cpp_tests_key.outputs.cache_enabled == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cpp_tests_passed_cache
+          key: ${{ steps.cpp_tests_key.outputs.cache_key }}
+
+      - name: Verify cpp-tests pass-sentinel stamp
+        id: verify_cpp_tests_cache
+        if: steps.restore_cpp_tests_cache.outputs.cache-hit == 'true'
+        env:
+          EXPECTED_CPP_HASH: ${{ steps.cpp_tests_key.outputs.cpp_hash }}
+        run: |
+          set -euo pipefail
+          if python build_tooling/compute_cpp_hash.py --verify-stamp .cpp_tests_passed_cache/stamp.json --expected-hash "$EXPECTED_CPP_HASH"; then
+            echo "skipped_passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::conda cpp-tests pass-sentinel invalid; falling back to full C++ test run"
+            rm -rf .cpp_tests_passed_cache
+            echo "skipped_passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Initialise lmdb, lmdbxx, mimalloc and rapidcheck submodules
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
+        # rapidcheck is built from the submodule on Windows only
+        run: git -c core.autocrlf=false submodule update --init --jobs 4 cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc cpp/third_party/rapidcheck
+
+      - name: Configure sccache backend
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
+        uses: ./.github/actions/configure_sccache_backend
+        with:
+          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          gha_version: ${{ vars.SCCACHE_GHA_VERSION }}
+
       - name: Setup MSVC
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         uses: ilammy/msvc-dev-cmd@v1.13.0
 
       - name: Restore conda lib path for MSVC
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         shell: bash -l {0}
         run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> "$GITHUB_ENV"
 
       - name: Clear conda CMake overrides (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         run: |
           echo "CMAKE_GENERATOR_PLATFORM=" >> "$GITHUB_ENV"
           echo "CMAKE_GENERATOR_TOOLSET=" >> "$GITHUB_ENV"
@@ -183,7 +359,7 @@ jobs:
       # (via date::locate_zone) can't resolve named timezones without it. pyarrow's helper
       # downloads it to %USERPROFILE%\Downloads\tzdata, where the date library looks.
       - name: Windows tzdata cache
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         id: tzdata-cache
         uses: actions/cache@v4
         with:
@@ -191,21 +367,20 @@ jobs:
           key: windows-tzdata-v1 # bump manually to pick up a new IANA tzdata release
 
       - name: Download Windows timezone data for the C++ tests
-        if: runner.os == 'Windows' && steps.tzdata-cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true' && steps.tzdata-cache.outputs.cache-hit != 'true'
         run: python -c "from pyarrow.util import download_tzdata_on_windows; download_tzdata_on_windows()"
 
       - name: Configure C++ Tests
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         run: |
           set -eo pipefail
           cd cpp
           cmake --preset ${{inputs.preset}} -DTEST=ON
         env:
           ARCTICDB_USING_CONDA: 1
-          # C++ tests link and run in-place without distributing arcticdb_core_static.a.
-          ARCTICDB_THIN_ARCHIVES: ${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
-          ARCTICDB_DEBUG_INFO_MODE: ${{ runner.os == 'Windows' && 'NONE' || 'LINE_TABLES' }}
 
       - name: Build C++ Tests
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         run: |
           set -eo pipefail
           # Use CpuCount.cmake so 7 GB macOS runners cap cold core builds at -j 2 while 16 GB Linux/Windows run at -j 3.
@@ -220,14 +395,17 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
 
       - name: Show sccache stats
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         run: sccache --show-stats
 
       # Invoke gtest binaries directly instead of ctest (1,300+ process spawns); unit tests run across parallel shards.
       - name: Run C++ Rapidcheck Tests
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         working-directory: cpp/out/${{inputs.preset}}-build
         run: ./arcticdb/arcticdb_rapidcheck_tests
 
       - name: Run C++ Unit Tests
+        if: steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true'
         env:
           GTEST_TOTAL_SHARDS: ${{ runner.os == 'macOS' && '3' || '4' }}
         run: |
@@ -236,6 +414,36 @@ jobs:
           "${repo_root}/build_tooling/run_gtest_sharded.sh" \
             --shards "${GTEST_TOTAL_SHARDS}" \
             --binary ./arcticdb/test_unit_arcticdb
+
+      - name: Write cpp-tests pass-sentinel stamp
+        if: >-
+          steps.cpp_tests_key.outputs.cache_enabled == 'true' &&
+          steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        env:
+          CPP_HASH: ${{ steps.cpp_tests_key.outputs.cpp_hash }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python build_tooling/compute_cpp_hash.py \
+            --write-stamp .cpp_tests_passed_cache/stamp.json \
+            --expected-hash "$CPP_HASH" \
+            --commit "$COMMIT_SHA" \
+            --run-id "$RUN_ID"
+
+      - name: Save cpp-tests pass-sentinel cache
+        if: >-
+          steps.cpp_tests_key.outputs.cache_enabled == 'true' &&
+          steps.verify_cpp_tests_cache.outputs.skipped_passed != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .cpp_tests_passed_cache
+          key: ${{ steps.cpp_tests_key.outputs.cache_key }}
 
   # ==================== JOB 3: PYTHON TESTS ====================
   python_tests:

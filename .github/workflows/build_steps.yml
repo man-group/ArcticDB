@@ -20,12 +20,14 @@ on:
       DEBUG_LOGGING_ENABLED: {default: "0", type: string, required: false, description: 'Enable debug logging "1" (disabled "0")'}
       cmake_extra_args:  {default: "", type: string, required: false, description: 'Additional CMake arguments to pass during configuration'}
       ref: {default: "", type: string, required: false, description: 'The git ref (branch or tag) that is being built'}
+      use_prebuilt_cache: {default: false, type: boolean, required: false, description: 'Reuse prebuilt wheel and cpp-tests sentinel caches when C++ inputs are unchanged'}
 jobs:
   compile:
     strategy:
       matrix:
         # Declaring the dummy fields here to aid the Github Actions linting in VSCode and to provide documentation
         os: [0] # Decouples the steps from any distro version changes
+        distro: ["ubuntu-22.04"]
         cmake_preset_prefix: [0]
         cibw_build_suffix: [0]
         envs: [0]
@@ -85,6 +87,7 @@ jobs:
       CIBW_BUILD: ${{format('cp3{0}-{1}', inputs.python3, matrix.cibw_build_suffix)}}
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       NODE_OPTIONS: --openssl-legacy-provider
+      PYTHON_BIN: ${{ matrix.os == 'windows' && 'python' || 'python3' }}
     defaults:
       run: {shell: bash}
     steps:
@@ -105,19 +108,183 @@ jobs:
           fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
           ref: ${{ inputs.ref }}
 
+      - name: Select Python
+        if: inputs.job_type == 'build-python-wheels'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Compute prebuilt wheel cache key
+        id: prebuilt_key
+        if: >-
+          inputs.job_type == 'build-python-wheels' &&
+          inputs.use_prebuilt_cache &&
+          github.event_name != 'schedule' &&
+          !startsWith(github.ref, 'refs/tags/') &&
+          !startsWith(inputs.ref, 'refs/tags/') &&
+          inputs.cmake_preset_type == 'release' &&
+          env.ARCTICDB_USE_SANITIZER == '' &&
+          !contains(format('{0}', matrix.envs), 'ARCTICDB_USE_SANITIZER') &&
+          matrix.cmake_extra_args == '' &&
+          inputs.cmake_extra_args == ''
+        env:
+          KEY_PREFIX: prebuilt-wheel-v1-${{ matrix.os }}-${{ env.CIBW_BUILD }}-${{ env.ARCTIC_CMAKE_PRESET }}
+          EXTRA_OS: ${{ matrix.os }}
+          EXTRA_DISTRO: ${{ matrix.distro }}
+          EXTRA_CIBW_BUILD: ${{ env.CIBW_BUILD }}
+          EXTRA_CMAKE_PRESET: ${{ env.ARCTIC_CMAKE_PRESET }}
+          EXTRA_DEBUG_INFO_MODE: ${{ env.ARCTICDB_DEBUG_INFO_MODE }}
+          EXTRA_ARCHIVE_DEBUG_SYMBOLS: ${{ env.ARCTICDB_ARCHIVE_DEBUG_SYMBOLS }}
+          EXTRA_MATRIX_ENVS: ${{ matrix.envs || '' }}
+          EXTRA_CIBW_VERSION: ${{ inputs.cibw_version }}
+          EXTRA_CIBW_IMAGE_TAG: ${{ inputs.cibw_image_tag }}
+          EXTRA_MACOSX_DEPLOYMENT_TARGET: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
+          EXTRA_PINNED_CMAKE_VERSION: ${{ env.PINNED_CMAKE_VERSION }}
+        run: |
+          set -euo pipefail
+          EXTRA_MATRIX_ENVS="$(printf '%s' "$EXTRA_MATRIX_ENVS" | tr '\r\n' '  ')"
+          IMAGE_VERSION="$(printf '%s' "${ImageVersion:-unknown}" | tr '\r\n' '  ')"
+          "$PYTHON_BIN" build_tooling/compute_cpp_hash.py \
+            --mode wheel \
+            --key-prefix "$KEY_PREFIX" \
+            --extra "schema=v1" \
+            --extra "os=$EXTRA_OS" \
+            --extra "distro=$EXTRA_DISTRO" \
+            --extra "cibw_build=$EXTRA_CIBW_BUILD" \
+            --extra "cmake_preset=$EXTRA_CMAKE_PRESET" \
+            --extra "debug_info_mode=$EXTRA_DEBUG_INFO_MODE" \
+            --extra "archive_debug_symbols=$EXTRA_ARCHIVE_DEBUG_SYMBOLS" \
+            --extra "matrix_envs=$EXTRA_MATRIX_ENVS" \
+            --extra "cibw_version=$EXTRA_CIBW_VERSION" \
+            --extra "cibw_image_tag=$EXTRA_CIBW_IMAGE_TAG" \
+            --extra "macosx_deployment_target=$EXTRA_MACOSX_DEPLOYMENT_TARGET" \
+            --extra "pinned_cmake_version=$EXTRA_PINNED_CMAKE_VERSION" \
+            --extra "image_version=$IMAGE_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "cache_enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prebuilt wheel cache
+        id: restore_prebuilt_wheel
+        if: steps.prebuilt_key.outputs.cache_enabled == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .prebuilt_wheel_cache
+          key: ${{ steps.prebuilt_key.outputs.cache_key }}
+
+      - name: Repack cached wheel with current Python source
+        id: repack_prebuilt_wheel
+        if: steps.restore_prebuilt_wheel.outputs.cache-hit == 'true'
+        env:
+          EXPECTED_PY3: ${{ inputs.python3 }}
+          EXPECTED_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          rc=0
+          "$PYTHON_BIN" build_tooling/repack_wheel.py \
+            --cached-wheel-dir .prebuilt_wheel_cache \
+            --python-src python \
+            --output-dir wheelhouse \
+            --expected-py3 "$EXPECTED_PY3" \
+            --expected-os "$EXPECTED_OS" \
+            --verify || rc=$?
+          if [[ "$rc" -eq 0 ]]; then
+            echo "PREBUILT_CACHE_HIT=true" >> "$GITHUB_ENV"
+            ls -lh wheelhouse/
+          elif [[ "$rc" -eq 2 ]]; then
+            echo "::warning::Prebuilt wheel cache invalid; falling back to full build"
+            rm -rf wheelhouse .prebuilt_wheel_cache
+          else
+            exit "$rc"
+          fi
+
+      - name: Compute cpp-tests pass-sentinel cache key
+        id: cpp_tests_key
+        if: >-
+          inputs.job_type == 'cpp-tests' &&
+          inputs.use_prebuilt_cache &&
+          github.event_name != 'schedule' &&
+          !startsWith(github.ref, 'refs/tags/') &&
+          !startsWith(inputs.ref, 'refs/tags/') &&
+          env.ARCTICDB_USE_SANITIZER == '' &&
+          !contains(format('{0}', matrix.envs), 'ARCTICDB_USE_SANITIZER') &&
+          matrix.cmake_extra_args == '' &&
+          inputs.cmake_extra_args == ''
+        env:
+          KEY_PREFIX: cpp-tests-passed-v1-${{ matrix.os }}-${{ env.ARCTIC_CMAKE_PRESET }}-full
+          EXTRA_OS: ${{ matrix.os }}
+          EXTRA_DISTRO: ${{ matrix.distro }}
+          EXTRA_PRESET: ${{ env.ARCTIC_CMAKE_PRESET }}
+          EXTRA_DEBUG_INFO_MODE: ${{ env.ARCTICDB_DEBUG_INFO_MODE }}
+          EXTRA_MATRIX_ENVS: ${{ matrix.envs || '' }}
+          EXTRA_BENCH_MODE: full
+          EXTRA_CONTAINER_IMAGE: ${{ matrix.os == 'linux' && fromJSON(inputs.matrix)[0].container.image || '' }}
+          EXTRA_PINNED_CMAKE_VERSION: ${{ env.PINNED_CMAKE_VERSION }}
+          EXTRA_MACOSX_DEPLOYMENT_TARGET: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
+        run: |
+          set -euo pipefail
+          EXTRA_MATRIX_ENVS="$(printf '%s' "$EXTRA_MATRIX_ENVS" | tr '\r\n' '  ')"
+          IMAGE_VERSION="$(printf '%s' "${ImageVersion:-unknown}" | tr '\r\n' '  ')"
+          COMPILER_VERSION=""
+          if [[ "$EXTRA_OS" == "linux" ]]; then
+            raw_compiler_version="$("${CXX:-clang++}" --version 2>/dev/null || clang++ --version 2>/dev/null || g++ --version 2>/dev/null || echo unknown)"
+            IFS= read -r COMPILER_VERSION <<< "$raw_compiler_version" || true
+            COMPILER_VERSION="${COMPILER_VERSION//$'\r'/}"
+          fi
+          "$PYTHON_BIN" build_tooling/compute_cpp_hash.py \
+            --mode cpp-tests \
+            --key-prefix "$KEY_PREFIX" \
+            --extra "schema=v1" \
+            --extra "os=$EXTRA_OS" \
+            --extra "distro=$EXTRA_DISTRO" \
+            --extra "preset=$EXTRA_PRESET" \
+            --extra "debug_info_mode=$EXTRA_DEBUG_INFO_MODE" \
+            --extra "matrix_envs=$EXTRA_MATRIX_ENVS" \
+            --extra "bench_mode=$EXTRA_BENCH_MODE" \
+            --extra "container_image=$EXTRA_CONTAINER_IMAGE" \
+            --extra "compiler_version=$COMPILER_VERSION" \
+            --extra "pinned_cmake_version=$EXTRA_PINNED_CMAKE_VERSION" \
+            --extra "macosx_deployment_target=$EXTRA_MACOSX_DEPLOYMENT_TARGET" \
+            --extra "image_version=$IMAGE_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "cache_enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cpp-tests pass-sentinel cache
+        id: restore_cpp_tests_cache
+        if: steps.cpp_tests_key.outputs.cache_enabled == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cpp_tests_passed_cache
+          key: ${{ steps.cpp_tests_key.outputs.cache_key }}
+
+      - name: Verify cpp-tests pass-sentinel stamp
+        id: verify_cpp_tests_cache
+        if: steps.restore_cpp_tests_cache.outputs.cache-hit == 'true'
+        env:
+          EXPECTED_CPP_HASH: ${{ steps.cpp_tests_key.outputs.cpp_hash }}
+        run: |
+          set -euo pipefail
+          if "$PYTHON_BIN" build_tooling/compute_cpp_hash.py --verify-stamp .cpp_tests_passed_cache/stamp.json --expected-hash "$EXPECTED_CPP_HASH"; then
+            echo "PREBUILT_CACHE_HIT=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::cpp-tests pass-sentinel invalid; falling back to full C++ test run"
+            rm -rf .cpp_tests_passed_cache
+          fi
+
       - name: Init submodules
+        if: env.PREBUILT_CACHE_HIT != 'true'
         run: |
           git config --global --add safe.directory /__w/ArcticDB/ArcticDB
           # Do not pass --depth 1: vcpkg needs full git history to resolve cpp/vcpkg.json's builtin-baseline.
           git submodule update --init --recursive --jobs 8
 
       - name: Configure sccache
+        if: env.PREBUILT_CACHE_HIT != 'true'
         uses: ./.github/actions/setup_sccache
         with:
           version: "0.10.0"
 
       - name: Setup macOS build environment
-        if: matrix.os == 'macos'
+        if: matrix.os == 'macos' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           brew install mono
           brew install bison   # required by thrift pulled via vcpkg
@@ -125,7 +292,7 @@ jobs:
           which openssl
 
       - name: Windows Pagefile
-        if: matrix.os == 'windows'
+        if: matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true'
         uses: al-cheb/configure-pagefile-action@v1.3
         with:
           minimum-size: 2GB
@@ -134,6 +301,7 @@ jobs:
         continue-on-error: true
 
       - name: Extra envs
+        if: env.PREBUILT_CACHE_HIT != 'true'
         # This has to come after msvc-dev-cmd to overwrite the bad VCPKG_ROOT it sets
         run: |
           HOME=~ . build_tooling/vcpkg_caching.sh # Linux build-python-wheels needs another call in CIBW
@@ -152,7 +320,7 @@ jobs:
       # ========================= Leader steps =========================
       # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
       - name: Remove GitHub default packages (manylinux) # To save space
-        if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux'
+        if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           avail=$(df -BG --output=avail / | tail -1 | tr -dc '0-9' || true)
           echo "Available disk space on /: ${avail}G"
@@ -163,15 +331,15 @@ jobs:
         continue-on-error: true
 
       - name: Remove GitHub default packages (Base Runner)
-        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux'
+        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
         uses: ./.github/actions/free_disk_space_if_low
 
       - name: Find and remove ccache # See PR: #945
-        if: matrix.os == 'windows'
+        if: matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true'
         run: rm $(which ccache) || true
 
       - name: Prepare C++ compilation env
-        if: inputs.job_type != 'build-python-wheels'
+        if: inputs.job_type != 'build-python-wheels' && env.PREBUILT_CACHE_HIT != 'true'
         run: . build_tooling/prep_cpp_build.sh # Also applies to Windows
 
       # Unpinned: builds use the runner image's MSVC, as this install fails intermittently (#3185). If an image update
@@ -183,7 +351,7 @@ jobs:
       #     choco install -y -f visualstudio2022buildtools --version=117.11.4 --params "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --installChannelUri https://aka.ms/vs/17/release/390666095_1317821361/channel"
 
       - name: Enable Windows compiler commands
-        if: matrix.os == 'windows'
+        if: matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true'
         uses: TheMrMilchmann/setup-msvc-dev@v3
         with:
           arch: x64
@@ -194,13 +362,14 @@ jobs:
       # release list, even on a tool cache hit, and that query intermittently fails (#3413).
       - name: Check for pinned cmake
         id: cmake_check
+        if: env.PREBUILT_CACHE_HIT != 'true'
         run: |
           if [[ "$(cmake --version 2>/dev/null | head -n1)" == "cmake version $PINNED_CMAKE_VERSION" ]]; then
             echo "found=true" | tee -a "$GITHUB_OUTPUT"
           fi
 
       - name: Setup cmake
-        if: steps.cmake_check.outputs.found != 'true'
+        if: env.PREBUILT_CACHE_HIT != 'true' && steps.cmake_check.outputs.found != 'true'
         uses: jwlawson/actions-setup-cmake@v2
         with:
           # Pin to a known-good release. CMake 4.4.0 made -Werror=<category> validation
@@ -211,6 +380,7 @@ jobs:
           cmake-version: ${{ env.PINNED_CMAKE_VERSION }}
 
       - name: Use cmake
+        if: env.PREBUILT_CACHE_HIT != 'true'
         run: cmake --version
 
       - name: Force vcpkg to use the pinned CMake (macOS)
@@ -219,7 +389,7 @@ jobs:
         # above - so PATH ordering alone is not enough. 4.4.0's stricter -Werror=<category>
         # validation breaks the vcpkg `benchmark` port. Point Homebrew's cmake at the pinned
         # one so port builds use 3.31.6 too. Remove once the pin above is dropped.
-        if: matrix.os == 'macos'
+        if: matrix.os == 'macos' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           set -euo pipefail
 
@@ -259,11 +429,11 @@ jobs:
       # toolset on PATH. This only surfaced once VCPKG_ROOT stopped being corrupted, which had been disabling the
       # block by accident.
       - name: Use the MSVC toolset msvc-dev-cmd already set up
-        if: matrix.os == 'windows' && inputs.job_type != 'build-python-wheels'
+        if: matrix.os == 'windows' && inputs.job_type != 'build-python-wheels' && env.PREBUILT_CACHE_HIT != 'true'
         run: printf '%s\n' CC=cl.exe CXX=cl.exe | tee -a $GITHUB_ENV
 
       - name: CMake configure
-        if: inputs.job_type != 'build-python-wheels'
+        if: inputs.job_type != 'build-python-wheels' && env.PREBUILT_CACHE_HIT != 'true'
         # We are pinning the version to 10.6 because >= 10.7, use node20 which is not supported in the container
         # Omit buildPreset so non-sanitizer cpp-tests skip building the unused arcticdb_ext module.
         uses: lukka/run-cmake@v10.6
@@ -280,15 +450,15 @@ jobs:
             }}
 
       - name: Compile C++ core library only
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: cd cpp; cmake --build --preset $ARCTIC_CMAKE_PRESET --target arcticdb_core_static -j $CMAKE_BUILD_PARALLEL_LEVEL
 
       - name: Compile Python extension for sanitizer tests
-        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER != ''
+        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER != '' && env.PREBUILT_CACHE_HIT != 'true'
         run: cd cpp; cmake --build --preset "$ARCTIC_CMAKE_PRESET" --target arcticdb_ext -j "$CMAKE_BUILD_PARALLEL_LEVEL"
 
       - name: Upload vcpkg assets to S3 cache
-        if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux'
+        if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
         run: bash build_tooling/vcpkg_upload_assets.sh
         continue-on-error: true
 
@@ -296,7 +466,7 @@ jobs:
       # (via date::locate_zone) can't resolve named timezones without it. pyarrow's helper
       # downloads it to %USERPROFILE%\Downloads\tzdata, where the date library looks.
       - name: Windows tzdata cache
-        if: inputs.job_type == 'cpp-tests' && matrix.os == 'windows'
+        if: inputs.job_type == 'cpp-tests' && matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true'
         id: tzdata-cache
         uses: actions/cache@v4
         with:
@@ -304,17 +474,17 @@ jobs:
           key: windows-tzdata-v1 # bump manually to pick up a new IANA tzdata release
 
       - name: Download Windows timezone data for the C++ tests
-        if: inputs.job_type == 'cpp-tests' && matrix.os == 'windows' && steps.tzdata-cache.outputs.cache-hit != 'true'
+        if: inputs.job_type == 'cpp-tests' && matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true' && steps.tzdata-cache.outputs.cache-hit != 'true'
         run: |
           python -m pip install --retries 3 --timeout 180 pyarrow
           python -c "from pyarrow.util import download_tzdata_on_windows; download_tzdata_on_windows()"
 
       - name: Compile C++ rapidcheck tests
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: cd cpp; cmake --build --preset $ARCTIC_CMAKE_PRESET --target arcticdb_rapidcheck_tests -j $CMAKE_BUILD_PARALLEL_LEVEL
 
       - name: C++ Rapidcheck
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/arcticdb_rapidcheck_tests
 
       - name: Collect arcticdb_rapidcheck_tests binary on failure
@@ -325,18 +495,18 @@ jobs:
           path: cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/arcticdb_rapidcheck_tests*
 
       - name: Clean up rapidcheck test binaries only
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           # Only delete the test binary and object files, NOT CMake files or vcpkg installation
           rm -f cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/arcticdb_rapidcheck_tests
           find cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/CMakeFiles -name "*rapidcheck*.o" -delete 2>/dev/null || true
 
       - name: Compile C++ unit tests
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: cd cpp; cmake --build --preset $ARCTIC_CMAKE_PRESET --target test_unit_arcticdb -j $CMAKE_BUILD_PARALLEL_LEVEL
 
       - name: C++ unit tests
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           repo_root="$(pwd)"
           cd "cpp/out/${ARCTIC_CMAKE_PRESET}-build"
@@ -357,7 +527,7 @@ jobs:
           path: cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/test_unit_arcticdb*
 
       - name: Clean up unit test binaries only
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           # Only delete the test binary and output files, NOT CMake configuration files
           rm -f "cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/test_unit_arcticdb"
@@ -366,11 +536,11 @@ jobs:
 
       # We don't do anything with the benchmarks automatically yet, but check that they at least compile and run.
       - name: Compile C++ Benchmarks
-        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER == ''
+        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER == '' && env.PREBUILT_CACHE_HIT != 'true'
         run: cd cpp; cmake --build --preset $ARCTIC_CMAKE_PRESET --target benchmarks -j $CMAKE_BUILD_PARALLEL_LEVEL
 
       - name: Run C++ Benchmarks
-        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER == ''
+        if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER == '' && env.PREBUILT_CACHE_HIT != 'true'
         # Nothing consumes the timings, this only checks the benchmarks still run, so pull requests use two
         # iterations rather than 20. Two and not one: a benchmark that reuses data by accident passes the first
         # pass and fails or crashes on the second, which is exactly what this step is here to catch. 20 iterations
@@ -392,11 +562,43 @@ jobs:
           BENCH_MIN_TIME: ${{ github.event_name == 'pull_request' && '2x' || '20x' }}
 
       - name: Clean up benchmark binaries only
-        if: inputs.job_type == 'cpp-tests'
+        if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           # Only delete the benchmark binary and object files, NOT CMake configuration files
           rm -f cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks
           find cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/CMakeFiles -name "*benchmark*.o" -delete 2>/dev/null || true
+
+      - name: Write cpp-tests pass-sentinel stamp
+        if: >-
+          inputs.job_type == 'cpp-tests' &&
+          steps.cpp_tests_key.outputs.cache_enabled == 'true' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        env:
+          CPP_HASH: ${{ steps.cpp_tests_key.outputs.cpp_hash }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" build_tooling/compute_cpp_hash.py \
+            --write-stamp .cpp_tests_passed_cache/stamp.json \
+            --expected-hash "$CPP_HASH" \
+            --commit "$COMMIT_SHA" \
+            --run-id "$RUN_ID"
+
+      - name: Save cpp-tests pass-sentinel cache
+        if: >-
+          inputs.job_type == 'cpp-tests' &&
+          steps.cpp_tests_key.outputs.cache_enabled == 'true' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .cpp_tests_passed_cache
+          key: ${{ steps.cpp_tests_key.outputs.cache_key }}
 
       # After CMake compile step
       - name: Link built extension and install test dependencies
@@ -571,21 +773,15 @@ jobs:
 
       # ========================= build-python-wheels (CIBW) steps =========================
       - name: Get CIBuildWheel image & metadata
-        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux'
+        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
             docker login ghcr.io -u token -p "${{secrets.GITHUB_TOKEN}}"
             docker pull "${{inputs.cibw_image_tag}}"
             docker inspect --type=image "${{inputs.cibw_image_tag}}" \
               --format='manylinux_image={{index .Config.Labels "io.arcticdb.base"}}' | tee -a $GITHUB_ENV
 
-      - name: Select Python
-        if: inputs.job_type == 'build-python-wheels'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-
       - name: Build wheel
-        if: inputs.job_type == 'build-python-wheels'
+        if: inputs.job_type == 'build-python-wheels' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           python -m pip install cibuildwheel==${{inputs.cibw_version}} --retries 3 --timeout 180
           python -m cibuildwheel
@@ -600,13 +796,54 @@ jobs:
           CXX_COMPILER_LAUNCHER: sccache
 
       - name: Upload vcpkg assets to S3 cache
-        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux'
+        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
           # setup.py copies vcpkg downloads to /host/tmp/vcpkg_downloads inside the
           # CIBW container, which is /tmp/vcpkg_downloads on the host.
           bash build_tooling/vcpkg_upload_assets.sh /tmp/vcpkg_downloads
           sudo rm -rf /tmp/vcpkg_downloads
         continue-on-error: true
+
+      - name: Stage wheel for prebuilt cache
+        id: stage_prebuilt_wheel
+        if: >-
+          inputs.job_type == 'build-python-wheels' &&
+          steps.prebuilt_key.outputs.cache_enabled == 'true' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        env:
+          EXPECTED_PY3: ${{ inputs.python3 }}
+          EXPECTED_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          if ! "$PYTHON_BIN" build_tooling/repack_wheel.py \
+            --cached-wheel-dir wheelhouse \
+            --python-src python \
+            --expected-py3 "$EXPECTED_PY3" \
+            --expected-os "$EXPECTED_OS" \
+            --verify-only; then
+            echo "::warning::Freshly built wheel failed pre-cache verification; skipping prebuilt wheel cache save"
+            exit 0
+          fi
+          shopt -s nullglob
+          wheels=(wheelhouse/*.whl)
+          rm -rf .prebuilt_wheel_cache
+          mkdir -p .prebuilt_wheel_cache
+          cp -p "${wheels[0]}" .prebuilt_wheel_cache/
+          ls -lh .prebuilt_wheel_cache/
+          echo "staged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save prebuilt wheel cache
+        if: >-
+          steps.stage_prebuilt_wheel.outputs.staged == 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .prebuilt_wheel_cache
+          key: ${{ steps.prebuilt_key.outputs.cache_key }}
 
       - name: Store wheel artifact
         if: inputs.job_type == 'build-python-wheels'
@@ -732,7 +969,7 @@ jobs:
       # ========================= Common =========================
       - name: Show sccache stats
         # Linux wheel builds print stats inside the cibuildwheel container via setup.py.
-        if: always() && !cancelled() && (inputs.job_type == 'cpp-tests' || matrix.os != 'linux')
+        if: always() && !cancelled() && (inputs.job_type == 'cpp-tests' || matrix.os != 'linux') && env.PREBUILT_CACHE_HIT != 'true'
         run: sccache --show-stats || true
 
       - name: Disk usage

@@ -52,6 +52,11 @@ on:
         required: false
         default: false
         type: boolean
+      bypass_prebuilt_cache:
+        description: Bypass prebuilt extension/wheel cache and force full C++ compile
+        required: false
+        default: false
+        type: boolean
 run-name: Building ${{github.ref_name}} on ${{github.event_name}} by ${{github.actor}}
 # Keep scheduled persistent-storage runs and manual dispatches in their own groups so master pushes don't abort them,
 # while still cancelling superseded PR and non-tag branch pushes.
@@ -313,6 +318,7 @@ jobs:
       job_type: cpp-tests
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{needs.common_config.outputs.linux_matrix}}
+      use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
 
   build-python-wheels-linux:
     # Then use the cached compilation artifacts to build other python versions concurrently in cibuildwheels
@@ -358,6 +364,7 @@ jobs:
       version_cache_full_test: ${{inputs.version_cache_full_test || false}}
       serial_admission_test: true
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
+      use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
 
 
   cpp-test-windows:
@@ -371,6 +378,7 @@ jobs:
       job_type: cpp-tests
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{needs.common_config.outputs.windows_matrix}}
+      use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
 
   cpp-test-macos:
     needs: [detect_changes, common_config]
@@ -383,6 +391,7 @@ jobs:
       job_type: cpp-tests
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{needs.common_config.outputs.macos_matrix}}
+      use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
 
   build-python-wheels-windows:
     needs: [common_config, storage_type]
@@ -412,6 +421,7 @@ jobs:
       # The version cache reload interval is OS independent, so the cp311 NoCache variant runs on Linux only
       version_cache_test: false
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
+      use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
 
   persistent_storage_verify_linux:
     needs: [common_config, build-python-wheels-linux, storage_type]
@@ -485,6 +495,7 @@ jobs:
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
       # The version cache reload interval is OS independent, so the cp311 NoCache variant runs on Linux only
       version_cache_test: false
+      use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
 
   persistent_storage_verify_macos:
     needs: [common_config, build-python-wheels-macos, storage_type]

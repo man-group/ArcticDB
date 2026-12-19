@@ -5,11 +5,13 @@ on:
       - ".github/scripts/**"
       - ".github/workflows/test_ci_scripts.yml"
       - "build_tooling/**"
+      - "setup.py"
   push:
     branches: [master]
     paths:
       - ".github/scripts/**"
       - "build_tooling/**"
+      - "setup.py"
 
 permissions:
   contents: read

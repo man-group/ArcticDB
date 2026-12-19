@@ -23,6 +23,7 @@ on:
       run_enable_logging:        {required: false, type: boolean, default: false, description: Enable debug logging}
       run_commandline:           {required: false, type: string,  default: '',    description: Run custom commandline before tests}
       run_custom_pytest_command: {required: false, type: string,  default: '',    description: Run custom pytest command or additional arguments}
+      bypass_prebuilt_cache:     {required: false, type: boolean, default: false, description: Bypass prebuilt extension cache and force full C++ compile}
 
 jobs:
   detect_changes:
@@ -39,6 +40,7 @@ jobs:
       preset:                    linux-conda-release
       hypothesis_profile:        ci_linux
       run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
+      use_prebuilt_cache:        ${{ !inputs.bypass_prebuilt_cache }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -54,6 +56,7 @@ jobs:
       platform:                  linux_aarch64
       preset:                    linux-conda-release
       run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
+      use_prebuilt_cache:        ${{ !inputs.bypass_prebuilt_cache }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -72,6 +75,7 @@ jobs:
       install_mongodb:           false # MongoDB is not available for macOS arm64
       free_disk_space:           false # Do not clean on macOS 
       run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
+      use_prebuilt_cache:        ${{ !inputs.bypass_prebuilt_cache }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -89,6 +93,7 @@ jobs:
       install_mongodb:           false
       free_disk_space:           false
       run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
+      use_prebuilt_cache:        ${{ !inputs.bypass_prebuilt_cache }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
