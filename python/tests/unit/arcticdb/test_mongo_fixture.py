@@ -18,7 +18,12 @@ from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 import arcticdb.storage_fixtures.mongo as mongo_mod
 import arcticdb.storage_fixtures.utils as utils_mod
 from arcticdb.storage_fixtures.api import StorageFixture
-from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer, MongoDatabase
+from arcticdb.storage_fixtures.mongo import (
+    ExternalMongoDBServer,
+    ManagedMongoDBServer,
+    MongoDatabase,
+    auto_detect_server,
+)
 from arcticdb.storage_fixtures.utils import ExceptionInCleanUpWarning, GracefulProcessUtils, get_ephemeral_port
 
 
@@ -253,3 +258,24 @@ def test_mongo_database_exit_releases_native_clients_even_if_slow_cleanup_raises
     assert retained_ac._library_manager is None
     assert retained_lib.version_store is None
     assert retained_lib._library is None
+
+
+def test_mongo_database_generates_unique_uuid_names_without_listing_databases():
+    fake_client = mock.MagicMock()
+    db_a = MongoDatabase("mongodb://127.0.0.1:27017", client=fake_client)
+    db_b = MongoDatabase("mongodb://127.0.0.1:27017", client=fake_client)
+    assert db_a.prefix != db_b.prefix
+    assert db_a.prefix.startswith("MongoFixture")
+    assert len("arcticc_" + db_a.prefix[:-1]) < 64
+    fake_client.list_database_names.assert_not_called()
+
+
+def test_auto_detect_server_honors_arcticdb_mongo_uri(monkeypatch):
+    monkeypatch.setenv("ARCTICDB_MONGO_URI", "mongodb://127.0.0.1:27099")
+    server = auto_detect_server()
+    assert isinstance(server, ExternalMongoDBServer)
+    assert server.mongo_uri == "mongodb://127.0.0.1:27099"
+
+    monkeypatch.setenv("ARCTICDB_MONGO_URI", "http://127.0.0.1:27099")
+    with pytest.raises(ValueError, match="ARCTICDB_MONGO_URI must start with 'mongodb://'"):
+        auto_detect_server()

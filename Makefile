@@ -65,7 +65,7 @@ _VENV_PIP := $(VENV_DIR)/$(VENV_NAME)/bin/pip
 .PHONY: help setup protoc venv activate lint lint-check tidy tidy-diff \
         build build-debug configure configure-debug \
         test-cpp test-cpp-debug test-cpp-rapidcheck test-cpp-rapidcheck-debug symlink symlink-debug \
-        test-py build-and-test-py build-and-test-py-debug \
+        test-py test-py-warm build-and-test-py build-and-test-py-debug \
         wheel bench-cpp bench-cpp-build bench-py install-editable \
         conda-env conda-protoc conda-configure conda-build conda-test-cpp conda-test-py conda-build-and-test-py \
         conda-shell
@@ -258,6 +258,10 @@ _TEST_TARGET = $(if $(FILE),$(patsubst python/%,%,$(FILE)),tests/$(TYPE))
 test-py: ## Run Python tests (TYPE=unit|integration|..., FILE= path, WORKERS=auto|N|0, ARGS= extra pytest args)
 	cd python && $(_LMDB_FLAGS_ENV) $(_EXTENDED_MARKS_ENV) \
 		$(_VENV_PYTHON) -m pytest $(_PYTEST_XDIST_ARGS) $(_TEST_TARGET) $(ARGS)
+
+test-py-warm: ## Run Python tests via warm pytest forkserver daemon (Unix only; TYPE=, FILE=, ARGS=)
+	cd python && $(_LMDB_FLAGS_ENV) $(_EXTENDED_MARKS_ENV) \
+		$(_VENV_PYTHON) ../build_tooling/warm_pytest.py run -- $(_TEST_TARGET) $(ARGS)
 
 build-and-test-py: build ## Release build + symlink + run Python tests
 	$(MAKE) test-py

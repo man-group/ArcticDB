@@ -10,10 +10,12 @@
 #include <arcticdb/python/python_gil_hooks.hpp>
 #include <arcticdb/python/python_write_handlers.hpp>
 #include <arcticdb/util/global_lifetimes.hpp>
+#include <arcticdb/util/test/gtest_shard_config.hpp>
 #include <pybind11/pybind11.h> // Must not directly include Python.h on Windows
 
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
+    arcticdb::test::configure_sharded_test_threadpools();
     Py_Initialize();
     arcticdb::register_python_gil_hooks();
     arcticdb::register_python_object_tensor_writer();

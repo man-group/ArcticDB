@@ -143,11 +143,16 @@ def test_racing_list_and_delete_nfs(nfs_backed_s3_storage, lib_name):
 
 
 @pytest.fixture(scope="session", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
-def s3_storage_dots_in_path(request):
+def s3_storage_dots_in_path(_shared_http_moto_s3_server, request):
     prefix = "some_path/.thing_with_a_dot/even.more.dots/end"
 
     with request.param(
-        use_ssl=False, ssl_test_support=False, bucket_versioning=False, default_prefix=prefix, use_raw_prefix=True
+        use_ssl=False,
+        ssl_test_support=False,
+        bucket_versioning=False,
+        default_prefix=prefix,
+        use_raw_prefix=True,
+        shared_server=_shared_http_moto_s3_server,
     ) as f:
         with f.create_fixture() as g:
             yield g

@@ -15,6 +15,7 @@
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/config_common.hpp>
+#include <arcticdb/util/test/gtest_shard_config.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
@@ -339,6 +340,26 @@ TEST(Async, DefaultThreadCounts) {
         ScopedConfig io_config({{"VersionStore.NumIOThreads", std::nullopt}});
         ASSERT_EQ(arcticdb::async::get_default_io_count(5), 7);
     }
+}
+
+TEST(Async, ShardedThreadCounts) {
+    ASSERT_EQ(arcticdb::test::parse_env_int64(nullptr), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64(""), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64("abc"), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64("8x"), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64("8"), std::optional<int64_t>(8));
+
+    const auto [cpu_12_8, io_12_8] = arcticdb::test::sharded_thread_counts(12, 8);
+    ASSERT_EQ(cpu_12_8, 2);
+    ASSERT_EQ(io_12_8, 3);
+
+    const auto [cpu_32_8, io_32_8] = arcticdb::test::sharded_thread_counts(32, 8);
+    ASSERT_EQ(cpu_32_8, 4);
+    ASSERT_EQ(io_32_8, 6);
+
+    const auto [cpu_0_4, io_0_4] = arcticdb::test::sharded_thread_counts(0, 4);
+    ASSERT_EQ(cpu_0_4, 4);
+    ASSERT_EQ(io_0_4, 6);
 }
 
 TEST(Async, IsInitialized) {

@@ -8,9 +8,11 @@
 
 #include <gtest/gtest.h>
 #include <arcticdb/util/global_lifetimes.hpp>
+#include <arcticdb/util/test/gtest_shard_config.hpp>
 
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
+    arcticdb::test::configure_sharded_test_threadpools();
     auto res = RUN_ALL_TESTS();
     arcticdb::shutdown_globals();
     return res;

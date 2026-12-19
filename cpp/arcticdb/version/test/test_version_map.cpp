@@ -17,7 +17,6 @@
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/version/test/version_store_test_common.hpp>
 #include <arcticdb/util/collection_utils.hpp>
-#include <lmdb.h>
 
 namespace arcticdb {
 
@@ -49,11 +48,6 @@ using ::testing::UnorderedElementsAre;
 struct VersionMapStore : TestStore {
   protected:
     std::string get_name() override { return "version_map"; }
-
-  private:
-    // StressTestWrite exercises VersionMap sequential write throughput over 999 versions, not LMDB fsync
-    // durability. Declared as a member so it is active before TestStore::SetUp() opens LMDB and restored afterwards.
-    ScopedConfig extra_lmdb_flags_{"LMDBStorage.ExtraFlags", static_cast<int64_t>(MDB_NOSYNC | MDB_NOMETASYNC)};
 };
 
 TEST(VersionMap, Basic) {

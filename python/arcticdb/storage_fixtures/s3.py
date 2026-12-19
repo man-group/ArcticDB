@@ -26,7 +26,7 @@ import random
 from datetime import datetime
 
 import requests
-from typing import Optional, Any, Dict, Type
+from typing import Optional, Any, Dict, List, Type
 
 from werkzeug.serving import DechunkedInput, ThreadedWSGIServer, WSGIRequestHandler
 from werkzeug.exceptions import ClientDisconnected
@@ -1085,7 +1085,6 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
     _s3_admin: Any
     _iam_admin: Any = None
     _bucket_id = 0
-    _live_buckets: List[S3Bucket] = []
     _server_target = staticmethod(run_s3_server)
     _server_type = "S3"
 
@@ -1101,6 +1100,7 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         native_config: Optional[NativeVariantStorage] = None,
         _test_only_is_nfs_layout: bool = False,
         port: int = 0,
+        shared_server: Optional["MotoS3StorageFixtureFactory"] = None,
     ):
         super().__init__(native_config)
         self.http_protocol = "https" if use_ssl else "http"
@@ -1112,17 +1112,23 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         self.use_internal_client_wrapper_for_testing = use_internal_client_wrapper_for_testing
         self._test_only_is_nfs_layout = _test_only_is_nfs_layout
         self._requested_port = port
+        self._shared_server = shared_server
+        self._owns_server = shared_server is None
         self.port = port
         self.endpoint = f"{self.http_protocol}://{self.host}:{port}" if port else ""
         self._iam_endpoint = self.endpoint
         self._p = None
         self.working_dir = None
+        self._live_buckets: List[S3Bucket] = []
+        self._bucket_id = 0
         # This is needed because we might have multiple factory instances in the same test run
         # and we need to make sure the bucket names are unique
         # set the unique_id to the current UNIX timestamp to avoid conflicts
         self.unique_id = str(int(time.time()))
 
     def bucket_name(self, bucket_type="s3"):
+        if self._shared_server is not None:
+            return self._shared_server.bucket_name(bucket_type)
         # We need to increment the bucket_id for each new bucket
         self._bucket_id += 1
         # We need the unique_id because we have tests that are creating the factory directly
@@ -1187,15 +1193,59 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
             self.endpoint + "/whoami", self._server_type
         ), f"The server has not identified as {self._server_type}"
 
+    def _attach_shared_server(self):
+        shared = self._shared_server
+        assert shared is not None
+        assert self._requested_port == 0, "Shared Moto server cannot honor an explicit port"
+        assert (
+            shared.http_protocol == self.http_protocol
+        ), f"Shared moto server protocol mismatch: {shared.http_protocol} != {self.http_protocol}"
+        assert (
+            shared._server_type == self._server_type
+        ), f"Shared moto server type mismatch: {shared._server_type} != {self._server_type}"
+        assert shared._p is not None and shared._p.is_alive(), "Shared moto server process is not running"
+
+        self.ssl = self.http_protocol == "https"
+        if self.ssl_test_support:
+            if shared.ssl_test_support and shared.client_cert_file:
+                self.ca = shared.ca
+                self.key_file = shared.key_file
+                self.cert_file = shared.cert_file
+                self.client_cert_file = shared.client_cert_file
+                self.client_cert_dir = shared.client_cert_dir
+            else:
+                self.working_dir = mkdtemp(suffix=type(self).__name__)
+                self.ca, self.key_file, self.cert_file, self.client_cert_file = get_ca_cert_for_testing(
+                    self.working_dir
+                )
+                self.client_cert_dir = self.working_dir
+        else:
+            self.ca = ""
+            self.key_file = ""
+            self.cert_file = ""
+            self.client_cert_file = ""
+            self.client_cert_dir = shared.client_cert_dir
+
+        self._p = shared._p
+        self.port = shared.port
+        self.endpoint = shared.endpoint
+        self._iam_endpoint = shared._iam_endpoint
+        self._live_buckets = shared._live_buckets
+
     def _cleanup_server(self):
-        if self._p is not None:
+        if self._owns_server and self._p is not None:
             GracefulProcessUtils.terminate(self._p)
-            self._p = None
+        self._p = None
         if self.working_dir is not None:
             safer_rmtree(self, self.working_dir)
             self.working_dir = None
 
     def _safe_enter(self):
+        if self._shared_server is not None:
+            self._attach_shared_server()
+            self._s3_admin = self._boto(service="s3", key=self.default_key)
+            return self
+
         last_error = None
         for i in range(5):  # Retry startup if the spawned moto process dies transiently under load
             try:
@@ -1228,6 +1278,7 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
 
     @enforcing_permissions.setter
     def enforcing_permissions(self, enforcing: bool):
+        assert self._owns_server, "Cannot toggle Moto global auth enforcement on a shared server"
         # Inspired by https://github.com/getmoto/moto/blob/master/tests/test_s3/test_s3_auth.py
         if enforcing == self._enforcing_permissions:
             return
@@ -1288,7 +1339,11 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
             try:
                 self._s3_admin.delete_bucket(Bucket=b.bucket)
             except botocore.exceptions.ClientError as e:
-                if e.response["Error"]["Code"] != "NoSuchBucket":
+                code = e.response["Error"]["Code"]
+                if code == "BucketNotEmpty":
+                    b.get_boto_bucket().objects.all().delete()
+                    self._s3_admin.delete_bucket(Bucket=b.bucket)
+                elif code != "NoSuchBucket":
                     raise e
         else:
             try:

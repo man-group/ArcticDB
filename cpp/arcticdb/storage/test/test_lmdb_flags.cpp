@@ -59,6 +59,15 @@ TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
     }
 }
 
+TEST(LmdbFlags, TestLibraryDefaultsToNoSyncWithoutLeakingConfig) {
+    ASSERT_EQ(as::lmdb::lmdb_extra_env_flags(), 0U);
+    auto lib = ac::test_library("lmdb_flags_default_nosync");
+    ASSERT_NE(lib, nullptr);
+    // Scoped default must not leak into subsequent tests such as DefaultsToNoExtraFlags.
+    ASSERT_EQ(as::lmdb::lmdb_extra_env_flags(), 0U);
+    lib->cleanup();
+}
+
 } // namespace
 
 namespace {

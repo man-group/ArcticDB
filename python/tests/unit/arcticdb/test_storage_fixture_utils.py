@@ -23,9 +23,10 @@ import arcticdb.storage_fixtures.mongo as mongo_mod
 import arcticdb.storage_fixtures.utils as utils_mod
 from arcticdb.adapters.lmdb_library_adapter import LMDBLibraryAdapter
 from arcticdb.encoding_version import EncodingVersion
-from arcticdb.storage_fixtures.azure import AzuriteStorageFixtureFactory
+from arcticdb.storage_fixtures.azure import AzuriteStorageFixtureFactory, parse_azurite_endpoint
 from arcticdb.storage_fixtures.lmdb import LmdbStorageFixture
 from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer
+from arcticdb.storage_fixtures.s3 import MotoS3StorageFixtureFactory
 from arcticdb.storage_fixtures.utils import (
     GracefulProcessUtils,
     ephemeral_port_lock,
@@ -439,3 +440,109 @@ def test_arctic_client_lmdb_map_size_100gb_fixture(arctic_client_lmdb_map_size_1
     assert arctic_client_lmdb_map_size_100gb.get_uri().endswith("?map_size=100GB")
     assert arctic_client_lmdb_map_size_100gb.get_uri().count("?") == 1
     assert arctic_client_lmdb_map_size_100gb._library_adapter._query_params.map_size == 100_000_000_000
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("http://127.0.0.1:10000", ("http", "127.0.0.1", 10000, "http://127.0.0.1:10000")),
+        ("http://127.0.0.1:10000/", ("http", "127.0.0.1", 10000, "http://127.0.0.1:10000")),
+        ("  https://127.0.0.1:10443  ", ("https", "127.0.0.1", 10443, "https://127.0.0.1:10443")),
+        ("http://localhost", ("http", "localhost", 80, "http://localhost:80")),
+        ("https://localhost", ("https", "localhost", 443, "https://localhost:443")),
+    ],
+)
+def test_parse_azurite_endpoint_valid(raw, expected):
+    assert parse_azurite_endpoint(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        "127.0.0.1:10000",
+        "ftp://127.0.0.1:10000",
+        "http://:10000",
+        "http://user:pass@127.0.0.1:10000",
+        "http://127.0.0.1:10000/devstoreaccount1",
+        "http://127.0.0.1:10000?foo=bar",
+        "http://127.0.0.1:10000#frag",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:notaport",
+    ],
+)
+def test_parse_azurite_endpoint_invalid(bad):
+    with pytest.raises(ValueError):
+        parse_azurite_endpoint(bad)
+
+
+def test_azurite_factory_reuses_external_endpoint_for_matching_scheme(monkeypatch, tmp_path):
+    spawned = []
+    terminated = []
+    monkeypatch.setenv("ARCTICDB_AZURITE_ENDPOINT", "http://127.0.0.1:10000/")
+    monkeypatch.setattr(azure_mod, "get_config_int", lambda _k: None)
+    monkeypatch.setattr(azure_mod, "set_config_int", lambda _k, _v: None)
+    monkeypatch.setattr(azure_mod, "unset_config_int", lambda _k: None)
+    monkeypatch.setattr(AzuriteStorageFixtureFactory, "is_azurite", lambda self, url, timeout=60: True)
+    monkeypatch.setattr(
+        GracefulProcessUtils,
+        "start_on_port_with_retry",
+        staticmethod(lambda **kwargs: (spawned.append(kwargs) or mock.MagicMock(), 20001)),
+    )
+    monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(terminated.append))
+
+    http_dir = tmp_path / "ext_http"
+    http_dir.mkdir()
+    with AzuriteStorageFixtureFactory(working_dir=str(http_dir), use_ssl=False, ssl_test_support=False) as factory:
+        assert factory.host == "127.0.0.1"
+        assert factory.port == 10000
+        assert factory.endpoint_root == "http://127.0.0.1:10000"
+        assert factory._p is None
+    assert spawned == []
+    assert terminated == []
+
+    # An HTTPS fixture must not silently reuse an HTTP external endpoint; it still spawns HTTPS Azurite.
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/azurite" if name == "azurite" else None)
+    https_dir = tmp_path / "ext_https"
+    https_dir.mkdir()
+    with AzuriteStorageFixtureFactory(working_dir=str(https_dir), use_ssl=True, ssl_test_support=False) as factory:
+        assert factory.port == 20001
+        assert factory.endpoint_root == "https://127.0.0.1:20001"
+    assert len(spawned) == 1
+    assert len(terminated) == 1
+
+
+def test_moto_shared_server_reuses_process_and_keeps_buckets_unique(monkeypatch):
+    fake_proc = mock.MagicMock()
+    fake_proc.is_alive.return_value = True
+    terminated = []
+    monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(terminated.append))
+
+    owner = MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False)
+    owner._p = fake_proc
+    owner.port = 54321
+    owner.endpoint = "http://127.0.0.1:54321"
+    owner._iam_endpoint = owner.endpoint
+    owner.client_cert_dir = ""
+
+    child_a = MotoS3StorageFixtureFactory(
+        use_ssl=False, ssl_test_support=False, bucket_versioning=False, shared_server=owner
+    )
+    child_b = MotoS3StorageFixtureFactory(
+        use_ssl=False, ssl_test_support=False, bucket_versioning=False, shared_server=owner
+    )
+    monkeypatch.setattr(child_a, "_boto", lambda **kwargs: mock.MagicMock())
+    monkeypatch.setattr(child_b, "_boto", lambda **kwargs: mock.MagicMock())
+
+    with child_a as a, child_b as b:
+        assert a.endpoint == owner.endpoint
+        assert b.endpoint == owner.endpoint
+        assert a._live_buckets is owner._live_buckets
+        assert b._live_buckets is owner._live_buckets
+        names = {a.bucket_name("s3"), b.bucket_name("s3"), owner.bucket_name("s3")}
+        assert len(names) == 3
+
+    # Exiting child factories must not terminate the shared server process.
+    assert terminated == []
+    assert owner._p is fake_proc

@@ -404,11 +404,21 @@ def s3_library_factory(s3_storage, lib_name):
     return f
 
 
+@pytest.fixture(scope="session")
+def _shared_http_moto_s3_server() -> Generator[MotoS3StorageFixtureFactory, None, None]:
+    with MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False) as server:
+        yield server
+
+
 # ssl is enabled by default to maximize test coverage as ssl is enabled most of the times in real world
 @pytest.fixture(scope="session")
-def s3_storage_factory() -> Generator[MotoS3StorageFixtureFactory, None, None]:
+def s3_storage_factory(request) -> Generator[MotoS3StorageFixtureFactory, None, None]:
+    shared = None if SSL_TEST_SUPPORTED else request.getfixturevalue("_shared_http_moto_s3_server")
     with MotoS3StorageFixtureFactory(
-        use_ssl=SSL_TEST_SUPPORTED, ssl_test_support=SSL_TEST_SUPPORTED, bucket_versioning=False
+        use_ssl=SSL_TEST_SUPPORTED,
+        ssl_test_support=SSL_TEST_SUPPORTED,
+        bucket_versioning=False,
+        shared_server=shared,
     ) as f:
         yield f
 
@@ -422,7 +432,9 @@ def gcp_storage_factory() -> Generator[MotoGcpS3StorageFixtureFactory, None, Non
 
 
 @pytest.fixture(scope="session")
-def wrapped_s3_storage_factory() -> Generator[MotoS3StorageFixtureFactory, None, None]:
+def wrapped_s3_storage_factory(
+    _shared_http_moto_s3_server,
+) -> Generator[MotoS3StorageFixtureFactory, None, None]:
     with MotoS3StorageFixtureFactory(
         use_ssl=False,
         ssl_test_support=False,
@@ -430,26 +442,47 @@ def wrapped_s3_storage_factory() -> Generator[MotoS3StorageFixtureFactory, None,
         native_config=NativeVariantStorage(
             NativeS3Settings(AWSAuthMethod.DISABLED, "", True)
         ),  # True: use_internal_client_wrapper_for_testing
+        shared_server=_shared_http_moto_s3_server,
     ) as f:
         yield f
 
 
 @pytest.fixture(scope="session")
-def s3_no_ssl_storage_factory() -> Generator[MotoS3StorageFixtureFactory, None, None]:
-    with MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=SSL_TEST_SUPPORTED, bucket_versioning=False) as f:
+def s3_no_ssl_storage_factory(
+    _shared_http_moto_s3_server,
+) -> Generator[MotoS3StorageFixtureFactory, None, None]:
+    with MotoS3StorageFixtureFactory(
+        use_ssl=False,
+        ssl_test_support=SSL_TEST_SUPPORTED,
+        bucket_versioning=False,
+        shared_server=_shared_http_moto_s3_server,
+    ) as f:
         yield f
 
 
 @pytest.fixture(scope="session")
-def s3_ssl_disabled_storage_factory() -> Generator[MotoS3StorageFixtureFactory, None, None]:
-    with MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False) as f:
+def s3_ssl_disabled_storage_factory(
+    _shared_http_moto_s3_server,
+) -> Generator[MotoS3StorageFixtureFactory, None, None]:
+    with MotoS3StorageFixtureFactory(
+        use_ssl=False,
+        ssl_test_support=False,
+        bucket_versioning=False,
+        shared_server=_shared_http_moto_s3_server,
+    ) as f:
         yield f
 
 
 @pytest.fixture(scope="session")
-def nfs_backed_s3_storage_factory() -> Generator[MotoNfsBackedS3StorageFixtureFactory, None, None]:
+def nfs_backed_s3_storage_factory(
+    _shared_http_moto_s3_server,
+) -> Generator[MotoNfsBackedS3StorageFixtureFactory, None, None]:
     with MotoNfsBackedS3StorageFixtureFactory(
-        use_ssl=False, ssl_test_support=False, bucket_versioning=False, _test_only_is_nfs_layout=True
+        use_ssl=False,
+        ssl_test_support=False,
+        bucket_versioning=False,
+        _test_only_is_nfs_layout=True,
+        shared_server=_shared_http_moto_s3_server,
     ) as f:
         yield f
 
@@ -460,9 +493,13 @@ def test_prefix():
 
 
 @pytest.fixture(scope="function", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
-def s3_and_nfs_storage_bucket(test_prefix, request):
+def s3_and_nfs_storage_bucket(test_prefix, _shared_http_moto_s3_server, request):
     with request.param(
-        use_ssl=False, ssl_test_support=False, bucket_versioning=False, default_prefix=test_prefix
+        use_ssl=False,
+        ssl_test_support=False,
+        bucket_versioning=False,
+        default_prefix=test_prefix,
+        shared_server=_shared_http_moto_s3_server,
     ) as factory:
         with factory.create_fixture() as bucket:
             yield bucket

@@ -10,9 +10,11 @@ import gc
 import logging
 import os
 import tempfile
-import time
+import uuid
 import weakref
 from typing import TYPE_CHECKING, Optional
+
+import requests
 
 from .api import *
 from .utils import GracefulProcessUtils, handle_cleanup_exception, safer_rmtree
@@ -85,12 +87,7 @@ class MongoDatabase(StorageFixture):
         self.mongo_uri = mongo_uri
         self.client = client or get_mongo_client(mongo_uri)
         if not name:
-            while True:
-                logger.debug("Searching for new name")
-                name = f"MongoFixture{int(time.time() * 1e6)}"
-                if name not in self.client.list_database_names():
-                    break
-                time.sleep(0.01)
+            name = f"MongoFixture{uuid.uuid4().hex[:16]}"
         self.prefix = name + "."
 
         PrefixingLibraryAdapterDecorator.ensure_registered()
@@ -237,8 +234,6 @@ class ManagedMongoDBServer(StorageFixtureFactory):
 
 
 def is_mongo_host_running(host):
-    import requests
-
     try:
         res = requests.get(f"http://{host}")
     except requests.exceptions.ConnectionError:
@@ -247,8 +242,14 @@ def is_mongo_host_running(host):
 
 
 def auto_detect_server():
-    """Use the Server specified by the CI_MONGO_HOST env var. If not set, try localhost before falling back to starting
-    a dedicated instance on a random port."""
+    """Use ARCTICDB_MONGO_URI if set, else CI_MONGO_HOST, else localhost:27017, before falling back to starting
+    a dedicated managed instance on a random port."""
+    explicit_uri = os.getenv("ARCTICDB_MONGO_URI", "").strip()
+    if explicit_uri:
+        if not explicit_uri.startswith("mongodb://"):
+            raise ValueError(f"ARCTICDB_MONGO_URI must start with 'mongodb://', got {explicit_uri!r}")
+        return ExternalMongoDBServer(explicit_uri)
+
     CI_MONGO_HOST = "CI_MONGO_HOST"
     mongo_host = os.getenv(CI_MONGO_HOST)
     if mongo_host:

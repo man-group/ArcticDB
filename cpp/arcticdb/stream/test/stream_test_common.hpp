@@ -9,7 +9,9 @@
 #pragma once
 
 #include <concepts>
+#include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/test/gtest.hpp>
+#include <arcticdb/util/test/gtest_shard_config.hpp>
 #include <arcticdb/util/test/gtest_utils.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_writer.hpp>
@@ -24,7 +26,10 @@
 
 #include <folly/gen/Base.h>
 #include <folly/futures/Future.h>
+#include <cstdlib>
 #include <filesystem>
+#include <lmdb.h>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -320,6 +325,14 @@ inline std::shared_ptr<storage::Library> test_library_from_config(
     auto vs_cfg = lib_cfg.lib_desc().has_version()
                           ? storage::LibraryDescriptor::VariantStoreConfig{lib_cfg.lib_desc().version()}
                           : std::monostate{};
+    // Avoid per-commit fsync overhead for disposable test libraries unless explicitly overridden.
+    std::optional<ScopedConfig> default_lmdb_flags;
+    if (!ConfigsMap::instance()->get_int("LMDBStorage.ExtraFlags").has_value()) {
+        const auto env_flags = arcticdb::test::parse_env_int64(std::getenv("ARCTICDB_LMDBStorage_ExtraFlags_int"));
+        default_lmdb_flags.emplace(
+                "LMDBStorage.ExtraFlags", env_flags.value_or(static_cast<int64_t>(MDB_NOSYNC | MDB_NOMETASYNC))
+        );
+    }
     return std::make_shared<storage::Library>(
             lib_path,
             storage::create_storages(lib_path, storage::OpenMode::DELETE, storage_cfg, storage::NativeVariantStorage()),

@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <unordered_set>
 #include <future>
 #include <chrono>
@@ -27,8 +28,12 @@ using pointer_set = std::unordered_set<typename MemoryChunk::pointer>;
 // We limit the number of concurrent threads to 8 to avoid the slab allocator poor performance with large amounts of
 // threads:
 // https://manwiki.maninvestments.com/display/AlphaTech/Slab+Allocator+poor+multi-threaded+performance+with+aggressive+allocations
-static size_t num_threads = std::min(std::thread::hardware_concurrency() - 1, 8u);
-std::size_t const num_blocks_per_thread = 10000;
+static size_t num_threads =
+        std::clamp<size_t>(std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1, 1, 8);
+// 2,000 blocks/thread x 10 rounds still exhausts the full slab under multi-threaded CAS contention and checks ABA
+// reuse across cycles without spending ~30s in Debug on 120M redundant benchmark iterations.
+std::size_t const num_blocks_per_thread = 2000;
+constexpr unsigned int kStressRounds = 10;
 
 template<typename MemoryChunk>
 static pointer_set<MemoryChunk> call_alloc(MemoryChunk& mc, std::size_t n, int64_t& execution_time_ms) {
@@ -105,8 +110,7 @@ TEST(SlabAlloc, CacheLine128) {
     SKIP_WIN("Slab allocator not supported");
     SlabAllocator<int, 128> mc128{num_blocks_per_thread * num_threads};
     std::cout << "BEGIN: mc128 tests\n";
-    for (size_t i = 0; i < 5; i++)
-        run_test(mc128, 100);
+    run_test(mc128, kStressRounds);
     std::cout << "END:   mc128 tests\n\n";
 }
 
@@ -114,8 +118,7 @@ TEST(SlabAlloc, CacheLine32) {
     SKIP_WIN("Slab allocator not supported");
     SlabAllocator<int, 32> mc32{num_blocks_per_thread * num_threads};
     std::cout << "BEGIN: mc32 tests\n";
-    for (size_t i = 0; i < 5; i++)
-        run_test(mc32, 100);
+    run_test(mc32, kStressRounds);
     std::cout << "END:   mc32 tests\n";
 }
 
@@ -123,8 +126,7 @@ TEST(SlabAlloc, PageSizeMem) {
     SKIP_WIN("Slab allocator not supported");
     SlabAllocator<std::byte[4096], 128> mc_page{num_blocks_per_thread * num_threads};
     std::cout << "BEGIN: mc_page tests\n";
-    for (size_t i = 0; i < 5; i++)
-        run_test(mc_page, 100);
+    run_test(mc_page, kStressRounds);
     std::cout << "END:   mc_page tests\n\n";
 }
 

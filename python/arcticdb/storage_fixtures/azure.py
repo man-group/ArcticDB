@@ -14,8 +14,9 @@ import stat
 import tempfile
 import uuid
 import requests
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Optional, Tuple, Union
 from tempfile import mkdtemp
+from urllib.parse import urlsplit
 
 from arcticdb.util.logger import get_logger
 from arcticdb_ext import get_config_int, set_config_int, unset_config_int
@@ -43,6 +44,38 @@ def new_container_name() -> str:
     # xdist workers are separate processes with no shared uniqueness counter, so two of them creating a fixture
     # within one clock tick (~15.6ms on Windows) get the same name and the second create_container() gets a 409.
     return f"container{uuid.uuid4().hex}"
+
+
+def _validated_azurite_port(parsed, raw: str) -> int:
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"ARCTICDB_AZURITE_ENDPOINT has an invalid port: {raw!r}") from exc
+    if port is None:
+        return 443 if parsed.scheme == "https" else 80
+    if not (1 <= port <= 65535):
+        raise ValueError(f"ARCTICDB_AZURITE_ENDPOINT port out of range: {port}")
+    return port
+
+
+def parse_azurite_endpoint(endpoint: str) -> Tuple[str, str, int, str]:
+    """Validate and normalize an external Azurite endpoint URL such as 'http://127.0.0.1:10000'."""
+    raw = endpoint.strip()
+    if not raw:
+        raise ValueError("ARCTICDB_AZURITE_ENDPOINT must not be empty")
+    parsed = urlsplit(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"ARCTICDB_AZURITE_ENDPOINT must use http or https scheme, got {raw!r}")
+    if not parsed.hostname:
+        raise ValueError(f"ARCTICDB_AZURITE_ENDPOINT is missing a hostname: {raw!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"ARCTICDB_AZURITE_ENDPOINT must not include credentials: {raw!r}")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError(f"ARCTICDB_AZURITE_ENDPOINT must be a bare scheme://host[:port] URL, got {raw!r}")
+    port = _validated_azurite_port(parsed, raw)
+    host = parsed.hostname
+    url_host = f"[{host}]" if ":" in host else host
+    return parsed.scheme, host, port, f"{parsed.scheme}://{url_host}:{port}"
 
 
 class AzureContainer(StorageFixture):
@@ -207,6 +240,26 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
     def __str__(self):
         return f"AzuriteStorageFixtureFactory[port={self.port},dir={self.working_dir}]"
 
+    def _try_attach_external_endpoint(self) -> bool:
+        external_endpoint = os.getenv("ARCTICDB_AZURITE_ENDPOINT", "").strip()
+        if (
+            not external_endpoint
+            or self._requested_port is not None
+            or (self.http_protocol == "https" and self.ssl_test_support)
+        ):
+            return False
+        scheme, host, port, endpoint_root = parse_azurite_endpoint(external_endpoint)
+        if scheme != self.http_protocol:
+            return False
+        self.host = host
+        self.port = port
+        self.endpoint_root = endpoint_root
+        self._p = None
+        assert self.is_azurite(
+            self.endpoint_root, timeout=10
+        ), f"ARCTICDB_AZURITE_ENDPOINT is not reachable as Azurite: {self.endpoint_root}"
+        return True
+
     def _safe_enter(self):
         # The Azure C++ SDK pools connections. Azurite is node, which closes an idle connection after 5s, and
         # reusing one it has already closed blocks the next request for seconds - ~2 minutes with several in
@@ -225,6 +278,9 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             self.cert_file = ""
             self.client_cert_file = ""
             self.client_cert_dir = ""
+
+        if self._try_attach_external_endpoint():
+            return self
 
         azurite_bin = shutil.which("azurite")
         assert azurite_bin, "azurite executable not found on PATH"
@@ -264,7 +320,7 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
 
     def is_azurite(self, url: str, timeout: int = 60):
         try:
-            response = requests.get(url, timeout=timeout)
+            response = requests.get(url, timeout=timeout, verify=False if url.startswith("https://") else True)
             headers = response.headers
 
             # Check for Azurite-specific headers
