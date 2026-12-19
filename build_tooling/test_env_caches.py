@@ -800,15 +800,19 @@ def test_setup_cmake_env_args_and_parallel_compile_proto(monkeypatch, tmp_path):
 
     monkeypatch.setenv("ARCTICDB_VCPKG_INSTALLED_DIR", installed_dir)
     monkeypatch.setenv("ARCTICDB_VCPKG_MANIFEST_INSTALL", "OFF")
+    monkeypatch.setenv("ARCTICDB_VCPKG_APPLOCAL_DEPS", "OFF")
     monkeypatch.setenv("ARCTICDB_DEBUG_INFO_MODE", "NONE")
     assert setup_mod._cmake_env_args() == [
         f"-DVCPKG_INSTALLED_DIR={installed_dir}",
         "-DVCPKG_MANIFEST_INSTALL=OFF",
+        "-DVCPKG_APPLOCAL_DEPS=OFF",
         "-DARCTICDB_DEBUG_INFO_MODE=NONE",
     ]
 
     monkeypatch.delenv("ARCTICDB_VCPKG_MANIFEST_INSTALL", raising=False)
+    monkeypatch.delenv("ARCTICDB_VCPKG_APPLOCAL_DEPS", raising=False)
     assert "-DVCPKG_MANIFEST_INSTALL=OFF" not in setup_mod._cmake_env_args()
+    assert "-DVCPKG_APPLOCAL_DEPS=OFF" not in setup_mod._cmake_env_args()
 
     # Verify CompileProto.run deduplicates proto_vers preserving order, fans out across threads,
     # and passes distinct output dirs.

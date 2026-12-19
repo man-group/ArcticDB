@@ -556,6 +556,20 @@ do_restore() {
     echo "vcpkg_installed cache restored cleanly to ${HOST_DIR} (CMake dir: ${CMAKE_DIR})"
     emit_env "VCPKG_CACHE_HIT" "true"
     emit_env "ARCTICDB_VCPKG_MANIFEST_INSTALL" "OFF"
+    if is_windows_target "$OS_NAME"; then
+        # Static triplets (x64-windows-static-msvc) ship no runtime DLLs; disabling VCPKG_APPLOCAL_DEPS
+        # avoids vcpkg.cmake invoking an unbootstrapped vcpkg.exe z-applocal POST_BUILD hook.
+        local has_dlls=""
+        if [[ -d "$HOST_DIR/$TRIPLET/bin" ]]; then
+            has_dlls="$(find "$HOST_DIR/$TRIPLET/bin" -maxdepth 1 \( -name '*.dll' -o -name '*.DLL' \) 2>/dev/null | head -n 1 || true)"
+        fi
+        if [[ -z "$has_dlls" && -d "$HOST_DIR/$TRIPLET/debug/bin" ]]; then
+            has_dlls="$(find "$HOST_DIR/$TRIPLET/debug/bin" -maxdepth 1 \( -name '*.dll' -o -name '*.DLL' \) 2>/dev/null | head -n 1 || true)"
+        fi
+        if [[ -z "$has_dlls" ]]; then
+            emit_env "ARCTICDB_VCPKG_APPLOCAL_DEPS" "OFF"
+        fi
+    fi
     emit_env "ARCTICDB_VCPKG_INSTALLED_DIR" "$CMAKE_DIR"
     emit_env "VCPKG_CACHE_HOST_DIR" "$HOST_DIR"
     emit_env "VCPKG_CACHE_TRIPLET" "$TRIPLET"

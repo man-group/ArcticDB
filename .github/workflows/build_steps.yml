@@ -73,7 +73,7 @@ jobs:
         VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
         ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_MANIFEST_INSTALL
-        VCPKG_CACHE_HIT ARCTICDB_VCPKG_PACKAGES_DIR
+        ARCTICDB_VCPKG_APPLOCAL_DEPS VCPKG_CACHE_HIT ARCTICDB_VCPKG_PACKAGES_DIR
         SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_REGION SCCACHE_S3_USE_SSL
         X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS ARCTICDB_DEBUG_INFO_MODE
       # Only release tags archive unstripped Linux debug symbols (arcticdb_ext.gz) for GitHub Releases.
@@ -521,12 +521,13 @@ jobs:
           configurePreset: ${{env.ARCTIC_CMAKE_PRESET}}
           configurePresetAdditionalArgs: >-
             ${{
-              format('[{0}{1}''-DVCPKG_INSTALL_OPTIONS=--clean-after-build''{2}{3}{4}{5}]',
+              format('[{0}{1}''-DVCPKG_INSTALL_OPTIONS=--clean-after-build''{2}{3}{4}{5}{6}]',
                 matrix.cmake_extra_args,
                 matrix.cmake_extra_args != '' && ', ' || '',
                 inputs.job_type == 'cpp-tests' && ', ''-DTEST=ON'', ''-DARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=ON''' || '',
                 env.ARCTICDB_VCPKG_INSTALLED_DIR != '' && format(', ''-DVCPKG_INSTALLED_DIR={0}''', env.ARCTICDB_VCPKG_INSTALLED_DIR) || '',
                 env.ARCTICDB_VCPKG_MANIFEST_INSTALL != '' && format(', ''-DVCPKG_MANIFEST_INSTALL={0}''', env.ARCTICDB_VCPKG_MANIFEST_INSTALL) || '',
+                env.ARCTICDB_VCPKG_APPLOCAL_DEPS != '' && format(', ''-DVCPKG_APPLOCAL_DEPS={0}''', env.ARCTICDB_VCPKG_APPLOCAL_DEPS) || '',
                 (inputs.job_type == 'cpp-tests' && matrix.os == 'windows') && ', ''-DARCTICDB_THIN_ARCHIVES=ON''' || ''
               )
             }}

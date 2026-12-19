@@ -274,6 +274,7 @@ def _cmake_env_args():
     for env_name, cmake_var in (
         ("ARCTICDB_VCPKG_INSTALLED_DIR", "VCPKG_INSTALLED_DIR"),
         ("ARCTICDB_VCPKG_MANIFEST_INSTALL", "VCPKG_MANIFEST_INSTALL"),
+        ("ARCTICDB_VCPKG_APPLOCAL_DEPS", "VCPKG_APPLOCAL_DEPS"),
         ("ARCTICDB_DEBUG_INFO_MODE", "ARCTICDB_DEBUG_INFO_MODE"),
     ):
         value = os.getenv(env_name)
