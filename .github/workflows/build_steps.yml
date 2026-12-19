@@ -701,8 +701,9 @@ jobs:
       run: {shell: bash}
     services: ${{matrix.test_services}}
     env:
-      SCCACHE_GHA_ENABLED: "true"
       AZURITE_VERSION: "3.36.0"
+      # Put Windows pytest temp/LMDB dirs on the faster D: NVMe SSD instead of the C: OS disk.
+      PARALLEL_TEST_ROOT: ${{ matrix.os == 'windows' && 'D:/temp/parallel_test' || '/tmp/parallel_test' }}
       python_impl_name: ${{needs.compile.outputs.python_impl_name}}
       distinguishing_name: ${{matrix.os}}-${{needs.compile.outputs.python_impl_name}}-${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
@@ -714,7 +715,7 @@ jobs:
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
           Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe"
           Set-MpPreference -DisableRealtimeMonitoring $true
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
@@ -791,7 +792,7 @@ jobs:
         with:
           timeout_minutes: 10
           max_attempts: 3
-          command: npm install -g azurite@${{env.AZURITE_VERSION}}
+          command: npm install -g --no-audit --no-fund azurite@${{env.AZURITE_VERSION}}
 
       # No job containers on hosted Windows/macOS runners, so reuse shared cached Azurite setup.
       # On macOS, AZURE_TESTS_MARK skips all parametrized Azurite tests; only integration has unmarked azurite tests.
@@ -922,10 +923,10 @@ jobs:
           ARCTICDB_LMDBSTORAGE_WARNIFOPENED_STR: all
           ARCTICDB_PYTEST_INFER_STRING: ${{ matrix.infer_string_id == '-inferstr' && '1' || '0' }}
           # Extra flags for mdb_env_open (see LMDBStorage.ExtraFlags in docs/mkdocs/docs/runtime_config.md).
-          # MDB_NOSYNC | MDB_NOMETASYNC (0x50000): skip the fsync per LMDB commit; the Windows unit jobs are ~3x
-          # faster and durability is irrelevant on CI. Not MDB_WRITEMAP, which makes Windows allocate the whole
-          # map_size per library on disk.
-          ARCTICDB_LMDBStorage_ExtraFlags_int: ${{ matrix.os == 'windows' && '327680' || '0' }}
+          # MDB_NOSYNC | MDB_NOMETASYNC (0x50000): skip per-commit fsync on all OSes (durability is irrelevant
+          # for ephemeral CI DBs; avoids F_FULLFSYNC on macOS APFS, fdatasync on Linux, FlushFileBuffers on Windows).
+          # Avoid MDB_WRITEMAP on Windows (combined with MDB_NOSYNC, a full disk is not reported and pages drop silently).
+          ARCTICDB_LMDBStorage_ExtraFlags_int: '327680'
           # Attach env/meta-page diagnostics to LMDB corruption-type errors. Off by default in the library (it reads
           # data.mdb's meta pages by byte offset); on here, where those errors are what we are chasing.
           ARCTICDB_LMDBStorage_Diagnostics_int: '1'

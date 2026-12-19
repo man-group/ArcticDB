@@ -88,6 +88,11 @@ jobs:
           ARCTICDB_USING_CONDA: 1
           ARCTIC_CMAKE_PRESET: ${{inputs.preset}}
           CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
+          # Conda CI only uploads python/arcticdb_ext*, never arcticdb_ext.gz.
+          ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: 'OFF'
+          # Conda CI only uploads python/arcticdb_ext*, never arcticdb_core_static.a, so Linux thin archives are safe
+          # (kept OFF in linux-conda-* presets for external C++ consumers per #3030).
+          ARCTICDB_THIN_ARCHIVES: ${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
 
       - name: Check the extension does not link against Homebrew
         if: runner.os == 'macOS'
@@ -198,6 +203,8 @@ jobs:
           cmake --preset ${{inputs.preset}} -DTEST=ON
         env:
           ARCTICDB_USING_CONDA: 1
+          # C++ tests link and run in-place without distributing arcticdb_core_static.a.
+          ARCTICDB_THIN_ARCHIVES: ${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
 
       - name: Build C++ Tests
         run: |
@@ -381,8 +388,8 @@ jobs:
           NODE_OPTIONS: --openssl-legacy-provider
           ARCTICDB_WARN_ON_WRITING_EMPTY_DATAFRAME: 0
           ARCTICDB_LMDBSTORAGE_WARNIFOPENED_STR: all
-          # MDB_NOSYNC | MDB_NOMETASYNC (0x50000): skip per-commit fsync on Windows CI (~3x faster LMDB tests).
-          ARCTICDB_LMDBStorage_ExtraFlags_int: ${{ runner.os == 'Windows' && '327680' || '0' }}
+          # MDB_NOSYNC | MDB_NOMETASYNC (0x50000): skip per-commit fsync on all OSes (durability is irrelevant on CI).
+          ARCTICDB_LMDBStorage_ExtraFlags_int: '327680'
 
       - name: Upload pytest results
         if: always()

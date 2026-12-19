@@ -42,6 +42,12 @@ class Results:
         return f"Options: {self.options}\nIteration: {self.iteration}\n# staged chunks: {self.number_staged_chunks}\ntotal rows finalized: {self.total_rows_finalized}\ntime for finalization (s): {self.finalization_time}"
 
 
+@pytest.fixture
+def lmdb_map_size() -> str:
+    # Staged finalization writes multi-GB data, exceeding LmdbStorageFixture's 128MB default.
+    return "100GB"
+
+
 # Peaks at several GB: keep it in the shared stress_heavy xdist_group so that only one such test runs at a
 # time under -n 4 (see PYTEST_XDIST_MODE in .github/workflows/build_steps.yml).
 @pytest.mark.xdist_group(name="stress_heavy")

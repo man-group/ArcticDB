@@ -24,7 +24,6 @@ from arcticdb.exceptions import (
 from arcticdb_ext.version_store import AtomKey, RefKey
 from arcticdb.toolbox.library_tool import LibraryTool
 
-import time
 import pytest
 import pandas as pd
 from datetime import datetime, date, timedelta
@@ -1611,11 +1610,8 @@ def test_read_batch_mixed_with_snapshots(arctic_library):
         return symbol_name, dataframe
 
     lib = arctic_library
-    version_write_times = []
 
     for version in range(num_versions):
-        version_write_times.append(pd.Timestamp.now())
-        time.sleep(1)
         for sym in range(num_symbols):
             symbol, df = dataframe_and_symbol(version, sym)
             lib.write(symbol, df)

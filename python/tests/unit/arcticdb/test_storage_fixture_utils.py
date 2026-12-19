@@ -21,7 +21,10 @@ import requests
 import arcticdb.storage_fixtures.azure as azure_mod
 import arcticdb.storage_fixtures.mongo as mongo_mod
 import arcticdb.storage_fixtures.utils as utils_mod
+from arcticdb.adapters.lmdb_library_adapter import LMDBLibraryAdapter
+from arcticdb.encoding_version import EncodingVersion
 from arcticdb.storage_fixtures.azure import AzuriteStorageFixtureFactory
+from arcticdb.storage_fixtures.lmdb import LmdbStorageFixture
 from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer
 from arcticdb.storage_fixtures.utils import (
     GracefulProcessUtils,
@@ -407,3 +410,32 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
         assert len(terminated) == 1
 
     assert len(terminated) == 2
+
+
+def test_lmdb_storage_fixture_uri_map_size(tmp_path):
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    with LmdbStorageFixture(default_dir) as fixture:
+        assert fixture.arctic_uri == f"lmdb://{default_dir}?map_size=128MB"
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size == 128_000_000
+
+    custom_dir = tmp_path / "custom"
+    custom_dir.mkdir()
+    with LmdbStorageFixture(custom_dir, map_size="1GB") as fixture:
+        assert fixture.arctic_uri == f"lmdb://{custom_dir}?map_size=1GB"
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size == 1_000_000_000
+
+    unset_dir = tmp_path / "unset"
+    unset_dir.mkdir()
+    with LmdbStorageFixture(unset_dir, map_size=None) as fixture:
+        assert fixture.arctic_uri == f"lmdb://{unset_dir}"
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size is None
+
+
+def test_arctic_client_lmdb_map_size_100gb_fixture(arctic_client_lmdb_map_size_100gb):
+    assert arctic_client_lmdb_map_size_100gb.get_uri().endswith("?map_size=100GB")
+    assert arctic_client_lmdb_map_size_100gb.get_uri().count("?") == 1
+    assert arctic_client_lmdb_map_size_100gb._library_adapter._query_params.map_size == 100_000_000_000

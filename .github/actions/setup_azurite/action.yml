@@ -28,7 +28,7 @@ runs:
         timeout_minutes: 10
         max_attempts: 3
         shell: bash
-        command: npm install -g --prefix "$HOME/azurite" "azurite@${{ inputs.version }}"
+        command: npm install -g --no-audit --no-fund --prefix "$HOME/azurite" "azurite@${{ inputs.version }}"
 
     - name: Add Azurite to PATH
       shell: bash
