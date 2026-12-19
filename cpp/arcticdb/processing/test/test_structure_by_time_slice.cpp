@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/entity/key.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/processing/clause_utils.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;
@@ -20,7 +22,7 @@ std::vector<RangesAndKey> generate_ranges_and_keys(
                     AtomKeyBuilder()
                             .start_index(time_range.first)
                             .end_index(time_range.second)
-                            .build<KeyType::TABLE_DATA>("t")
+                            .build<entity::KeyType::TABLE_DATA>("t")
             );
             current_col_range = ColRange{current_col_range.second, current_col_range.second + 1};
         }

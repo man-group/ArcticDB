@@ -7,7 +7,7 @@
  */
 
 #include <arcticdb/codec/codec.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/rename_columns.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 #include <fmt/ranges.h>

@@ -14,11 +14,13 @@
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
 #include <arcticdb/pipeline/value.hpp>
+#include <arcticdb/processing/clauses/date_range.hpp>
+#include <arcticdb/processing/clauses/filter.hpp>
+#include <arcticdb/processing/clauses/row_range.hpp>
+#include <arcticdb/stream/index.hpp>
 #include <arcticdb/log/log.hpp>
-#include <arcticdb/stream/stream_utils.hpp>
 
 #include <algorithm>
-#include <iterator>
 #include <unordered_set>
 
 namespace arcticdb {

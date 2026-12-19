@@ -209,7 +209,7 @@ Key methods: `set_segments()`, `set_row_ranges()`, `set_col_ranges()`, `set_atom
 ### Location
 
 `MergeUpdateClause` is declared in `cpp/arcticdb/processing/clause.hpp` and implemented in
-`cpp/arcticdb/processing/clause_merge_update.cpp`. The row-range insert path is in
+`cpp/arcticdb/processing/clauses/merge_update.cpp`. The row-range insert path is in
 `cpp/arcticdb/version/version_core.cpp` (`write_inserted_row_range_data`,
 `create_segment_for_merge_update_row_range_insert`).
 

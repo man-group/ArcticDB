@@ -43,7 +43,13 @@
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/decode_path_data.hpp>
 #include <arcticdb/util/format_date.hpp>
-#include <arcticdb/processing/clause_merge_update.hpp>
+#include <arcticdb/processing/clauses/compact_data.hpp>
+#include <arcticdb/processing/clauses/merge.hpp>
+#include <arcticdb/processing/clauses/merge_update.hpp>
+#include <arcticdb/processing/clauses/sort.hpp>
+#include <arcticdb/processing/clauses/remove_column.hpp>
+#include <arcticdb/processing/clauses/rename_columns.hpp>
+#include <arcticdb/processing/clauses/write.hpp>
 #include <arcticdb/util/type_handler.hpp>
 #include <functional>
 #include <iterator>

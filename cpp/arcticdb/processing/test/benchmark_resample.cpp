@@ -14,7 +14,7 @@
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
-#include <arcticdb/processing/clause_resample.hpp>
+#include <arcticdb/processing/clauses/resample.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;

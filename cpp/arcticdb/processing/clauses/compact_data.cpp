@@ -6,8 +6,6 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <arcticdb/processing/clause.hpp>
-
 #include <cstdint>
 #include <set>
 
@@ -17,6 +15,7 @@
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
+#include <arcticdb/processing/clauses/compact_data.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb {

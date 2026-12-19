@@ -10,6 +10,9 @@
 
 #include <arcticdb/pipeline/column_stats_filter.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/date_range.hpp>
+#include <arcticdb/processing/clauses/filter.hpp>
+#include <arcticdb/processing/clauses/row_range.hpp>
 #include <arcticdb/processing/expression_context.hpp>
 #include <arcticdb/processing/test/ast_test_helpers.hpp>
 

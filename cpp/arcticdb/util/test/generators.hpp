@@ -9,11 +9,10 @@
 #pragma once
 
 #include <arcticdb/pipeline/input_frame.hpp>
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/resample.hpp>
 #include <arcticdb/processing/sorted_aggregation.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/segment_aggregator.hpp>
-#include <arcticdb/processing/clause_resample.hpp>
 
 namespace arcticdb {
 

@@ -2,6 +2,7 @@
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/processing/aggregation_interface.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
+#include <arcticdb/processing/clauses/stats_generation.hpp>
 #include <arcticdb/entity/timeseries_descriptor.hpp>
 #include <arcticdb/entity/type_utils.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>

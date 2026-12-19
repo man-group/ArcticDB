@@ -9,11 +9,11 @@
 #include <gtest/gtest.h>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clauses/write.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/version/admission_handler.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
-#include <ranges>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;

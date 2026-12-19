@@ -17,6 +17,19 @@
 #include <arcticdb/stream/merge.hpp>
 
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/stream/aggregator.hpp>
+#include <arcticdb/processing/clauses/aggregation.hpp>
+#include <arcticdb/processing/clauses/concat.hpp>
+#include <arcticdb/processing/clauses/date_range.hpp>
+#include <arcticdb/processing/clauses/filter.hpp>
+#include <arcticdb/processing/clauses/merge.hpp>
+#include <arcticdb/processing/clauses/project.hpp>
+#include <arcticdb/processing/clauses/remove_column.hpp>
+#include <arcticdb/processing/clauses/row_range.hpp>
+#include <arcticdb/processing/clauses/split.hpp>
+#include <arcticdb/processing/clauses/sort.hpp>
+#include <arcticdb/processing/clauses/stats_generation.hpp>
+#include <arcticdb/processing/clauses/write.hpp>
 
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>

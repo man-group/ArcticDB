@@ -354,8 +354,23 @@ set(arcticdb_srcs
         processing/bucketizer.hpp
         processing/clause.hpp
         processing/clause_utils.hpp
-        processing/clause_merge_update.hpp
-        processing/clause_resample.hpp
+        processing/clauses/aggregation.hpp
+        processing/clauses/compact_data.hpp
+        processing/clauses/concat.hpp
+        processing/clauses/date_range.hpp
+        processing/clauses/filter.hpp
+        processing/clauses/merge.hpp
+        processing/clauses/merge_update.hpp
+        processing/clauses/partition.hpp
+        processing/clauses/project.hpp
+        processing/clauses/remove_column.hpp
+        processing/clauses/rename_columns.hpp
+        processing/clauses/resample.hpp
+        processing/clauses/row_range.hpp
+        processing/clauses/sort.hpp
+        processing/clauses/split.hpp
+        processing/clauses/stats_generation.hpp
+        processing/clauses/write.hpp
         processing/named_aggregator.hpp
         processing/schema_combine.hpp
         processing/expression_context.hpp
@@ -587,10 +602,10 @@ set(arcticdb_srcs
         processing/processing_unit.cpp
         processing/aggregation_utils.cpp
         processing/clause.cpp
-        processing/clause_compact_data.cpp
-        processing/clause_merge_update.cpp
-        processing/clause_rename_columns.cpp
-        processing/clause_resample.cpp
+        processing/clauses/compact_data.cpp
+        processing/clauses/merge_update.cpp
+        processing/clauses/rename_columns.cpp
+        processing/clauses/resample.cpp
         processing/clause_utils.cpp
         processing/schema_combine.cpp
         processing/component_manager.cpp
