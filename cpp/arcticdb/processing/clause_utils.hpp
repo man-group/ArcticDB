@@ -14,16 +14,14 @@
 #include <unordered_set>
 
 #include <arcticdb/entity/stream_descriptor.hpp>
-#include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/pipeline/ranges_and_key.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
-#include <arcticdb/processing/schema_combine.hpp>
-#include <arcticdb/processing/sorted_aggregation.hpp>
+#include <arcticdb/entity/frame_schema.hpp> // every Clause class requires this.
 
 namespace arcticdb {
 
 using RangesAndKey = pipelines::RangesAndKey;
-using SliceAndKey = pipelines::SliceAndKey;
 
 enum class ProcessingStructure {
     ROW_SLICE,
@@ -103,50 +101,6 @@ requires util::any_of<T, RangesAndKey, RangesAndEntity>
 std::vector<std::vector<size_t>> structure_by_row_slice(std::vector<T>& ranges);
 
 std::vector<std::vector<size_t>> structure_by_time_slice(std::span<RangesAndKey> ranges);
-
-template<ResampleBoundary closed_boundary>
-bool index_range_outside_bucket_range(
-        timestamp start_index, timestamp end_index, const std::vector<timestamp>& bucket_boundaries
-) {
-    if constexpr (closed_boundary == ResampleBoundary::LEFT) {
-        return start_index >= bucket_boundaries.back() || end_index < bucket_boundaries.front();
-    } else {
-        // closed_boundary == ResampleBoundary::RIGHT
-        return start_index > bucket_boundaries.back() || end_index <= bucket_boundaries.front();
-    }
-}
-
-// Advances the bucket boundary iterator to the end of the last bucket that includes a value from a row slice with the
-// given last index value
-template<ResampleBoundary closed_boundary>
-void advance_boundary_past_value(
-        const std::vector<timestamp>& bucket_boundaries, std::vector<timestamp>::const_iterator& bucket_boundaries_it,
-        timestamp value
-) {
-    // These loops are equivalent to bucket_boundaries_it = std::upper_bound(bucket_boundaries_it,
-    // bucket_boundaries.end(), value, std::less[_equal]{}) but optimised for the case where most buckets are non-empty.
-    // Mathematically, this will be faster when b / log_2(b) < n, where b is the number of buckets and n is the number
-    // of index values Even if n is only 1000, this corresponds to 7/8 buckets being empty, rising to 19/20 for
-    // n=100,000 Experimentally, this implementation is around 10x faster when every bucket contains values, and 3x
-    // slower when 99.9% of buckets are empty If we wanted to speed this up when most buckets are empty, we could make
-    // this method adaptive to the number of buckets and rows
-    if constexpr (closed_boundary == ResampleBoundary::LEFT) {
-        while (bucket_boundaries_it != bucket_boundaries.end() && *bucket_boundaries_it <= value) {
-            ++bucket_boundaries_it;
-        }
-    } else {
-        // closed_boundary == ResampleBoundary::RIGHT
-        while (bucket_boundaries_it != bucket_boundaries.end() && *bucket_boundaries_it < value) {
-            ++bucket_boundaries_it;
-        }
-    }
-}
-
-template<ResampleBoundary closed_boundary, typename T>
-requires std::is_same_v<T, RangesAndKey> || std::is_same_v<T, RangesAndEntity>
-std::vector<std::vector<size_t>> structure_by_time_bucket(
-        std::vector<T>& ranges, const std::vector<timestamp>& bucket_boundaries
-);
 
 std::vector<std::vector<EntityId>> structure_by_row_slice(
         ComponentManager& component_manager, std::vector<std::vector<EntityId>>&& entity_ids_vec

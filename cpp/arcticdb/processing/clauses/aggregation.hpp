@@ -14,7 +14,6 @@
 
 namespace arcticdb {
 
-// TODO: forward declare and out of line.
 struct AggregationClause {
     ClauseInfo clause_info_;
     std::shared_ptr<ComponentManager> component_manager_;

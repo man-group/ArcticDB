@@ -9,11 +9,10 @@
 #pragma once
 
 #include <arcticdb/entity/index_range.hpp>
-#include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/pipeline/ranges_and_key.hpp>
 #include <arcticdb/pipeline/value.hpp>
 #include <column_stats.pb.h>
 
-#include <string>
 #include <vector>
 
 namespace arcticdb {

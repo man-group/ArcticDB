@@ -9,6 +9,7 @@
 #include <arcticdb/processing/clauses/merge.hpp>
 #include <arcticdb/stream/merge.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/movable_priority_queue.hpp>
 
 namespace {

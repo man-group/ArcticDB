@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/pipeline/filter_segment.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 
 #include <ranges>
@@ -157,6 +159,20 @@ std::vector<ProcessingUnit> split_by_row_slice(ProcessingUnit&& proc) {
                     "All segments in same row slice should have same entity_fetch_count in split_by_row_slice"
             );
         }
+    }
+
+    return output;
+}
+
+std::vector<pipelines::SliceAndKey> collect_segments(ProcessingUnit&& proc) {
+    std::vector<pipelines::SliceAndKey> output;
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            proc.segments_.has_value() && proc.row_ranges_.has_value() && proc.col_ranges_.has_value(),
+            "collect_segments requires all of segments, row_ranges, and col_ranges to be present"
+    );
+    for (auto&& [idx, segment] : folly::enumerate(*proc.segments_)) {
+        pipelines::FrameSlice frame_slice(*proc.col_ranges_->at(idx), *proc.row_ranges_->at(idx));
+        output.emplace_back(std::move(*segment), std::move(frame_slice));
     }
 
     return output;

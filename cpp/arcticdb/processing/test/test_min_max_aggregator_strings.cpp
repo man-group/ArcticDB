@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <arcticdb/column_store/column.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
 #include <arcticdb/util/offset_string.hpp>

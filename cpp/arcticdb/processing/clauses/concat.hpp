@@ -9,6 +9,7 @@
 #pragma once
 
 #include <arcticdb/processing/clause_utils.hpp>
+#include <arcticdb/processing/schema_combine.hpp>
 
 namespace arcticdb {
 

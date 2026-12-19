@@ -6,13 +6,15 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <arcticdb/processing/clauses/merge_update.hpp>
-#include <arcticdb/processing/processing_unit.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
+#include <arcticdb/column_store/column_reslicer.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/util/offset_string.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/processing/clauses/merge_update.hpp>
+#include <arcticdb/processing/processing_unit.hpp>
+#include <arcticdb/processing/schema_combine.hpp>
 #include <arcticdb/stream/index.hpp>
-#include <arcticdb/column_store/column_reslicer.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
 #include <ankerl/unordered_dense.h>

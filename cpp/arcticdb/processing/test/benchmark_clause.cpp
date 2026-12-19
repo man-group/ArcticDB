@@ -11,6 +11,7 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/processing/clauses/merge.hpp>
+#include <arcticdb/processing/clauses/partition.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/processing/grouper.hpp>

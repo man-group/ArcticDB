@@ -9,6 +9,7 @@
 #pragma once
 
 #include <folly/Poly.h>
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/pipeline/column_stats_types.hpp>
 #include <arcticdb/processing/expression_node.hpp>
