@@ -3,10 +3,10 @@ option(BUILD_WITH_REMOTERY "Build ArcticDB with Remotery (used for performance a
 option(SSL_LINK "Link against SSL libraries." ON)
 option(HIDE_LINKED_SYMBOLS "Passed `exclude-libs` through to linker, ensuring linked library symbols are not exported. Shrinks binary size." ON)
 set(_thin_archives_default OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND DEFINED ENV{ARCTICDB_THIN_ARCHIVES} AND NOT "$ENV{ARCTICDB_THIN_ARCHIVES}" STREQUAL "" AND "$ENV{ARCTICDB_THIN_ARCHIVES}")
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (WIN32 AND MSVC)) AND DEFINED ENV{ARCTICDB_THIN_ARCHIVES} AND NOT "$ENV{ARCTICDB_THIN_ARCHIVES}" STREQUAL "" AND "$ENV{ARCTICDB_THIN_ARCHIVES}")
     set(_thin_archives_default ON)
 endif()
-option(ARCTICDB_THIN_ARCHIVES "Use thin archives for intermediate static libraries. Faster incremental builds but archives are not self-contained — do not use if distributing link-time intermediate results like arcticdb_core_static.a." ${_thin_archives_default})
+option(ARCTICDB_THIN_ARCHIVES "Use thin archives for intermediate static libraries. Faster incremental builds but archives are not self-contained — do not use if distributing link-time intermediate results like arcticdb_core_static.a / .lib." ${_thin_archives_default})
 
 find_package(GTest CONFIG REQUIRED)
 include(CTest)
@@ -924,14 +924,41 @@ if(NOT ${ARCTICDB_USING_CONDA})
 endif()
 
 if(ARCTICDB_THIN_ARCHIVES)
-    # Override archive creation to use thin archives (store paths, not data).
-    # Skip ranlib: the symbol index is unnecessary for in-tree C++ test and benchmark targets
-    # that consume nearly all members of arcticdb_core_static (mold/lld read members directly;
-    # GNU ld resolves symbols via linear scan). Saves ~26s per incremental build.
-    set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
-    set(CMAKE_CXX_ARCHIVE_FINISH "true")
-    set(CMAKE_C_ARCHIVE_CREATE   "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
-    set(CMAKE_C_ARCHIVE_FINISH   "true")
+    if(WIN32 AND MSVC)
+        if(ARCTICDB_WINDOWS_USING_LLD)
+            find_program(LLVM_LIB_PROGRAM NAMES llvm-lib NO_CMAKE_PATH NO_CMAKE_ENVIRONMENT_PATH)
+            if(LLVM_LIB_PROGRAM)
+                set(CMAKE_AR "${LLVM_LIB_PROGRAM}")
+                foreach(_lang C CXX)
+                    if(CMAKE_${_lang}_CREATE_STATIC_LIBRARY)
+                        if(NOT CMAKE_${_lang}_CREATE_STATIC_LIBRARY MATCHES "/llvmlibthin")
+                            if(CMAKE_${_lang}_CREATE_STATIC_LIBRARY MATCHES "/nologo")
+                                string(REPLACE "/nologo" "/nologo /llvmlibthin" CMAKE_${_lang}_CREATE_STATIC_LIBRARY "${CMAKE_${_lang}_CREATE_STATIC_LIBRARY}")
+                            else()
+                                string(REPLACE "<CMAKE_AR>" "<CMAKE_AR> /llvmlibthin" CMAKE_${_lang}_CREATE_STATIC_LIBRARY "${CMAKE_${_lang}_CREATE_STATIC_LIBRARY}")
+                            endif()
+                        endif()
+                    else()
+                        set(CMAKE_${_lang}_CREATE_STATIC_LIBRARY "<CMAKE_AR> /nologo /llvmlibthin <LINK_FLAGS> /out:<TARGET> <OBJECTS>")
+                    endif()
+                endforeach()
+                message(STATUS "Using thin archives on Windows via llvm-lib: ${LLVM_LIB_PROGRAM}")
+            else()
+                message(STATUS "ARCTICDB_THIN_ARCHIVES=ON on Windows skipped: llvm-lib not found")
+            endif()
+        else()
+            message(STATUS "ARCTICDB_THIN_ARCHIVES=ON on Windows skipped: lld-link is required for /llvmlibthin archives")
+        endif()
+    elseif(NOT MSVC)
+        # Override archive creation to use thin archives (store paths, not data).
+        # Skip ranlib: the symbol index is unnecessary for in-tree C++ test and benchmark targets
+        # that consume nearly all members of arcticdb_core_static (mold/lld read members directly;
+        # GNU ld resolves symbols via linear scan). Saves ~26s per incremental build.
+        set(CMAKE_CXX_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+        set(CMAKE_CXX_ARCHIVE_FINISH "true")
+        set(CMAKE_C_ARCHIVE_CREATE   "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+        set(CMAKE_C_ARCHIVE_FINISH   "true")
+    endif()
 endif()
 
 # The pure-C++ usage requirements of arcticdb_core_object without its object files, for targets that must compile

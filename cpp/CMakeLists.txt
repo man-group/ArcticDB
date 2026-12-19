@@ -232,6 +232,32 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ARCTICDB_SANITIZER_FLAGS AND NOT C
     endif()
 endif()
 
+# Use lld-link on Windows MSVC+Ninja when available (faster linking than link.exe).
+# Explicit find_program guard: CMakeFindBinUtils sets CMAKE_CXX_USING_LINKER_LLD to bare "lld-link"
+# even when absent, so without checking PATH first, developers without LLVM would fail at link time.
+# Skipped for FULL debug info (release tags keep MSVC link.exe for PDB compatibility) and when
+# CMAKE_LINKER_TYPE is already explicitly set.
+set(ARCTICDB_WINDOWS_USING_LLD FALSE)
+if(WIN32 AND MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    if(CMAKE_LINKER_TYPE STREQUAL "LLD" AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.29")
+        set(ARCTICDB_WINDOWS_USING_LLD TRUE)
+    elseif(NOT CMAKE_LINKER_TYPE AND NOT ARCTICDB_DEBUG_INFO_MODE STREQUAL "FULL")
+        find_program(LLD_LINK_PROGRAM NAMES lld-link NO_CMAKE_PATH NO_CMAKE_ENVIRONMENT_PATH)
+        if(LLD_LINK_PROGRAM)
+            if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.29")
+                set(CMAKE_C_USING_LINKER_LLD "${LLD_LINK_PROGRAM}")
+                set(CMAKE_CXX_USING_LINKER_LLD "${LLD_LINK_PROGRAM}")
+                set(CMAKE_LINKER_TYPE LLD)
+            else()
+                set(CMAKE_LINKER "${LLD_LINK_PROGRAM}" CACHE FILEPATH "Linker" FORCE)
+                list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES CMAKE_LINKER)
+            endif()
+            set(ARCTICDB_WINDOWS_USING_LLD TRUE)
+            message(STATUS "Using lld-link linker: ${LLD_LINK_PROGRAM}")
+        endif()
+    endif()
+endif()
+
 if(${ARCTICDB_USING_CONDA})
     # Required to be able to include headers from glog since glog 0.7
     # See: https://github.com/google/glog/pull/1030

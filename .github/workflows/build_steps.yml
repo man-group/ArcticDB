@@ -72,7 +72,8 @@ jobs:
       CIBW_ENVIRONMENT_PASS_LINUX: SCCACHE_GHA_VERSION ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN VCPKG_INSTALLATION_ROOT
         VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
-        ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_PACKAGES_DIR
+        ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_MANIFEST_INSTALL
+        VCPKG_CACHE_HIT ARCTICDB_VCPKG_PACKAGES_DIR
         SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_REGION SCCACHE_S3_USE_SSL
         X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS ARCTICDB_DEBUG_INFO_MODE
       # Only release tags archive unstripped Linux debug symbols (arcticdb_ext.gz) for GitHub Releases.
@@ -96,8 +97,8 @@ jobs:
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\cpp_build", "C:\vcpkg_packages"
-          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "cmake.exe", "ninja.exe", "sccache.exe", "vcpkg.exe", "git.exe", "python.exe"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "D:\cpp_build", "D:\vcpkg_packages", "D:\vcpkg_installed", "D:\azurite", "D:\temp"
+          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "lld-link.exe", "llvm-lib.exe", "cmake.exe", "ninja.exe", "sccache.exe", "vcpkg.exe", "git.exe", "python.exe", "7z.exe", "zstd.exe", "tar.exe"
           Set-MpPreference -DisableRealtimeMonitoring $true
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
@@ -270,12 +271,93 @@ jobs:
             rm -rf .cpp_tests_passed_cache
           fi
 
+      # Run before vcpkg_installed restore & Extra envs so VCToolsVersion is available for the cache key
+      # and Extra envs can overwrite any VCPKG_ROOT set by MSVC setup.
+      # Unpinned: builds use the runner image's MSVC, as this install fails intermittently (#3185). If an image update
+      # breaks the build, re-pin by uncommenting this step, toolset/vs-path below and VCPKG_PLATFORM_TOOLSET_VERSION
+      # in cpp/custom-triplets/x64-windows-static-msvc.cmake, all at the same version.
+      # - name: Install Required MSVC
+      #   if: matrix.os == 'windows'
+      #   run: |
+      #     choco install -y -f visualstudio2022buildtools --version=117.11.4 --params "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --installChannelUri https://aka.ms/vs/17/release/390666095_1317821361/channel"
+
+      - name: Enable Windows compiler commands
+        if: matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true'
+        uses: TheMrMilchmann/setup-msvc-dev@v3
+        with:
+          arch: x64
+          # toolset: 14.41
+          # vs-path: 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools'
+
+      - name: Restore vcpkg_installed cache
+        if: >-
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          inputs.use_prebuilt_cache &&
+          !startsWith(github.ref, 'refs/tags/') &&
+          !startsWith(inputs.ref, 'refs/tags/')
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          JOB_TYPE: ${{ inputs.job_type }}
+          CIBW_IMAGE_TAG: ${{ inputs.cibw_image_tag }}
+          CONTAINER_IMAGE: ${{ matrix.os == 'linux' && inputs.job_type != 'build-python-wheels' && fromJSON(inputs.matrix)[0].container.image || '' }}
+          MATRIX_CMAKE_EXTRA_ARGS: ${{ matrix.cmake_extra_args || '' }}
+          INPUT_CMAKE_EXTRA_ARGS: ${{ inputs.cmake_extra_args || '' }}
+        run: |
+          set -euo pipefail
+          PERFETTO="0"
+          ALL_CMAKE_ARGS_UPPER="$(printf '%s' "${MATRIX_CMAKE_EXTRA_ARGS} ${INPUT_CMAKE_EXTRA_ARGS}" | tr '[:lower:]' '[:upper:]')"
+          perfetto_re='ARCTICDB_ENABLE_PERFORMANCE_SAMPLING=(ON|1|TRUE)([^A-Z0-9_]|$)'
+          if [[ "$ALL_CMAKE_ARGS_UPPER" =~ $perfetto_re ]]; then
+            PERFETTO="1"
+          fi
+
+          RESTORE_ARGS=(
+            restore
+            --os "$TARGET_OS"
+            --perfetto "$PERFETTO"
+            --python "$PYTHON_BIN"
+          )
+          if [[ "$TARGET_OS" == "linux" && "$JOB_TYPE" == "build-python-wheels" ]]; then
+            HOST_DIR="${ARCTICDB_VCPKG_INSTALLED_DIR:-/tmp/vcpkg_installed}"
+            RESTORE_ARGS+=(--host-dir "$HOST_DIR" --cmake-dir "/host${HOST_DIR}")
+            IMAGE_TAG_TOKEN="$(printf '%s' "$CIBW_IMAGE_TAG" | awk -F/ '{print $NF}' | tr ':@' '--')"
+            RESTORE_ARGS+=(--compiler "cibw-${IMAGE_TAG_TOKEN:-unknown}")
+          else
+            if [[ -n "${ARCTICDB_VCPKG_INSTALLED_DIR:-}" ]]; then
+              RESTORE_ARGS+=(--host-dir "$ARCTICDB_VCPKG_INSTALLED_DIR")
+            fi
+            if [[ "$TARGET_OS" == "linux" && -n "${CONTAINER_IMAGE:-}" ]]; then
+              RESTORE_ARGS+=(--container-id "$CONTAINER_IMAGE")
+            fi
+          fi
+
+          bash build_tooling/vcpkg_installed_cache.sh "${RESTORE_ARGS[@]}"
+
       - name: Init submodules
         if: env.PREBUILT_CACHE_HIT != 'true'
+        env:
+          JOB_TYPE: ${{ inputs.job_type }}
         run: |
+          set -euo pipefail
           git config --global --add safe.directory /__w/ArcticDB/ArcticDB
-          # Do not pass --depth 1: vcpkg needs full git history to resolve cpp/vcpkg.json's builtin-baseline.
-          git submodule update --init --recursive --jobs 8
+          submodules=(
+            cpp/third_party/pybind11
+            cpp/third_party/lmdb
+            cpp/third_party/lmdbxx
+            cpp/third_party/recycle
+            cpp/third_party/entt
+            cpp/vcpkg
+          )
+          if [[ "$JOB_TYPE" != "build-python-wheels" ]]; then
+            submodules+=(cpp/third_party/rapidcheck)
+          fi
+          git submodule update --init --recursive --depth 1 --jobs 8 "${submodules[@]}" \
+            || git submodule update --init --recursive --jobs 8 "${submodules[@]}"
+          if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]] \
+            && [[ "$(git -C cpp/vcpkg rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+            # vcpkg install needs full git history to resolve cpp/vcpkg.json's builtin-baseline.
+            git -C cpp/vcpkg fetch --unshallow origin
+          fi
 
       - name: Configure sccache
         if: env.PREBUILT_CACHE_HIT != 'true'
@@ -283,12 +365,18 @@ jobs:
         with:
           version: "0.10.0"
 
+      # macos-26 runners do not preinstall mono (needed by vcpkg NuGet on cache miss) or GNU bison (for thrift);
+      # openssl@3 is kept present on hit via a fast check so the macOS build always finds Homebrew OpenSSL.
       - name: Setup macOS build environment
         if: matrix.os == 'macos' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
-          brew install mono
-          brew install bison   # required by thrift pulled via vcpkg
-          brew install openssl@3
+          if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]]; then
+            brew install mono
+            brew install bison   # required by thrift pulled via vcpkg
+            brew install openssl@3
+          else
+            brew list --versions openssl@3 >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install openssl@3
+          fi
           which openssl
 
       - name: Windows Pagefile
@@ -297,23 +385,30 @@ jobs:
         with:
           minimum-size: 2GB
           maximum-size: 6GB
-          disk-root: "D:"  # This is also the checkout directory. Total size 12GB.
+          disk-root: "D:"  # Fast NVMe temp/workspace volume.
         continue-on-error: true
 
       - name: Extra envs
         if: env.PREBUILT_CACHE_HIT != 'true'
-        # This has to come after msvc-dev-cmd to overwrite the bad VCPKG_ROOT it sets
+        # Runs after setup-msvc-dev to overwrite any VCPKG_ROOT it sets.
         run: |
-          HOME=~ . build_tooling/vcpkg_caching.sh # Linux build-python-wheels needs another call in CIBW
-          # printf, not echo -e: the Windows workspace is D:\a\ArcticDB\ArcticDB, whose \a the escape processing
-          # turned into a BEL and whose trailing newline it dropped, so VCPKG_ROOT was corrupt and the CpuCount line
-          # was glued onto the end of it. CMAKE_BUILD_PARALLEL_LEVEL therefore never got set on Windows and every
-          # "cmake --build -j $CMAKE_BUILD_PARALLEL_LEVEL" ran as a bare -j, unbounded on a 4-core runner.
-          printf '%s\n' "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" \
-            "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" \
-            ${X_VCPKG_ASSET_SOURCES:+"X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES"} \
-            "${{matrix.envs || ''}}" | tee -a $GITHUB_ENV
-          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a $GITHUB_ENV
+          if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]]; then
+            HOME=~ . build_tooling/vcpkg_caching.sh # Linux build-python-wheels needs another call in CIBW
+            # printf, not echo -e: the Windows workspace is D:\a\ArcticDB\ArcticDB, whose \a the escape processing
+            # turned into a BEL and whose trailing newline it dropped, so VCPKG_ROOT was corrupt and the CpuCount line
+            # was glued onto the end of it. CMAKE_BUILD_PARALLEL_LEVEL therefore never got set on Windows and every
+            # "cmake --build -j $CMAKE_BUILD_PARALLEL_LEVEL" ran as a bare -j, unbounded on a 4-core runner.
+            printf '%s\n' "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" \
+              "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" \
+              ${X_VCPKG_ASSET_SOURCES:+"X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES"} | tee -a "$GITHUB_ENV"
+          else
+            PLATFORM_VCPKG_ROOT="$(cygpath -wa cpp/vcpkg 2>/dev/null || realpath cpp/vcpkg)"
+            printf '%s\n' "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" | tee -a "$GITHUB_ENV"
+          fi
+          if [[ -n "${{matrix.envs || ''}}" ]]; then
+            printf '%s\n' "${{matrix.envs || ''}}" | tee -a "$GITHUB_ENV"
+          fi
+          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a "$GITHUB_ENV"
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
 
@@ -341,22 +436,6 @@ jobs:
       - name: Prepare C++ compilation env
         if: inputs.job_type != 'build-python-wheels' && env.PREBUILT_CACHE_HIT != 'true'
         run: . build_tooling/prep_cpp_build.sh # Also applies to Windows
-
-      # Unpinned: builds use the runner image's MSVC, as this install fails intermittently (#3185). If an image update
-      # breaks the build, re-pin by uncommenting this step, toolset/vs-path below and VCPKG_PLATFORM_TOOLSET_VERSION
-      # in cpp/custom-triplets/x64-windows-static-msvc.cmake, all at the same version.
-      # - name: Install Required MSVC
-      #   if: matrix.os == 'windows'
-      #   run: |
-      #     choco install -y -f visualstudio2022buildtools --version=117.11.4 --params "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --installChannelUri https://aka.ms/vs/17/release/390666095_1317821361/channel"
-
-      - name: Enable Windows compiler commands
-        if: matrix.os == 'windows' && env.PREBUILT_CACHE_HIT != 'true'
-        uses: TheMrMilchmann/setup-msvc-dev@v3
-        with:
-          arch: x64
-          # toolset: 14.41
-          # vs-path: 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools'
 
       # The dev images ship the pinned cmake. setup-cmake always queries the GitHub API for the
       # release list, even on a tool cache hit, and that query intermittently fails (#3413).
@@ -389,7 +468,7 @@ jobs:
         # above - so PATH ordering alone is not enough. 4.4.0's stricter -Werror=<category>
         # validation breaks the vcpkg `benchmark` port. Point Homebrew's cmake at the pinned
         # one so port builds use 3.31.6 too. Remove once the pin above is dropped.
-        if: matrix.os == 'macos' && env.PREBUILT_CACHE_HIT != 'true'
+        if: matrix.os == 'macos' && env.PREBUILT_CACHE_HIT != 'true' && env.VCPKG_CACHE_HIT != 'true'
         run: |
           set -euo pipefail
 
@@ -442,10 +521,13 @@ jobs:
           configurePreset: ${{env.ARCTIC_CMAKE_PRESET}}
           configurePresetAdditionalArgs: >-
             ${{
-              format('[{0}{1}''-DVCPKG_INSTALL_OPTIONS=--clean-after-build''{2}]',
+              format('[{0}{1}''-DVCPKG_INSTALL_OPTIONS=--clean-after-build''{2}{3}{4}{5}]',
                 matrix.cmake_extra_args,
                 matrix.cmake_extra_args != '' && ', ' || '',
-                inputs.job_type == 'cpp-tests' && ', ''-DTEST=ON'', ''-DARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=ON''' || ''
+                inputs.job_type == 'cpp-tests' && ', ''-DTEST=ON'', ''-DARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT=ON''' || '',
+                env.ARCTICDB_VCPKG_INSTALLED_DIR != '' && format(', ''-DVCPKG_INSTALLED_DIR={0}''', env.ARCTICDB_VCPKG_INSTALLED_DIR) || '',
+                env.ARCTICDB_VCPKG_MANIFEST_INSTALL != '' && format(', ''-DVCPKG_MANIFEST_INSTALL={0}''', env.ARCTICDB_VCPKG_MANIFEST_INSTALL) || '',
+                (inputs.job_type == 'cpp-tests' && matrix.os == 'windows') && ', ''-DARCTICDB_THIN_ARCHIVES=ON''' || ''
               )
             }}
 
@@ -458,7 +540,7 @@ jobs:
         run: cd cpp; cmake --build --preset "$ARCTIC_CMAKE_PRESET" --target arcticdb_ext -j "$CMAKE_BUILD_PARALLEL_LEVEL"
 
       - name: Upload vcpkg assets to S3 cache
-        if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
+        if: inputs.job_type == 'cpp-tests' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true' && env.VCPKG_CACHE_HIT != 'true'
         run: bash build_tooling/vcpkg_upload_assets.sh
         continue-on-error: true
 
@@ -762,6 +844,33 @@ jobs:
         env:
           ARCTICDB_USE_SANITIZER: ${{env.ARCTICDB_USE_SANITIZER}}  
 
+      - name: Upload vcpkg_installed to S3 cache
+        if: >-
+          inputs.job_type == 'cpp-tests' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          env.VCPKG_CACHE_HIT != 'true' &&
+          env.VCPKG_CACHE_HOST_DIR != '' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/'))) &&
+          success()
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          UPLOAD_ARGS=(
+            upload
+            --os "$TARGET_OS"
+            --triplet "$VCPKG_CACHE_TRIPLET"
+            --compiler "$VCPKG_CACHE_COMPILER"
+            --perfetto "$VCPKG_CACHE_PERFETTO"
+            --host-dir "$VCPKG_CACHE_HOST_DIR"
+            --python "$PYTHON_BIN"
+          )
+          if [[ -n "${VCPKG_CACHE_CONTAINER_ID:-}" ]]; then
+            UPLOAD_ARGS+=(--container-id "$VCPKG_CACHE_CONTAINER_ID")
+          fi
+          bash build_tooling/vcpkg_installed_cache.sh "${UPLOAD_ARGS[@]}"
+        continue-on-error: true
+
       - name: Upload sanitizer output
         if: always() && env.ARCTICDB_USE_SANITIZER != ''
         uses: actions/upload-artifact@v4
@@ -795,8 +904,35 @@ jobs:
           C_COMPILER_LAUNCHER: sccache
           CXX_COMPILER_LAUNCHER: sccache
 
+      - name: Upload vcpkg_installed to S3 cache (wheels)
+        if: >-
+          inputs.job_type == 'build-python-wheels' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          env.VCPKG_CACHE_HIT != 'true' &&
+          env.VCPKG_CACHE_HOST_DIR != '' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/'))) &&
+          success()
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          UPLOAD_ARGS=(
+            upload
+            --os "$TARGET_OS"
+            --triplet "$VCPKG_CACHE_TRIPLET"
+            --compiler "$VCPKG_CACHE_COMPILER"
+            --perfetto "$VCPKG_CACHE_PERFETTO"
+            --host-dir "$VCPKG_CACHE_HOST_DIR"
+            --python "$PYTHON_BIN"
+          )
+          if [[ -n "${VCPKG_CACHE_CONTAINER_ID:-}" ]]; then
+            UPLOAD_ARGS+=(--container-id "$VCPKG_CACHE_CONTAINER_ID")
+          fi
+          bash build_tooling/vcpkg_installed_cache.sh "${UPLOAD_ARGS[@]}"
+        continue-on-error: true
+
       - name: Upload vcpkg assets to S3 cache
-        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
+        if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true' && env.VCPKG_CACHE_HIT != 'true'
         run: |
           # setup.py copies vcpkg downloads to /host/tmp/vcpkg_downloads inside the
           # CIBW container, which is /tmp/vcpkg_downloads on the host.
@@ -993,8 +1129,8 @@ jobs:
         with:
           name: build-metadata-${{inputs.job_type}}-${{matrix.os}}-${{env.python_impl_name}}-${{env.ARCTICDB_USE_SANITIZER || ''}}
           retention-days: ${{inputs.job_type == 'cpp-tests' && 7 || 90}}
-          # On Windows, exclusions like "!**/*.ext" are prefixed with a drive letter (D:\) of the current working dir
-          # before matching. This breaks since we moved the build_dir to C:. Work around by templating exclusions:
+          # On Windows, relative exclusions like "!**/*.ext" are prefixed with the workspace path before
+          # matching, which misses out-of-workspace build_dir paths. Work around by templating exclusions:
           path: ${{matrix.build_dir}}/*-build
             ${{env._exclusion}}${{inputs.job_type == 'build-python-wheels' && 'nofile' || matrix.symbols}}
             ${{env._exclusion}}${{join(matrix.do_not_archive, env._exclusion)}}
@@ -1034,8 +1170,8 @@ jobs:
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
-          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp", "D:\azurite", "D:\azurite-cache"
+          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe", "7z.exe", "zstd.exe", "tar.exe"
           Set-MpPreference -DisableRealtimeMonitoring $true
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
@@ -1089,7 +1225,7 @@ jobs:
         with:
           minimum-size: 2GB
           maximum-size: 8GB
-          disk-root: "D:"  # This is also the checkout directory. Total size 12GB.
+          disk-root: "D:"  # Fast NVMe temp/workspace volume.
         continue-on-error: true
 
       # Skip installs when the tool is already baked into the container image (docker/Dockerfile*)
@@ -1115,11 +1251,15 @@ jobs:
 
       # No job containers on hosted Windows/macOS runners, so reuse shared cached Azurite setup.
       # On macOS, AZURE_TESTS_MARK skips all parametrized Azurite tests; only integration has unmarked azurite tests.
+      # On Windows, tests/unit also exercises Azurite via arctic_library/arctic_library_v1 (test_sort, test_parallel, test_polars_set_sorted).
       - name: Setup Azurite (Windows and macOS)
         if: matrix.os == 'windows' || (matrix.os == 'macos' && (matrix.type == 'integration' || inputs.pytest_args != ''))
         uses: ./.github/actions/setup_azurite
         with:
           version: ${{ env.AZURITE_VERSION }}
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          upload-to-s3: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/')) }}
 
       - name: Install MongoDB
         if: matrix.os == 'linux'
@@ -1136,7 +1276,6 @@ jobs:
       - name: Install the wheel and dependencies
         run: |
           set -eo pipefail
-          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a "$GITHUB_ENV"
           python -V
           UV_PYTHON=$(python -c "import sys; print(sys.executable)" | tr -d '\r')
           export UV_PYTHON
@@ -1160,7 +1299,7 @@ jobs:
           fi
           ${{vars.EXTRA_TEST_PREPARE_CMD || ''}}
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
+          UV_CACHE_DIR: ${{ matrix.os == 'windows' && 'D:/temp/uv-cache' || '/tmp/uv-cache' }}
           UV_SYSTEM_PYTHON: 1
           UV_BREAK_SYSTEM_PACKAGES: 1
           UV_HTTP_TIMEOUT: 300

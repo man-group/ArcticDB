@@ -1,3 +1,4 @@
+import concurrent.futures
 import os
 import subprocess
 import sys
@@ -137,90 +138,116 @@ class CompileProto(Command):
         if self.proto_vers is None:
             self.proto_vers = os.getenv("ARCTICDB_PROTOC_VERS", "".join(self._PROTOBUF_TO_GRPC_VERSION)).strip()
 
+    @staticmethod
+    def _skip_reason(python, proto_ver: str):
+        if ARCTICDB_USING_CONDA:
+            return None
+        if python >= (3, 11) and proto_ver == "3":
+            # Not available on PyPI for this configuration.
+            # See the last release's: https://pypi.org/project/protobuf/3.20.3/#files
+            return f"Python protobuf {proto_ver} is not officially supported on Python {python}. Skipping..."
+        if python >= (3, 13) and proto_ver < "5":
+            # Not compatible with protobuf<5.26.1 as
+            # Python 3.13 requires GRPCIO >= 1.66.2, which requires protobuf >=5.26.1 https://github.com/grpc/grpc/blob/6fa8043bf9befb070b846993b59a3348248e6566/requirements.txt#L4
+            return f"Python protobuf {proto_ver} does not run on Python {python}. Skipping..."
+        if python >= (3, 14) and proto_ver < "6":
+            # Not compatible with protobuf<6.31.1 as
+            # Python 3.14 requires GRPCIO >= 1.75.1, which requires protobuf >=6.31.1 https://github.com/grpc/grpc/blob/v1.75.1/requirements.txt
+            return f"Python protobuf {proto_ver} does not run on Python {python}. Skipping..."
+        if python <= (3, 8) and proto_ver == "6":
+            return f"Python protobuf {proto_ver} does not run on Python {python}. Skipping..."
+        if python <= (3, 9) and proto_ver == "7":
+            return f"Python protobuf {proto_ver} does not run on Python {python}. Skipping..."
+        return None
+
     def run(self):
         output_dir = os.path.join(self.build_lib, "arcticdb", "proto")
         python = sys.version_info[:2]
-        print(f"\nProtoc compilation (into '{output_dir}') for versions '{self.proto_vers}':")
-        for proto_ver in self.proto_vers:
-            if not ARCTICDB_USING_CONDA and python >= (3, 11) and proto_ver == "3":
-                # No available on PyPI for this configuration.
-                # See the last release's: https://pypi.org/project/protobuf/3.20.3/#files
-                print(f"Python protobuf {proto_ver} is not officially supported on Python {python}. Skipping...")
-            elif not ARCTICDB_USING_CONDA and python >= (3, 13) and proto_ver < "5":
-                # Not compatible with protobuf<5.26.1 as
-                # Python 3.13 requires GRPCIO >= 1.66.2, which requires protobuf >=5.26.1 https://github.com/grpc/grpc/blob/6fa8043bf9befb070b846993b59a3348248e6566/requirements.txt#L4
-                print(f"Python protobuf {proto_ver} does not run on Python {python}. Skipping...")
-            elif not ARCTICDB_USING_CONDA and python >= (3, 14) and proto_ver < "6":
-                # Not compatible with protobuf<6.31.1 as
-                # Python 3.14 requires GRPCIO >= 1.75.1, which requires protobuf >=6.31.1 https://github.com/grpc/grpc/blob/v1.75.1/requirements.txt
-                print(f"Python protobuf {proto_ver} does not run on Python {python}. Skipping...")
-            elif not ARCTICDB_USING_CONDA and python <= (3, 8) and proto_ver == "6":
-                # Python 3.8 is not compatible with protobuf 6
-                print(f"Python protobuf {proto_ver} does not run on Python {python}. Skipping...")
-            elif not ARCTICDB_USING_CONDA and python <= (3, 9) and proto_ver == "7":
-                # Python 3.9 is not compatible with protobuf 7
-                print(f"Python protobuf {proto_ver} does not run on Python {python}. Skipping...")
+        unique_proto_vers = list(dict.fromkeys(self.proto_vers))
+        print(f"\nProtoc compilation (into '{output_dir}') for versions '{''.join(unique_proto_vers)}':")
+        tasks = []
+        for proto_ver in unique_proto_vers:
+            skip_msg = self._skip_reason(python, proto_ver)
+            if skip_msg:
+                print(skip_msg)
             else:
-                self._compile_one_version(proto_ver, os.path.join(output_dir, proto_ver))
+                tasks.append((proto_ver, os.path.join(output_dir, proto_ver)))
+
+        if len(tasks) <= 1:
+            for proto_ver, version_output_dir in tasks:
+                self._compile_one_version(proto_ver, version_output_dir)
+            return
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+            futures = [
+                executor.submit(self._compile_one_version, proto_ver, version_output_dir)
+                for proto_ver, version_output_dir in tasks
+            ]
+            for future in futures:
+                future.result()
 
     def _compile_one_version(self, proto_ver: str, version_output_dir: str):
         grpc_version = self._PROTOBUF_TO_GRPC_VERSION.get(proto_ver, None)
         assert grpc_version, "Supported proto-vers arguments are " + ", ".join(self._PROTOBUF_TO_GRPC_VERSION)
 
-        # Manual virtualenv to avoid hard-coding Man internal locations
-        pythonpath = mkdtemp()
-        if not ARCTICDB_USING_CONDA:
-            # Python protobuf 3 and 4 are incompatible and we do not want to dictate which version of protobuf
-            # the user can have, so we compile the Python binding files with both versions and dynamically load
-            # the correct version at run time.
-            packages = ["grpcio-tools" + grpc_version, f"protobuf=={proto_ver}.*"]
-            if proto_ver == "3":
-                # grpcio-tools<1.31 has no pre-built wheels for py3.9+, so pip builds 
-                # from tarball. Its setup.py uses pkg_resources, which was 
-                # removed in setuptools>=82.
-                # PIP_CONSTRAINT pins setuptools in pip's build isolation env.
-                # where build constraints aren't propagated).
-                constraints = os.path.join(pythonpath, "constraints.txt")
-                with open(constraints, "w") as f:
-                    f.write("setuptools<82\n")
-                install_env = {**os.environ, "PIP_CONSTRAINT": constraints}
-                packages.append("setuptools<82")
-                # --use-pep517 to force parameters being passed to sub-build pipeline
-                # CI still uses pip 25.1.1, which the option is OFF by default
-                # It will be on by default in pip 25.3 anyway
-                extra_pip_args = ["--use-pep517"]
+        pythonpath = None
+        try:
+            if not ARCTICDB_USING_CONDA:
+                # Manual virtualenv to avoid hard-coding Man internal locations
+                pythonpath = mkdtemp()
+                # Python protobuf 3 and 4 are incompatible and we do not want to dictate which version of protobuf
+                # the user can have, so we compile the Python binding files with both versions and dynamically load
+                # the correct version at run time.
+                packages = ["grpcio-tools" + grpc_version, f"protobuf=={proto_ver}.*"]
+                if proto_ver == "3":
+                    # grpcio-tools<1.31 has no pre-built wheels for py3.9+, so pip builds
+                    # from tarball. Its setup.py uses pkg_resources, which was
+                    # removed in setuptools>=82.
+                    # PIP_CONSTRAINT pins setuptools in pip's build isolation env.
+                    # where build constraints aren't propagated).
+                    constraints = os.path.join(pythonpath, "constraints.txt")
+                    with open(constraints, "w") as f:
+                        f.write("setuptools<82\n")
+                    install_env = {**os.environ, "PIP_CONSTRAINT": constraints}
+                    packages.append("setuptools<82")
+                    # --use-pep517 to force parameters being passed to sub-build pipeline
+                    # CI still uses pip 25.1.1, which the option is OFF by default
+                    # It will be on by default in pip 25.3 anyway
+                    extra_pip_args = ["--use-pep517"]
+                else:
+                    install_env = {**os.environ}
+                    extra_pip_args = []
+
+                _log_and_run(
+                    sys.executable,
+                    "-mpip",
+                    "install",
+                    "--disable-pip-version-check",
+                    "--cache-dir=" + os.path.join(pythonpath, "pip-cache"),
+                    "--target=" + pythonpath,
+                    *extra_pip_args,
+                    *packages,
+                    env=install_env,
+                )
+                env = {**os.environ, "PYTHONPATH": pythonpath, "PYTHONNOUSERSITE": "1"}
             else:
-                install_env = {**os.environ}
-                extra_pip_args = []
+                # grpcio-tools is already installed in the conda environment (see environment.yml)
+                env = {**os.environ}
 
-            _log_and_run(
-                sys.executable,
-                "-mpip",
-                "install",
-                "--disable-pip-version-check",
-                "--target=" + pythonpath,
-                *extra_pip_args,
-                *packages,
-                env=install_env,
-            )
-            env = {**os.environ, "PYTHONPATH": pythonpath, "PYTHONNOUSERSITE": "1"}
-        else:
-            # grpcio-tools is already installed in the conda environment (see environment.yml)
-            env = {**os.environ}
+            include_args = ["-Icpp/proto"]
+            if ARCTICDB_USING_CONDA:
+                # conda-forge grpcio-tools>=1.82 does not ship the well-known protos (e.g. google/protobuf/any.proto)
+                # in grpc_tools/_proto, so take them from libprotobuf.
+                prefix_include = ("Library", "include") if sys.platform == "win32" else ("include",)
+                include_args.append("-I" + os.path.join(sys.prefix, *prefix_include))
 
-        include_args = ["-Icpp/proto"]
-        if ARCTICDB_USING_CONDA:
-            # conda-forge grpcio-tools>=1.82 does not ship the well-known protos (e.g. google/protobuf/any.proto)
-            # in grpc_tools/_proto, so take them from libprotobuf.
-            prefix_include = ("Library", "include") if sys.platform == "win32" else ("include",)
-            include_args.append("-I" + os.path.join(sys.prefix, *prefix_include))
-
-        # Compile
-        os.makedirs(version_output_dir, exist_ok=True)
-        cmd = [sys.executable, "-mgrpc_tools.protoc", *include_args, "--python_out=" + version_output_dir]
-        _log_and_run(*cmd, *glob.glob(os.path.normpath("cpp/proto/arcticc/pb2/*.proto")), env=env)
-
-        shutil.rmtree(pythonpath)
+            # Compile
+            os.makedirs(version_output_dir, exist_ok=True)
+            cmd = [sys.executable, "-mgrpc_tools.protoc", *include_args, "--python_out=" + version_output_dir]
+            _log_and_run(*cmd, *glob.glob(os.path.normpath("cpp/proto/arcticc/pb2/*.proto")), env=env)
+        finally:
+            if pythonpath is not None:
+                shutil.rmtree(pythonpath, ignore_errors=True)
 
 
 class CompileProtoAndBuild(build_py):
@@ -246,6 +273,7 @@ def _cmake_env_args():
     args = []
     for env_name, cmake_var in (
         ("ARCTICDB_VCPKG_INSTALLED_DIR", "VCPKG_INSTALLED_DIR"),
+        ("ARCTICDB_VCPKG_MANIFEST_INSTALL", "VCPKG_MANIFEST_INSTALL"),
         ("ARCTICDB_DEBUG_INFO_MODE", "ARCTICDB_DEBUG_INFO_MODE"),
     ):
         value = os.getenv(env_name)
@@ -309,8 +337,11 @@ class CMakeBuild(build_ext):
             try:
                 # Python API is not cgroups-aware yet, so use CMake:
                 cpu_output = subprocess.check_output([cmake, "-P", "cpp/CMake/CpuCount.cmake"], universal_newlines=True)
-                level = next(l.split("CMAKE_BUILD_PARALLEL_LEVEL=")[1].strip()
-                             for l in cpu_output.splitlines() if "CMAKE_BUILD_PARALLEL_LEVEL=" in l)
+                level = next(
+                    l.split("CMAKE_BUILD_PARALLEL_LEVEL=")[1].strip()
+                    for l in cpu_output.splitlines()
+                    if "CMAKE_BUILD_PARALLEL_LEVEL=" in l
+                )
                 jobs = "-j", level
             except Exception as e:
                 print("Failed to retrieve CPU count:", e)

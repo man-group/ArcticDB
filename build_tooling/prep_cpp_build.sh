@@ -1,49 +1,76 @@
 #!/bin/bash
 
+_prep_cpp_build() {
+    local script_dir
+    script_dir="$(realpath "$(dirname "${BASH_SOURCE[0]}")")"
 
-case `uname -a` in
-*Microsoft*|MINGW*)
-    pushd $(realpath $(dirname $BASH_SOURCE))/../cpp/vcpkg
+    pushd "${script_dir}/../cpp" || return 1
 
-    if [[ -e "$VCPKG_INSTALLATION_ROOT" ]] ; then
-        git fetch file://$VCPKG_INSTALLATION_ROOT
-    elif [[ -n "$VCPKG_INSTALLATION_ROOT" && -e "/host$VCPKG_INSTALLATION_ROOT" ]] ; then
-        git fetch file:///host$VCPKG_INSTALLATION_ROOT
-    else
-        git fetch origin master
-    fi
-
-    cd ..
-
-    if [[ -n "$GITHUB_ACTION" ]] ; then
-        # Redirect the build directory to the more spacious C: for the leader only
-        # Do not redirect for the Windows followers
-        if [[ "$MSYSTEM" != MINGW* ]] ; then echo "Must run $0 with git/MINGW bash" >&2
-        elif [[ -e out ]] ; then echo "out directory cannot exist at this point" >&2
-        else
-            mkdir "${ARCTICDB_BUILD_DIR:?environment variable is not set}"
-            MSYS=winsymlinks:nativestrict ln -s "$ARCTICDB_BUILD_DIR" out
+    case "$(uname -a)" in
+    *Microsoft*|MINGW*)
+        if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]]; then
+            if [[ -n "${VCPKG_INSTALLATION_ROOT:-}" && -e "$VCPKG_INSTALLATION_ROOT" ]]; then
+                git -C vcpkg fetch "file://${VCPKG_INSTALLATION_ROOT}"
+            elif [[ -n "${VCPKG_INSTALLATION_ROOT:-}" && -e "/host${VCPKG_INSTALLATION_ROOT}" ]]; then
+                git -C vcpkg fetch "file:///host${VCPKG_INSTALLATION_ROOT}"
+            else
+                git -C vcpkg fetch origin master
+            fi
         fi
-    fi
 
-    mkdir vcpkg/buildtrees out || true
-    MSYS_NO_PATHCONV=1 compact.exe /C vcpkg\\buildtrees out
-
-    mkdir "${ARCTICDB_VCPKG_PACKAGES_DIR:?env variable ARCTICDB_VCPKG_PACKAGES_DIR is not set}"
-    MSYS=winsymlinks:nativestrict ln -s "$ARCTICDB_VCPKG_PACKAGES_DIR" vcpkg/packages
-    popd || return
-    ;;
-*)
-    pushd $(realpath $(dirname $BASH_SOURCE))/../cpp
-    if [[ -n "$ARCTICDB_BUILD_DIR" ]] ; then
-        if [[ "$CIBUILDWHEEL" == "1" ]] ; then
-            ARCTICDB_BUILD_DIR="/host$ARCTICDB_BUILD_DIR"
-            rm -rf "$ARCTICDB_BUILD_DIR/*" || true
+        if [[ -n "${GITHUB_ACTION:-}" ]]; then
+            # Keep Windows build directory on fast D: NVMe (configured via ARCTICDB_BUILD_DIR).
+            if [[ "${MSYSTEM:-}" != MINGW* ]]; then
+                echo "Must run $0 with git/MINGW bash" >&2
+            elif [[ -e out || -L out ]]; then
+                echo "out directory cannot exist at this point" >&2
+            else
+                mkdir -p "${ARCTICDB_BUILD_DIR:?environment variable is not set}"
+                MSYS=winsymlinks:nativestrict ln -s "$ARCTICDB_BUILD_DIR" out
+            fi
         fi
-        [[ -d "$ARCTICDB_BUILD_DIR" ]] || mkdir -p "$ARCTICDB_BUILD_DIR"
-        [[ ! -e out ]] || rm -rf out
-        ln -s "$ARCTICDB_BUILD_DIR" out
-    fi
-    popd || return
-esac
 
+        mkdir -p out
+        if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]]; then
+            mkdir -p vcpkg/buildtrees
+            mkdir -p "${ARCTICDB_VCPKG_PACKAGES_DIR:?env variable ARCTICDB_VCPKG_PACKAGES_DIR is not set}"
+            if [[ -L vcpkg/packages && ! -e vcpkg/packages ]]; then
+                rm -f vcpkg/packages
+            fi
+            if [[ ! -e vcpkg/packages && ! -L vcpkg/packages ]]; then
+                MSYS=winsymlinks:nativestrict ln -s "$ARCTICDB_VCPKG_PACKAGES_DIR" vcpkg/packages
+            fi
+        fi
+        ;;
+    *)
+        if [[ -n "${ARCTICDB_BUILD_DIR:-}" ]]; then
+            local norm_build_dir="$ARCTICDB_BUILD_DIR"
+            while [[ "$norm_build_dir" == */ ]]; do
+                norm_build_dir="${norm_build_dir%/}"
+            done
+            if [[ "$ARCTICDB_BUILD_DIR" != /* || -z "$norm_build_dir" || "$ARCTICDB_BUILD_DIR" == *".."* ]]; then
+                echo "ARCTICDB_BUILD_DIR must be a safe non-root absolute path: '${ARCTICDB_BUILD_DIR}'" >&2
+                popd || true
+                return 1
+            fi
+            local build_dir="$norm_build_dir"
+            if [[ "${CIBUILDWHEEL:-}" == "1" ]]; then
+                build_dir="/host${build_dir}"
+                if [[ "$build_dir" == "/host" || "$build_dir" == "/" ]]; then
+                    echo "Refusing to clean unsafe build_dir: '${build_dir}'" >&2
+                    popd || true
+                    return 1
+                fi
+                rm -rf "${build_dir:?}"/* || true
+            fi
+            [[ -d "$build_dir" ]] || mkdir -p "$build_dir"
+            [[ ! -e out && ! -L out ]] || rm -rf out
+            ln -s "$build_dir" out
+        fi
+        ;;
+    esac
+
+    popd || return 1
+}
+
+_prep_cpp_build

@@ -1,0 +1,97 @@
+name: Setup Conda Environment
+description: Restore Conda environment from S3 cache when enabled and valid, falling back to setup-micromamba from environment-dev.yml.
+inputs:
+  variant:
+    description: Conda environment variant (dev or test)
+    required: true
+  platform:
+    description: Target platform identifier (e.g. linux_64, linux_aarch64, osx_arm64, win_64)
+    required: true
+  micromamba-root-path:
+    description: Root path for micromamba (defaults to D:/micromamba on Windows, ~/micromamba elsewhere)
+    required: false
+    default: ""
+  use-s3-cache:
+    description: Whether to attempt restoring the Conda environment from S3 cache (and GHA cache fallback)
+    required: false
+    default: "true"
+  aws-access-key-id:
+    description: Optional AWS access key ID for S3 cache restore (scoped strictly to the restore step)
+    required: false
+    default: ""
+  aws-secret-access-key:
+    description: Optional AWS secret access key for S3 cache restore (scoped strictly to the restore step)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # AWS credentials are scoped strictly to this restore step so later test steps never see real credentials.
+    - name: Restore Conda env from S3
+      id: s3-restore
+      if: inputs.use-s3-cache == 'true'
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
+        VARIANT: ${{ inputs.variant }}
+        TARGET_PLATFORM: ${{ inputs.platform }}
+        CONDA_ROOT: ${{ inputs.micromamba-root-path != '' && inputs.micromamba-root-path || (runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba') }}
+      run: |
+        set -euo pipefail
+        bash build_tooling/conda_env_cache.sh restore "$VARIANT" "$TARGET_PLATFORM" "$CONDA_ROOT"
+
+    - name: Setup micromamba (from S3 cached env)
+      if: inputs.use-s3-cache == 'true' && env.CONDA_S3_HIT == 'true'
+      uses: mamba-org/setup-micromamba@v2.0.6
+      with:
+        init-shell: bash
+        micromamba-root-path: ${{ inputs.micromamba-root-path != '' && inputs.micromamba-root-path || (runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba') }}
+        post-cleanup: 'none'
+        micromamba-version: '2.1.0-0'
+
+    - name: Activate and verify S3 cached Conda environment
+      id: activate-s3
+      if: inputs.use-s3-cache == 'true' && env.CONDA_S3_HIT == 'true'
+      shell: bash
+      env:
+        CONDA_ROOT: ${{ inputs.micromamba-root-path != '' && inputs.micromamba-root-path || (runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba') }}
+      run: |
+        set -euo pipefail
+        if [[ ! -f ~/.bash_profile ]]; then
+          printf 'if [ -f ~/.bashrc ]; then source ~/.bashrc; fi\n' > ~/.bash_profile
+        fi
+        verify_py='import os, sys; assert os.path.normcase(os.path.realpath(sys.prefix)) == os.path.normcase(os.path.realpath(os.environ["CONDA_PREFIX"]))'
+        if VERIFY_PY="$verify_py" bash -lc 'micromamba activate arcticdb && which python && python --version && test "${CONDA_DEFAULT_ENV:-}" = "arcticdb" && test -n "${CONDA_PREFIX:-}" && python -c "$VERIFY_PY"'; then
+          if ! grep -Fqx 'micromamba activate arcticdb' ~/.bash_profile 2>/dev/null; then
+            printf '\nmicromamba activate arcticdb\n' >> ~/.bash_profile
+          fi
+          if VERIFY_PY="$verify_py" bash -lc 'test "${CONDA_DEFAULT_ENV:-}" = "arcticdb" && test -n "${CONDA_PREFIX:-}" && python -c "$VERIFY_PY"'; then
+            echo "activated=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
+        echo "::warning::Failed to activate S3 cached Conda environment; removing cached env and falling back to setup-micromamba"
+        CONDA_ROOT_EXPANDED="$CONDA_ROOT"
+        if [[ "$CONDA_ROOT_EXPANDED" == \~ ]]; then
+          CONDA_ROOT_EXPANDED="$HOME"
+        elif [[ "$CONDA_ROOT_EXPANDED" == \~/* ]]; then
+          CONDA_ROOT_EXPANDED="${HOME}/${CONDA_ROOT_EXPANDED#\~/}"
+        fi
+        rm -rf "${CONDA_ROOT_EXPANDED}/envs/arcticdb"
+        echo "CONDA_S3_HIT=false" >> "$GITHUB_ENV"
+        echo "activated=false" >> "$GITHUB_OUTPUT"
+
+    - name: Install Conda environment from environment-dev.yml
+      if: steps.activate-s3.outputs.activated != 'true'
+      uses: mamba-org/setup-micromamba@v2.0.6
+      with:
+        environment-file: environment-dev.yml
+        environment-name: arcticdb
+        micromamba-root-path: ${{ inputs.micromamba-root-path != '' && inputs.micromamba-root-path || (runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba') }}
+        init-shell: bash
+        cache-environment: ${{ inputs.use-s3-cache == 'true' }}
+        cache-environment-key: conda-env-${{ inputs.platform }}
+        post-cleanup: 'none'
+        micromamba-version: '2.1.0-0'

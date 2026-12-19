@@ -5,37 +5,204 @@ inputs:
     description: Azurite npm version
     required: false
     default: "3.36.0"
+  aws-access-key-id:
+    description: Optional AWS access key ID for S3 Azurite archive cache (scoped strictly to cache steps)
+    required: false
+    default: ""
+  aws-secret-access-key:
+    description: Optional AWS secret access key for S3 Azurite archive cache (scoped strictly to cache steps)
+    required: false
+    default: ""
+  upload-to-s3:
+    description: Whether to upload freshly packed Windows Azurite archives to S3 (must only be enabled on trusted refs)
+    required: false
+    default: "false"
 
 runs:
   using: composite
   steps:
+    - name: Validate Azurite version and resolve cache paths
+      id: cfg
+      shell: bash
+      env:
+        AZURITE_VER: ${{ inputs.version }}
+        RUNNER_ARCH_VAL: ${{ runner.arch }}
+        NODE_MAJOR: "node24"
+      run: |
+        set -euo pipefail
+        ver_re='^[0-9A-Za-z._-]+$'
+        if [[ -z "$AZURITE_VER" || ! "$AZURITE_VER" =~ $ver_re || "$AZURITE_VER" == *".."* ]]; then
+          echo "::error::Invalid Azurite version: ${AZURITE_VER}"
+          exit 1
+        fi
+        ARCH_LOWER="$(printf '%s' "$RUNNER_ARCH_VAL" | tr '[:upper:]' '[:lower:]')"
+        {
+          printf 'azurite_ver=%s\n' "$AZURITE_VER"
+          printf 'node_major=%s\n' "$NODE_MAJOR"
+        } >> "$GITHUB_OUTPUT"
+        if [[ "$RUNNER_OS" == "Windows" ]]; then
+          SEVENZ="/c/Program Files/7-Zip/7z.exe"
+          if [[ ! -x "$SEVENZ" ]]; then
+            SEVENZ="$(command -v 7z || true)"
+          fi
+          ARCHIVE_NAME="azurite-${AZURITE_VER}-win-${ARCH_LOWER}-${NODE_MAJOR}.7z"
+          {
+            printf 'sevenz=%s\n' "$SEVENZ"
+            printf 'archive_posix=D:/azurite-cache/%s\n' "$ARCHIVE_NAME"
+            printf 'archive_win=D:\\azurite-cache\\%s\n' "$ARCHIVE_NAME"
+            printf 's3_key=azurite/v1/%s\n' "$ARCHIVE_NAME"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Install npm
       uses: actions/setup-node@v6.1.0
       with:
         node-version: "24"
 
-    - name: Azurite cache
-      id: azurite-cache
-      uses: actions/cache@v4
-      with:
-        path: ~/azurite
-        key: azurite-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
+    # Windows: eviction-proof S3 primary single-file .7z archive on fast D: NVMe, with GHA cache fallback for forks.
+    - name: Restore Azurite archive from S3 (Windows)
+      id: azurite-s3
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
+        ARCHIVE_POSIX: ${{ steps.cfg.outputs.archive_posix }}
+        ARCHIVE_WIN: ${{ steps.cfg.outputs.archive_win }}
+        S3_KEY: ${{ steps.cfg.outputs.s3_key }}
+      run: |
+        set -euo pipefail
+        if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+          echo "Azurite S3 cache: AWS credentials not set, skipping S3 restore"
+          echo "hit=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        mkdir -p "D:/azurite-cache"
+        S3_URI="s3://arcticdb-ci-vcpkg-assets/${S3_KEY}"
+        if command -v aws >/dev/null 2>&1 \
+          && aws s3 cp "$S3_URI" "$ARCHIVE_WIN" --region eu-west-1 --only-show-errors \
+          && [[ -s "$ARCHIVE_POSIX" ]]; then
+          echo "Azurite S3 cache HIT: ${S3_URI}"
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+        else
+          rm -f "$ARCHIVE_POSIX"
+          echo "Azurite S3 cache MISS: ${S3_URI}"
+          echo "hit=false" >> "$GITHUB_OUTPUT"
+        fi
 
-    - name: Install Azurite
-      if: steps.azurite-cache.outputs.cache-hit != 'true'
+    - name: Restore Azurite archive from GHA cache (Windows fallback)
+      id: azurite-gha-win
+      if: runner.os == 'Windows' && steps.azurite-s3.outputs.hit != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: D:/azurite-cache
+        key: azurite-7z-v1-${{ steps.cfg.outputs.azurite_ver }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.cfg.outputs.node_major }}
+
+    - name: Extract cached Azurite archive (Windows)
+      id: azurite-extract-win
+      if: runner.os == 'Windows' && (steps.azurite-s3.outputs.hit == 'true' || steps.azurite-gha-win.outputs.cache-hit == 'true')
+      shell: bash
+      env:
+        SEVENZ: ${{ steps.cfg.outputs.sevenz }}
+        ARCHIVE_POSIX: ${{ steps.cfg.outputs.archive_posix }}
+        ARCHIVE_WIN: ${{ steps.cfg.outputs.archive_win }}
+      run: |
+        set -euo pipefail
+        if [[ -s "$ARCHIVE_POSIX" && -n "$SEVENZ" ]]; then
+          rm -rf "D:/azurite"
+          mkdir -p "D:/azurite"
+          if MSYS_NO_PATHCONV=1 "$SEVENZ" x "$ARCHIVE_WIN" '-oD:\azurite' -y -bso0 -bsp0 \
+            && [[ -f "D:/azurite/azurite.cmd" ]]; then
+            echo "extracted=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::warning::Failed to extract cached Azurite archive; falling back to npm install"
+          rm -rf "D:/azurite" "$ARCHIVE_POSIX"
+        fi
+        echo "extracted=false" >> "$GITHUB_OUTPUT"
+
+    - name: Install Azurite (Windows)
+      if: runner.os == 'Windows' && steps.azurite-extract-win.outputs.extracted != 'true'
       uses: nick-fields/retry@v3
+      env:
+        AZURITE_VER: ${{ steps.cfg.outputs.azurite_ver }}
       with:
         timeout_minutes: 10
         max_attempts: 3
         shell: bash
-        command: npm install -g --no-audit --no-fund --prefix "$HOME/azurite" "azurite@${{ inputs.version }}"
+        command: rm -rf "D:/azurite" && mkdir -p "D:/azurite" && npm install -g --no-audit --no-fund --prefix "D:/azurite" "azurite@${AZURITE_VER}"
+
+    - name: Pack and upload Azurite archive (Windows)
+      id: azurite-pack-win
+      if: runner.os == 'Windows' && steps.azurite-extract-win.outputs.extracted != 'true' && success()
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws-secret-access-key }}
+        UPLOAD_TO_S3: ${{ inputs.upload-to-s3 }}
+        SEVENZ: ${{ steps.cfg.outputs.sevenz }}
+        ARCHIVE_POSIX: ${{ steps.cfg.outputs.archive_posix }}
+        ARCHIVE_WIN: ${{ steps.cfg.outputs.archive_win }}
+        S3_KEY: ${{ steps.cfg.outputs.s3_key }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$SEVENZ" ]]; then
+          echo "::warning::7z not found; skipping Azurite archive pack/upload"
+          echo "packed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        mkdir -p "D:/azurite-cache"
+        rm -f "$ARCHIVE_POSIX"
+        if ! MSYS_NO_PATHCONV=1 "$SEVENZ" a -t7z -mx=1 -y -bso0 -bsp0 "$ARCHIVE_WIN" 'D:\azurite\*' \
+          || [[ ! -s "$ARCHIVE_POSIX" ]]; then
+          echo "::warning::Failed to pack Azurite archive; skipping cache upload"
+          rm -f "$ARCHIVE_POSIX"
+          echo "packed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "packed=true" >> "$GITHUB_OUTPUT"
+        if [[ "$UPLOAD_TO_S3" == "true" && -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" ]] \
+          && command -v aws >/dev/null 2>&1; then
+          if ! aws s3api head-object --bucket arcticdb-ci-vcpkg-assets --key "$S3_KEY" --region eu-west-1 >/dev/null 2>&1; then
+            aws s3 cp "$ARCHIVE_WIN" "s3://arcticdb-ci-vcpkg-assets/${S3_KEY}" --region eu-west-1 --only-show-errors \
+              || echo "::warning::Failed to upload Azurite archive to S3"
+          fi
+        fi
+
+    - name: Save Azurite archive to GHA cache (Windows fallback)
+      if: runner.os == 'Windows' && steps.azurite-pack-win.outputs.packed == 'true' && steps.azurite-gha-win.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: D:/azurite-cache
+        key: azurite-7z-v1-${{ steps.cfg.outputs.azurite_ver }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.cfg.outputs.node_major }}
+
+    # Linux / macOS
+    - name: Azurite cache
+      id: azurite-cache
+      if: runner.os != 'Windows'
+      uses: actions/cache@v4
+      with:
+        path: ~/azurite
+        key: azurite-${{ steps.cfg.outputs.azurite_ver }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Install Azurite
+      if: runner.os != 'Windows' && steps.azurite-cache.outputs.cache-hit != 'true'
+      uses: nick-fields/retry@v3
+      env:
+        AZURITE_VER: ${{ steps.cfg.outputs.azurite_ver }}
+      with:
+        timeout_minutes: 10
+        max_attempts: 3
+        shell: bash
+        command: npm install -g --no-audit --no-fund --prefix "$HOME/azurite" "azurite@${AZURITE_VER}"
 
     - name: Add Azurite to PATH
       shell: bash
       run: |
         # npm puts .cmd shims in the prefix root on Windows and in bin/ elsewhere
         if [[ "$RUNNER_OS" == "Windows" ]]; then
-          printf '%s\n' "$USERPROFILE\azurite" >> "$GITHUB_PATH"
+          printf '%s\n' 'D:\azurite' >> "$GITHUB_PATH"
         else
           printf '%s\n' "$HOME/azurite/bin" >> "$GITHUB_PATH"
         fi

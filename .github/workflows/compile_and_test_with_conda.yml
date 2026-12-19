@@ -41,24 +41,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "$env:USERPROFILE\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
-          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "ninja.exe", "cmake.exe", "sccache.exe", "python.exe", "micromamba.exe"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "D:\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
+          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "lld-link.exe", "llvm-lib.exe", "ninja.exe", "cmake.exe", "sccache.exe", "python.exe", "micromamba.exe", "7z.exe", "zstd.exe", "tar.exe"
           Set-MpPreference -DisableRealtimeMonitoring $true
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
 
       - uses: actions/checkout@v6.0.1
 
-      - name: Install Conda environment from environment-dev.yml
-        uses: mamba-org/setup-micromamba@v2.0.6
+      - name: Setup Conda dev environment
+        uses: ./.github/actions/setup_conda_env
         with:
-          environment-file: environment-dev.yml
-          environment-name: arcticdb
-          init-shell: bash
-          cache-environment: true
-          cache-environment-key: conda-env-${{inputs.platform}}
-          post-cleanup: 'none'
-          micromamba-version: '2.1.0-0'
+          variant: dev
+          platform: ${{ inputs.platform }}
+          micromamba-root-path: ${{ runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba' }}
+          use-s3-cache: ${{ inputs.use_prebuilt_cache && github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
 
       - name: Compute prebuilt extension cache key
         id: prebuilt_key
@@ -171,7 +170,9 @@ jobs:
       - name: Build ArcticDB with conda
         if: steps.verify_prebuilt_ext.outputs.usable != 'true'
         run: |
+          set -eo pipefail
           python -m pip install --no-build-isolation --no-deps --retries 3 --timeout 400 -v -e .
+          compgen -G "python/arcticdb/proto/*/arcticc/pb2/*_pb2.py" > /dev/null
         env:
           ARCTICDB_USING_CONDA: 1
           ARCTIC_CMAKE_PRESET: ${{inputs.preset}}
@@ -235,6 +236,30 @@ jobs:
           if-no-files-found: error
           path: python/arcticdb_ext*
 
+      - name: Upload Conda dev and test envs to S3
+        if: >-
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
+          success()
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
+          CONDA_ROOT: ${{ runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba' }}
+          TARGET_PLATFORM: ${{ inputs.platform }}
+        run: |
+          set +e
+          # Remove the editable arcticdb install before archiving so cached dev/test envs stay pristine
+          # and do not perturb micromamba list --json on subsequent runs.
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY python -m pip uninstall -y arcticdb || true
+          bash build_tooling/conda_env_cache.sh upload-dev "$TARGET_PLATFORM" "$CONDA_ROOT"
+          dev_rc=$?
+          bash build_tooling/conda_env_cache.sh upload-test "$TARGET_PLATFORM" "$CONDA_ROOT"
+          test_rc=$?
+          if [[ "$dev_rc" -ne 0 || "$test_rc" -ne 0 ]]; then
+            echo "::warning::Conda S3 cache upload failed (upload-dev rc=${dev_rc}, upload-test rc=${test_rc})"
+            exit 1
+          fi
+
   # ==================== JOB 2: C++ TESTS ====================
   # Runs in parallel with compile (sccache on S3 shares compiled objects across jobs without multi-GiB artifacts).
   cpp_tests:
@@ -243,8 +268,8 @@ jobs:
     runs-on: ${{inputs.os}}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
-      # C++ tests link and run in-place without distributing arcticdb_core_static.a.
-      ARCTICDB_THIN_ARCHIVES: ${{ startsWith(inputs.platform, 'linux') && 'ON' || 'OFF' }}
+      # C++ tests link and run in-place without distributing arcticdb_core_static.a / .lib.
+      ARCTICDB_THIN_ARCHIVES: ${{ (startsWith(inputs.platform, 'linux') || startsWith(inputs.platform, 'win')) && 'ON' || 'OFF' }}
       ARCTICDB_DEBUG_INFO_MODE: ${{ startsWith(inputs.platform, 'win') && 'NONE' || 'LINE_TABLES' }}
     defaults:
       run:
@@ -255,8 +280,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "$env:USERPROFILE\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
-          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "ninja.exe", "cmake.exe", "sccache.exe", "python.exe", "micromamba.exe", "test_unit_arcticdb.exe", "arcticdb_rapidcheck_tests.exe"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "D:\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
+          Add-MpPreference -ExclusionProcess "cl.exe", "link.exe", "lib.exe", "lld-link.exe", "llvm-lib.exe", "ninja.exe", "cmake.exe", "sccache.exe", "python.exe", "micromamba.exe", "test_unit_arcticdb.exe", "arcticdb_rapidcheck_tests.exe", "7z.exe", "zstd.exe", "tar.exe"
           Set-MpPreference -DisableRealtimeMonitoring $true
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
@@ -267,16 +292,15 @@ jobs:
         if: inputs.free_disk_space
         uses: ./.github/actions/free_disk_space_if_low
 
-      - name: Install Conda environment from environment-dev.yml
-        uses: mamba-org/setup-micromamba@v2.0.6
+      - name: Setup Conda dev environment
+        uses: ./.github/actions/setup_conda_env
         with:
-          environment-file: environment-dev.yml
-          environment-name: arcticdb
-          init-shell: bash
-          cache-environment: true
-          cache-environment-key: conda-env-${{inputs.platform}}
-          post-cleanup: 'none'
-          micromamba-version: '2.1.0-0'
+          variant: dev
+          platform: ${{ inputs.platform }}
+          micromamba-root-path: ${{ runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba' }}
+          use-s3-cache: ${{ inputs.use_prebuilt_cache && github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
 
       - name: Compute cpp-tests pass-sentinel cache key
         id: cpp_tests_key
@@ -475,8 +499,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "$env:USERPROFILE\micromamba", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
-          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe", "micromamba.exe"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "D:\micromamba", "D:\azurite", "D:\azurite-cache", "C:\hostedtoolcache", "C:\tmp", "D:\tmp", "D:\temp"
+          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe", "micromamba.exe", "7z.exe", "zstd.exe", "tar.exe"
           Set-MpPreference -DisableRealtimeMonitoring $true
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
@@ -493,16 +517,16 @@ jobs:
           name: ext-${{inputs.platform}}
           path: python
 
-      - name: Install Conda environment from environment-dev.yml
-        uses: mamba-org/setup-micromamba@v2.0.6
+      # AWS credentials are scoped strictly to the cache restore step inside setup_conda_env so boto3/moto tests never see real credentials.
+      - name: Setup Conda test environment
+        uses: ./.github/actions/setup_conda_env
         with:
-          environment-file: environment-dev.yml
-          environment-name: arcticdb
-          init-shell: bash
-          cache-environment: true
-          cache-environment-key: conda-env-${{inputs.platform}}
-          post-cleanup: 'none'
-          micromamba-version: '2.1.0-0'
+          variant: test
+          platform: ${{ inputs.platform }}
+          micromamba-root-path: ${{ runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba' }}
+          use-s3-cache: ${{ inputs.use_prebuilt_cache && github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
 
       - name: Install ArcticDB from artifacts
         run: |
@@ -513,6 +537,7 @@ jobs:
           fi
           export ARCTIC_CMAKE_PRESET=skip
           python -m pip install --no-build-isolation --no-deps --retries 3 --timeout 400 -v -e .
+          compgen -G "python/arcticdb/proto/*/arcticc/pb2/*_pb2.py" > /dev/null
         env:
           ARCTICDB_USING_CONDA: 1
 
@@ -541,9 +566,14 @@ jobs:
           rm -rf mongodb-linux-aarch64-ubuntu2204-7.0.0.tgz mongodb-linux-aarch64-ubuntu2204-7.0.0
 
       # Skip Node/Azurite where unused: hypothesis (+ enduser) uses no Azurite; on macOS only integration has unmarked azurite_storage tests.
+      # On Windows, tests/unit also exercises Azurite via arctic_library/arctic_library_v1 (test_sort, test_parallel, test_polars_set_sorted).
       - name: Setup Azurite
         if: inputs.run_custom_pytest_command != '' || (matrix.type != 'hypothesis' && (runner.os != 'macOS' || matrix.type == 'integration'))
         uses: ./.github/actions/setup_azurite
+        with:
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          upload-to-s3: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')) }}
 
       - name: Check no arcticdb file depend on tests package
         run: build_tooling/checks.sh
@@ -565,7 +595,7 @@ jobs:
         uses: ./.github/actions/enable_logging
 
       - name: Install pytest-repeat
-        run: python -m pip --retries 3 --timeout 180 install pytest-repeat
+        run: python -c "import pytest_repeat" 2>/dev/null || python -m pip --retries 3 --timeout 180 install pytest-repeat
 
       - name: Get Python impl name
         id: pyver
@@ -579,7 +609,6 @@ jobs:
           echo "Run commandline: $COMMANDLINE"
           eval "$COMMANDLINE"
           export ARCTICDB_RAND_SEED=$RANDOM
-          python setup.py protoc --build-lib python
           if [[ "$(echo "$ARCTICDB_PYTEST_ARGS" | xargs)" == pytest* ]]; then
             unset ARCTICDB_PYTEST_SHARD
             echo "Run custom pytest command: $ARCTICDB_PYTEST_ARGS"
@@ -649,16 +678,15 @@ jobs:
           name: ext-${{inputs.platform}}
           path: python
 
-      - name: Install Conda environment from environment-dev.yml
-        uses: mamba-org/setup-micromamba@v2.0.6
+      - name: Setup Conda test environment
+        uses: ./.github/actions/setup_conda_env
         with:
-          environment-file: environment-dev.yml
-          environment-name: arcticdb
-          init-shell: bash
-          cache-environment: true
-          cache-environment-key: conda-env-${{inputs.platform}}
-          post-cleanup: 'none'
-          micromamba-version: '2.1.0-0'
+          variant: test
+          platform: ${{ inputs.platform }}
+          micromamba-root-path: ${{ runner.os == 'Windows' && 'D:/micromamba' || '~/micromamba' }}
+          use-s3-cache: ${{ inputs.use_prebuilt_cache && github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
 
       - name: Install ArcticDB from artifacts
         run: |
@@ -670,7 +698,7 @@ jobs:
           # Reuse the prebuilt extension from the artifact; do not recompile here.
           export ARCTIC_CMAKE_PRESET=skip
           python -m pip install --no-build-isolation --no-deps --retries 3 --timeout 400 -v -e .
-          python setup.py protoc --build-lib python
+          compgen -G "python/arcticdb/proto/*/arcticc/pb2/*_pb2.py" > /dev/null
         env:
           ARCTICDB_USING_CONDA: 1
 

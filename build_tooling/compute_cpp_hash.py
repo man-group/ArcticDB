@@ -26,6 +26,8 @@ WHEEL_GIT_PATHS: tuple[str, ...] = (
     ".github/workflows/build_steps.yml",
     "build_tooling/prep_cpp_build.sh",
     "build_tooling/vcpkg_caching.sh",
+    "build_tooling/s3_archive_cache_lib.sh",
+    "build_tooling/vcpkg_installed_cache.sh",
     "build_tooling/build_many_linux_image.sh",
     "build_tooling/compute_cpp_hash.py",
     "build_tooling/repack_wheel.py",
@@ -40,7 +42,10 @@ CONDA_GIT_PATHS: tuple[str, ...] = (
     "pyproject.toml",
     "environment-dev.yml",
     ".gitmodules",
+    ".github/actions/setup_conda_env/action.yml",
     ".github/workflows/compile_and_test_with_conda.yml",
+    "build_tooling/s3_archive_cache_lib.sh",
+    "build_tooling/conda_env_cache.sh",
     "build_tooling/compute_cpp_hash.py",
 )
 
@@ -55,6 +60,8 @@ WHEEL_CPP_TESTS_GIT_PATHS: tuple[str, ...] = (
     "docker/Dockerfile_clang",
     "build_tooling/prep_cpp_build.sh",
     "build_tooling/vcpkg_caching.sh",
+    "build_tooling/s3_archive_cache_lib.sh",
+    "build_tooling/vcpkg_installed_cache.sh",
     "build_tooling/run_gtest_sharded.sh",
     "build_tooling/compute_cpp_hash.py",
 )
@@ -66,7 +73,10 @@ CONDA_CPP_TESTS_GIT_PATHS: tuple[str, ...] = (
     "pyproject.toml",
     "environment-dev.yml",
     ".gitmodules",
+    ".github/actions/setup_conda_env/action.yml",
     ".github/workflows/compile_and_test_with_conda.yml",
+    "build_tooling/s3_archive_cache_lib.sh",
+    "build_tooling/conda_env_cache.sh",
     "build_tooling/run_gtest_sharded.sh",
     "build_tooling/compute_cpp_hash.py",
 )
