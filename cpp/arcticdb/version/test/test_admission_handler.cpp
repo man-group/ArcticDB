@@ -21,7 +21,6 @@
 #include <arcticdb/version/test/store_fixture.hpp>
 #include <arcticdb/version/test/in_memory_store_fixture.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
-#include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/pipeline/slicing.hpp>

@@ -8,12 +8,10 @@
 
 #include <gtest/gtest.h>
 
-#include <bitmagic/bm.h>
-#include <bitmagic/bmserial.h>
+#include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/util/buffer.hpp>
 #include <arcticdb/util/bitset.hpp>
-
-#include <arcticdb/util/test/generators.hpp>
+#include <arcticdb/util/sparse_utils.hpp>
 
 TEST(BitMagic, Basic) {
     using namespace arcticdb;

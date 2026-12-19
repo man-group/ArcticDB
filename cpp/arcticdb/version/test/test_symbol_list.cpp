@@ -14,7 +14,6 @@
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/stream/piloted_clock.hpp>
-#include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/version/test/symbol_list_backwards_compat.hpp>
 #include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
