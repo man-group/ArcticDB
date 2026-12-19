@@ -29,7 +29,9 @@ struct PassthroughClause {
         return entity_ids_vec; // TODO: structure by row slice?
     }
 
-    [[nodiscard]] std::vector<EntityId> process(std::vector<EntityId>&& entity_ids) const;
+    [[nodiscard]] std::vector<EntityId> process(std::vector<EntityId>&& entity_ids) const {
+        return std::move(entity_ids);
+    }
 
     [[nodiscard]] const ClauseInfo& clause_info() const { return clause_info_; }
 
