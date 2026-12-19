@@ -498,6 +498,32 @@ class SortedAggregator {
     ColumnName output_column_name_;
 };
 
+// Advances the bucket boundary iterator to the end of the last bucket that includes a value from a row slice with the
+// given last index value
+template<ResampleBoundary closed_boundary>
+void advance_boundary_past_value(
+        const std::vector<timestamp>& bucket_boundaries, std::vector<timestamp>::const_iterator& bucket_boundaries_it,
+        timestamp value
+) {
+    // These loops are equivalent to bucket_boundaries_it = std::upper_bound(bucket_boundaries_it,
+    // bucket_boundaries.end(), value, std::less[_equal]{}) but optimised for the case where most buckets are non-empty.
+    // Mathematically, this will be faster when b / log_2(b) < n, where b is the number of buckets and n is the number
+    // of index values Even if n is only 1000, this corresponds to 7/8 buckets being empty, rising to 19/20 for
+    // n=100,000 Experimentally, this implementation is around 10x faster when every bucket contains values, and 3x
+    // slower when 99.9% of buckets are empty If we wanted to speed this up when most buckets are empty, we could make
+    // this method adaptive to the number of buckets and rows
+    if constexpr (closed_boundary == ResampleBoundary::LEFT) {
+        while (bucket_boundaries_it != bucket_boundaries.end() && *bucket_boundaries_it <= value) {
+            ++bucket_boundaries_it;
+        }
+    } else {
+        // closed_boundary == ResampleBoundary::RIGHT
+        while (bucket_boundaries_it != bucket_boundaries.end() && *bucket_boundaries_it < value) {
+            ++bucket_boundaries_it;
+        }
+    }
+}
+
 } // namespace arcticdb
 
 namespace fmt {
@@ -529,4 +555,5 @@ struct formatter<arcticdb::AggregationOperator> {
         }
     }
 };
+
 } // namespace fmt

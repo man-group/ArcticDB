@@ -6,10 +6,14 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/async/thread_count.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
+#include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/processing/clauses/aggregation.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/test/random_throw.hpp>
+#include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/variant.hpp>
 
 namespace {

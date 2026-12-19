@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/processing/clauses/date_range.hpp>
 #include <arcticdb/stream/index.hpp>

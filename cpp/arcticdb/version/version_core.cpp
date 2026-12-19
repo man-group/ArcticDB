@@ -745,7 +745,7 @@ std::vector<RangesAndKey> generate_ranges_and_keys(PipelineContext& pipeline_con
         // Take a copy here as things like defrag need the keys in pipeline_context->slice_and_keys_ that aren't being
         // modified at the end
         auto key = sk.key();
-        res.emplace_back(sk.slice(), std::move(key), is_incomplete);
+        res.emplace_back(sk.slice().rows(), sk.slice().columns(), std::move(key), is_incomplete);
     }
     return res;
 }

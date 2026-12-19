@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/processing/clauses/project.hpp>
 #include <arcticdb/util/test/random_throw.hpp>
 

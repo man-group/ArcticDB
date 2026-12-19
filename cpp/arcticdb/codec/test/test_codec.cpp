@@ -15,6 +15,7 @@
 #include <arcticdb/stream/row_builder.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/codec/typed_block_encoder_impl.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 #include <gtest/gtest.h>
 
