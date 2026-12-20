@@ -10,6 +10,7 @@ import inspect
 import logging
 import os
 import re
+import sys
 from typing import Any, Dict, Union
 
 
@@ -44,6 +45,27 @@ class GitHubSanitizingHandler(logging.StreamHandler):
 loggers: Dict[str, logging.Logger] = {}
 
 
+def _caller_module_name() -> str:
+    # Depth 2 skips _caller_module_name -> get_logger -> caller.
+    getframe = getattr(sys, "_getframe", None)
+    if getframe is None:
+        return __name__
+    try:
+        caller_name = getframe(2).f_globals.get("__name__")
+    except ValueError:
+        caller_name = None
+    if isinstance(caller_name, str) and caller_name:
+        return caller_name
+    try:
+        stack = inspect.stack()
+    except (AttributeError, ValueError):
+        return __name__
+    if len(stack) <= 2:
+        return __name__
+    module = inspect.getmodule(stack[2][0])
+    return module.__name__ if module is not None else __name__
+
+
 def get_logger(benchmark_cls: Union[str, Any] = None):
     """
     Creates logger instance with associated console handler.
@@ -58,9 +80,7 @@ def get_logger(benchmark_cls: Union[str, Any] = None):
             value = type(benchmark_cls).__name__
         name = value
     else:
-        frame = inspect.stack()[1]
-        module = inspect.getmodule(frame[0])
-        name = module.__name__
+        name = _caller_module_name()
 
     logger = loggers.get(name, None)
     if logger:
