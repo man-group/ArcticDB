@@ -142,7 +142,7 @@ static void BM_iterate_with_iterator(benchmark::State& state) {
     }
 }
 
-static void register_sort_shuffled_args(benchmark::internal::Benchmark* b) {
+static void register_sort_shuffled_args(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({10'000, 10})->Args({50'000, 1});
     } else {
@@ -150,7 +150,7 @@ static void register_sort_shuffled_args(benchmark::internal::Benchmark* b) {
     }
 }
 
-static void register_segment_args(benchmark::internal::Benchmark* b) {
+static void register_segment_args(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({10'000, 10});
     } else {

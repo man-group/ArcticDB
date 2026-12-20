@@ -41,7 +41,7 @@ static void BM_packed_bits_to_buffer(benchmark::State& state) {
     delete[] dest_ptr;
 }
 
-static void register_packed_bits_args(benchmark::internal::Benchmark* b) {
+static void register_packed_bits_args(arcticdb::test::Benchmark* b) {
     b->Args({100'000})->Args({1'000'000})->Args({10'000'000});
     if (!arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({100'000'000})->Args({1'000'000'000});

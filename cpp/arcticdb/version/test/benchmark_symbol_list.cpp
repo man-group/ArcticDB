@@ -148,7 +148,7 @@ static void BM_symbol_list_load(benchmark::State& state) {
     }
 }
 
-static void register_symbol_list_load(benchmark::internal::Benchmark* b) {
+static void register_symbol_list_load(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Arg(1'000)->Arg(5'000)->Iterations(2);
     } else {
@@ -212,7 +212,7 @@ static void BM_symbol_list_load_many_entries(benchmark::State& state) {
     }
 }
 
-static void register_symbol_list_load_many_entries(benchmark::internal::Benchmark* b) {
+static void register_symbol_list_load_many_entries(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({100, 20})->Args({500, 10})->Iterations(1);
     } else {
@@ -265,7 +265,7 @@ static void BM_symbol_list_compaction(benchmark::State& state) {
     }
 }
 
-static void register_symbol_list_compaction(benchmark::internal::Benchmark* b) {
+static void register_symbol_list_compaction(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({100, 20})->Iterations(1);
     } else {

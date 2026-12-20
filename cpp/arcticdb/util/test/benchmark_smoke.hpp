@@ -11,8 +11,15 @@
 #include <cctype>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
+
+#include <benchmark/benchmark.h>
 
 namespace arcticdb::test {
+
+// Portable alias across google-benchmark <= 1.9.1 (benchmark::internal::Benchmark) and >= 1.9.2 (benchmark::Benchmark).
+using Benchmark = std::remove_pointer_t<
+        decltype(benchmark::RegisterBenchmark("", static_cast<void (*)(benchmark::State&)>(nullptr)))>;
 
 inline bool is_ci_benchmark_smoke() {
     auto is_truthy_value = [](const char* raw) {

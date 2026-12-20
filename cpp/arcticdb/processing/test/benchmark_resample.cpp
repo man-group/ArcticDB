@@ -180,7 +180,7 @@ static void BM_resample(benchmark::State& state) {
     }
 }
 
-static void register_resample_args(benchmark::internal::Benchmark* b) {
+static void register_resample_args(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({10'000, 10, 100, 1})
                 ->Args({10'000, 10, 100, 10})

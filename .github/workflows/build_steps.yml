@@ -1335,13 +1335,13 @@ jobs:
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
 
+      - name: Checkout
+        uses: actions/checkout@v3.3.0
+
       # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
       - name: Free Disk Space if Low
         if: matrix.os == 'linux'
         uses: ./.github/actions/free_disk_space_if_low
-
-      - name: Checkout
-        uses: actions/checkout@v3.3.0
 
       - name: Get wheel artifact
         uses: actions/download-artifact@v8

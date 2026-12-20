@@ -224,7 +224,7 @@ static void BM_arrow_timestamp_handler(benchmark::State& state) {
     }
 }
 
-static void register_arrow_timestamp_args(benchmark::internal::Benchmark* b) {
+static void register_arrow_timestamp_args(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({10'000, 0, 0, 0, 0})
                 ->Args({100'000, 0, 0, 0, 0})

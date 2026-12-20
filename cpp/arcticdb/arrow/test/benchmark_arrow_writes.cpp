@@ -73,7 +73,7 @@ static void BM_arrow_convert_multiple_record_batches_to_segment(benchmark::State
     }
 }
 
-static void register_single_record_batch_args(benchmark::internal::Benchmark* b) {
+static void register_single_record_batch_args(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         // Exercise all regimes (numeric/string, wide/long, with/without index) without 100M-element setup.
         b->Args({10, 1'000, false, true})
@@ -109,7 +109,7 @@ static void register_single_record_batch_args(benchmark::internal::Benchmark* b)
             ;
 }
 
-static void register_multiple_record_batches_args(benchmark::internal::Benchmark* b) {
+static void register_multiple_record_batches_args(arcticdb::test::Benchmark* b) {
     if (arcticdb::test::is_ci_benchmark_smoke()) {
         b->Args({10, 1'000, 10, true})
                 ->Args({100'000, 10, 100, true})
