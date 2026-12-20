@@ -6,54 +6,174 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import errno
+import logging
 import multiprocessing
-import shutil
-import subprocess
 import os
-import platform
-import sys
-import requests
+import shutil
 import signal
-import socketserver
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
 import time
 import warnings
-from typing import Union, Any
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Collection, Dict, Iterator, Optional, Tuple, Union
+from urllib.parse import urlsplit
+
+import requests
 import trustme
 
-from arcticdb.util.marks import ARCTICDB_USING_CONDA
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
-_WINDOWS = platform.system() == "Windows"
+_WINDOWS = sys.platform == "win32"
 _MACOS = sys.platform.lower().startswith("darwin")
 _LINUX = sys.platform.lower().startswith("linux")
 _DEBUG = os.getenv("ACTIONS_RUNNER_DEBUG", default=None) in (1, "True")
 
-import logging
-
 logger = logging.getLogger("Utils")
 
+# OS locks rather than a marker file: they are released automatically if the holding process dies.
+if _WINDOWS:
 
-def get_ephemeral_port(seed=0):
-    # Some OS has a tendency to reuse a port number that has just been closed, so if we use the trick from
-    # https://stackoverflow.com/a/61685162/ and multiple test runners call this function at roughly the same time, they
-    # may get the same port! Below more sophisticated implementation uses the PID to avoid that:
-    pid = os.getpid()
-    port = (pid // 1000 + pid) % 1000 + seed * 1000 + 10000  # Crude hash
-    while port < 65535:
-        try:
-            with socketserver.TCPServer(("localhost", port), None):
-                time.sleep(
-                    30 if ARCTICDB_USING_CONDA else 20
-                )  # Hold the port open for a while to improve the chance of collision detection
+    def _lock_file(f):
+        f.seek(0)
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError as e:  # LK_LOCK gives up with EDEADLOCK after about 10 s
+                if e.errno != errno.EDEADLOCK:
+                    raise
+
+    def _unlock_file(f):
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+
+    def _lock_file(f):
+        fcntl.flock(f, fcntl.LOCK_EX)
+
+    def _unlock_file(f):
+        fcntl.flock(f, fcntl.LOCK_UN)
+
+
+_FILE_THREAD_LOCKS_GUARD = threading.Lock()
+_FILE_THREAD_LOCKS: Dict[Path, threading.Lock] = {}
+
+
+def _thread_lock_for(path: Path) -> threading.Lock:
+    resolved = path.resolve()
+    with _FILE_THREAD_LOCKS_GUARD:
+        lock = _FILE_THREAD_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _FILE_THREAD_LOCKS[resolved] = lock
+        return lock
+
+
+@contextmanager
+def exclusive_file_lock(lock_path: Union[Path, str, os.PathLike]) -> Iterator[None]:
+    """Acquire a thread- and process-exclusive OS lock on ``lock_path``."""
+    path = Path(lock_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _thread_lock_for(path):
+        with open(path, "a+b") as f:
+            _lock_file(f)
+            try:
+                yield
+            finally:
+                _unlock_file(f)
+
+
+def _ephemeral_port_lock_path() -> Path:
+    suffix = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+    return Path(tempfile.gettempdir()) / f"arcticdb-ephemeral-port{suffix}.lock"
+
+
+@contextmanager
+def ephemeral_port_lock(lock_path: Optional[Union[Path, str, os.PathLike]] = None) -> Iterator[None]:
+    """Serialize port allocation and child bind across threads and processes (e.g. pytest-xdist workers)."""
+    with exclusive_file_lock(lock_path or _ephemeral_port_lock_path()):
+        yield
+
+
+def get_ephemeral_port(seed: int = 0, *, exclude: Collection[int] = ()) -> int:
+    """Return an unbound IPv4 loopback TCP port.
+
+    ``seed`` is accepted for backward compatibility with older callers and ignored.
+    """
+    del seed
+    held = []
+    try:
+        for _ in range(len(exclude) + 1):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            held.append(s)
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+            if port not in exclude:
                 return port
-        except OSError as e:
-            print(repr(e), file=sys.stderr)
-            port += 1000
-    raise Exception(f"Cannot find a free port for PID {pid}")
+    finally:
+        for s in held:
+            s.close()
+    raise RuntimeError("Cannot find a free ephemeral port")
 
 
 ProcessUnion = Union[multiprocessing.Process, subprocess.Popen]
+
+
+def _is_process_alive(process: Optional[ProcessUnion]) -> bool:
+    if process is None:
+        return True
+    return process.poll() is None if isinstance(process, subprocess.Popen) else process.is_alive()
+
+
+def _remaining_or_raise(deadline: float, process: Optional[ProcessUnion], service: str) -> float:
+    assert _is_process_alive(process), f"{service} process died shortly after start up"
+    remaining = deadline - time.monotonic()
+    assert remaining > 0, f"Timed out waiting for {service} process to start"
+    return remaining
+
+
+def _poll_until_ready(
+    process: Optional[ProcessUnion],
+    service: str,
+    probe: Callable[[float], bool],
+    timeout: float,
+    sleep: float,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while not probe(_remaining_or_raise(deadline, process, service)):
+        time.sleep(min(sleep, _remaining_or_raise(deadline, process, service)))
+
+
+def wait_for_tcp_port(
+    host: str,
+    port: int,
+    service: str,
+    process: Optional[ProcessUnion],
+    *,
+    timeout: float = 20,
+) -> None:
+    def _probe(remaining: float) -> bool:
+        try:
+            with socket.create_connection((host, port), timeout=min(0.5, remaining)):
+                return True
+        except OSError:
+            return False
+
+    _poll_until_ready(process, service, _probe, timeout, sleep=0.05)
+
+
+_TCP_BIND_TIMEOUT_SEC = 30.0
 
 
 class GracefulProcessUtils:
@@ -69,21 +189,106 @@ class GracefulProcessUtils:
         return subprocess.Popen(cmd, creationflags=creation_flags, **kwargs)
 
     @staticmethod
-    def start_with_retry(url: str, service_name: str, num_retries: int, timeout: int, process_start_cmd: str, **kwargs):
+    def _retry_startup(num_retries: int, service_name: str, attempt: Callable[[], Any]):
+        last_error: Optional[AssertionError] = None
+        for _ in range(num_retries):  # retry in case of connection or port bind problems
+            try:
+                return attempt()
+            except AssertionError as ex:
+                last_error = ex
+                logger.error(ex)
+        raise last_error or AssertionError(f"Failed to start {service_name} after {num_retries} attempts")
+
+    @staticmethod
+    def start_with_retry(
+        url: str,
+        service_name: str,
+        num_retries: int,
+        timeout: int,
+        process_start_cmd: Union[str, list],
+        **kwargs,
+    ) -> subprocess.Popen:
         """Attempts to start the process up to specified times.
 
-        Each time will wait for service to be avil at specified url up to the specified timeout"""
-        for i in range(num_retries):  # retry in case of connection problems
+        Each time will wait for service to be available at specified url up to the specified timeout.
+        """
+        proc, _ = GracefulProcessUtils.start_on_port_with_retry(
+            build_cmd=lambda _port: process_start_cmd,
+            build_url=lambda _port: url,
+            service_name=service_name,
+            # Non-zero disables ephemeral port allocation/lock; build_cmd and build_url ignore it.
+            port=-1,
+            num_retries=num_retries,
+            timeout=timeout,
+            **kwargs,
+        )
+        return proc
+
+    @staticmethod
+    def _bind_port_attempt(
+        build_cmd: Callable[[int], Union[str, list]],
+        build_url: Callable[[int], str],
+        service_name: str,
+        port: Optional[int],
+        timeout: float,
+        tried_ports: set,
+        popen_kwargs: dict,
+    ) -> Tuple[subprocess.Popen, int, str, float]:
+        allocate_ephemeral = not port
+        lock_ctx = ephemeral_port_lock() if allocate_ephemeral else nullcontext()
+        p = None
+        try:
+            with lock_ctx:
+                attempt_deadline = time.monotonic() + timeout
+                attempt_port = get_ephemeral_port(exclude=tried_ports) if allocate_ephemeral else port
+                tried_ports.add(attempt_port)
+                attempt_url = build_url(attempt_port)
+                p = GracefulProcessUtils.start(build_cmd(attempt_port), **popen_kwargs)
+                if allocate_ephemeral:
+                    host = urlsplit(attempt_url).hostname or "127.0.0.1"
+                    wait_for_tcp_port(
+                        host,
+                        attempt_port,
+                        service_name,
+                        p,
+                        timeout=min(_TCP_BIND_TIMEOUT_SEC, attempt_deadline - time.monotonic()),
+                    )
+            return p, attempt_port, attempt_url, attempt_deadline
+        except BaseException:
+            if p is not None:
+                GracefulProcessUtils.terminate(p)
+            raise
+
+    @staticmethod
+    def start_on_port_with_retry(
+        build_cmd: Callable[[int], Union[str, list]],
+        build_url: Callable[[int], str],
+        service_name: str,
+        *,
+        port: Optional[int] = None,
+        num_retries: int = 3,
+        timeout: int = 240,
+        **kwargs,
+    ) -> Tuple[subprocess.Popen, int]:
+        """Start a process on an explicit or freshly allocated ephemeral port, retrying on startup failure.
+
+        When ``port`` is unset or 0, allocates a fresh ephemeral port per attempt under ``ephemeral_port_lock()``
+        held until the child accepts TCP connections (bounded by ``_TCP_BIND_TIMEOUT_SEC``). Returns ``(process, port)``.
+        """
+        tried_ports = set()
+
+        def _attempt() -> Tuple[subprocess.Popen, int]:
+            p, attempt_port, attempt_url, attempt_deadline = GracefulProcessUtils._bind_port_attempt(
+                build_cmd, build_url, service_name, port, timeout, tried_ports, kwargs
+            )
             try:
-                p = GracefulProcessUtils.start(process_start_cmd, **kwargs)
-                wait_for_server_to_come_up(url, service_name, p, timeout=timeout)
-                return p
-            except AssertionError as ex:
-                logger.error(ex)
-                try:
-                    p.terminate()
-                except:
-                    pass
+                wait_for_server_to_come_up(attempt_url, service_name, p, timeout=attempt_deadline - time.monotonic())
+                return p, attempt_port
+            except BaseException:
+                GracefulProcessUtils.terminate(p)
+                raise
+
+        return GracefulProcessUtils._retry_startup(num_retries, service_name, _attempt)
 
     @staticmethod
     def wait(p: ProcessUnion, timeout_sec: int):
@@ -93,46 +298,64 @@ class GracefulProcessUtils:
                 exitcode = p.exitcode
             else:
                 exitcode = p.wait(timeout=timeout_sec)
-        except:
+        except Exception:
             exitcode = None
         return exitcode
 
     @staticmethod
-    def terminate(p: Union[multiprocessing.Process, subprocess.Popen]):
+    def _send_ctrl_break_if_running(p: ProcessUnion) -> None:
+        if not _WINDOWS or not isinstance(p, subprocess.Popen):
+            return
+        if p.poll() is not None:
+            return
+        # On windows p.terminate() == p.kill(), so close the console first to give the process a chance to clean up
+        # https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent
+        try:
+            os.kill(p.pid, signal.CTRL_BREAK_EVENT)
+            GracefulProcessUtils.wait(p, 2)
+        except OSError:
+            pass
+
+    @staticmethod
+    def terminate(p: ProcessUnion):
         """If the argument is a ``subprocess``, it must be created using ``start()``.
         Otherwise, on Windows, the CTRL_BREAK_EVENT will terminate all processes connected to the same terminal,
         including any parent process."""
-        if _WINDOWS and isinstance(p, subprocess.Popen):
-            # On windows p.terminate() == p.kill(), so close the console first to give the process a chance to clean up
-            # https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent
-            os.kill(p.pid, signal.CTRL_BREAK_EVENT)
-            GracefulProcessUtils.wait(p, 2)
+        GracefulProcessUtils._send_ctrl_break_if_running(p)
         try:
             p.terminate()
-        except:
-            pass
-        if not _WINDOWS:
-            exitcode = GracefulProcessUtils.wait(p, 2)
-            if exitcode is None:
-                os.kill(p.pid, signal.SIGKILL)  # TODO (python37): use Process.kill()
+        except Exception as e:
+            logger.debug("Ignoring error during process terminate: %s", e)
+        exitcode = GracefulProcessUtils.wait(p, 2)
+        if _WINDOWS or exitcode is not None:
+            return
+        if p.pid is not None:
+            try:
+                p.kill()
+            except OSError as e:
+                logger.debug("Ignoring error during process kill: %s", e)
+            GracefulProcessUtils.wait(p, 2)
 
 
-def wait_for_server_to_come_up(url: str, service: str, process: ProcessUnion, *, timeout=20, sleep=0.2, req_timeout=1):
-    deadline = time.time() + timeout
-    if process is None:
-        alive = lambda: True
-    else:
-        alive = (lambda: process.poll() is None) if isinstance(process, subprocess.Popen) else process.is_alive
-    while True:
-        assert time.time() < deadline, f"Timed out waiting for {service} process to start"
-        assert alive(), service + " process died shortly after start up"
-        time.sleep(sleep)
+def wait_for_server_to_come_up(
+    url: str,
+    service: str,
+    process: Optional[ProcessUnion],
+    *,
+    timeout: float = 20,
+    sleep: float = 0.2,
+    req_timeout: float = 1,
+):
+    def _probe(remaining: float) -> bool:
         try:
-            response = requests.get(url, timeout=req_timeout, verify=False)  # head() confuses Mongo
-            if response.status_code < 500:  # We might not have permission, so not requiring 2XX response
-                break
+            response = requests.get(
+                url, timeout=min(req_timeout, remaining), verify=False  # noqa: S501
+            )  # head() confuses Mongo
+            return response.status_code < 500  # We might not have permission, so not requiring 2XX response
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-            pass
+            return False
+
+    _poll_until_ready(process, service, _probe, timeout, sleep)
 
 
 class ExceptionInCleanUpWarning(Warning):

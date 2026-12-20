@@ -1,18 +1,35 @@
+import concurrent.futures
 import contextlib
 import http.client
 import multiprocessing
+import multiprocessing.connection
 import os
 import selectors
 import socket
 import ssl
 import sys
 import threading
+import time
+from tempfile import mkdtemp
+from unittest import mock
 from urllib.parse import urlsplit
 
 import pytest
-from arcticdb.storage_fixtures.s3 import KeepAliveRequestHandler, MotoS3StorageFixtureFactory, run_s3_server
-from arcticdb.storage_fixtures.utils import wait_for_server_to_come_up
-from werkzeug.serving import make_server
+import requests
+from arcticdb.storage_fixtures.s3 import (
+    MotoGcpS3StorageFixtureFactory,
+    MotoS3StorageFixtureFactory,
+    _NoFqdnThreadedWSGIServer,
+    _create_moto_server,
+    run_gcp_server,
+    run_s3_server,
+)
+from arcticdb.storage_fixtures.utils import (
+    GracefulProcessUtils,
+    ephemeral_port_lock,
+    get_ephemeral_port,
+    wait_for_server_to_come_up,
+)
 
 
 def _connect(endpoint_url):
@@ -56,8 +73,9 @@ def test_mock_server_keeps_connections_alive(s3_storage_factory: MotoS3StorageFi
 
 @contextlib.contextmanager
 def _serve_with_keep_alive_handler(app):
-    server = make_server("127.0.0.1", 0, app, threaded=True, request_handler=KeepAliveRequestHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = _create_moto_server(app, 0, None, None)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     # A swallowed request would otherwise hang until the server times the connection out
     conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
     try:
@@ -66,6 +84,7 @@ def _serve_with_keep_alive_handler(app):
         conn.close()
         server.shutdown()
         server.server_close()
+        thread.join(timeout=10)
 
 
 def test_mock_server_disables_nagle():
@@ -106,32 +125,29 @@ def test_mock_server_does_not_wait_for_more_request_data(monkeypatch):
     assert timed_out_selects == []
 
 
-def _serve_s3_logging_to(stderr_path, verbose, port):
+def _serve_s3_logging_to(stderr_path, verbose, port_conn):
     os.environ["ARCTICDB_MOTO_VERBOSE"] = verbose
     sys.stderr = open(stderr_path, "w", buffering=1)
-    run_s3_server(port, None, None)
+    run_s3_server(0, None, None, port_conn=port_conn)
 
 
 def _start_s3_server_logging_to(stderr_path, verbose):
-    for _ in range(3):  # Another process can take the port before the server binds it
-        with socket.socket() as probe:
-            probe.bind(("0.0.0.0", 0))
-            port = probe.getsockname()[1]
-        server = multiprocessing.get_context("spawn").Process(
-            target=_serve_s3_logging_to, args=(str(stderr_path), verbose, port)
-        )
-        server.start()
+    ctx = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = ctx.Pipe(duplex=False)
+    with parent_conn:
+        with child_conn:
+            server = ctx.Process(target=_serve_s3_logging_to, args=(str(stderr_path), verbose, child_conn))
+            server.start()
         try:
-            # Same timeout as MotoS3StorageFixtureFactory: sockets are slow on the macOS runners
-            wait_for_server_to_come_up(f"http://127.0.0.1:{port}/whoami", "moto", server, timeout=240)
+            ready = multiprocessing.connection.wait([parent_conn, server.sentinel], timeout=120)
+            assert ready, "Timed out waiting for moto server to bind a port"
+            assert parent_conn in ready, "moto server died before reporting its bound port"
+            port = parent_conn.recv()
+            wait_for_server_to_come_up(f"http://127.0.0.1:{port}/whoami", "moto", server, timeout=60)
             return server, port
-        except AssertionError:
-            died = not server.is_alive()
+        except BaseException:
             _stop(server)
-            if not died:
-                raise
-    server_stderr = stderr_path.read_text() if stderr_path.exists() else "(died before redirecting stderr)"
-    raise AssertionError(f"moto server kept dying at start up:\n{server_stderr}")
+            raise
 
 
 def _stop(server):
@@ -158,3 +174,212 @@ def test_mock_server_logs_errors_and_requests_only_when_verbose(verbose, tmp_pat
     stderr = stderr_path.read_text()
     assert "Bad request syntax ('NOT-HTTP')" in stderr, stderr
     assert ('"GET /whoami HTTP/1.1" 200' in stderr) == bool(verbose), stderr
+
+
+def test_mock_server_bind_does_not_call_getfqdn(monkeypatch):
+    # HTTPServer.server_bind() calls socket.getfqdn(), which stalls ~35.5s x 2 on macOS CI runners
+    def fail_getfqdn(*args, **kwargs):
+        raise AssertionError(f"socket.getfqdn must not be called (args={args}, kwargs={kwargs})")
+
+    monkeypatch.setattr(socket, "getfqdn", fail_getfqdn)
+
+    def hello_app(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain"), ("Content-Length", "2")])
+        return [b"ok"]
+
+    server = _create_moto_server(hello_app, 0, None, None)
+    assert server.multithread is True
+    assert server.server_address[0] == "127.0.0.1"
+    assert server.server_port > 0
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        try:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            assert response.status == 200
+            assert response.read() == b"ok"
+        finally:
+            conn.close()
+
+        # Also exercise the request-handler error/logging path while getfqdn is poisoned
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=10) as raw:
+            raw.sendall(b"NOT-HTTP\r\n\r\n")
+            while raw.recv(1024):
+                pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def test_run_server_accepts_legacy_three_arg_signature(monkeypatch):
+    bound_ports = []
+
+    def fake_serve_forever(self):
+        bound_ports.append(self.server_port)
+        self.server_close()
+
+    monkeypatch.setattr(_NoFqdnThreadedWSGIServer, "serve_forever", fake_serve_forever)
+    run_s3_server(0, None, None)
+    run_gcp_server(0, None, None)
+    assert len(bound_ports) == 2
+    assert all(p > 0 for p in bound_ports)
+
+
+def test_mock_server_starts_quickly_without_sleep(monkeypatch):
+    sleeps = []
+    real_sleep = time.sleep
+
+    def recording_sleep(seconds):
+        sleeps.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", recording_sleep)
+
+    s3_factory = MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False)
+    assert s3_factory.endpoint == ""
+    assert "MotoS3StorageFixtureFactory" in str(s3_factory)
+
+    t0 = time.monotonic()
+    with s3_factory:
+        s3_elapsed = time.monotonic() - t0
+        assert s3_elapsed < 60.0, f"Moto S3 startup took {s3_elapsed:.2f}s"
+        assert s3_factory.port > 0
+        resp = requests.get(f"{s3_factory.endpoint}/whoami", timeout=10)
+        assert resp.status_code == 200
+        assert resp.text == "Moto AWS S3"
+
+    t1 = time.monotonic()
+    with MotoGcpS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False) as gcp_factory:
+        gcp_elapsed = time.monotonic() - t1
+        assert gcp_elapsed < 60.0, f"Moto GCP startup took {gcp_elapsed:.2f}s"
+        assert gcp_factory.port > 0
+        resp = requests.get(f"{gcp_factory.endpoint}/whoami", timeout=10)
+        assert resp.status_code == 200
+        assert resp.text == "Moto GCP"
+
+    assert all(duration < 5.0 for duration in sleeps), f"Unexpected long sleep during startup: {sleeps}"
+
+
+def test_mock_server_explicit_port():
+    with ephemeral_port_lock():
+        explicit_port = get_ephemeral_port()
+        factory = MotoS3StorageFixtureFactory(
+            use_ssl=False, ssl_test_support=False, bucket_versioning=False, port=explicit_port
+        )
+        assert factory.endpoint == f"http://127.0.0.1:{explicit_port}"
+        assert f"endpoint=http://127.0.0.1:{explicit_port}" in str(factory)
+        factory.__enter__()
+    try:
+        assert factory.port == explicit_port
+        resp = requests.get(f"{factory.endpoint}/whoami", timeout=10)
+        assert resp.status_code == 200
+        assert resp.text == "Moto AWS S3"
+    finally:
+        factory.__exit__(None, None, None)
+
+
+def _exit_immediately(*_args):
+    sys.exit(1)
+
+
+def test_mock_server_fails_fast_if_child_exits_before_bind():
+    factory = MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False)
+    factory._server_target = _exit_immediately
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(AssertionError, match="died before reporting its bound port"):
+            factory._start_server()
+        assert time.monotonic() - t0 < 60.0
+    finally:
+        factory.__exit__(None, None, None)
+    assert factory._p is None
+    assert factory.working_dir is None
+
+
+def test_mock_server_safe_enter_retries_and_cleans_up_on_exhaustion(monkeypatch, tmp_path):
+    created_dirs = []
+    terminated = []
+    attempts = 0
+
+    def failing_start_server(self):
+        nonlocal attempts
+        attempts += 1
+        self.working_dir = mkdtemp(dir=str(tmp_path), prefix=f"attempt_{attempts}_")
+        created_dirs.append(self.working_dir)
+        self._p = mock.MagicMock()
+        raise AssertionError(f"simulated startup failure {attempts}")
+
+    monkeypatch.setattr(MotoS3StorageFixtureFactory, "_start_server", failing_start_server)
+    monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(terminated.append))
+
+    factory = MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False)
+    with pytest.raises(AssertionError, match="simulated startup failure 5"):
+        factory.__enter__()
+
+    assert attempts == 5
+    assert len(terminated) == 5
+    assert all(not os.path.exists(d) for d in created_dirs)
+    assert factory._p is None
+    assert factory.working_dir is None
+
+    # BaseException (e.g. KeyboardInterrupt) must clean up immediately without retrying
+    created_dirs.clear()
+    terminated.clear()
+    attempts = 0
+
+    def interrupted_start_server(self):
+        nonlocal attempts
+        attempts += 1
+        self.working_dir = mkdtemp(dir=str(tmp_path), prefix="interrupted_")
+        created_dirs.append(self.working_dir)
+        self._p = mock.MagicMock()
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(MotoS3StorageFixtureFactory, "_start_server", interrupted_start_server)
+    with pytest.raises(KeyboardInterrupt):
+        factory.__enter__()
+
+    assert attempts == 1
+    assert len(terminated) == 1
+    assert all(not os.path.exists(d) for d in created_dirs)
+    assert factory._p is None
+    assert factory.working_dir is None
+
+
+def test_concurrent_moto_server_starts_get_distinct_ports():
+    num_servers = 6
+    factories = []
+    factories_lock = threading.Lock()
+
+    def start_one():
+        factory = MotoS3StorageFixtureFactory(use_ssl=False, ssl_test_support=False, bucket_versioning=False)
+        factory.__enter__()
+        with factories_lock:
+            factories.append(factory)
+        return factory
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=num_servers) as pool:
+            futures = [pool.submit(start_one) for _ in range(num_servers)]
+            errors = []
+            for future in futures:
+                try:
+                    future.result()
+                except BaseException as exc:
+                    errors.append(exc)
+            if errors:
+                raise errors[0]
+
+        ports = [f.port for f in factories]
+        assert len(set(ports)) == num_servers, f"Expected {num_servers} distinct ports, got {ports}"
+        for factory in factories:
+            resp = requests.get(f"{factory.endpoint}/whoami", timeout=10)
+            assert resp.status_code == 200
+            assert resp.text == "Moto AWS S3"
+    finally:
+        for factory in factories:
+            factory.__exit__(None, None, None)
