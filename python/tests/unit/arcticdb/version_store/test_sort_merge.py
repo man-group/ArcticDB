@@ -13,7 +13,6 @@ from arcticdb.exceptions import (
 )
 from arcticdb.util._versions import IS_PANDAS_TWO
 from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
-from arcticdb_ext import set_config_int
 from arcticdb.options import LibraryOptions
 import arcticdb.toolbox.library_tool
 
@@ -1183,37 +1182,40 @@ class TestSegmentsWithNaNAndNone:
     def test_multiple_segments_with_nan_none(self, lmdb_library_factory, rows_per_segment):
         symbol = "symbol"
         lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=rows_per_segment))
-        set_config_int("Merge.SegmentSize", rows_per_segment)
-        df1 = pd.DataFrame(
-            {"a": [None, np.nan, np.nan]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(3), pd.Timestamp(5)])
-        )
-        lib.stage(symbol, df1)
-        df2 = pd.DataFrame(
-            {"a": [None, np.nan, None]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4), pd.Timestamp(6)])
-        )
-        lib.stage(symbol, df2)
-        lib.sort_and_finalize_staged_data(symbol)
-        expected = pd.DataFrame(
-            {"a": [None, None, np.nan, np.nan, np.nan, None]},
-            index=pd.DatetimeIndex([pd.Timestamp(i) for i in range(1, 7)]),
-        )
-        assert_frame_equal(lib.read(symbol).data, expected)
+        with config_context("Merge.SegmentSize", rows_per_segment):
+            df1 = pd.DataFrame(
+                {"a": [None, np.nan, np.nan]},
+                index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(3), pd.Timestamp(5)]),
+            )
+            lib.stage(symbol, df1)
+            df2 = pd.DataFrame(
+                {"a": [None, np.nan, None]},
+                index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4), pd.Timestamp(6)]),
+            )
+            lib.stage(symbol, df2)
+            lib.sort_and_finalize_staged_data(symbol)
+            expected = pd.DataFrame(
+                {"a": [None, None, np.nan, np.nan, np.nan, None]},
+                index=pd.DatetimeIndex([pd.Timestamp(i) for i in range(1, 7)]),
+            )
+            assert_frame_equal(lib.read(symbol).data, expected)
 
     @pytest.mark.parametrize("rows_per_segment", [2, 100_000])
     def test_input_contains_actual_values(self, lmdb_library_factory, rows_per_segment):
         symbol = "symbol"
         lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=rows_per_segment))
-        set_config_int("Merge.SegmentSize", rows_per_segment)
-        df1 = pd.DataFrame(
-            {"a": [None, "a", None]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(3), pd.Timestamp(5)])
-        )
-        lib.stage(symbol, df1)
-        df2 = pd.DataFrame(
-            {"a": [None, None, "b"]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4), pd.Timestamp(6)])
-        )
-        lib.stage(symbol, df2)
-        lib.sort_and_finalize_staged_data(symbol)
-        expected = pd.DataFrame(
-            {"a": [None, None, "a", None, None, "b"]}, index=pd.DatetimeIndex([pd.Timestamp(i) for i in range(1, 7)])
-        )
-        assert_frame_equal(lib.read(symbol).data, expected)
+        with config_context("Merge.SegmentSize", rows_per_segment):
+            df1 = pd.DataFrame(
+                {"a": [None, "a", None]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(3), pd.Timestamp(5)])
+            )
+            lib.stage(symbol, df1)
+            df2 = pd.DataFrame(
+                {"a": [None, None, "b"]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4), pd.Timestamp(6)])
+            )
+            lib.stage(symbol, df2)
+            lib.sort_and_finalize_staged_data(symbol)
+            expected = pd.DataFrame(
+                {"a": [None, None, "a", None, None, "b"]},
+                index=pd.DatetimeIndex([pd.Timestamp(i) for i in range(1, 7)]),
+            )
+            assert_frame_equal(lib.read(symbol).data, expected)
