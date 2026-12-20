@@ -20,6 +20,7 @@
 #include <arcticdb/storage/mongo/mongo_storage.hpp>
 #include <arcticdb/storage/mock/mongo_mock_client.hpp>
 #include <arcticdb/storage/test/common.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 #include <filesystem>
 #include <memory>
@@ -27,7 +28,10 @@
 using namespace arcticdb;
 using namespace storage;
 
-inline const fs::path TEST_DATABASES_PATH = "./test_databases";
+static const fs::path& test_databases_path() {
+    static const fs::path path = arcticdb::test::process_temp_path("arcticdb_test_storage_exceptions");
+    return path;
+}
 
 class StorageFactory {
   public:
@@ -49,7 +53,7 @@ class LMDBStorageFactory : public StorageFactory {
     explicit LMDBStorageFactory(uint64_t map_size, bool use_mock = false) :
         map_size(map_size),
         use_mock(use_mock),
-        db_path(TEST_DATABASES_PATH / "test_lmdb"),
+        db_path(test_databases_path() / "test_lmdb"),
         lib_name("test_lib") {}
 
     explicit LMDBStorageFactory(bool use_mock = false) :
@@ -72,17 +76,9 @@ class LMDBStorageFactory : public StorageFactory {
 
     fs::path get_lib_path() const { return db_path / lib_name; }
 
-    void setup() override {
-        if (!fs::exists(TEST_DATABASES_PATH)) {
-            fs::create_directories(TEST_DATABASES_PATH);
-        }
-    }
+    void setup() override { fs::create_directories(test_databases_path()); }
 
-    void clear_setup() override {
-        if (fs::exists(TEST_DATABASES_PATH)) {
-            fs::remove_all(TEST_DATABASES_PATH);
-        }
-    }
+    void clear_setup() override { fs::remove_all(test_databases_path()); }
 };
 
 class MemoryStorageFactory : public StorageFactory {
@@ -187,17 +183,9 @@ INSTANTIATE_TEST_SUITE_P(
 
 class LMDBStorageTestBase : public ::testing::Test {
   protected:
-    void SetUp() override {
-        if (!fs::exists(TEST_DATABASES_PATH)) {
-            fs::create_directories(TEST_DATABASES_PATH);
-        }
-    }
+    void SetUp() override { fs::create_directories(test_databases_path()); }
 
-    void TearDown() override {
-        if (fs::exists(TEST_DATABASES_PATH)) {
-            fs::remove_all(TEST_DATABASES_PATH);
-        }
-    }
+    void TearDown() override { fs::remove_all(test_databases_path()); }
 };
 
 TEST_F(LMDBStorageTestBase, WriteMapFullError) {
