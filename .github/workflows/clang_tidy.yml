@@ -12,11 +12,13 @@ on:
   workflow_dispatch:
     inputs:
       full_codebase:
-        {default: true, type: boolean, description: 'Analyse all of cpp/arcticdb. Uncheck to analyse nothing, since there is no pull request diff to work from.'}
+        {default: true, type: boolean, description: 'Analyse all of cpp/arcticdb. Uncheck to analyse changed lines against base_ref (skips when base_ref is empty).'}
       upload_artifacts:
         {default: true, type: boolean, description: 'Upload the log, the suggested fixes and the HTML report'}
       ref:
         {default: '', type: string, description: 'Branch, tag or commit to analyse. Defaults to the branch this is run from.'}
+      base_ref:
+        {default: '', type: string, description: 'Base git ref (e.g. origin/master) when full_codebase=false on workflow_dispatch'}
 
 jobs:
   clang-tidy:
@@ -37,9 +39,6 @@ jobs:
       ARCTIC_CMAKE_PRESET: linux-debug
       CLANG_VERSION: 19.1.7
       CLANG_SHA256: 4a5ec53951a584ed36f80240f6fbf8fdd46b4cf6c7ee87cc2d5018dc37caf679
-      CLANG_HOME: /opt/clang-19.1.7
-      CC: /opt/clang-19.1.7/bin/clang
-      CXX: /opt/clang-19.1.7/bin/clang++
       CMAKE_VERSION: 3.31.6
       CLANG_TIDY_SARIF_VERSION: 0.8.0
       CLANG_HTML_VERSION: 1.6.1
@@ -49,17 +48,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          lfs: 'true'
-          fetch-depth: 0
-          submodules: recursive
+          fetch-depth: 1
           ref: ${{ inputs.ref }}
 
       - name: Resolve mode and changed files
         id: changes
+        env:
+          BASE_REF: ${{ github.event.inputs.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_REF_NAME_RAW: ${{ github.ref }}
         run: |
           set -euo pipefail
-          [[ "${{ inputs.full_codebase }}" == "true" ]] && mode=full || mode=diff
-          [[ "${{ inputs.upload_artifacts }}" == "true" ]] && artifacts=true || artifacts=false
+          [[ "${{ inputs.full_codebase }}" == "true" ]] && mode="full" || mode="diff"
+          [[ "${{ inputs.upload_artifacts }}" == "true" ]] && artifacts="true" || artifacts="false"
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
           echo "artifacts=$artifacts" | tee -a "$GITHUB_OUTPUT"
 
@@ -67,7 +69,41 @@ jobs:
             echo "cpp_changed=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          base_sha="${{ github.event.pull_request.base.sha }}"
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            target_ref="$PR_BASE_SHA"
+            git fetch --no-tags --depth=1 origin "$target_ref"
+            if ! git merge-base "$target_ref" HEAD >/dev/null 2>&1; then
+              git fetch --no-tags --depth=2 origin "$GITHUB_REF_NAME_RAW" || true
+            fi
+          elif [[ -n "${BASE_REF:-}" ]]; then
+            ref_name="${BASE_REF#origin/}"
+            if git fetch --no-tags --depth=1 origin "${ref_name}:refs/remotes/origin/${ref_name}" 2>/dev/null; then
+              target_ref="origin/${ref_name}"
+            elif git fetch --no-tags --depth=1 origin "$BASE_REF" 2>/dev/null; then
+              target_ref="$(git rev-parse FETCH_HEAD)"
+            else
+              echo "::error::Failed to fetch base_ref '${BASE_REF}'."
+              exit 1
+            fi
+          else
+            echo "cpp_changed=false" | tee -a "$GITHUB_OUTPUT"
+            echo "No pull request diff or base_ref provided; skipping clang-tidy." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if ! base_sha="$(git merge-base "$target_ref" HEAD 2>/dev/null)"; then
+            if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" == "true" ]]; then
+              git fetch --no-tags --unshallow origin
+              if [[ "$target_ref" == origin/* ]]; then
+                ref_name="${target_ref#origin/}"
+                git fetch --no-tags origin "${ref_name}:refs/remotes/origin/${ref_name}"
+              else
+                git fetch --no-tags origin "$target_ref"
+              fi
+            fi
+            base_sha="$(git merge-base "$target_ref" HEAD)"
+          fi
           echo "base_sha=$base_sha" | tee -a "$GITHUB_OUTPUT"
           if git diff --no-renames --name-only "$base_sha...HEAD" -- '*.cpp' '*.hpp' | grep -q .; then
             echo "cpp_changed=true" | tee -a "$GITHUB_OUTPUT"
@@ -76,29 +112,89 @@ jobs:
             echo "No C++ changes; skipping clang-tidy." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Restore vcpkg_installed cache
+        if: steps.changes.outputs.cpp_changed == 'true'
+        run: |
+          set -euo pipefail
+          bash build_tooling/vcpkg_installed_cache.sh restore \
+            --os linux \
+            --preset-type debug \
+            --compiler "clang-${CLANG_VERSION}" \
+            --host-dir /tmp/vcpkg_installed
+
+      - name: Init submodules
+        if: steps.changes.outputs.cpp_changed == 'true'
+        run: |
+          set -euo pipefail
+          submodules=(
+            cpp/third_party/pybind11
+            cpp/third_party/lmdb
+            cpp/third_party/lmdbxx
+            cpp/third_party/recycle
+            cpp/third_party/entt
+            cpp/vcpkg
+          )
+          git submodule update --init --recursive --depth 1 --jobs 8 "${submodules[@]}" \
+            || git submodule update --init --recursive --jobs 8 "${submodules[@]}"
+          if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]] \
+            && [[ "$(git -C cpp/vcpkg rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+            # vcpkg install needs full git history to resolve cpp/vcpkg.json's builtin-baseline.
+            git -C cpp/vcpkg fetch --unshallow origin
+          fi
+
       - name: Install build dependencies
         if: steps.changes.outputs.cpp_changed == 'true'
         run: |
           set -euo pipefail
+          packages=(
+            autoconf-archive
+            libkrb5-dev libsasl2-dev libcurl4-openssl-dev
+          )
+          if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]]; then
+            packages+=(mono-complete)
+          fi
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            autoconf-archive \
-            libkrb5-dev libsasl2-dev libcurl4-openssl-dev \
-            mono-complete
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Restore clang and clang-tidy cache
+        id: clang_cache
+        if: steps.changes.outputs.cpp_changed == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/llvm-clang-${{ env.CLANG_VERSION }}
+          key: clang-tidy-llvm-${{ env.CLANG_VERSION }}-${{ env.CLANG_SHA256 }}
 
       - name: Install clang and clang-tidy (official LLVM release)
         if: steps.changes.outputs.cpp_changed == 'true'
         run: |
           set -euo pipefail
-          dir="LLVM-${CLANG_VERSION}-Linux-X64"
-          curl -sSfL -O "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANG_VERSION}/${dir}.tar.xz"
-          echo "${CLANG_SHA256}  ${dir}.tar.xz" | sha256sum -c -
-          tar -xf "${dir}.tar.xz"
-          rm "${dir}.tar.xz"
-          sudo mv "${dir}" "$CLANG_HOME"
-          echo "$CLANG_HOME/bin" >> "$GITHUB_PATH"
-          "$CLANG_HOME/bin/clang-tidy" --version
-          "$CLANG_HOME/bin/clang-tidy" --verify-config
+          clang_home="$HOME/.cache/llvm-clang-${CLANG_VERSION}"
+          if [[ "${{ steps.clang_cache.outputs.cache-hit }}" != "true" ]]; then
+            dir="LLVM-${CLANG_VERSION}-Linux-X64"
+            curl -sSfL -O "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANG_VERSION}/${dir}.tar.xz"
+            echo "${CLANG_SHA256}  ${dir}.tar.xz" | sha256sum -c -
+            tar -xf "${dir}.tar.xz"
+            rm "${dir}.tar.xz"
+            mkdir -p "$(dirname "$clang_home")"
+            rm -rf "$clang_home"
+            mv "${dir}" "$clang_home"
+          fi
+          {
+            echo "CLANG_HOME=$clang_home"
+            echo "CC=$clang_home/bin/clang"
+            echo "CXX=$clang_home/bin/clang++"
+          } >> "$GITHUB_ENV"
+          echo "$clang_home/bin" >> "$GITHUB_PATH"
+          "$clang_home/bin/clang-tidy" --version
+          "$clang_home/bin/clang-tidy" --verify-config
+
+      - name: Save clang and clang-tidy cache
+        if: steps.changes.outputs.cpp_changed == 'true' && steps.clang_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/.cache/llvm-clang-${{ env.CLANG_VERSION }}
+          key: clang-tidy-llvm-${{ env.CLANG_VERSION }}-${{ env.CLANG_SHA256 }}
 
       - name: Install pinned CMake
         if: steps.changes.outputs.cpp_changed == 'true'
@@ -116,17 +212,52 @@ jobs:
       - name: Extra envs
         if: steps.changes.outputs.cpp_changed == 'true'
         run: |
-          . build_tooling/vcpkg_caching.sh
-          echo -e "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES
-          VCPKG_ROOT=$PLATFORM_VCPKG_ROOT
-          ${X_VCPKG_ASSET_SOURCES:+X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES}" | tee -a $GITHUB_ENV
-          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a $GITHUB_ENV
+          set -euo pipefail
+          if [[ "${VCPKG_CACHE_HIT:-}" != "true" ]]; then
+            . build_tooling/vcpkg_caching.sh
+            printf '%s\n' "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" \
+              "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" \
+              ${X_VCPKG_ASSET_SOURCES:+"X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES"} | tee -a "$GITHUB_ENV"
+          else
+            PLATFORM_VCPKG_ROOT="$(realpath cpp/vcpkg)"
+            printf '%s\n' "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" | tee -a "$GITHUB_ENV"
+          fi
+          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a "$GITHUB_ENV"
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
 
       - name: CMake configure
         if: steps.changes.outputs.cpp_changed == 'true'
-        run: cmake --preset $ARCTIC_CMAKE_PRESET -DVCPKG_INSTALL_OPTIONS=--clean-after-build cpp
+        run: |
+          set -euo pipefail
+          cmake_args=(
+            --preset "$ARCTIC_CMAKE_PRESET"
+            -DVCPKG_INSTALL_OPTIONS=--clean-after-build
+          )
+          if [[ -n "${ARCTICDB_VCPKG_INSTALLED_DIR:-}" ]]; then
+            cmake_args+=("-DVCPKG_INSTALLED_DIR=${ARCTICDB_VCPKG_INSTALLED_DIR}")
+          fi
+          if [[ -n "${ARCTICDB_VCPKG_MANIFEST_INSTALL:-}" ]]; then
+            cmake_args+=("-DVCPKG_MANIFEST_INSTALL=${ARCTICDB_VCPKG_MANIFEST_INSTALL}")
+          fi
+          cmake "${cmake_args[@]}" cpp
+
+      - name: Upload vcpkg_installed to S3 cache
+        if: >-
+          steps.changes.outputs.cpp_changed == 'true' &&
+          env.VCPKG_CACHE_HIT != 'true' &&
+          env.VCPKG_CACHE_HOST_DIR != '' &&
+          ((github.event_name == 'schedule' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/'))) &&
+          success()
+        run: |
+          set -euo pipefail
+          bash build_tooling/vcpkg_installed_cache.sh upload \
+            --os linux \
+            --triplet "$VCPKG_CACHE_TRIPLET" \
+            --compiler "$VCPKG_CACHE_COMPILER" \
+            --perfetto "$VCPKG_CACHE_PERFETTO" \
+            --host-dir "$VCPKG_CACHE_HOST_DIR"
+        continue-on-error: true
 
       - name: Build generated sources
         if: steps.changes.outputs.cpp_changed == 'true'

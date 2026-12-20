@@ -22,6 +22,9 @@ on:
       ref: {default: "", type: string, required: false, description: 'The git ref (branch or tag) that is being built'}
       use_prebuilt_cache: {default: false, type: boolean, required: false, description: 'Reuse prebuilt wheel and cpp-tests sentinel caches when C++ inputs are unchanged'}
       full_benchmarks: {default: false, type: boolean, required: false, description: 'Run full C++ benchmarks (20x + million-entry sizes) instead of fast smoke benchmarks'}
+      test_suites: {default: "", type: string, required: false, description: 'Optional comma-separated test suites to run (e.g. unit,hypothesis or none)'}
+      faulthandler_timeout: {default: "", type: string, required: false, description: 'Optional override for ARCTICDB_FAULTHANDLER_TIMEOUT (seconds)'}
+      skip_non_linux_stress: {default: false, type: boolean, required: false, description: 'Skip stress suite on Windows/macOS (matches pull_request behavior)'}
 jobs:
   compile:
     strategy:
@@ -1148,7 +1151,8 @@ jobs:
         # nightly and manual dispatches still run it on every OS.
         # Integration is split into 4 shards on Linux and Windows (where it sets wall time) and kept at 2 shards
         # on macOS (6 Python versions -> +12 jobs would risk breaching GitHub's 50-slot macOS concurrency cap);
-        # unit is split into 2 shards on Linux and Windows and kept unsharded on macOS for the same concurrency cap;
+        # unit is split into 3 shards on Windows, 2 on Linux, and kept unsharded on macOS for the same concurrency cap;
+        # {hypothesis,nonreg,scripts,sanitizers,enduser} is split into 2 shards on Windows and kept unsharded elsewhere;
         # stress is split into 2 shards. Every other suite emits a single unsharded entry with shard: "".
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -1156,6 +1160,9 @@ jobs:
           PYTHON3_MINOR: ${{ inputs.python3 }}
           PYTHON_IMPL_NAME: ${{ env.python_impl_name }}
           TEST_DIRS_OVERRIDE: ${{ vars.TEST_DIRS_OVERRIDE }}
+          TEST_SUITES: ${{ inputs.test_suites }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          SKIP_NON_LINUX_STRESS: ${{ inputs.skip_non_linux_stress }}
           PYTHON_DEPS_IDS: ${{ inputs.python_deps_ids }}
           INFER_STRING_IDS: ${{ inputs.infer_string_ids }}
           VERSION_CACHE_FULL_TEST: ${{ inputs.version_cache_full_test }}
@@ -1168,6 +1175,24 @@ jobs:
           import os
           from pathlib import Path
 
+          test_suites_raw = os.environ.get("TEST_SUITES", "").strip()
+          pytest_args_raw = os.environ.get("PYTEST_ARGS", "").strip()
+          skip_non_linux_stress = os.environ.get("SKIP_NON_LINUX_STRESS", "").lower() == "true"
+          bundle_name = "{hypothesis,nonreg,scripts,sanitizers,enduser}"
+          bundle_aliases = {
+              "hypothesis": bundle_name,
+              "nonreg": bundle_name,
+              "scripts": bundle_name,
+              "sanitizers": bundle_name,
+              "enduser": bundle_name,
+          }
+          if test_suites_raw.lower() == "none":
+              print("test_suites=none; emitting empty python_tests matrix")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as fh:
+                  fh.write("test_matrix=[]\n")
+              raise SystemExit(0)
+
+          target_os = os.environ["TARGET_OS"]
           override = os.environ.get("TEST_DIRS_OVERRIDE", "").strip()
           if override:
               test_dirs = json.loads(override)
@@ -1176,28 +1201,49 @@ jobs:
               if int(os.environ["PYTHON3_MINOR"]) <= 8:
                   excluded_dirs.add("compat")
               test_dirs = sorted(
-                  "{hypothesis,nonreg,scripts,sanitizers,enduser}" if p.name == "hypothesis" else p.name
+                  bundle_name if p.name == "hypothesis" else p.name
                   for p in Path("python/tests").iterdir()
                   if p.is_dir() and p.name not in excluded_dirs
               )
-              if os.environ["EVENT_NAME"] == "pull_request" and os.environ["TARGET_OS"] != "linux":
+              if (os.environ["EVENT_NAME"] == "pull_request" or skip_non_linux_stress) and target_os != "linux":
                   test_dirs = [d for d in test_dirs if d != "stress"]
 
-          target_os = os.environ["TARGET_OS"]
+          is_custom_pytest = pytest_args_raw.startswith("pytest")
+          if test_suites_raw:
+              tokens = [s.strip().lower() for s in test_suites_raw.split(",") if s.strip()]
+              if not tokens:
+                  raise SystemExit(f"Invalid test_suites={test_suites_raw!r}: no suite names provided")
+              requested = {bundle_aliases.get(t, t) for t in tokens}
+              valid_dirs = set(test_dirs) | {"stress"}
+              unknown = sorted(requested - valid_dirs)
+              if unknown:
+                  raise SystemExit(f"Unknown test_suites entries: {unknown} (valid: {sorted(test_dirs)})")
+              test_dirs = [d for d in test_dirs if d in requested]
+              if not test_dirs:
+                  raise SystemExit(
+                      f"test_suites={test_suites_raw!r} matched no enabled suites on {target_os} "
+                      f"(skip_non_linux_stress={skip_non_linux_stress})"
+                  )
+
           shard_counts = {
               "integration": 4 if target_os in {"linux", "windows"} else 2,
               "stress": 2,
-              "unit": 2 if target_os in {"linux", "windows"} else 1,
+              "unit": 3 if target_os == "windows" else (2 if target_os == "linux" else 1),
+              bundle_name: 2 if target_os == "windows" else 1,
           }
-          test_entries = [
-              {
-                  "type": test_dir,
-                  "shard": str(i) if shard_counts.get(test_dir, 1) > 1 else "",
-                  "shard_spec": f"{i}/{shard_counts[test_dir]}" if shard_counts.get(test_dir, 1) > 1 else "",
-              }
-              for test_dir in test_dirs
-              for i in range(1, shard_counts.get(test_dir, 1) + 1)
-          ]
+          if is_custom_pytest:
+              selected = test_dirs[:1] if test_suites_raw else ["unit"]
+              test_entries = [{"type": selected[0], "shard": "", "shard_spec": ""}]
+          else:
+              test_entries = [
+                  {
+                      "type": test_dir,
+                      "shard": str(i) if shard_counts.get(test_dir, 1) > 1 else "",
+                      "shard_spec": f"{i}/{shard_counts[test_dir]}" if shard_counts.get(test_dir, 1) > 1 else "",
+                  }
+                  for test_dir in test_dirs
+                  for i in range(1, shard_counts.get(test_dir, 1) + 1)
+              ]
 
           py_impl = os.environ["PYTHON_IMPL_NAME"]
           python_deps_ids = json.loads(os.environ["PYTHON_DEPS_IDS"])
@@ -1302,8 +1348,9 @@ jobs:
       cibw_build: ${{env.CIBW_BUILD}}
 
   python_tests:
-    if: |
-      inputs.job_type == 'build-python-wheels'
+    if: >-
+      inputs.job_type == 'build-python-wheels' &&
+      needs.compile.outputs.test_matrix != '[]'
     needs: [compile]
     strategy:
       fail-fast: false
@@ -1350,6 +1397,16 @@ jobs:
         with:
           name: wheel-${{needs.compile.outputs.cibw_build}}
           path: ${{runner.temp}}
+
+      # windows-2022 runners no longer preinstall Python 3.9/3.10, so setup-python downloads them (~40s/job).
+      # Caching Python/3.<minor>.* captures both the version directory and its sibling .complete marker.
+      - name: Cache Python 3.${{inputs.python3}} (Windows)
+        if: matrix.os == 'windows' && (inputs.python3 == 9 || inputs.python3 == 10)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.tool_cache }}/Python/3.${{ inputs.python3 }}.*
+          key: win-python-3.${{ inputs.python3 }}-x64-${{ matrix.distro }}-v1
 
       - name: Select Python
         uses: actions/setup-python@v5
@@ -1500,6 +1557,7 @@ jobs:
           ulimit -a
           if [[ "$(echo "$ARCTICDB_PYTEST_ARGS" | xargs)" == pytest* ]]; then
             unset ARCTICDB_PYTEST_SHARD
+            [[ -z "$ARCTICDB_FAULTHANDLER_TIMEOUT" ]] && unset ARCTICDB_FAULTHANDLER_TIMEOUT
             python -m pip  install pytest-repeat setuptools wheel
             python setup.py protoc --build-lib python
             echo "Run custom pytest command: $ARCTICDB_PYTEST_ARGS"
@@ -1518,6 +1576,7 @@ jobs:
           # loadgroup also keeps them on one worker where xdist honours xdist_group, so they rarely wait on the lock.
           PYTEST_XDIST_MODE: ${{matrix.type != 'stress' && inputs.pytest_xdist_mode || (matrix.os == 'linux' && '-n 4 --dist loadgroup' || '-n 0')}}
           ARCTICDB_PYTEST_ARGS: ${{inputs.pytest_args}}
+          ARCTICDB_FAULTHANDLER_TIMEOUT: ${{inputs.faulthandler_timeout}}
           ARCTICDB_PYTEST_SHARD: ${{matrix.shard_spec}}
           STORAGE_TYPE: ${{ env.real_tests_storage_type }}
           # Testing with 0(no version cache) and -1(will use default timeout)

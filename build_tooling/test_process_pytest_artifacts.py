@@ -78,6 +78,15 @@ def test_all_pages_are_returned():
         ("pytest-windows-cp311-integration-DefaultCache-shard4", ("3.11", "integration", "DefaultCache")),
         ("pytest-windows-cp311-unit-DefaultCache-shard1", ("3.11", "unit", "DefaultCache")),
         ("pytest-windows-cp311-unit-DefaultCache-shard2", ("3.11", "unit", "DefaultCache")),
+        ("pytest-windows-cp314-unit-DefaultCache-shard3", ("3.14", "unit", "DefaultCache")),
+        (
+            "pytest-windows-cp314-{hypothesis,nonreg,scripts,sanitizers,enduser}-DefaultCache-shard1",
+            ("3.14", "{hypothesis,nonreg,scripts,sanitizers,enduser}", "DefaultCache"),
+        ),
+        (
+            "pytest-windows-cp314-{hypothesis,nonreg,scripts,sanitizers,enduser}-DefaultCache-shard2",
+            ("3.14", "{hypothesis,nonreg,scripts,sanitizers,enduser}", "DefaultCache"),
+        ),
         ("pytest-linux-cp311-unit-DefaultCache-shard1", ("3.11", "unit", "DefaultCache")),
         ("pytest-linux-cp311-unit-DefaultCache-shard2", ("3.11", "unit", "DefaultCache")),
         ("pytest-linux-cp311-unit-NoCache-shard1", ("3.11", "unit", "NoCache")),
