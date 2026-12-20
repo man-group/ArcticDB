@@ -12,6 +12,7 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/util/bitset.hpp>
+#include <arcticdb/util/test/benchmark_smoke.hpp>
 
 using namespace arcticdb;
 
@@ -40,12 +41,14 @@ static void BM_packed_bits_to_buffer(benchmark::State& state) {
     delete[] dest_ptr;
 }
 
-BENCHMARK(BM_packed_bits_to_buffer)
-        ->Args({100'000})
-        ->Args({1'000'000})
-        ->Args({10'000'000})
-        ->Args({100'000'000})
-        ->Args({1'000'000'000});
+static void register_packed_bits_args(arcticdb::test::Benchmark* b) {
+    b->Args({100'000})->Args({1'000'000})->Args({10'000'000});
+    if (!arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({100'000'000})->Args({1'000'000'000});
+    }
+}
+
+BENCHMARK(BM_packed_bits_to_buffer)->Apply(register_packed_bits_args);
 
 static void BM_bools_to_packed_bits(benchmark::State& state) {
     auto num_bools = static_cast<size_t>(state.range(0));
