@@ -260,7 +260,8 @@ def test_arctic_instances_across_same_lmdb_multiprocessing(tmp_path):
     try:
         ac.create_library("test")
         ac["test"].write("a", pd.DataFrame())
-        with mp.Pool(5) as p:
+        # Use spawn rather than Linux's default fork so children do not inherit live C++ threadpool state.
+        with mp.get_context("spawn").Pool(5) as p:
             p.starmap(create_arctic_instance, [(tmp_path, i) for i in range(20)])
     finally:
         ac.delete_library("test")
