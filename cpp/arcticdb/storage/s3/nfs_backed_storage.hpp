@@ -9,7 +9,13 @@
 #pragma once
 
 #include <arcticdb/storage/storage.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
+#include <nfs_backed_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace nfs_backed_storage = arcticc::pb2::nfs_backed_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <arcticdb/storage/s3/s3_api.hpp>
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
 

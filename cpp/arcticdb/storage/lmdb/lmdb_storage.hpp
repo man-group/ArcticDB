@@ -8,6 +8,13 @@
 
 #pragma once
 
+#include <lmdb_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace lmdb_storage = arcticc::pb2::lmdb_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
+
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/storage/lmdb/lmdb_client_interface.hpp>

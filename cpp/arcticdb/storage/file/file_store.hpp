@@ -28,7 +28,7 @@
 
 namespace arcticdb {
 
-size_t max_data_size(
+inline size_t max_data_size(
         const std::vector<std::tuple<PartialKey, SegmentInMemory, FrameSlice>>& items,
         const arcticdb::proto::encoding::VariantCodec& codec_opts, EncodingVersion encoding_version
 ) {
@@ -55,7 +55,7 @@ struct FileFooter {
     uint64_t footer_offset_;
 };
 
-void write_dataframe_to_file_internal(
+inline void write_dataframe_to_file_internal(
         const StreamId& stream_id, const std::shared_ptr<pipelines::InputFrame>& frame, const std::string& path,
         const WriteOptions& options, const arcticdb::proto::encoding::VariantCodec& codec_opts,
         EncodingVersion encoding_version
@@ -122,7 +122,7 @@ void write_dataframe_to_file_internal(
     single_file_store->finalize(storage::KeyData{offset, serialized_key.size()});
 }
 
-version_store::ReadVersionOutput read_dataframe_from_file_internal(
+inline version_store::ReadVersionOutput read_dataframe_from_file_internal(
         const StreamId& stream_id, const std::string& path, const std::shared_ptr<ReadQuery>& read_query,
         const ReadOptions& read_options, const arcticdb::proto::encoding::VariantCodec& codec_opts,
         std::shared_ptr<std::any> handler_data

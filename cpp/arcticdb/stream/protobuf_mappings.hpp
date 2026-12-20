@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/descriptors.hpp>
+#include <arcticdb/entity/proto_encoding.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/column_store/statistics.hpp>
 

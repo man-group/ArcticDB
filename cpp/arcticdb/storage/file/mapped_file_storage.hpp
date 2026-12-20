@@ -9,7 +9,14 @@
 #pragma once
 
 #include <arcticdb/storage/single_file_storage.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_encoding.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
+#include <mapped_file_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace mapped_file_storage = arcticc::pb2::mapped_file_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <arcticdb/entity/protobuf_mappings.hpp>
 #include <arcticdb/util/memory_mapped_file.hpp>
 #include <arcticdb/util/pb_util.hpp>

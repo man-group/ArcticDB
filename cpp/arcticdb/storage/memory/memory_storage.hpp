@@ -9,7 +9,13 @@
 #pragma once
 
 #include <arcticdb/storage/storage.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
+#include <in_memory_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace memory_storage = arcticc::pb2::in_memory_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <folly/concurrency/ConcurrentHashMap.h>
 #include <arcticdb/util/pb_util.hpp>
 

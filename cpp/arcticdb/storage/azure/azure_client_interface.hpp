@@ -8,6 +8,13 @@
 
 #pragma once
 
+#include <azure_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace azure_storage = arcticc::pb2::azure_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
+
 #include <azure/core/http/curl_transport.hpp>
 #include <azure/core.hpp>
 #include <azure/storage/blobs.hpp>

@@ -12,6 +12,11 @@ Pre-imports immutable heavy 3rd-party packages (pytest, numpy, pandas, pyarrow, 
 and optionally the compiled ``arcticdb_ext`` binary BEFORE any C++ threadpools start, then
 forks a fresh child process for each test invocation so ``python/arcticdb/*.py`` and
 ``tests/*.py`` are always freshly imported with zero stale Python code.
+
+Opt-in ``--preload-arcticdb-py`` additionally pre-imports fork-safe ``arcticdb`` Python
+modules before ``os.fork()`` and watches ``python/arcticdb/**/*.py``, ``python/arcticc/**/*.py``,
+extension binaries, and ``python/tests/conftest.py``, transparently recycling the daemon
+whenever any watched file changes.
 """
 
 import argparse
@@ -20,6 +25,7 @@ import errno
 import hashlib
 import importlib
 import json
+import logging
 import os
 import random
 import select
@@ -59,6 +65,25 @@ _PRELOAD_THIRD_PARTY = (
     "pymongo",
     "azure.core",
 )
+# Fork-safe ArcticDB Python modules preloaded under opt-in --preload-arcticdb-py.
+# Deliberately excludes pytest plugins (hypothesis) and tests.conftest so pytest
+# assertion rewriting emits zero PytestAssertRewriteWarning and per-run test env
+# flags (ARCTICDB_EXTENDED_MARKS, ARCTICDB_STORAGE_*, etc.) are evaluated fresh.
+_PRELOAD_ARCTICDB_PY = (
+    "arcticdb",
+    "arcticdb.storage_fixtures.api",
+    "arcticdb.storage_fixtures.azure",
+    "arcticdb.storage_fixtures.file_backed",
+    "arcticdb.storage_fixtures.lmdb",
+    "arcticdb.storage_fixtures.s3",
+    "arcticdb.storage_fixtures.mongo",
+    "arcticdb.storage_fixtures.in_memory",
+    "arcticdb.storage_fixtures.utils",
+    "arcticdb.util.test",
+    "arcticdb.util.venv",
+    "arcticdb.toolbox.query_stats",
+    "arcticdb.version_store._custom_normalizers",
+)
 _MAX_UNIX_SOCKET_PATH_BYTES = 95
 _HDR_STRUCT = struct.Struct("!I")
 
@@ -69,6 +94,7 @@ class _DaemonState:
     sock_path: Path
     idle_timeout: float
     preload_arcticdb: bool
+    preload_arcticdb_py: bool
     extra_watch: Tuple[str, ...]
     startup_fingerprint: Dict[str, Dict[str, Any]]
     pytest_mod: Any
@@ -128,8 +154,15 @@ def _private_runtime_dir() -> Path:
     return fallback
 
 
-def default_socket_path(repo_root: Path, python_exe: str, preload_arcticdb: bool) -> Path:
+def default_socket_path(
+    repo_root: Path,
+    python_exe: str,
+    preload_arcticdb: bool,
+    preload_arcticdb_py: bool = False,
+) -> Path:
     key_src = f"{repo_root.resolve()}|{os.path.realpath(python_exe)}|preload={int(preload_arcticdb)}"
+    if preload_arcticdb_py:
+        key_src += "|preload_py=1"
     digest = hashlib.sha256(key_src.encode("utf-8")).hexdigest()[:16]
     return _private_runtime_dir() / f"s-{digest}.sock"
 
@@ -148,10 +181,43 @@ def _extension_watch_paths(repo_root: Path) -> List[Path]:
     return found
 
 
-def discover_watch_paths(repo_root: Path, preload_arcticdb: bool, extra_watch: Sequence[str] = ()) -> List[Path]:
+def _python_tree_watch_paths(root: Path) -> List[Path]:
+    if not root.is_dir():
+        return []
+    found: List[Path] = []
+    stack = [str(root)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if name == "__pycache__" or name.startswith("."):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    elif name.endswith((".py", ".so")):
+                        found.append(Path(entry.path))
+        except OSError:
+            continue
+    found.sort()
+    return found
+
+
+def discover_watch_paths(
+    repo_root: Path,
+    preload_arcticdb: bool,
+    extra_watch: Sequence[str] = (),
+    preload_arcticdb_py: bool = False,
+) -> List[Path]:
     paths: List[Path] = [Path(__file__).resolve()]
-    if preload_arcticdb:
+    if preload_arcticdb or preload_arcticdb_py:
         paths.extend(_extension_watch_paths(repo_root))
+    if preload_arcticdb_py:
+        py_dir = repo_root / "python"
+        paths.extend(_python_tree_watch_paths(py_dir / "arcticdb"))
+        paths.extend(_python_tree_watch_paths(py_dir / "arcticc"))
+        paths.append(py_dir / "tests" / "conftest.py")
     paths.extend(Path(raw) for raw in extra_watch)
     return list(dict.fromkeys(paths))
 
@@ -167,19 +233,33 @@ def _stat_path(path: Path) -> Dict[str, Any]:
         "l_mtime_ns": lst.st_mtime_ns,
         "l_size": lst.st_size,
     }
-    try:
-        resolved = os.path.realpath(path)
-        st = os.stat(resolved)
-        info.update({"realpath": resolved, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "size": st.st_size})
-    except OSError:
-        info["target_exists"] = False
+    if stat.S_ISLNK(lst.st_mode):
+        try:
+            resolved = os.path.realpath(path)
+            st = os.stat(resolved)
+            info.update({"realpath": resolved, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "size": st.st_size})
+        except OSError:
+            info["target_exists"] = False
+    else:
+        info.update({"ino": lst.st_ino, "mtime_ns": lst.st_mtime_ns, "size": lst.st_size})
     return info
 
 
 def compute_watch_fingerprint(
-    repo_root: Path, preload_arcticdb: bool, extra_watch: Sequence[str] = ()
+    repo_root: Path,
+    preload_arcticdb: bool,
+    extra_watch: Sequence[str] = (),
+    preload_arcticdb_py: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
-    return {str(p): _stat_path(p) for p in discover_watch_paths(repo_root, preload_arcticdb, extra_watch)}
+    return {
+        str(p): _stat_path(p)
+        for p in discover_watch_paths(
+            repo_root,
+            preload_arcticdb,
+            extra_watch,
+            preload_arcticdb_py=preload_arcticdb_py,
+        )
+    }
 
 
 def _close_fds(fds: Sequence[int]) -> None:
@@ -237,13 +317,30 @@ def _verify_fork_safe(loaded: Sequence[str]) -> None:
         raise RuntimeError(
             f"Refusing to fork with {threading.active_count()} active Python threads after preload ({loaded})"
         )
-    if "arcticdb_ext" in loaded:
+    if "arcticdb_ext" in loaded or "arcticdb_ext" in sys.modules:
         cpp_async = importlib.import_module("arcticdb_ext.cpp_async")
         if cpp_async.is_task_scheduler_initialized():
             raise RuntimeError("Refusing to fork because arcticdb TaskScheduler is already initialized")
 
 
-def _preload_modules(repo_root: Path, preload_arcticdb: bool) -> Tuple[Any, List[str]]:
+@contextlib.contextmanager
+def _clean_arcticdb_env_for_preload():
+    saved: Dict[str, str] = {}
+    for key in list(os.environ):
+        upper = key.upper()
+        if upper.startswith(("ARCTICDB_", "ARCTIC_NATIVE_")):
+            saved[key] = os.environ.pop(key)
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def _preload_modules(
+    repo_root: Path,
+    preload_arcticdb: bool,
+    preload_arcticdb_py: bool = False,
+) -> Tuple[Any, List[str]]:
     py_dir = str(repo_root / "python")
     if os.path.isdir(py_dir) and py_dir not in sys.path:
         sys.path.insert(0, py_dir)
@@ -258,6 +355,13 @@ def _preload_modules(repo_root: Path, preload_arcticdb: bool) -> Tuple[Any, List
         with contextlib.suppress(ImportError):
             importlib.import_module(name)
             loaded.append(name)
+
+    if preload_arcticdb_py:
+        with _clean_arcticdb_env_for_preload():
+            for name in _PRELOAD_ARCTICDB_PY:
+                with contextlib.suppress(ImportError):
+                    importlib.import_module(name)
+                    loaded.append(name)
 
     _verify_fork_safe(loaded)
     return pytest_mod, loaded
@@ -274,12 +378,35 @@ def _install_child_stdio(fds: Sequence[int]) -> None:
         sys.stderr.reconfigure(line_buffering=True)
 
 
+def _reapply_preloaded_env_state() -> None:
+    tools_mod = sys.modules.get("arcticdb.tools")
+    if tools_mod is not None and hasattr(tools_mod, "set_config_from_env_vars"):
+        tools_mod.set_config_from_env_vars(os.environ)
+
+    marks_mod = sys.modules.get("arcticdb.util.marks")
+    if marks_mod is not None:
+        marks_mod.SHORTER_LOGS = os.getenv("ARCTICDB_SHORTER_LOGS", "0") == "1"
+        marks_mod.ARCTICDB_USING_CONDA = os.getenv("ARCTICDB_USING_CONDA", "0") == "1"
+        test_mod = sys.modules.get("arcticdb.util.test")
+        if test_mod is not None and hasattr(test_mod, "SHORTER_LOGS"):
+            test_mod.SHORTER_LOGS = marks_mod.SHORTER_LOGS
+
+    mongo_mod = sys.modules.get("arcticdb.storage_fixtures.mongo")
+    if mongo_mod is not None and hasattr(mongo_mod, "logger"):
+        mongo_log_level = os.getenv("ARCTICDB_mongo_test_fixture_loglevel")
+        if mongo_log_level:
+            level_name = mongo_log_level.upper()
+            if level_name in {"DEBUG", "INFO", "WARN", "ERROR"}:
+                mongo_mod.logger.setLevel(getattr(logging, level_name))
+
+
 def _configure_child_environment(repo_root: Path, req: Dict[str, Any]) -> List[str]:
     env = req.get("env")
     if isinstance(env, dict):
         os.environ.clear()
         os.environ.update({str(k): str(v) for k, v in env.items()})
     tempfile.tempdir = None
+    _reapply_preloaded_env_state()
 
     py_dir = str(repo_root / "python")
     if os.path.isdir(py_dir) and py_dir not in sys.path:
@@ -438,6 +565,7 @@ def _status_payload(state: _DaemonState, is_stale: bool) -> Dict[str, Any]:
         "uptime_s": round(time.monotonic() - state.started_at, 3),
         "runs": state.runs,
         "preload_arcticdb": state.preload_arcticdb,
+        "preload_arcticdb_py": state.preload_arcticdb_py,
         "preloaded": state.loaded_modules,
         "stale": is_stale,
         "socket": str(state.sock_path),
@@ -473,7 +601,12 @@ def _handle_client_connection(conn: socket.socket, state: _DaemonState) -> None:
     try:
         req, fds = _recv_json(conn, max_fds=3)
         cmd = req.get("cmd")
-        current_fp = compute_watch_fingerprint(state.repo_root, state.preload_arcticdb, state.extra_watch)
+        current_fp = compute_watch_fingerprint(
+            state.repo_root,
+            state.preload_arcticdb,
+            state.extra_watch,
+            preload_arcticdb_py=state.preload_arcticdb_py,
+        )
         is_stale = current_fp != state.startup_fingerprint
 
         if cmd == "status":
@@ -540,6 +673,7 @@ def _serve_daemon(
     idle_timeout: float,
     preload_arcticdb: bool,
     extra_watch: Sequence[str],
+    preload_arcticdb_py: bool = False,
 ) -> int:
     _ensure_private_dir(sock_path.parent)
     lock_path = _daemon_lock_path(sock_path)
@@ -551,8 +685,17 @@ def _serve_daemon(
         return 0
 
     try:
-        startup_fingerprint = compute_watch_fingerprint(repo_root, preload_arcticdb, extra_watch)
-        pytest_mod, loaded_modules = _preload_modules(repo_root, preload_arcticdb)
+        startup_fingerprint = compute_watch_fingerprint(
+            repo_root,
+            preload_arcticdb,
+            extra_watch,
+            preload_arcticdb_py=preload_arcticdb_py,
+        )
+        pytest_mod, loaded_modules = _preload_modules(
+            repo_root,
+            preload_arcticdb,
+            preload_arcticdb_py=preload_arcticdb_py,
+        )
 
         wakeup_r, wakeup_w = os.pipe()
         os.set_blocking(wakeup_r, False)
@@ -564,6 +707,7 @@ def _serve_daemon(
             sock_path=sock_path,
             idle_timeout=idle_timeout,
             preload_arcticdb=preload_arcticdb,
+            preload_arcticdb_py=preload_arcticdb_py,
             extra_watch=tuple(extra_watch),
             startup_fingerprint=startup_fingerprint,
             pytest_mod=pytest_mod,
@@ -664,6 +808,7 @@ def _spawn_daemon_process(
     idle_timeout: float,
     preload_arcticdb: bool,
     extra_watch: Sequence[str],
+    preload_arcticdb_py: bool = False,
 ) -> Tuple[subprocess.Popen, Path]:
     cmd = [
         sys.executable,
@@ -676,6 +821,7 @@ def _spawn_daemon_process(
         "--idle-timeout",
         str(idle_timeout),
         "--preload-arcticdb" if preload_arcticdb else "--no-preload-arcticdb",
+        "--preload-arcticdb-py" if preload_arcticdb_py else "--no-preload-arcticdb-py",
     ]
     for w in extra_watch:
         cmd.extend(["--watch", str(w)])
@@ -704,6 +850,7 @@ def _ensure_daemon_started(
     idle_timeout: float,
     preload_arcticdb: bool,
     extra_watch: Sequence[str],
+    preload_arcticdb_py: bool = False,
 ) -> None:
     _ensure_private_dir(sock_path.parent)
     lock_path = sock_path.with_suffix(".lock")
@@ -721,7 +868,14 @@ def _ensure_daemon_started(
         with contextlib.suppress(OSError):
             sock_path.unlink()
 
-        proc, log_path = _spawn_daemon_process(sock_path, repo_root, idle_timeout, preload_arcticdb, extra_watch)
+        proc, log_path = _spawn_daemon_process(
+            sock_path,
+            repo_root,
+            idle_timeout,
+            preload_arcticdb,
+            extra_watch,
+            preload_arcticdb_py=preload_arcticdb_py,
+        )
         deadline = time.monotonic() + _STARTUP_TIMEOUT_S
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -759,6 +913,12 @@ def _send_run_once(client: socket.socket, pytest_args: Sequence[str]) -> Dict[st
         signal.signal(signal.SIGINT, prev_sigint)
 
 
+def _wait_daemon_exit(sock_path: Path, timeout_s: float = 3.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and _is_daemon_alive(sock_path):
+        time.sleep(0.01)
+
+
 def _run_via_daemon(
     sock_path: Path,
     repo_root: Path,
@@ -766,12 +926,20 @@ def _run_via_daemon(
     preload_arcticdb: bool,
     extra_watch: Sequence[str],
     pytest_args: Sequence[str],
+    preload_arcticdb_py: bool = False,
 ) -> int:
     if not _supports_forkserver():
         return subprocess.call([sys.executable, "-m", "pytest", *pytest_args])
 
     for attempt in range(2):
-        _ensure_daemon_started(sock_path, repo_root, idle_timeout, preload_arcticdb, extra_watch)
+        _ensure_daemon_started(
+            sock_path,
+            repo_root,
+            idle_timeout,
+            preload_arcticdb,
+            extra_watch,
+            preload_arcticdb_py=preload_arcticdb_py,
+        )
         client = _connect_socket(sock_path, timeout=None)
         if client is None:
             if attempt == 0:
@@ -782,13 +950,14 @@ def _run_via_daemon(
             resp = _send_run_once(client, pytest_args)
         except (OSError, EOFError):
             if attempt == 0:
+                _wait_daemon_exit(sock_path)
                 continue
             return 130
         finally:
             client.close()
 
         if resp.get("stale") and attempt == 0:
-            time.sleep(0.05)
+            _wait_daemon_exit(sock_path)
             continue
         if not resp.get("ok"):
             sys.stderr.write(f"warm_pytest error: {resp.get('error', resp)}\n")
@@ -813,6 +982,15 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Preload compiled arcticdb_ext in the daemon (default: enabled)",
+    )
+    parser.add_argument(
+        "--preload-arcticdb-py",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Preload fork-safe Python arcticdb modules in the daemon and watch python/arcticdb/**/*.py, "
+            "extension binaries, and python/tests/conftest.py for automatic recycle (default: disabled)"
+        ),
     )
     parser.add_argument(
         "--watch",
@@ -866,7 +1044,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     repo_root = ns.repo_root.resolve()
     sock_path = (
-        ns.socket if ns.socket is not None else default_socket_path(repo_root, sys.executable, ns.preload_arcticdb)
+        ns.socket
+        if ns.socket is not None
+        else default_socket_path(
+            repo_root,
+            sys.executable,
+            ns.preload_arcticdb,
+            preload_arcticdb_py=ns.preload_arcticdb_py,
+        )
     )
 
     if ns.command == "_serve":
@@ -876,6 +1061,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             idle_timeout=ns.idle_timeout,
             preload_arcticdb=ns.preload_arcticdb,
             extra_watch=ns.watch,
+            preload_arcticdb_py=ns.preload_arcticdb_py,
         )
 
     if ns.command == "status":
@@ -899,6 +1085,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             preload_arcticdb=ns.preload_arcticdb,
             extra_watch=ns.watch,
             pytest_args=extra,
+            preload_arcticdb_py=ns.preload_arcticdb_py,
         )
 
     return 2

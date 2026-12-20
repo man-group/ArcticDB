@@ -10,7 +10,13 @@
 
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/common.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
+#include <lmdb_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace lmdb_storage = arcticc::pb2::lmdb_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/util/test/gtest_utils.hpp>
 #include <filesystem>

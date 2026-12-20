@@ -9,7 +9,7 @@
 #pragma once
 
 #include <arcticdb/codec/encoded_field.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_encoding.hpp>
 #include <arcticdb/util/buffer.hpp>
 #include <arcticdb/util/hash.hpp>
 #include <arcticdb/entity/types.hpp>

@@ -13,7 +13,7 @@
 #include <folly/executors/FutureExecutor.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
 #include <arcticdb/util/test/gtest_utils.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/descriptors.hpp>
 
 using namespace arcticdb;
 using namespace folly;

@@ -90,7 +90,7 @@ from .util.mark import (
     ARCTICDB_USING_CONDA,
     PYARROW_POST_PROCESSING,
 )
-from arcticdb.storage_fixtures.utils import safer_rmtree
+from arcticdb.storage_fixtures.utils import handle_cleanup_exception, safer_rmtree
 from packaging.version import Version
 from arcticdb.util.venv import Venv
 import arcticdb.toolbox.query_stats as query_stats
@@ -808,6 +808,43 @@ def real_s3_sts_storage(real_s3_sts_storage_factory, monkeypatch) -> Generator[S
         yield f
 
 
+def _yield_azurite_session_container(
+    factory: AzuriteStorageFixtureFactory,
+) -> Generator[AzureContainer, None, None]:
+    with factory.create_fixture() as f:
+        try:
+            yield f
+        finally:
+            if getattr(factory, "_p", None) is not None:
+                # Ephemeral Azurite subprocess and its working_dir are immediately terminated/deleted
+                # when the session factory exits next; skip redundant container DELETE RPCs.
+                factory.clean_bucket_on_fixture_exit = False
+
+
+def _yield_mongo_session_database(mongo_server):
+    f = mongo_server.create_fixture()
+    if isinstance(mongo_server, ManagedMongoDBServer):
+        f.__enter__()
+        try:
+            yield f
+        finally:
+            # Ephemeral mongod and its temp dbpath are torn down immediately by mongo_server;
+            # skip drop_database() and per-library slow_cleanup(), while still closing PyMongo
+            # and releasing native mongocxx pools before mongod stops (avoids 120s endSessions hang).
+            f.libs_from_factory.clear()
+            try:
+                client = f.client
+                f.client = None
+                if client is not None:
+                    with handle_cleanup_exception(f, "pymongo client", consequence="The test process may never exit"):
+                        client.close()
+            finally:
+                f._release_native_clients()
+    else:
+        with f:
+            yield f
+
+
 # ssl cannot be ON by default due to azurite performance constraints https://github.com/man-group/ArcticDB/issues/1539
 @pytest.fixture(scope="session")
 def azurite_storage_factory() -> Generator[AzuriteStorageFixtureFactory, None, None]:
@@ -817,8 +854,7 @@ def azurite_storage_factory() -> Generator[AzuriteStorageFixtureFactory, None, N
 
 @pytest.fixture(scope="session")
 def azurite_storage(azurite_storage_factory: AzuriteStorageFixtureFactory) -> Generator[AzureContainer, None, None]:
-    with azurite_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_azurite_session_container(azurite_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -831,8 +867,7 @@ def azurite_ssl_storage_factory() -> Generator[AzuriteStorageFixtureFactory, Non
 def azurite_ssl_storage(
     azurite_ssl_storage_factory: AzuriteStorageFixtureFactory,
 ) -> Generator[AzureContainer, None, None]:
-    with azurite_ssl_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_azurite_session_container(azurite_ssl_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -843,8 +878,7 @@ def mongo_server():
 
 @pytest.fixture(scope="session")
 def mongo_storage(mongo_server):
-    with mongo_server.create_fixture() as f:
-        yield f
+    yield from _yield_mongo_session_database(mongo_server)
 
 
 @pytest.fixture(scope="function")
@@ -2129,6 +2163,64 @@ class Marks:
         return [v for k, v in cls.__dict__.items() if isinstance(v, Mark)]
 
 
+def _compile_mark_rules(rules: dict) -> tuple:
+    compiled = []
+    for mark_name, patterns in rules.items():
+        str_patterns = []
+        regex_patterns = []
+        seen_strs = set()
+        seen_regexes = set()
+        for pattern in patterns:
+            if isinstance(pattern, str):
+                p_lower = pattern.lower()
+                if p_lower not in seen_strs:
+                    seen_strs.add(p_lower)
+                    str_patterns.append(p_lower)
+            else:
+                key = (pattern.pattern, pattern.flags)
+                if key not in seen_regexes:
+                    seen_regexes.add(key)
+                    regex_patterns.append(pattern)
+        compiled.append((mark_name, tuple(str_patterns), tuple(regex_patterns)))
+    return tuple(compiled)
+
+
+def _marks_for_single_value(value: str, compiled_rules: tuple) -> frozenset:
+    value_lower = value.lower()
+    matched = []
+    for mark_name, str_patterns, regex_patterns in compiled_rules:
+        if any(p in value_lower for p in str_patterns) or any(rx.search(value) for rx in regex_patterns):
+            matched.append(mark_name)
+    return frozenset(matched)
+
+
+def _resolve_compiled_marks(source_values: Iterable[str], compiled_rules: tuple) -> tuple:
+    matched = set()
+    for value in source_values:
+        matched.update(_marks_for_single_value(value, compiled_rules))
+    if not matched:
+        return ()
+    return tuple(mark_name for mark_name, _, _ in compiled_rules if mark_name in matched)
+
+
+def _resolve_fixture_marks(fixture_set: frozenset) -> tuple:
+    cached = _FIXTURESET_MARKS_CACHE.get(fixture_set)
+    if cached is not None:
+        return cached
+    matched = set()
+    for fixture_name in fixture_set:
+        single = _SINGLE_FIXTURE_MARKS_CACHE.get(fixture_name)
+        if single is None:
+            single = _marks_for_single_value(fixture_name, _COMPILED_FIXTURES_TO_MARK)
+            _SINGLE_FIXTURE_MARKS_CACHE[fixture_name] = single
+        matched.update(single)
+    result = (
+        tuple(mark_name for mark_name, _, _ in _COMPILED_FIXTURES_TO_MARK if mark_name in matched) if matched else ()
+    )
+    _FIXTURESET_MARKS_CACHE[fixture_set] = result
+    return result
+
+
 def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     """
     Apply marks to pytest item if any of the source_values matches a rule.
@@ -2137,26 +2229,17 @@ def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     :param source_values: values to search in (e.g., [item.name], item.fixturenames, [item.fspath])
     :param rules: dict of mark_name -> list[str | regex]
     """
-    for mark_name, patterns in rules.items():
+    if rules is FIXTURES_TO_MARK:
+        fixture_key = source_values if isinstance(source_values, frozenset) else frozenset(source_values)
+        matched_marks = _resolve_fixture_marks(fixture_key)
+    else:
+        matched_marks = _resolve_compiled_marks(source_values, _compile_mark_rules(rules))
+
+    for mark_name in matched_marks:
         # Deduplication guard
         if item.get_closest_marker(mark_name):
             continue
-
-        marked = False
-        for pattern in patterns:
-            if marked:
-                break
-            for value in source_values:
-                value_lower = value.lower()
-                if isinstance(pattern, str):
-                    if pattern.lower() in value_lower:
-                        item.add_marker(mark_name)
-                        marked = True
-                        break
-                elif pattern.search(value):
-                    item.add_marker(mark_name)
-                    marked = True
-                    break
+        item.add_marker(mark_name)
 
 
 # Define how fixtures map to marks
@@ -2295,6 +2378,20 @@ FIXTURES_TO_MARK = {
     ],
 }
 
+_COMPILED_FIXTURES_TO_MARK = _compile_mark_rules(FIXTURES_TO_MARK)
+_SINGLE_FIXTURE_MARKS_CACHE: dict = {}
+_FIXTURESET_MARKS_CACHE: dict = {}
+
+_PATH_MARK_RULES = (
+    (Marks.unit.name, Marks.unit.mark),
+    (Marks.integration.name, Marks.integration.mark),
+    (Marks.stress.name, Marks.stress.mark),
+    (Marks.hypothesis.name, Marks.hypothesis.mark),
+    (Marks.nonreg.name, Marks.integration.mark),
+    (Marks.version_store.name, Marks.version_store.mark),
+    (Marks.toolbox.name, Marks.toolbox.mark),
+)
+
 ALL_FIXTURE_NAMES = set()
 
 
@@ -2302,20 +2399,13 @@ def pytest_collection_modifyitems(config, items):
     """This hook is useful for filtering in out tests and modifying tests
     as soon as pytest collects them before execution
     """
-
-    def evaluate_item(item, part_string: str, mark_to_add: Mark):
-        """Evaluate item(test) if its module path contains certain string
-        If there it will mark the test with specified mark
-        """
-        doc = item.module.__file__
-        if doc and part_string in doc.lower():
-            item.add_marker(mark_to_add)
-
     # Apply this process only when asked for
     if not EXTENDED_MARKS:
         return
 
     start_time = time.time()
+    path_marks_cache = {}
+    seen_fixture_sets = set()
     for item in items:
         ## Add custom marks to test depending file path name of module to the test
         ## Electively this silently marks each test with its physical location in the repo
@@ -2323,17 +2413,23 @@ def pytest_collection_modifyitems(config, items):
         ##
         ## Example:
         ##   pytest -s --co -m "toolbox and storage"
-        evaluate_item(item, Marks.unit.name, Marks.unit.mark)
-        evaluate_item(item, Marks.integration.name, Marks.integration.mark)
-        evaluate_item(item, Marks.stress.name, Marks.stress.mark)
-        evaluate_item(item, Marks.hypothesis.name, Marks.hypothesis.mark)
-        evaluate_item(item, Marks.nonreg.name, Marks.integration.mark)
-        evaluate_item(item, Marks.version_store.name, Marks.version_store.mark)
-        evaluate_item(item, Marks.toolbox.name, Marks.toolbox.mark)
+        doc = item.module.__file__
+        path_marks = path_marks_cache.get(doc)
+        if path_marks is None:
+            if doc:
+                doc_lower = doc.lower()
+                path_marks = tuple(mark for part_string, mark in _PATH_MARK_RULES if part_string in doc_lower)
+            else:
+                path_marks = ()
+            path_marks_cache[doc] = path_marks
+        for mark_to_add in path_marks:
+            item.add_marker(mark_to_add)
 
         # --- Auto‑mark by fixtures ---
-        fixtures = set(item.fixturenames)
-        ALL_FIXTURE_NAMES.update(fixtures)
+        fixtures = frozenset(item.fixturenames)
+        if fixtures not in seen_fixture_sets:
+            seen_fixture_sets.add(fixtures)
+            ALL_FIXTURE_NAMES.update(fixtures)
         apply_hybrid_marks(item, fixtures, FIXTURES_TO_MARK)
 
     get_logger().info(f"Extended marks applied for: {time.time() - start_time} sec.")

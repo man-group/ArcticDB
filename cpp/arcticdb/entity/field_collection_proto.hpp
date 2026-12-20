@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <arcticdb/entity/descriptors.hpp>
+
 #include <arcticdb/entity/field_collection.hpp>
 #include <descriptors.pb.h>
 

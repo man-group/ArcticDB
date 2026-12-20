@@ -9,6 +9,9 @@
 #pragma once
 
 #include <descriptors.pb.h>
+
 namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
 namespace descriptors = arcticc::pb2::descriptors_pb2;
-}
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto

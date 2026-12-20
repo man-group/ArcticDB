@@ -119,25 +119,21 @@ struct SlowIncrementTask : async::BaseTask {
 
 TEST(ReliableStorageLock, StressMultiThreaded) {
     // It is hard to use a piloted clock for these tests because the folly::FunctionScheduler we use for the lock
-    // extensions doesn't support a custom clock. Keep the 1000ms timeout and 2000ms slow holds (so each slow holder
-    // must heartbeat past expiry), using 6 slow + 12 fast threads (~13s total, cleanly crossing the 10x timeout
-    // clear_locks window, instead of ~110s with 50 slow).
+    // extensions doesn't support a custom clock. Keep the 1000ms timeout (tighter timeouts flake on WSL/TSan/Windows
+    // when the heartbeat thread is briefly starved) and use 2 slow (1500ms = 1.5x timeout, forcing ~7 heartbeat
+    // extensions past expiry) + 16 fast threads (~3.1s total instead of ~13.2s; deterministic 10x-timeout clear_locks
+    // is covered by SingleThreaded).
     auto threads = 18u;
     folly::FutureExecutor<folly::CPUThreadPoolExecutor> exec{threads};
     auto store = std::make_shared<InMemoryStore>();
-    // Running the test with tighter timeout than the 1000ms timeout causes it to fail occasionally.
-    // Seemingly because the heartbeating thread might occasionally not run for long periods of time. This problem
-    // disappears with larger timouts like 1000ms. The failures are likely present only on WSL whose clock can
-    // occasionally jump back by a few seconds, which causes folly's stable clock to not increase and hence skips a
-    // heartbeat.
     ReliableStorageLock<> lock{StringId{"test_lock"}, store, ONE_SECOND};
 
     int counter = 0;
 
     std::vector<folly::Future<folly::Unit>> futures;
     for (auto i = 0u; i < threads; ++i) {
-        // 6 slow (2000ms = 2x timeout, forcing multiple heartbeat extensions) + 12 fast tasks
-        auto sleep_time = std::chrono::milliseconds(i % 3 == 0 ? 2000 : 0);
+        // 2 slow (1500ms = 1.5x timeout, forcing multiple heartbeat extensions) + 16 fast tasks
+        auto sleep_time = std::chrono::milliseconds(i % 9 == 0 ? 1500 : 0);
         futures.emplace_back(exec.addFuture(SlowIncrementTask{counter, lock, sleep_time}));
     }
     folly::collectAll(futures).get();

@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <google/protobuf/any.pb.h>
+
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/column_store/column.hpp>
 #include <arcticdb/util/preconditions.hpp>

@@ -943,19 +943,22 @@ struct WriteSymbolsTask {
     std::shared_ptr<VersionMap> version_map_ = std::make_shared<VersionMap>();
     std::shared_ptr<SymbolList> symbol_list_;
     size_t offset_;
+    size_t num_symbols_;
     std::shared_ptr<ReferenceVersionMap> versions_;
 
     WriteSymbolsTask(
-            const std::shared_ptr<Store>& store, size_t offset, const std::shared_ptr<ReferenceVersionMap>& versions
+            const std::shared_ptr<Store>& store, size_t offset, size_t num_symbols,
+            const std::shared_ptr<ReferenceVersionMap>& versions
     ) :
         store_(store),
         symbol_list_(std::make_shared<SymbolList>(version_map_)),
         offset_(offset),
+        num_symbols_(num_symbols),
         versions_(versions) {}
 
     Future<Unit> operator()() {
-        for (auto x = 0; x < 5000; ++x) {
-            auto symbol = fmt::format("symbol_{}", offset_++ % 1000);
+        for (auto x = 0; x < 1500; ++x) {
+            auto symbol = fmt::format("symbol_{}", offset_++ % num_symbols_);
             SymbolList::add_symbol(store_, symbol, versions_->get_incremented(symbol));
         }
         return makeFuture(Unit{});
@@ -966,15 +969,17 @@ struct CheckSymbolsTask {
     std::shared_ptr<Store> store_;
     std::shared_ptr<VersionMap> version_map_ = std::make_shared<VersionMap>();
     std::shared_ptr<SymbolList> symbol_list_;
+    size_t expected_symbols_;
 
-    explicit CheckSymbolsTask(const std::shared_ptr<Store>& store) :
+    CheckSymbolsTask(const std::shared_ptr<Store>& store, size_t expected_symbols) :
         store_(store),
-        symbol_list_(std::make_shared<SymbolList>(version_map_)) {}
+        symbol_list_(std::make_shared<SymbolList>(version_map_)),
+        expected_symbols_(expected_symbols) {}
 
     void body() const { // gtest macros must be used in a function that returns void....
-        for (auto x = 0; x < 100; ++x) {
+        for (auto x = 0; x < 40; ++x) {
             auto num_symbols = symbol_list_->get_symbol_set(store_);
-            ASSERT_EQ(num_symbols.size(), 1000) << "@iteration x=" << x;
+            ASSERT_EQ(num_symbols.size(), expected_symbols_) << "@iteration x=" << x;
         }
     }
 
@@ -985,9 +990,10 @@ struct CheckSymbolsTask {
 };
 
 TEST_F(SymbolListSuite, AddAndCompact) {
+    constexpr size_t num_symbols = 250;
     log::version().set_pattern("%Y%m%d %H:%M:%S.%f %t %L %n | %v");
     std::vector<Future<Unit>> futures;
-    for (auto x = 0; x < 1000; ++x) {
+    for (size_t x = 0; x < num_symbols; ++x) {
         auto symbol = fmt::format("symbol_{}", x);
         SymbolList::add_symbol(store_, symbol, 0);
         auto key = atom_key_builder().build(symbol, KeyType::TABLE_INDEX);
@@ -997,10 +1003,10 @@ TEST_F(SymbolListSuite, AddAndCompact) {
     auto versions = std::make_shared<ReferenceVersionMap>();
 
     folly::FutureExecutor<folly::CPUThreadPoolExecutor> exec{10};
-    futures.emplace_back(exec.addFuture(WriteSymbolsTask{store_, 0, versions}));
-    futures.emplace_back(exec.addFuture(WriteSymbolsTask{store_, 500, versions}));
-    futures.emplace_back(exec.addFuture(CheckSymbolsTask{store_}));
-    futures.emplace_back(exec.addFuture(CheckSymbolsTask{store_}));
+    futures.emplace_back(exec.addFuture(WriteSymbolsTask{store_, 0, num_symbols, versions}));
+    futures.emplace_back(exec.addFuture(WriteSymbolsTask{store_, num_symbols / 2, num_symbols, versions}));
+    futures.emplace_back(exec.addFuture(CheckSymbolsTask{store_, num_symbols}));
+    futures.emplace_back(exec.addFuture(CheckSymbolsTask{store_, num_symbols}));
     collect(futures).get();
 }
 

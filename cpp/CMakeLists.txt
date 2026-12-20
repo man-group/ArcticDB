@@ -37,6 +37,28 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(ARCTICDB_MSVC_OMIT_RUNTIME_CHECKS OFF CACHE BOOL "")
 set(ARCTICDB_USE_PCH OFF CACHE BOOL "Whether to use precompiled headers")
 option(
+    ARCTICDB_USE_STL_PCH
+    "Use Clang-only STL and third-party precompiled headers (excludes generated *.pb.h and in-tree ArcticDB headers; opt-in — with ccache requires sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime and hash_dir=true)"
+    OFF
+)
+if(ARCTICDB_USE_PCH AND ARCTICDB_USE_STL_PCH)
+    message(FATAL_ERROR
+        "ARCTICDB_USE_PCH and ARCTICDB_USE_STL_PCH are mutually exclusive; enable only one."
+    )
+endif()
+set(ARCTICDB_ENABLE_CLANG_STL_PCH OFF)
+if(ARCTICDB_USE_STL_PCH)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+        set(ARCTICDB_ENABLE_CLANG_STL_PCH ON)
+        message(STATUS
+            "Clang STL/third-party PCH enabled (ARCTICDB_USE_STL_PCH=ON; with ccache ensure "
+            "hash_dir=true and sloppiness includes pch_defines,time_macros,include_file_mtime,include_file_ctime)"
+        )
+    else()
+        message(STATUS "ARCTICDB_USE_STL_PCH=ON ignored for non-Clang compiler '${CMAKE_CXX_COMPILER_ID}'")
+    endif()
+endif()
+option(
     ARCTICDB_USING_CONDA
     "Whether ArcticDB's build system relies on conda for resolving its dependencies."
     OFF

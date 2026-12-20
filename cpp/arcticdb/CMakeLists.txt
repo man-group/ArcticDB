@@ -282,6 +282,8 @@ set(arcticdb_srcs
         entity/arrow_pandas_norm.hpp
         entity/data_error.hpp
         entity/descriptors.hpp
+        entity/proto_encoding.hpp
+        entity/proto_storage.hpp
         entity/native_tensor.hpp
         entity/normalization_utils.hpp
         entity/output_format.hpp
@@ -649,7 +651,11 @@ set(arcticdb_srcs
         version/admission_handler.cpp
         version/key_block.hpp
         version/key_block.cpp
+        version/local_versioned_engine_internal.hpp
         version/local_versioned_engine.cpp
+        version/local_versioned_engine_compaction.cpp
+        version/local_versioned_engine_read.cpp
+        version/local_versioned_engine_write.cpp
         version/schema_checks.cpp
         version/op_log.cpp
         version/merge_options.cpp
@@ -792,6 +798,101 @@ if(${ARCTICDB_USE_PCH})
         <pcre2.h>
     )
     target_precompile_headers(arcticdb_core_object PRIVATE ${BASE_PCH})
+elseif(ARCTICDB_ENABLE_CLANG_STL_PCH)
+    message(STATUS "Using Clang STL/third-party precompiled headers for target arcticdb_core_object")
+    # Stable STL and third-party headers only — intentionally excludes generated *.pb.h and in-tree
+    # ArcticDB headers so header edits never invalidate the PCH or regress ccache rebuilds.
+    set(ARCTICDB_STL_PCH_HEADERS
+        # STL
+        <algorithm>
+        <any>
+        <array>
+        <atomic>
+        <cassert>
+        <chrono>
+        <climits>
+        <concepts>
+        <cstddef>
+        <cstdint>
+        <cstdio>
+        <cstdlib>
+        <ctime>
+        <deque>
+        <exception>
+        <filesystem>
+        <fstream>
+        <functional>
+        <iomanip>
+        <iostream>
+        <limits>
+        <list>
+        <map>
+        <memory>
+        <mutex>
+        <numeric>
+        <optional>
+        <queue>
+        <random>
+        <ranges>
+        <set>
+        <shared_mutex>
+        <span>
+        <sstream>
+        <stdexcept>
+        <string>
+        <string_view>
+        <thread>
+        <tuple>
+        <type_traits>
+        <typeinfo>
+        <unordered_map>
+        <unordered_set>
+        <utility>
+        <variant>
+        <vector>
+
+        # Boost
+        <boost/algorithm/string.hpp>
+        <boost/circular_buffer.hpp>
+        <boost/container/small_vector.hpp>
+        <boost/core/noncopyable.hpp>
+        <boost/iterator/iterator_facade.hpp>
+        <boost/iterator_adaptors.hpp>
+        <boost/thread/tss.hpp>
+
+        # Folly
+        <folly/Function.h>
+        <folly/Poly.h>
+        <folly/Range.h>
+        <folly/ScopeGuard.h>
+        <folly/container/Enumerate.h>
+        <folly/gen/Base.h>
+        <folly/hash/Hash.h>
+        <folly/portability/Time.h>
+
+        # FMT
+        <fmt/compile.h>
+        <fmt/core.h>
+        <fmt/format.h>
+        <fmt/ostream.h>
+        <fmt/ranges.h>
+        <fmt/std.h>
+
+        # SPD Log
+        <spdlog/spdlog.h>
+
+        # Bit Magic
+        <bitmagic/bm.h>
+        <bitmagic/bmalgo.h>
+        <bitmagic/bmserial.h>
+
+        # Misc
+        <ankerl/unordered_dense.h>
+        <xxhash.h>
+        <pcre2.h>
+    )
+    target_precompile_headers(arcticdb_core_object PRIVATE ${ARCTICDB_STL_PCH_HEADERS})
+    target_compile_options(arcticdb_core_object PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
 endif()
 
 if (WIN32)
@@ -1098,6 +1199,8 @@ set(arcticdb_python_common_srcs
         toolbox/library_tool.cpp
         version/python_bindings_common.cpp
         version/version_store_api.cpp
+        version/version_store_api_read.cpp
+        version/version_store_api_write.cpp
 )
 set(arcticdb_python_common_headers
         column_store/column_utils.hpp
@@ -1130,6 +1233,17 @@ if(${ARCTICDB_USE_PCH})
         <pybind11/numpy.h>
     )
     target_precompile_headers(arcticdb_python_common PRIVATE ${PYTHON_PCH})
+elseif(ARCTICDB_ENABLE_CLANG_STL_PCH)
+    message(STATUS "Using Clang STL/third-party precompiled headers for target arcticdb_python_common")
+    set(ARCTICDB_STL_PYTHON_PCH_HEADERS
+        ${ARCTICDB_STL_PCH_HEADERS}
+        <Python.h>
+        <pybind11/stl.h>
+        <pybind11/pybind11.h>
+        <pybind11/numpy.h>
+    )
+    target_precompile_headers(arcticdb_python_common PRIVATE ${ARCTICDB_STL_PYTHON_PCH_HEADERS})
+    target_compile_options(arcticdb_python_common PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
 endif()
 
 if (WIN32)
@@ -1183,7 +1297,7 @@ endif()
 
 # Full static library combining the pure-C++ core objects and the shared Python-layer objects, preserving
 # compatibility for external consumers (e.g. arcticdb-enterprise) without compiling
-# the 8 ArcticDB-only */python_bindings.cpp translation units.
+# the ArcticDB-only */python_bindings*.cpp translation units.
 add_library(arcticdb_core_static STATIC
         $<TARGET_OBJECTS:arcticdb_core_object>
         $<TARGET_OBJECTS:arcticdb_python_common>
@@ -1221,6 +1335,9 @@ set(arcticdb_python_srcs
         stream/python_bindings.cpp
         toolbox/python_bindings.cpp
         version/python_bindings.cpp
+        version/python_bindings_query.cpp
+        version/python_bindings_store_read.cpp
+        version/python_bindings_store_write.cpp
         util/python_bindings.cpp
 )
 set(arcticdb_python_headers
@@ -1234,6 +1351,10 @@ add_library(arcticdb_python OBJECT ${arcticdb_python_srcs} ${arcticdb_python_hea
 if(${ARCTICDB_USE_PCH})
     message(STATUS "Using precompiled headers for target arcticdb_python")
     target_precompile_headers(arcticdb_python PRIVATE ${PYTHON_PCH})
+elseif(ARCTICDB_ENABLE_CLANG_STL_PCH)
+    message(STATUS "Using Clang STL/third-party precompiled headers for target arcticdb_python")
+    target_precompile_headers(arcticdb_python PRIVATE ${ARCTICDB_STL_PYTHON_PCH_HEADERS})
+    target_compile_options(arcticdb_python PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
 endif()
 
 if (WIN32)
@@ -1474,6 +1595,8 @@ if(${TEST})
     set(_arcticdb_test_srcs_arrow
             arrow/test/test_arrow_read.cpp
             arrow/test/test_arrow_write.cpp
+            arrow/test/test_arrow_write_lifetime.cpp
+            arrow/test/test_arrow_write_numeric.cpp
             arrow/test/test_arrow_schema_utils.cpp
     )
     set(_arcticdb_test_srcs_async
@@ -1547,7 +1670,11 @@ if(${TEST})
             processing/test/test_signed_unsigned_comparison.cpp
             processing/test/test_type_comparison.cpp
             processing/test/test_unsorted_aggregation.cpp
+            processing/test/test_merge_update_common.hpp
             processing/test/test_merge_update.cpp
+            processing/test/test_merge_update_insert.cpp
+            processing/test/test_merge_update_multi_segment.cpp
+            processing/test/test_merge_update_on_and_row_range.cpp
             processing/test/test_structure_by_time_slice.cpp
     )
     set(_arcticdb_test_srcs_storage
@@ -1762,8 +1889,14 @@ if(${TEST})
             list(APPEND _arcticdb_all_test_objects $<TARGET_OBJECTS:arcticdb_test_obj_${_module}>)
         endforeach()
 
-        if(${ARCTICDB_USE_PCH})
-            message(STATUS "Using precompiled headers for split unit test object libraries")
+        if(${ARCTICDB_USE_PCH} OR ARCTICDB_ENABLE_CLANG_STL_PCH)
+            if(ARCTICDB_ENABLE_CLANG_STL_PCH)
+                message(STATUS "Using Clang STL/third-party precompiled headers for split unit test object libraries")
+                set(_arcticdb_test_pch_headers <gtest/gtest.h> <gtest/gtest_prod.h> <gmock/gmock.h> ${ARCTICDB_STL_PCH_HEADERS})
+            else()
+                message(STATUS "Using precompiled headers for split unit test object libraries")
+                set(_arcticdb_test_pch_headers <gtest/gtest.h> <gtest/gtest_prod.h> ${BASE_PCH})
+            endif()
             set(_arcticdb_test_pch_cpp_src "${CMAKE_CURRENT_BINARY_DIR}/arcticdb_test_pch_cpp_anchor.cpp")
             set(_arcticdb_test_pch_py_src "${CMAKE_CURRENT_BINARY_DIR}/arcticdb_test_pch_py_anchor.cpp")
             if(NOT EXISTS "${_arcticdb_test_pch_cpp_src}")
@@ -1774,17 +1907,28 @@ if(${TEST})
             endif()
             add_library(arcticdb_test_pch_cpp OBJECT EXCLUDE_FROM_ALL "${_arcticdb_test_pch_cpp_src}")
             target_link_libraries(arcticdb_test_pch_cpp PRIVATE arcticdb_unit_test_compile_options ${AWSSDK_LINK_LIBRARIES} arcticdb_core_usage GTest::gtest GTest::gmock)
-            target_precompile_headers(arcticdb_test_pch_cpp PRIVATE <gtest/gtest.h> <gtest/gtest_prod.h> ${BASE_PCH})
+            target_precompile_headers(arcticdb_test_pch_cpp PRIVATE ${_arcticdb_test_pch_headers})
 
             add_library(arcticdb_test_pch_py OBJECT EXCLUDE_FROM_ALL "${_arcticdb_test_pch_py_src}")
             target_link_libraries(arcticdb_test_pch_py PRIVATE arcticdb_unit_test_compile_options ${AWSSDK_LINK_LIBRARIES} arcticdb_python_common_usage GTest::gtest GTest::gmock)
-            target_precompile_headers(arcticdb_test_pch_py PRIVATE <gtest/gtest.h> <gtest/gtest_prod.h> ${BASE_PCH})
+            target_precompile_headers(arcticdb_test_pch_py PRIVATE ${_arcticdb_test_pch_headers})
+
+            if(ARCTICDB_ENABLE_CLANG_STL_PCH)
+                target_compile_options(arcticdb_test_pch_cpp PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+                target_compile_options(arcticdb_test_pch_py PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+            endif()
 
             foreach(_module IN LISTS _arcticdb_cpp_test_modules)
                 target_precompile_headers(arcticdb_test_obj_${_module} REUSE_FROM arcticdb_test_pch_cpp)
+                if(ARCTICDB_ENABLE_CLANG_STL_PCH)
+                    target_compile_options(arcticdb_test_obj_${_module} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+                endif()
             endforeach()
             foreach(_module IN LISTS _arcticdb_py_test_modules)
                 target_precompile_headers(arcticdb_test_obj_${_module} REUSE_FROM arcticdb_test_pch_py)
+                if(ARCTICDB_ENABLE_CLANG_STL_PCH)
+                    target_compile_options(arcticdb_test_obj_${_module} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+                endif()
             endforeach()
 
             set(_arcticdb_test_pch_cpp_objs $<TARGET_OBJECTS:arcticdb_test_pch_cpp>)
@@ -1976,7 +2120,7 @@ if(${TEST})
                     ${BASE_PCH}
             )
         endif()
-        message(STATUS "Using precompiled headers for target target_precompile_headers")
+        message(STATUS "Using precompiled headers for target arcticdb_rapidcheck_tests")
         target_precompile_headers(
             arcticdb_rapidcheck_tests
             PRIVATE
@@ -1984,5 +2128,27 @@ if(${TEST})
                 <rapidcheck.h>
                 ${BASE_PCH}
         )
+    elseif(ARCTICDB_ENABLE_CLANG_STL_PCH)
+        if(NOT ARCTICDB_SPLIT_CPP_TESTS)
+            message(STATUS "Using Clang STL/third-party precompiled headers for target test_unit_arcticdb")
+            target_precompile_headers(
+                test_unit_arcticdb
+                PRIVATE
+                    <gtest/gtest.h>
+                    <gtest/gtest_prod.h>
+                    <gmock/gmock.h>
+                    ${ARCTICDB_STL_PCH_HEADERS}
+            )
+            target_compile_options(test_unit_arcticdb PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+        endif()
+        message(STATUS "Using Clang STL/third-party precompiled headers for target arcticdb_rapidcheck_tests")
+        target_precompile_headers(
+            arcticdb_rapidcheck_tests
+            PRIVATE
+                <rapidcheck/state.h>
+                <rapidcheck.h>
+                ${ARCTICDB_STL_PCH_HEADERS}
+        )
+        target_compile_options(arcticdb_rapidcheck_tests PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
     endif()
 endif()

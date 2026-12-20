@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_encoding.hpp>
 
 namespace arcticdb::codec {
 

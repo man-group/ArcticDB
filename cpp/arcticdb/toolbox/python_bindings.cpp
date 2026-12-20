@@ -19,7 +19,7 @@
 #include <arcticdb/toolbox/query_stats.hpp>
 #include <arcticdb/toolbox/storage_mover.hpp>
 #include <arcticdb/python/python_utils.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <s3_storage.pb.h>
 
 namespace arcticdb::toolbox::apy {
 

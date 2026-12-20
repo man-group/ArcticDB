@@ -1,5 +1,13 @@
 #pragma once
 
+#include <arcticdb/entity/proto_storage.hpp>
+#include <utils.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace utils = arcticc::pb2::utils_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
+
 #include <arcticdb/version/version_store_api.hpp>
 
 #include "codec/default_codecs.hpp"

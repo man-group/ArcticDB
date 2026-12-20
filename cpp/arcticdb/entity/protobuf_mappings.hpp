@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <arcticdb/entity/descriptors.hpp>
+
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/entity/types.hpp>
 

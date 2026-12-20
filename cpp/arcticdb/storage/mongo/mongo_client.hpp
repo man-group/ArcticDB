@@ -15,7 +15,12 @@
 #include <mongocxx/exception/operation_exception.hpp>
 
 #include <arcticdb/storage/mongo/mongo_client_interface.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <mongo_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace mongo_storage = arcticc::pb2::mongo_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 
 namespace arcticdb::storage::mongo {
 

@@ -16,10 +16,9 @@
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/descriptors.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
 #include <arcticdb/stream/protobuf_mappings.hpp>
-#include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/pipeline/slicing.hpp>
 
 #include <folly/futures/Future.h>

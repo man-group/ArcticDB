@@ -10,7 +10,13 @@
 
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/azure/azure_client_interface.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
+#include <azure_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace azure_storage = arcticc::pb2::azure_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <arcticdb/util/pb_util.hpp>
 #include <string>
 

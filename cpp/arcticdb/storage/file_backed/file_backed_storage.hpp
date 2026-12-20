@@ -8,6 +8,13 @@
 
 #pragma once
 
+#include <file_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace file_storage = arcticc::pb2::file_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
+
 #include <arcticdb/storage/storage.hpp>
 
 #include <filesystem>

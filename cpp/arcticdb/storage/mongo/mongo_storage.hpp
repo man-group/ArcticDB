@@ -10,7 +10,13 @@
 
 #include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/mongo/mongo_client_interface.hpp>
-#include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
+#include <mongo_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace mongo_storage = arcticc::pb2::mongo_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <arcticdb/util/pb_util.hpp>
 
 namespace arcticdb::storage::mongo {

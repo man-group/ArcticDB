@@ -6,6 +6,12 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <azure_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace azure_storage = arcticc::pb2::azure_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <gtest/gtest.h>
 #include <arcticdb/util/test/gtest_utils.hpp>
 

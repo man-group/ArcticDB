@@ -6,6 +6,12 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <utils.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace utils = arcticc::pb2::utils_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
 #include <arcticdb/async/python_bindings.hpp>
 #include <arcticdb/codec/python_bindings.hpp>
 #include <arcticdb/column_store/python_bindings.hpp>

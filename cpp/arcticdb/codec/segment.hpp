@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <arcticdb/entity/proto_encoding.hpp>
+
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/codec/segment_header.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>

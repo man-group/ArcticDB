@@ -8,6 +8,16 @@
 
 #pragma once
 
+#include <arcticdb/entity/proto_storage.hpp>
+#include <gcp_storage.pb.h>
+#include <s3_storage.pb.h>
+namespace arcticdb::proto {
+// NOLINTBEGIN(misc-unused-alias-decls)
+namespace gcp_storage = arcticc::pb2::gcp_storage_pb2;
+namespace s3_storage = arcticc::pb2::s3_storage_pb2;
+// NOLINTEND(misc-unused-alias-decls)
+} // namespace arcticdb::proto
+
 #include <algorithm>
 #include <arcticdb/storage/storage_factory.hpp>
 #include <arcticdb/storage/open_mode.hpp>
@@ -16,6 +26,7 @@
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/storage/single_file_storage.hpp>
 #include <arcticdb/storage/storage.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 
 #include <memory>
 #include <vector>

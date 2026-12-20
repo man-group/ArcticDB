@@ -8,8 +8,9 @@
 
 #pragma once
 
-#include <storage.pb.h>
-#include <encoding.pb.h>
+#include <arcticdb/entity/descriptors.hpp>
+#include <arcticdb/entity/proto_encoding.hpp>
+#include <arcticdb/entity/proto_storage.hpp>
 #include <s3_storage.pb.h>
 #include <gcp_storage.pb.h>
 #include <lmdb_storage.pb.h>
@@ -26,9 +27,6 @@ namespace arcticdb::proto {
 
 // NOLINTBEGIN(misc-unused-alias-decls)
 
-namespace descriptors = arcticc::pb2::descriptors_pb2;
-namespace encoding = arcticc::pb2::encoding_pb2;
-namespace storage = arcticc::pb2::storage_pb2;
 namespace s3_storage = arcticc::pb2::s3_storage_pb2;
 namespace gcp_storage = arcticc::pb2::gcp_storage_pb2;
 namespace lmdb_storage = arcticc::pb2::lmdb_storage_pb2;

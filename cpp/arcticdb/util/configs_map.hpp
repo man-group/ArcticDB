@@ -9,15 +9,15 @@
 #pragma once
 
 #include <boost/algorithm/string.hpp>
-#include <arcticdb/entity/protobufs.hpp>
 
-#include <unordered_map>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace arcticdb {
-
-using namespace arcticdb::proto::config;
 
 class ConfigsMap {
   public:

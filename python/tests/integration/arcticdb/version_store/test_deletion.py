@@ -294,14 +294,17 @@ def test_delete_versions_with_append(object_version_store, versions_to_delete, s
 @pytest.mark.parametrize("mode", ["single", "batch"])
 @pytest.mark.parametrize("versions_to_delete", [[0, 1], [1, 2], [0, 2], [0, 1, 2], [2, 3], [0, 3]])
 @pytest.mark.storage
-def test_delete_versions_with_append_large_data(object_version_store, versions_to_delete, sym, mode):
+def test_delete_versions_with_append_large_data(object_store_factory, versions_to_delete, sym, mode):
+    # Match segment_row_size to rows so each version still splits across 10 TABLE_DATA keys (40 total)
+    # without writing 4 x 1M rows per parametrized backend/mode combination.
+    object_version_store = object_store_factory(segment_row_size=5_000)
     if mode == "single":
         symbols = [sym]
     else:
         symbols = [sym, f"another-{sym}"]
 
     dfs = []
-    rows = 1000000
+    rows = 50_000
     vers = 4
     for i in range(vers):
         idx = np.arange(i * rows, (i + 1) * rows)
@@ -426,7 +429,10 @@ def test_delete_versions_with_update(object_version_store, versions_to_delete, s
 @pytest.mark.parametrize("mode", ["single", "batch"])
 @pytest.mark.parametrize("versions_to_delete", [[0, 1], [1, 2], [0, 2], [0, 1, 2], [2, 3], [0, 3]])
 @pytest.mark.storage
-def test_delete_versions_with_update_large_data(object_version_store, versions_to_delete, sym, mode):
+def test_delete_versions_with_update_large_data(object_store_factory, versions_to_delete, sym, mode):
+    # Match segment_row_size to rows so each version still splits across 10 TABLE_DATA keys with 5
+    # overlapping segments per update (40 total), exercising identical multi-segment deletion boundaries.
+    object_version_store = object_store_factory(segment_row_size=5_000)
     if mode == "single":
         symbols = [sym]
     else:
@@ -434,7 +440,7 @@ def test_delete_versions_with_update_large_data(object_version_store, versions_t
 
     dfs = []
     idx_start = pd.Timestamp("2000-1-1")
-    rows = 1000000
+    rows = 50_000
 
     def build_expected_df(dataframes):
         expected = pd.DataFrame()
