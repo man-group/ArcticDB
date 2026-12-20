@@ -1309,8 +1309,7 @@ jobs:
         include: ${{fromJSON(needs.compile.outputs.test_matrix)}}
     name: ${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}${{matrix.shard != '' && format('-shard{0}', matrix.shard) || ''}}
     runs-on: ${{matrix.distro}}
-    # Run Linux pytest jobs directly on the bare ubuntu-22.04 host (avoiding a 70-90s arcticdb-dev-clang:latest
-    # pull on every test shard); the compile job keeps the C++ dev container for cpp-tests and sanitizers.
+    container: ${{matrix.os == 'linux' &&  matrix.container || null}}
     defaults:
       run: {shell: bash}
     services: ${{matrix.test_services}}
@@ -1335,13 +1334,25 @@ jobs:
           Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
         continue-on-error: true
 
+      # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
+      - name: Free Disk Space if Low (Container)
+        if: matrix.os == 'linux'
+        run: |
+          df -h
+          avail=$(df -BG --output=avail / | tail -1 | tr -dc '0-9' || true)
+          echo "Available disk space on /: ${avail}G"
+          if [ -z "$avail" ] || [ "$avail" -lt 40 ]; then
+            rm -rf /mnt/usr/local/lib/android \
+              /mnt/usr/share/dotnet \
+              /mnt/usr/local/share/boost \
+              /mnt/opt/ghc \
+              /mnt/opt/hostedtoolcache/CodeQL \
+              /mnt/usr/local/lib/node_modules
+            df -h
+          fi
+
       - name: Checkout
         uses: actions/checkout@v3.3.0
-
-      # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
-      - name: Free Disk Space if Low
-        if: matrix.os == 'linux'
-        uses: ./.github/actions/free_disk_space_if_low
 
       - name: Get wheel artifact
         uses: actions/download-artifact@v8
@@ -1349,20 +1360,23 @@ jobs:
           name: wheel-${{needs.compile.outputs.cibw_build}}
           path: ${{runner.temp}}
 
-      - name: Select Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.${{inputs.python3}}"
-
-      # The manylinux wheel's bundled libcurl/OpenSSL defaults to RHEL CA paths (/etc/pki/tls/certs/ca-bundle.crt);
-      # expose Ubuntu's system CA bundle there so HTTPS storage tests work identically on bare ubuntu-22.04.
-      - name: Setup SSL CA symlinks for manylinux wheel (Linux)
+      - name: Select Python (Linux)
         if: matrix.os == 'linux'
         run: |
-          sudo mkdir -p /etc/pki/tls
-          sudo ln -sfn /usr/lib/ssl/certs /etc/pki/tls/certs
-          sudo ln -sfn /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
-          sudo ln -sfn /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/cert.pem
+          #there are cp313 and cp313t (and similar for cp314+)
+          if [[ "${{env.python_impl_name}}" == "cp313" ]]; then
+            echo /opt/python/cp313-cp313/bin >> $GITHUB_PATH;
+          elif [[ "${{env.python_impl_name}}" == "cp314" ]]; then
+            echo /opt/python/cp314-cp314/bin >> $GITHUB_PATH;
+          else
+            echo /opt/python/${{env.python_impl_name}}*/bin >> $GITHUB_PATH;
+          fi
+
+      - name: Select Python (Windows and macOS)
+        if: matrix.os == 'windows' || matrix.os == 'macos'
+        uses: actions/setup-python@v4.7.1
+        with:
+          python-version: "3.${{inputs.python3}}"
 
       - name: Windows Pagefile
         if: matrix.os == 'windows'
@@ -1373,12 +1387,33 @@ jobs:
           disk-root: "D:"  # Fast NVMe temp/workspace volume.
         continue-on-error: true
 
-      # Reuse cached Azurite setup across all bare runners (Linux/Windows/macOS).
+      # Skip installs when the tool is already baked into the container image (docker/Dockerfile*)
+      - name: Detect tools bundled in the container image
+        if: matrix.os == 'linux'
+        run: |
+          command -v azurite >/dev/null && echo "HAS_AZURITE=1" | tee -a $GITHUB_ENV || true
+
+      # Fallback only when a custom Linux dev container lacks preinstalled azurite
+      - name: Install npm (Linux)
+        if: matrix.os == 'linux' && env.HAS_AZURITE != '1'
+        uses: actions/setup-node@v3.3.0
+        with:
+          node-version: '24'
+
+      - name: Install Azurite (Linux)
+        if: matrix.os == 'linux' && env.HAS_AZURITE != '1'
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          command: npm install -g --no-audit --no-fund azurite@${{env.AZURITE_VERSION}}
+
+      # No job containers on hosted Windows/macOS runners, so reuse shared cached Azurite setup.
       # On macOS, AZURE_TESTS_MARK skips all parametrized Azurite tests; only integration has unmarked azurite tests.
-      # On Windows and Linux, tests/unit exercises Azurite via arctic_library/arctic_library_v1, and the bundled
+      # On Windows, tests/unit also exercises Azurite via arctic_library/arctic_library_v1, and the bundled
       # {hypothesis,nonreg,scripts,sanitizers,enduser} lane exercises Azurite via tests/scripts/test_update_storage.py.
-      - name: Setup Azurite
-        if: matrix.os == 'linux' || matrix.os == 'windows' || (matrix.os == 'macos' && (matrix.type == 'integration' || inputs.pytest_args != ''))
+      - name: Setup Azurite (Windows and macOS)
+        if: matrix.os == 'windows' || (matrix.os == 'macos' && (matrix.type == 'integration' || inputs.pytest_args != ''))
         uses: ./.github/actions/setup_azurite
         with:
           version: ${{ env.AZURITE_VERSION }}
@@ -1386,27 +1421,9 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
           upload-to-s3: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/')) }}
 
-      - name: Restore MongoDB binary cache (Linux)
-        id: mongo_cache
-        if: matrix.os == 'linux'
-        uses: actions/cache@v4
-        with:
-          path: ~/mongodb-bin
-          key: mongodb-rhel80-7.0.0-linux-x64
-
-      - name: Add cached MongoDB to PATH (Linux)
-        if: matrix.os == 'linux' && steps.mongo_cache.outputs.cache-hit == 'true'
-        run: echo "$HOME/mongodb-bin" >> "$GITHUB_PATH"
-
       - name: Install MongoDB
         if: matrix.os == 'linux'
         uses: ./.github/actions/install_mongodb
-
-      - name: Stage MongoDB binary for cache (Linux)
-        if: matrix.os == 'linux' && steps.mongo_cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$HOME/mongodb-bin"
-          cp -p "$(command -v mongod)" "$HOME/mongodb-bin/mongod"
 
       # Use uv for parallel wheel resolution/install across all python_tests matrix lanes;
       # latest-known avoids GitHub API queries and enable-cache: false avoids 10 GiB GHA cache churn.
@@ -1507,7 +1524,8 @@ jobs:
           fi
         env:
           TEST_OUTPUT_DIR: ${{runner.temp}}
-          CI_MONGO_HOST: localhost
+          # Use the Mongo created in the service container above to test against
+          CI_MONGO_HOST: mongodb
           HYPOTHESIS_PROFILE: ci_${{matrix.os}}
           HYPOTHESIS_STATEFUL_SHARDS: '16'
           # Stress runs serially on macOS and Windows here because a few of its tests peak at several GB and two of
