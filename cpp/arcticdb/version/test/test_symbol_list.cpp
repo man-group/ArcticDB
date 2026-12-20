@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock-matchers.h> // Included in gtest 1.10
+#include <fmt/ostream.h>
 
 #include <algorithm>
 #include <arcticdb/version/symbol_list.hpp>

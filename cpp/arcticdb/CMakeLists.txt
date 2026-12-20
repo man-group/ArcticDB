@@ -1298,6 +1298,7 @@ if(${TEST})
             util/test/test_tracing_allocator.cpp
             util/test/test_utils.cpp
             util/test/gtest_custom_formatters.hpp
+            util/test/gtest_custom_formatters.cpp
             util/test/gtest_utils.hpp
             util/test/input_frame_utils.hpp
             util/test/segment_generation_utils.hpp

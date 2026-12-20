@@ -8,6 +8,7 @@
 
 #include <arcticdb/python/gil_lock.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
+#include <fmt/ranges.h> // must precede python_types.hpp: print_iterable formats vectors
 #include <arcticdb/python/python_types.hpp>
 #include <gtest/gtest.h>
 

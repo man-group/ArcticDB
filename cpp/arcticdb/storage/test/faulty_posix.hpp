@@ -10,6 +10,7 @@
 
 #include <arcticdb/storage/file_backed/posix_interface.hpp>
 
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <queue>
