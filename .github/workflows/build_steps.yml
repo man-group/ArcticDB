@@ -1227,8 +1227,8 @@ jobs:
 
           shard_counts = {
               "integration": 4 if target_os in {"linux", "windows"} else 2,
-              "stress": 2,
-              "unit": 3 if target_os == "windows" else (2 if target_os == "linux" else 1),
+              "stress": 3 if target_os == "linux" else 2,
+              "unit": 3 if target_os == "windows" else 2,
               bundle_name: 2 if target_os == "windows" else 1,
           }
           if is_custom_pytest:
@@ -1397,16 +1397,6 @@ jobs:
         with:
           name: wheel-${{needs.compile.outputs.cibw_build}}
           path: ${{runner.temp}}
-
-      # windows-2022 runners no longer preinstall Python 3.9/3.10, so setup-python downloads them (~40s/job).
-      # Caching Python/3.<minor>.* captures both the version directory and its sibling .complete marker.
-      - name: Cache Python 3.${{inputs.python3}} (Windows)
-        if: matrix.os == 'windows' && (inputs.python3 == 9 || inputs.python3 == 10)
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.tool_cache }}/Python/3.${{ inputs.python3 }}.*
-          key: win-python-3.${{ inputs.python3 }}-x64-${{ matrix.distro }}-v1
 
       - name: Select Python
         uses: actions/setup-python@v5

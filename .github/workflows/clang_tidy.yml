@@ -162,7 +162,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/llvm-clang-${{ env.CLANG_VERSION }}
-          key: clang-tidy-llvm-${{ env.CLANG_VERSION }}-${{ env.CLANG_SHA256 }}
+          key: clang-tidy-llvm-${{ env.CLANG_VERSION }}-${{ env.CLANG_SHA256 }}-pruned-v2
 
       - name: Install clang and clang-tidy (official LLVM release)
         if: steps.changes.outputs.cpp_changed == 'true'
@@ -177,7 +177,26 @@ jobs:
             rm "${dir}.tar.xz"
             mkdir -p "$(dirname "$clang_home")"
             rm -rf "$clang_home"
-            mv "${dir}" "$clang_home"
+            major="${CLANG_VERSION%%.*}"
+            mkdir -p "$clang_home/bin" "$clang_home/lib/clang/${major}" "$clang_home/share/clang"
+            cp -a "${dir}/bin/clang" "${dir}/bin/clang++" "${dir}/bin/clang-${major}" \
+                  "${dir}/bin/clang-tidy" "${dir}/bin/run-clang-tidy" "$clang_home/bin/"
+            cp -a "${dir}/lib/clang/${major}/include" "$clang_home/lib/clang/${major}/"
+            cp -a "${dir}/share/clang/clang-tidy-diff.py" "$clang_home/share/clang/"
+            # Copy any shared libraries inside ${dir}/lib dynamically linked by clang or clang-tidy
+            src_root="$(realpath "${dir}")"
+            while IFS= read -r so_path; do
+              so_norm="$(realpath -ms "$so_path")"
+              [[ "$so_norm" == "${src_root}/lib/"* ]] || continue
+              rel="${so_norm#"${src_root}/"}"
+              mkdir -p "$clang_home/$(dirname "$rel")"
+              cp -aL "$so_norm" "$clang_home/$rel"
+            done < <(
+              ldd "${dir}/bin/clang-${major}" "${dir}/bin/clang-tidy" 2>/dev/null \
+                | awk '/=> \// {print $3}' | sort -u
+            )
+            rm -rf "${dir}"
+            du -sh "$clang_home"
           fi
           {
             echo "CLANG_HOME=$clang_home"
@@ -185,6 +204,7 @@ jobs:
             echo "CXX=$clang_home/bin/clang++"
           } >> "$GITHUB_ENV"
           echo "$clang_home/bin" >> "$GITHUB_PATH"
+          "$clang_home/bin/clang++" --version
           "$clang_home/bin/clang-tidy" --version
           "$clang_home/bin/clang-tidy" --verify-config
 
@@ -194,7 +214,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/llvm-clang-${{ env.CLANG_VERSION }}
-          key: clang-tidy-llvm-${{ env.CLANG_VERSION }}-${{ env.CLANG_SHA256 }}
+          key: clang-tidy-llvm-${{ env.CLANG_VERSION }}-${{ env.CLANG_SHA256 }}-pruned-v2
 
       - name: Install pinned CMake
         if: steps.changes.outputs.cpp_changed == 'true'
