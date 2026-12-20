@@ -6,11 +6,15 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import gc
+import logging
 import os
 import tempfile
-import time
-import logging
+import uuid
+import weakref
 from typing import TYPE_CHECKING, Optional
+
+import requests
 
 from .api import *
 from .utils import GracefulProcessUtils, handle_cleanup_exception, safer_rmtree
@@ -19,9 +23,16 @@ from arcticdb.version_store.helper import add_mongo_library_to_env
 from arcticdb.adapters.prefixing_library_adapter_decorator import PrefixingLibraryAdapterDecorator
 from arcticdb.util.test import is_pytest_running
 
-# All storage client libraries to be imported on-demand to speed up start-up of ad-hoc test runs
+# pymongo is an optional [Testing] dependency; keep this module importable when it is not installed.
 if TYPE_CHECKING:
     from pymongo import MongoClient
+
+try:
+    from pymongo import MongoClient as _MongoClient
+    from pymongo.errors import AutoReconnect as _MongoAutoReconnect
+except ImportError:
+    _MongoClient = None
+    _MongoAutoReconnect = ()
 
 # Configure the root logger to INFO, since all ArcticDB loggers default to INFO
 logging.basicConfig(level=logging.INFO)
@@ -33,14 +44,23 @@ if log_level:
     logger.setLevel(getattr(logging, log_level))
 
 
-def get_mongo_client(mongo_uri: str) -> "MongoClient":
-    from pymongo import MongoClient
-
+def get_mongo_client(mongo_uri: str, **client_kwargs) -> "MongoClient":
+    if _MongoClient is None:
+        raise ImportError("pymongo is required to connect to MongoDB")
     if is_pytest_running():
         # Avoids some issues with the PyMongo driver during tests cleanup
-        return MongoClient(mongo_uri, heartbeatFrequencyMS=86400000)
-    else:
-        return MongoClient(mongo_uri)
+        client_kwargs.setdefault("heartbeatFrequencyMS", 86400000)
+    return _MongoClient(mongo_uri, **client_kwargs)
+
+
+class _WeakLibTracker:
+    """Provides `.append()` for `Arctic._accessed_libs` without holding strong references across a session."""
+
+    def __init__(self, target: weakref.WeakSet):
+        self._target = target
+
+    def append(self, lib) -> None:
+        self._target.add(lib)
 
 
 class MongoDatabase(StorageFixture):
@@ -60,33 +80,65 @@ class MongoDatabase(StorageFixture):
             Optionally reusing a client already connected to ``mongo_uri``.
         """
         super().__init__()
+        self._live_libs: weakref.WeakSet = weakref.WeakSet()
+        self._live_arctics: weakref.WeakSet = weakref.WeakSet()
+        self._lib_tracker = _WeakLibTracker(self._live_libs)
         assert mongo_uri.startswith("mongodb://")
         self.mongo_uri = mongo_uri
         self.client = client or get_mongo_client(mongo_uri)
         if not name:
-            while True:
-                logger.debug("Searching for new name")
-                name = f"MongoFixture{int(time.time() * 1e6)}"
-                if name not in self.client.list_database_names():
-                    break
-                time.sleep(0.01)
+            name = f"MongoFixture{uuid.uuid4().hex[:16]}"
         self.prefix = name + "."
 
         PrefixingLibraryAdapterDecorator.ensure_registered()
         self.arctic_uri = PrefixingLibraryAdapterDecorator.prefix_uri(self.prefix, mongo_uri)
 
+    def create_arctic(self, **extras):
+        out = super().create_arctic(**extras)
+        out._accessed_libs = self._lib_tracker
+        self._live_arctics.add(out)
+        return out
+
+    def create_version_store_factory(self, default_lib_name: str, **defaults):
+        factory = super().create_version_store_factory(default_lib_name, **defaults)
+
+        def create_and_track(*args, **kwargs):
+            store = factory(*args, **kwargs)
+            self._live_libs.add(store)
+            return store
+
+        return create_and_track
+
+    def _release_native_clients(self) -> None:
+        # Pytest retains the last test's funcargs across session fixture teardown (pytest#5642).
+        # Drop C++ MongoClient/mongocxx::pool handles before ManagedMongoDBServer.__exit__ stops mongod;
+        # destroying a pool after mongod exits blocks for serverSelectionTimeoutMS (120s) sending endSessions.
+        for nvs in list(self._live_libs):
+            nvs.version_store = None
+            nvs._library = None
+        self._live_libs.clear()
+        for arctic in list(self._live_arctics):
+            arctic._library_manager = None
+        self._live_arctics.clear()
+        gc.collect()
+
     def __exit__(self, exc_type, exc_value, traceback):
         self.libs_from_factory.clear()
 
-        with handle_cleanup_exception(self, "prefix_mongo_database"):
-            self.client.drop_database("arcticc_" + self.prefix[:-1])
-        with handle_cleanup_exception(self, "pymongo client", consequence="The test process may never exit"):
-            self.client.close()
+        try:
+            client = self.client
             self.client = None
+            if client is not None:
+                with handle_cleanup_exception(self, "prefix_mongo_database"):
+                    client.drop_database("arcticc_" + self.prefix[:-1])
+                with handle_cleanup_exception(self, "pymongo client", consequence="The test process may never exit"):
+                    client.close()
 
-        # With Mongo, the LibraryManager configuration database is global/reused across fixtures, so must delete the
-        # library definitions
-        self.slow_cleanup()
+            # With Mongo, the LibraryManager configuration database is global/reused across fixtures, so must delete the
+            # library definitions
+            self.slow_cleanup()
+        finally:
+            self._release_native_clients()
 
     def create_test_cfg(self, lib_name: str) -> EnvironmentConfigsMap:
         cfg = EnvironmentConfigsMap()
@@ -136,20 +188,42 @@ class ManagedMongoDBServer(StorageFixtureFactory):
         # IPv4 literal, not "localhost": on Windows the name resolves to ::1 first and mongod binds IPv4 only
         self.mongo_uri = f"mongodb://127.0.0.1:{self._port}"
 
-        self._client = get_mongo_client(self.mongo_uri)
+        # Bound server selection on the admin/shutdown client so close() never blocks for PyMongo's
+        # 30s default if mongod is already stopping or dead.
+        self._client = get_mongo_client(self.mongo_uri, serverSelectionTimeoutMS=1000)
+
+    def _shutdown_server(self) -> None:
+        # Skip the shutdown command if the test already killed the server: pymongo would wait for server selection.
+        if self._client is None or self._p is None:
+            return
+        if self._p.poll() is not None:
+            return
+        with handle_cleanup_exception(self):
+            try:
+                self._client["admin"].command({"shutdown": 1, "force": True, "timeoutSecs": 1})
+            except _MongoAutoReconnect:
+                # mongod closes the connection immediately on shutdown without sending a reply.
+                pass
+
+    def _close_client(self) -> None:
+        client = self._client
+        self._client = None
+        if client is None:
+            return
+        with handle_cleanup_exception(self, "pymongo client", consequence="The test process may never exit"):
+            client.close()
 
     def __exit__(self, exc_type, exc_value, traceback):
-        if self._p is not None:
-            # Skip the shutdown command if the test already killed the server: pymongo would wait for server selection
-            if self._client and self._p.poll() is None:
-                with handle_cleanup_exception(self):
-                    self._client["admin"].command({"shutdown": 1, "force": True, "timeoutSecs": 1})
-
-            with handle_cleanup_exception(self, "process", consequence="On-disk data might not be delete-able. "):
-                GracefulProcessUtils.terminate(self._p)
-            self._p = None
-
-        safer_rmtree(self, self._data_dir)
+        try:
+            if self._p is not None:
+                self._shutdown_server()
+                with handle_cleanup_exception(self, "process", consequence="On-disk data might not be delete-able. "):
+                    GracefulProcessUtils.terminate(self._p)
+                self._p = None
+        finally:
+            self._close_client()
+            if self._data_dir and os.path.exists(self._data_dir):
+                safer_rmtree(self, self._data_dir)
 
     def create_fixture(self) -> StorageFixture:
         self._count += 1
@@ -160,8 +234,6 @@ class ManagedMongoDBServer(StorageFixtureFactory):
 
 
 def is_mongo_host_running(host):
-    import requests
-
     try:
         res = requests.get(f"http://{host}")
     except requests.exceptions.ConnectionError:

@@ -400,7 +400,7 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
     assert explicit.mongo_uri == "mongodb://127.0.0.1:27018"
 
     launched_cmds, terminated = _patch_first_tcp_collision(monkeypatch)
-    monkeypatch.setattr(mongo_mod, "get_mongo_client", lambda uri: mock.MagicMock())
+    monkeypatch.setattr(mongo_mod, "get_mongo_client", lambda uri, **kwargs: mock.MagicMock())
 
     dynamic_dir = tmp_path / "dynamic"
     dynamic_dir.mkdir()
