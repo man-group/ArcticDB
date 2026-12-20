@@ -57,6 +57,11 @@ on:
         required: false
         default: false
         type: boolean
+      full_benchmarks:
+        description: Run full C++ benchmarks (20 iterations + million-entry sizes) instead of fast smoke benchmarks
+        required: false
+        default: false
+        type: boolean
 run-name: Building ${{github.ref_name}} on ${{github.event_name}} by ${{github.actor}}
 # Keep scheduled persistent-storage runs and manual dispatches in their own groups so master pushes don't abort them,
 # while still cancelling superseded PR and non-tag branch pushes.
@@ -319,6 +324,7 @@ jobs:
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{needs.common_config.outputs.linux_matrix}}
       use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
+      full_benchmarks: ${{ inputs.full_benchmarks || false }}
 
   build-python-wheels-linux:
     # Then use the cached compilation artifacts to build other python versions concurrently in cibuildwheels
@@ -379,6 +385,7 @@ jobs:
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{needs.common_config.outputs.windows_matrix}}
       use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
+      full_benchmarks: ${{ inputs.full_benchmarks || false }}
 
   cpp-test-macos:
     needs: [detect_changes, common_config]
@@ -392,6 +399,7 @@ jobs:
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{needs.common_config.outputs.macos_matrix}}
       use_prebuilt_cache: ${{ !inputs.bypass_prebuilt_cache && github.event_name != 'schedule' && !needs.common_config.outputs.pypi_publish && !startsWith(github.ref, 'refs/tags/') }}
+      full_benchmarks: ${{ inputs.full_benchmarks || false }}
 
   build-python-wheels-windows:
     needs: [common_config, storage_type]

@@ -13,6 +13,7 @@
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/stream/index.hpp>
+#include <arcticdb/util/test/benchmark_smoke.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
 #include <arcticdb/processing/clause_resample.hpp>
 
@@ -179,14 +180,37 @@ static void BM_resample(benchmark::State& state) {
     }
 }
 
-// 1m rows total across all regimes; num_segments and num_buckets carry the variation.
-// 1000 rows per bucket, all rows in a single row-slice.
-BENCHMARK(BM_resample)->Args({100'000, 10, 1'000, 1})->Args({100'000, 10, 1'000, 100});
-// 100 rows per bucket, all rows in a single row-slice.
-BENCHMARK(BM_resample)->Args({100'000, 10, 10'000, 1})->Args({100'000, 10, 10'000, 100});
-// 10 rows per bucket, all rows in a single row-slice.
-BENCHMARK(BM_resample)->Args({100'000, 10, 100'000, 1})->Args({100'000, 10, 100'000, 100});
-// Each bucket spans several row-slices.
-BENCHMARK(BM_resample)->Args({2'000, 500, 100, 1})->Args({2'000, 500, 100, 100});
-// Bucket size smaller than row spacing, most buckets empty.
-BENCHMARK(BM_resample)->Args({100'000, 10, 10'000'000, 1})->Args({100'000, 10, 10'000'000, 100});
+static void register_resample_args(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({10'000, 10, 100, 1})
+                ->Args({10'000, 10, 100, 10})
+                ->Args({10'000, 10, 1'000, 1})
+                ->Args({10'000, 10, 1'000, 10})
+                ->Args({10'000, 10, 10'000, 1})
+                ->Args({10'000, 10, 10'000, 10})
+                ->Args({200, 500, 100, 1})
+                ->Args({200, 500, 100, 10})
+                ->Args({10'000, 10, 1'000'000, 1})
+                ->Args({10'000, 10, 1'000'000, 10});
+        return;
+    }
+    // 1m rows total across all regimes; num_segments and num_buckets carry the variation.
+    b
+            // 1000 rows per bucket, all rows in a single row-slice.
+            ->Args({100'000, 10, 1'000, 1})
+            ->Args({100'000, 10, 1'000, 100})
+            // 100 rows per bucket, all rows in a single row-slice.
+            ->Args({100'000, 10, 10'000, 1})
+            ->Args({100'000, 10, 10'000, 100})
+            // 10 rows per bucket, all rows in a single row-slice.
+            ->Args({100'000, 10, 100'000, 1})
+            ->Args({100'000, 10, 100'000, 100})
+            // Each bucket spans several row-slices.
+            ->Args({2'000, 500, 100, 1})
+            ->Args({2'000, 500, 100, 100})
+            // Bucket size smaller than row spacing, most buckets empty.
+            ->Args({100'000, 10, 10'000'000, 1})
+            ->Args({100'000, 10, 10'000'000, 100});
+}
+
+BENCHMARK(BM_resample)->Apply(register_resample_args);

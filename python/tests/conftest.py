@@ -91,7 +91,7 @@ from .util.mark import (
     ARCTICDB_USING_CONDA,
     PYARROW_POST_PROCESSING,
 )
-from arcticdb.storage_fixtures.utils import safer_rmtree
+from arcticdb.storage_fixtures.utils import handle_cleanup_exception, safer_rmtree
 from packaging.version import Version
 from arcticdb.util.venv import Venv
 import arcticdb.toolbox.query_stats as query_stats
@@ -469,13 +469,18 @@ def test_prefix():
     return "test_bucket_prefix"
 
 
-@pytest.fixture(scope="function", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
-def s3_and_nfs_storage_bucket(test_prefix, request):
+@pytest.fixture(scope="session", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
+def _s3_and_nfs_storage_factory(test_prefix, request):
     with request.param(
         use_ssl=False, ssl_test_support=False, bucket_versioning=False, default_prefix=test_prefix
     ) as factory:
-        with factory.create_fixture() as bucket:
-            yield bucket
+        yield factory
+
+
+@pytest.fixture(scope="function")
+def s3_and_nfs_storage_bucket(_s3_and_nfs_storage_factory):
+    with _s3_and_nfs_storage_factory.create_fixture() as bucket:
+        yield bucket
 
 
 @pytest.fixture(scope="session")
@@ -788,10 +793,32 @@ def azurite_storage_factory() -> Generator[AzuriteStorageFixtureFactory, None, N
         yield f
 
 
+def _yield_ephemeral_azurite_container(
+    factory: AzuriteStorageFixtureFactory,
+) -> Generator[AzureContainer, None, None]:
+    f = factory.create_fixture()
+    f.__enter__()
+    try:
+        yield f
+    finally:
+        if factory._p is not None:
+            # Session-scoped ephemeral Azurite process is about to be terminated and its working_dir rmtree'd.
+            # Skip DELETE container HTTP call; still close Azure SDK client handles.
+            try:
+                if f._admin_client:
+                    f._admin_client.close()
+                    f._admin_client = None
+            finally:
+                if f.client:
+                    f.client.close()
+                    f.client = None
+        else:
+            f.__exit__(None, None, None)
+
+
 @pytest.fixture(scope="session")
 def azurite_storage(azurite_storage_factory: AzuriteStorageFixtureFactory) -> Generator[AzureContainer, None, None]:
-    with azurite_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_ephemeral_azurite_container(azurite_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -804,8 +831,7 @@ def azurite_ssl_storage_factory() -> Generator[AzuriteStorageFixtureFactory, Non
 def azurite_ssl_storage(
     azurite_ssl_storage_factory: AzuriteStorageFixtureFactory,
 ) -> Generator[AzureContainer, None, None]:
-    with azurite_ssl_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_ephemeral_azurite_container(azurite_ssl_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -816,8 +842,27 @@ def mongo_server():
 
 @pytest.fixture(scope="session")
 def mongo_storage(mongo_server):
-    with mongo_server.create_fixture() as f:
-        yield f
+    if isinstance(mongo_server, ManagedMongoDBServer):
+        f = mongo_server.create_fixture()
+        f.__enter__()
+        try:
+            yield f
+        finally:
+            # ManagedMongoDBServer is about to shut down mongod and rmtree its temp data_dir.
+            # Skip per-library slow_cleanup() / drop_database() RPCs, but still close pymongo and release C++
+            # mongocxx::pool handles before mongod stops (prevents 120s endSessions teardown hangs).
+            f.libs_from_factory.clear()
+            try:
+                client = f.client
+                f.client = None
+                if client is not None:
+                    with handle_cleanup_exception(f, "pymongo client", consequence="The test process may never exit"):
+                        client.close()
+            finally:
+                f._release_native_clients()
+    else:
+        with mongo_server.create_fixture() as f:
+            yield f
 
 
 @pytest.fixture(scope="function")
@@ -2102,6 +2147,15 @@ class Marks:
         return [v for k, v in cls.__dict__.items() if isinstance(v, Mark)]
 
 
+def _compile_hybrid_rules(rules: dict):
+    compiled = []
+    for mark_name, patterns in rules.items():
+        str_patterns = tuple(p.lower() for p in patterns if isinstance(p, str))
+        re_patterns = tuple(p for p in patterns if not isinstance(p, str))
+        compiled.append((mark_name, str_patterns, re_patterns))
+    return tuple(compiled)
+
+
 def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     """
     Apply marks to pytest item if any of the source_values matches a rule.
@@ -2110,26 +2164,39 @@ def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     :param source_values: values to search in (e.g., [item.name], item.fixturenames, [item.fspath])
     :param rules: dict of mark_name -> list[str | regex]
     """
+    if rules is FIXTURES_TO_MARK:
+        marks = _marks_for_fixture_tuple(tuple(source_values))
+        if marks:
+            existing_marks = {m.name for m in item.iter_markers()}
+            for mark_name in marks:
+                if mark_name not in existing_marks:
+                    item.add_marker(mark_name)
+        return
+
+    existing_marks = {m.name for m in item.iter_markers()}
+    values = tuple(source_values)
+    values_lower = tuple(v.lower() for v in values)
     for mark_name, patterns in rules.items():
-        # Deduplication guard
-        if item.get_closest_marker(mark_name):
+        if mark_name in existing_marks:
             continue
 
         marked = False
         for pattern in patterns:
             if marked:
                 break
-            for value in source_values:
-                value_lower = value.lower()
-                if isinstance(pattern, str):
-                    if pattern.lower() in value_lower:
+            if isinstance(pattern, str):
+                pattern_lower = pattern.lower()
+                for value_lower in values_lower:
+                    if pattern_lower in value_lower:
                         item.add_marker(mark_name)
                         marked = True
                         break
-                elif pattern.search(value):
-                    item.add_marker(mark_name)
-                    marked = True
-                    break
+            else:
+                for value in values:
+                    if pattern.search(value):
+                        item.add_marker(mark_name)
+                        marked = True
+                        break
 
 
 # Define how fixtures map to marks
@@ -2270,23 +2337,77 @@ FIXTURES_TO_MARK = {
 
 ALL_FIXTURE_NAMES = set()
 
+_COMPILED_FIXTURES_TO_MARK = _compile_hybrid_rules(FIXTURES_TO_MARK)
+_SINGLE_FIXTURE_MARKS_CACHE: dict = {}
+_FIXTURE_TUPLE_MARKS_CACHE: dict = {}
+_MODULE_PATH_MARKS_CACHE: dict = {}
+
+_PATH_MARK_RULES = (
+    (Marks.unit.name, Marks.unit.mark),
+    (Marks.integration.name, Marks.integration.mark),
+    (Marks.stress.name, Marks.stress.mark),
+    (Marks.hypothesis.name, Marks.hypothesis.mark),
+    (Marks.nonreg.name, Marks.integration.mark),
+    (Marks.version_store.name, Marks.version_store.mark),
+    (Marks.toolbox.name, Marks.toolbox.mark),
+)
+_EXTENDED_MARK_NAMES = frozenset({mark.name for _, mark in _PATH_MARK_RULES} | set(FIXTURES_TO_MARK.keys()))
+_MARK_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _marks_for_single_fixture(fixture_name: str) -> tuple:
+    cached = _SINGLE_FIXTURE_MARKS_CACHE.get(fixture_name)
+    if cached is not None:
+        return cached
+    fixture_lower = fixture_name.lower()
+    matched = []
+    for mark_name, str_patterns, re_patterns in _COMPILED_FIXTURES_TO_MARK:
+        if any(p in fixture_lower for p in str_patterns) or any(p.search(fixture_name) for p in re_patterns):
+            matched.append(mark_name)
+    result = tuple(matched)
+    _SINGLE_FIXTURE_MARKS_CACHE[fixture_name] = result
+    return result
+
+
+def _marks_for_fixture_tuple(fixturenames: tuple) -> tuple:
+    cached = _FIXTURE_TUPLE_MARKS_CACHE.get(fixturenames)
+    if cached is not None:
+        return cached
+    matched = set()
+    for fname in fixturenames:
+        matched.update(_marks_for_single_fixture(fname))
+    result = tuple(mark_name for mark_name, _, _ in _COMPILED_FIXTURES_TO_MARK if mark_name in matched)
+    _FIXTURE_TUPLE_MARKS_CACHE[fixturenames] = result
+    return result
+
+
+def _marks_for_module_path(doc: Optional[str]) -> tuple:
+    if not doc:
+        return ()
+    cached = _MODULE_PATH_MARKS_CACHE.get(doc)
+    if cached is not None:
+        return cached
+    doc_lower = doc.lower()
+    result = tuple(mark_to_add for part_string, mark_to_add in _PATH_MARK_RULES if part_string in doc_lower)
+    _MODULE_PATH_MARKS_CACHE[doc] = result
+    return result
+
 
 def pytest_collection_modifyitems(config, items):
     """This hook is useful for filtering in out tests and modifying tests
     as soon as pytest collects them before execution
     """
-
-    def evaluate_item(item, part_string: str, mark_to_add: Mark):
-        """Evaluate item(test) if its module path contains certain string
-        If there it will mark the test with specified mark
-        """
-        doc = item.module.__file__
-        if doc and part_string in doc.lower():
-            item.add_marker(mark_to_add)
-
     # Apply this process only when asked for
     if not EXTENDED_MARKS:
         return
+
+    # Skip extended mark application when -m/-k do not reference any extended mark name (unless explicitly forced via env).
+    if os.getenv("ARCTICDB_EXTENDED_MARKS") is None:
+        markexpr = getattr(config.option, "markexpr", "") or ""
+        keyword = getattr(config.option, "keyword", "") or ""
+        combined_expr = f"{markexpr} {keyword}".strip()
+        if not combined_expr or _EXTENDED_MARK_NAMES.isdisjoint(_MARK_TOKEN_RE.findall(combined_expr)):
+            return
 
     start_time = time.time()
     for item in items:
@@ -2296,18 +2417,18 @@ def pytest_collection_modifyitems(config, items):
         ##
         ## Example:
         ##   pytest -s --co -m "toolbox and storage"
-        evaluate_item(item, Marks.unit.name, Marks.unit.mark)
-        evaluate_item(item, Marks.integration.name, Marks.integration.mark)
-        evaluate_item(item, Marks.stress.name, Marks.stress.mark)
-        evaluate_item(item, Marks.hypothesis.name, Marks.hypothesis.mark)
-        evaluate_item(item, Marks.nonreg.name, Marks.integration.mark)
-        evaluate_item(item, Marks.version_store.name, Marks.version_store.mark)
-        evaluate_item(item, Marks.toolbox.name, Marks.toolbox.mark)
+        for mark_to_add in _marks_for_module_path(item.module.__file__):
+            item.add_marker(mark_to_add)
 
-        # --- Auto‑mark by fixtures ---
-        fixtures = set(item.fixturenames)
-        ALL_FIXTURE_NAMES.update(fixtures)
-        apply_hybrid_marks(item, fixtures, FIXTURES_TO_MARK)
+        # --- Auto-mark by fixtures ---
+        fixturenames = tuple(item.fixturenames)
+        ALL_FIXTURE_NAMES.update(fixturenames)
+        marks = _marks_for_fixture_tuple(fixturenames)
+        if marks:
+            existing_marks = {m.name for m in item.iter_markers()}
+            for mark_name in marks:
+                if mark_name not in existing_marks:
+                    item.add_marker(mark_name)
 
     get_logger().info(f"Extended marks applied for: {time.time() - start_time} sec.")
 

@@ -11,6 +11,7 @@
 #include <arcticdb/arrow/test/arrow_test_utils.hpp>
 #include <arcticdb/arrow/arrow_utils.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
+#include <arcticdb/util/test/benchmark_smoke.hpp>
 
 using namespace arcticdb;
 
@@ -72,41 +73,76 @@ static void BM_arrow_convert_multiple_record_batches_to_segment(benchmark::State
     }
 }
 
-BENCHMARK(BM_arrow_convert_single_record_batch_to_segment)
-        // Numeric data
-        // Short and wide
-        ->Args({10, 100'000, false, true})
-        ->Args({10, 100'000, true, true})
-        // Long and thin
-        ->Args({10'000'000, 10, false, true})
-        ->Args({10'000'000, 10, true, true})
-        // String data
-        // Short and wide
-        ->Args({10, 100'000, false, false})
-        ->Args({10, 100'000, true, false})
+static void register_single_record_batch_args(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        // Exercise all regimes (numeric/string, wide/long, with/without index) without 100M-element setup.
+        b->Args({10, 1'000, false, true})
+                ->Args({10, 1'000, true, true})
+                ->Args({100'000, 10, false, true})
+                ->Args({100'000, 10, true, true})
+                ->Args({10, 1'000, false, false})
+                ->Args({10, 1'000, true, false})
+#ifndef WIN32
+                ->Args({100'000, 10, false, false})
+                ->Args({100'000, 10, true, false})
+#endif
+                ;
+        return;
+    }
+    b
+            // Numeric data
+            // Short and wide
+            ->Args({10, 100'000, false, true})
+            ->Args({10, 100'000, true, true})
+            // Long and thin
+            ->Args({10'000'000, 10, false, true})
+            ->Args({10'000'000, 10, true, true})
+            // String data
+            // Short and wide
+            ->Args({10, 100'000, false, false})
+            ->Args({10, 100'000, true, false})
 // Long and thin - Windows CI can't handle this
 #ifndef WIN32
-        ->Args({10'000'000, 10, false, false})
-        ->Args({10'000'000, 10, true, false})
+            ->Args({10'000'000, 10, false, false})
+            ->Args({10'000'000, 10, true, false})
 #endif
-        ;
+            ;
+}
 
-BENCHMARK(BM_arrow_convert_multiple_record_batches_to_segment)
-        // Numeric data
-        // Short and wide
-        ->Args({10, 100'000, 10, true})
-        // Long and thin
-        ->Args({10'000'000, 10, 100, true})
-        ->Args({10'000'000, 10, 10'000, true})
-        // Highly fragmented
-        ->Args({1'000, 10, 1'000, true})
-        // String data
-        // Short and wide
-        ->Args({10, 100'000, 10, false})
+static void register_multiple_record_batches_args(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({10, 1'000, 10, true})
+                ->Args({100'000, 10, 100, true})
+                ->Args({100'000, 10, 1'000, true})
+                ->Args({1'000, 10, 1'000, true})
+                ->Args({10, 1'000, 10, false})
+#ifndef WIN32
+                ->Args({100'000, 10, 100, false})
+                ->Args({100'000, 10, 1'000, false})
+#endif
+                ->Args({1'000, 10, 1'000, false});
+        return;
+    }
+    b
+            // Numeric data
+            // Short and wide
+            ->Args({10, 100'000, 10, true})
+            // Long and thin
+            ->Args({10'000'000, 10, 100, true})
+            ->Args({10'000'000, 10, 10'000, true})
+            // Highly fragmented
+            ->Args({1'000, 10, 1'000, true})
+            // String data
+            // Short and wide
+            ->Args({10, 100'000, 10, false})
 // Long and thin - Windows CI can't handle this
 #ifndef WIN32
-        ->Args({10'000'000, 10, 100, false})
-        ->Args({10'000'000, 10, 10'000, false})
+            ->Args({10'000'000, 10, 100, false})
+            ->Args({10'000'000, 10, 10'000, false})
 #endif
-        // Highly fragmented
-        ->Args({1'000, 10, 1'000, false});
+            // Highly fragmented
+            ->Args({1'000, 10, 1'000, false});
+}
+
+BENCHMARK(BM_arrow_convert_single_record_batch_to_segment)->Apply(register_single_record_batch_args);
+BENCHMARK(BM_arrow_convert_multiple_record_batches_to_segment)->Apply(register_multiple_record_batches_args);

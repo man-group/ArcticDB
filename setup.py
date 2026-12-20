@@ -111,7 +111,8 @@ def cleanup_vcpkg_artifacts():
 
 
 class CompileProto(Command):
-    # When adding new protobuf versions, also update: setup.cfg, python/arcticdb/__init__.py
+    # When adding new protobuf versions or changing grpcio-tools pins, also update:
+    # setup.cfg, python/arcticdb/__init__.py, and the proto-pb2-v1 cache prefix in .github/workflows/build_steps.yml
     # The upper bound on "6" keeps the bundled protoc at major 6: grpcio-tools>=1.82 bundles a
     # protoc that emits protobuf-7 gencode while still accepting a protobuf 6.* runtime, which would
     # bake gencode 7.x into proto/6 and fail to load against a protobuf<7 runtime.
@@ -186,9 +187,56 @@ class CompileProto(Command):
             for future in futures:
                 future.result()
 
+    @staticmethod
+    def _proto_basenames():
+        return sorted(
+            os.path.splitext(os.path.basename(p))[0] + "_pb2.py"
+            for p in glob.glob(os.path.normpath("cpp/proto/arcticc/pb2/*.proto"))
+        )
+
+    @staticmethod
+    def _try_restore_cached_proto(cache_dir: str, proto_ver: str, version_output_dir: str, expected_files) -> bool:
+        if not cache_dir or not expected_files:
+            return False
+        cached_pb2_dir = os.path.join(cache_dir, proto_ver, "arcticc", "pb2")
+        if not os.path.isdir(cached_pb2_dir) or os.path.islink(cached_pb2_dir):
+            return False
+        for fname in expected_files:
+            src = os.path.join(cached_pb2_dir, fname)
+            if not (os.path.isfile(src) and not os.path.islink(src) and os.path.getsize(src) > 0):
+                return False
+        dest_pb2_dir = os.path.join(version_output_dir, "arcticc", "pb2")
+        os.makedirs(dest_pb2_dir, exist_ok=True)
+        for fname in expected_files:
+            shutil.copy2(os.path.join(cached_pb2_dir, fname), os.path.join(dest_pb2_dir, fname))
+        print(f"Restored cached protobuf v{proto_ver} stubs ({len(expected_files)} files) from '{cached_pb2_dir}'")
+        return True
+
+    @staticmethod
+    def _save_cached_proto(cache_dir: str, proto_ver: str, version_output_dir: str, expected_files) -> None:
+        if not cache_dir or not expected_files:
+            return
+        src_pb2_dir = os.path.join(version_output_dir, "arcticc", "pb2")
+        dest_pb2_dir = os.path.join(cache_dir, proto_ver, "arcticc", "pb2")
+        os.makedirs(dest_pb2_dir, exist_ok=True)
+        for fname in expected_files:
+            src = os.path.join(src_pb2_dir, fname)
+            if os.path.isfile(src) and not os.path.islink(src) and os.path.getsize(src) > 0:
+                dst = os.path.join(dest_pb2_dir, fname)
+                if os.path.islink(dst):
+                    os.unlink(dst)
+                shutil.copy2(src, dst)
+
     def _compile_one_version(self, proto_ver: str, version_output_dir: str):
         grpc_version = self._PROTOBUF_TO_GRPC_VERSION.get(proto_ver, None)
         assert grpc_version, "Supported proto-vers arguments are " + ", ".join(self._PROTOBUF_TO_GRPC_VERSION)
+
+        proto_cache_dir = "" if ARCTICDB_USING_CONDA else os.getenv("ARCTICDB_PROTO_CACHE_DIR", "").strip()
+        expected_files = self._proto_basenames() if proto_cache_dir else []
+        if proto_cache_dir and self._try_restore_cached_proto(
+            proto_cache_dir, proto_ver, version_output_dir, expected_files
+        ):
+            return
 
         pythonpath = None
         try:
@@ -245,6 +293,8 @@ class CompileProto(Command):
             os.makedirs(version_output_dir, exist_ok=True)
             cmd = [sys.executable, "-mgrpc_tools.protoc", *include_args, "--python_out=" + version_output_dir]
             _log_and_run(*cmd, *glob.glob(os.path.normpath("cpp/proto/arcticc/pb2/*.proto")), env=env)
+            if proto_cache_dir:
+                self._save_cached_proto(proto_cache_dir, proto_ver, version_output_dir, expected_files)
         finally:
             if pythonpath is not None:
                 shutil.rmtree(pythonpath, ignore_errors=True)

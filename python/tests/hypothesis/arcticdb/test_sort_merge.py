@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import pytest
 from hypothesis import assume, given, settings
@@ -155,10 +156,15 @@ def get_append_keys(lib, sym):
     return keys
 
 
+SORT_MERGE_SHARDS = max(1, int(os.getenv("HYPOTHESIS_SORT_MERGE_SHARDS", 4)))
+_SORT_MERGE_EXAMPLES_PER_SHARD = max(1, (settings.default.max_examples + SORT_MERGE_SHARDS - 1) // SORT_MERGE_SHARDS)
+
+
+@pytest.mark.parametrize("shard", range(SORT_MERGE_SHARDS))
 @use_of_function_scoped_fixtures_in_hypothesis_checked
-@settings(deadline=None)
+@settings(deadline=None, max_examples=_SORT_MERGE_EXAMPLES_PER_SHARD)
 @given(df_list=generate_dataframes(COLUMN_DESCRIPTIONS))
-def test_sort_merge_static_schema_write(lmdb_library, df_list):
+def test_sort_merge_static_schema_write(lmdb_library, shard, df_list):
     lib = lmdb_library
     lib._nvs.version_store.clear()
     sym = "test_sort_merge_static_schema_write"
@@ -183,13 +189,14 @@ def test_sort_merge_static_schema_write(lmdb_library, df_list):
     assert_equal(expected, data)
 
 
+@pytest.mark.parametrize("shard", range(SORT_MERGE_SHARDS))
 @use_of_function_scoped_fixtures_in_hypothesis_checked
-@settings(deadline=None)
+@settings(deadline=None, max_examples=_SORT_MERGE_EXAMPLES_PER_SHARD)
 @given(
     df_list=generate_dataframes(COLUMN_DESCRIPTIONS),
     initial_df=generate_single_dataframe(COLUMN_DESCRIPTIONS, min_size=1, allow_nat_in_index=False),
 )
-def test_sort_merge_static_schema_append(lmdb_library, df_list, initial_df):
+def test_sort_merge_static_schema_append(lmdb_library, shard, df_list, initial_df):
     lib = lmdb_library
     lib._nvs.version_store.clear()
     sym = "test_sort_merge_static_schema_append"
@@ -218,10 +225,11 @@ def test_sort_merge_static_schema_append(lmdb_library, df_list, initial_df):
     assert_equal(expected, data)
 
 
+@pytest.mark.parametrize("shard", range(SORT_MERGE_SHARDS))
 @use_of_function_scoped_fixtures_in_hypothesis_checked
-@settings(deadline=None)
+@settings(deadline=None, max_examples=_SORT_MERGE_EXAMPLES_PER_SHARD)
 @given(df_list=generate_dataframes(COLUMN_DESCRIPTIONS))
-def test_sort_merge_dynamic_schema_write(lmdb_library_dynamic_schema, df_list):
+def test_sort_merge_dynamic_schema_write(lmdb_library_dynamic_schema, shard, df_list):
     lib = lmdb_library_dynamic_schema
     lib._nvs.version_store.clear()
     sym = "test_sort_merge_dynamic_schema_write"
@@ -247,13 +255,14 @@ def test_sort_merge_dynamic_schema_write(lmdb_library_dynamic_schema, df_list):
     assert_equal(expected, data)
 
 
+@pytest.mark.parametrize("shard", range(SORT_MERGE_SHARDS))
 @use_of_function_scoped_fixtures_in_hypothesis_checked
-@settings(deadline=None)
+@settings(deadline=None, max_examples=_SORT_MERGE_EXAMPLES_PER_SHARD)
 @given(
     df_list=generate_dataframes(COLUMN_DESCRIPTIONS),
     initial_df=generate_single_dataframe(COLUMN_DESCRIPTIONS, min_size=1, allow_nat_in_index=False),
 )
-def test_sort_merge_dynamic_schema_append(lmdb_library_dynamic_schema, df_list, initial_df):
+def test_sort_merge_dynamic_schema_append(lmdb_library_dynamic_schema, shard, df_list, initial_df):
     lib = lmdb_library_dynamic_schema
     lib._nvs.version_store.clear()
     sym = "test_sort_merge_dynamic_schema_append"

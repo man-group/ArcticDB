@@ -15,6 +15,7 @@
 #include <arcticdb/pipeline/column_mapping.hpp>
 #include <arcticdb/util/constants.hpp>
 #include <arcticdb/util/decode_path_data.hpp>
+#include <arcticdb/util/test/benchmark_smoke.hpp>
 
 using namespace arcticdb;
 
@@ -223,37 +224,62 @@ static void BM_arrow_timestamp_handler(benchmark::State& state) {
     }
 }
 
-BENCHMARK(BM_arrow_timestamp_handler)
-        // Dense, no NaTs
-        ->Args({100'000, 0, 0, 0, 0})
-        ->Args({1'000'000, 0, 0, 0, 0})
-        ->Args({10'000'000, 0, 0, 0, 0})
-        // Dense, 25% NaTs
-        ->Args({100'000, 25, 0, 0, 0})
-        ->Args({1'000'000, 25, 0, 0, 0})
-        ->Args({10'000'000, 25, 0, 0, 0})
-        // Dense, 50% NaTs
-        ->Args({100'000, 50, 0, 0, 0})
-        ->Args({1'000'000, 50, 0, 0, 0})
-        ->Args({10'000'000, 50, 0, 0, 0})
-        // Dense, all NaTs
-        ->Args({100'000, 100, 0, 0, 0})
-        ->Args({1'000'000, 100, 0, 0, 0})
-        ->Args({10'000'000, 100, 0, 0, 0})
-        // Half sparse, no NaTs
-        ->Args({100'000, 0, 50'000, 0, 0})
-        ->Args({1'000'000, 0, 500'000, 0, 0})
-        // Half sparse, 25% NaTs
-        ->Args({100'000, 25, 50'000, 0, 0})
-        ->Args({1'000'000, 25, 500'000, 0, 0})
-        // Fully sparse
-        ->Args({100'000, 0, 100'000, 0, 0})
-        ->Args({1'000'000, 0, 1'000'000, 0, 0})
-        // Truncated (25%-75% window), dense, 25% NaTs
-        ->Args({1'000'000, 25, 0, 1, 0})
-        ->Args({10'000'000, 25, 0, 1, 0})
-        // Truncated, half sparse, 25% NaTs
-        ->Args({1'000'000, 25, 500'000, 1, 0})
-        // Multi-block source (copy_frame_data_to_buffer path)
-        ->Args({1'000'000, 0, 0, 0, 10})
-        ->Args({1'000'000, 25, 0, 0, 10});
+static void register_arrow_timestamp_args(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({10'000, 0, 0, 0, 0})
+                ->Args({100'000, 0, 0, 0, 0})
+                ->Args({10'000, 25, 0, 0, 0})
+                ->Args({100'000, 25, 0, 0, 0})
+                ->Args({10'000, 50, 0, 0, 0})
+                ->Args({100'000, 50, 0, 0, 0})
+                ->Args({10'000, 100, 0, 0, 0})
+                ->Args({100'000, 100, 0, 0, 0})
+                ->Args({10'000, 0, 5'000, 0, 0})
+                ->Args({100'000, 0, 50'000, 0, 0})
+                ->Args({10'000, 25, 5'000, 0, 0})
+                ->Args({100'000, 25, 50'000, 0, 0})
+                ->Args({10'000, 0, 10'000, 0, 0})
+                ->Args({100'000, 0, 100'000, 0, 0})
+                ->Args({100'000, 25, 0, 1, 0})
+                ->Args({100'000, 25, 50'000, 1, 0})
+                ->Args({100'000, 0, 0, 0, 10})
+                ->Args({100'000, 25, 0, 0, 10});
+        return;
+    }
+    b
+            // Dense, no NaTs
+            ->Args({100'000, 0, 0, 0, 0})
+            ->Args({1'000'000, 0, 0, 0, 0})
+            ->Args({10'000'000, 0, 0, 0, 0})
+            // Dense, 25% NaTs
+            ->Args({100'000, 25, 0, 0, 0})
+            ->Args({1'000'000, 25, 0, 0, 0})
+            ->Args({10'000'000, 25, 0, 0, 0})
+            // Dense, 50% NaTs
+            ->Args({100'000, 50, 0, 0, 0})
+            ->Args({1'000'000, 50, 0, 0, 0})
+            ->Args({10'000'000, 50, 0, 0, 0})
+            // Dense, all NaTs
+            ->Args({100'000, 100, 0, 0, 0})
+            ->Args({1'000'000, 100, 0, 0, 0})
+            ->Args({10'000'000, 100, 0, 0, 0})
+            // Half sparse, no NaTs
+            ->Args({100'000, 0, 50'000, 0, 0})
+            ->Args({1'000'000, 0, 500'000, 0, 0})
+            // Half sparse, 25% NaTs
+            ->Args({100'000, 25, 50'000, 0, 0})
+            ->Args({1'000'000, 25, 500'000, 0, 0})
+            // Fully sparse
+            ->Args({100'000, 0, 100'000, 0, 0})
+            ->Args({1'000'000, 0, 1'000'000, 0, 0})
+            // Truncated (25%-75% window), dense, 25% NaTs
+            ->Args({1'000'000, 25, 0, 1, 0})
+            ->Args({10'000'000, 25, 0, 1, 0})
+            // Truncated, half sparse, 25% NaTs
+            ->Args({1'000'000, 25, 500'000, 1, 0})
+            // Multi-block source (copy_frame_data_to_buffer path)
+            ->Args({1'000'000, 0, 0, 0, 10})
+            ->Args({1'000'000, 25, 0, 0, 10});
+}
+
+BENCHMARK(BM_arrow_timestamp_handler)->Apply(register_arrow_timestamp_args);

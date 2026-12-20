@@ -326,7 +326,7 @@ class VersionStoreComparison(RuleBasedStateMachine):
 # The examples are split over this many tests so that xdist can run them in parallel: as one test per library type
 # this was ~20 minutes and set the wall time of the whole hypothesis job, while other workers sat idle. Examples are
 # generated independently, so N shards of M examples explore as much as one run of N*M.
-HYPOTHESIS_STATEFUL_SHARDS = int(os.getenv("HYPOTHESIS_STATEFUL_SHARDS", 4))
+HYPOTHESIS_STATEFUL_SHARDS = int(os.getenv("HYPOTHESIS_STATEFUL_SHARDS", 16))
 
 
 @pytest.mark.parametrize("lib_type", ["lmdb_version_store_delayed_deletes_v1", "lmdb_version_store_delayed_deletes_v2"])

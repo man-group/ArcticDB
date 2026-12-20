@@ -366,10 +366,10 @@ def test_io_count_many_iterations(s3_library_factory, clear_query_stats):
     assert_data_key_ios(stats, 30, 32)
 
 
-def test_realistic(lmdb_library_factory):
+def test_realistic(mem_library_factory):
     rng = np.random.default_rng(0)
     rows_per_segment = 1_000
-    lib = lmdb_library_factory(LibraryOptions(rows_per_segment=rows_per_segment))
+    lib = mem_library_factory(LibraryOptions(rows_per_segment=rows_per_segment))
     sym_0 = "test_multi_symbol_idempotency_0"
     sym_1 = "test_multi_symbol_idempotency_1"
     factor = 5  # levels will be [1000, 200, 40, 8]
@@ -381,16 +381,31 @@ def test_realistic(lmdb_library_factory):
     rows_to_append_1 = np.array([4, 5, 6])
     # Make the same update twice in a row 10% of the time
     repeat_probability = 0.1
-    expected_0 = pd.DataFrame()
-    expected_1 = pd.DataFrame()
+    num_iterations = 1_000
+    expected_idx_0 = np.empty(num_iterations * int(rows_to_append_0.max()), dtype="datetime64[ns]")
+    expected_vals_0 = np.empty(num_iterations * int(rows_to_append_0.max()), dtype=np.float64)
+    expected_idx_1 = np.empty(num_iterations * int(rows_to_append_1.max()), dtype="datetime64[ns]")
+    expected_vals_1 = np.empty(num_iterations * int(rows_to_append_1.max()), dtype=np.float64)
+    n_0 = 0
+    n_1 = 0
     ts = pd.Timestamp("2000-01-01")
-    for _ in range(1_000):
-        rows_per_df_0 = rng.choice(rows_to_append_0)
-        rows_per_df_1 = rng.choice(rows_to_append_1)
-        df_0 = pd.DataFrame({"col": rng.random(rows_per_df_0)}, index=rows_per_df_0 * [ts])
-        df_1 = pd.DataFrame({"col": rng.random(rows_per_df_1)}, index=rows_per_df_1 * [ts])
-        expected_0 = pd.concat([expected_0, df_0])
-        expected_1 = pd.concat([expected_1, df_1])
+    levels = _generate_levels(rows_per_segment, factor)
+    for _ in range(num_iterations):
+        rows_per_df_0 = int(rng.choice(rows_to_append_0))
+        rows_per_df_1 = int(rng.choice(rows_to_append_1))
+        vals_0 = rng.random(rows_per_df_0)
+        vals_1 = rng.random(rows_per_df_1)
+        df_0 = pd.DataFrame({"col": vals_0}, index=rows_per_df_0 * [ts])
+        df_1 = pd.DataFrame({"col": vals_1}, index=rows_per_df_1 * [ts])
+        ts_ns = ts.to_datetime64()
+        expected_idx_0[n_0 : n_0 + rows_per_df_0] = ts_ns
+        expected_vals_0[n_0 : n_0 + rows_per_df_0] = vals_0
+        n_0 += rows_per_df_0
+        expected_idx_1[n_1 : n_1 + rows_per_df_1] = ts_ns
+        expected_vals_1[n_1 : n_1 + rows_per_df_1] = vals_1
+        n_1 += rows_per_df_1
+        expected_0 = pd.DataFrame({"col": expected_vals_0[:n_0]}, index=pd.DatetimeIndex(expected_idx_0[:n_0]))
+        expected_1 = pd.DataFrame({"col": expected_vals_1[:n_1]}, index=pd.DatetimeIndex(expected_idx_1[:n_1]))
         _append_and_defrag_idempotent(lib, [(sym_0, df_0), (sym_1, df_1)], factor, threshold)
         if rng.random() <= repeat_probability:
             _append_and_defrag_idempotent(lib, [(sym_0, df_0), (sym_1, df_1)], factor, threshold)
@@ -399,7 +414,6 @@ def test_realistic(lmdb_library_factory):
         ts += pd.Timedelta(1, unit="days")
         # It is impossible to assert the exact number of row slices we will have at this point, but we can at least
         # check that the first n blocks are all compacted to approximately rows_per_segment
-        levels = _generate_levels(rows_per_segment, factor)
         index_0 = lib._nvs.read_index(sym_0)
         row_counts_0 = (index_0["end_row"] - index_0["start_row"]).to_list()
         min_nicely_compacted_slices_0 = sum(row_counts_0) // rows_per_segment

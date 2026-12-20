@@ -21,6 +21,7 @@ on:
       cmake_extra_args:  {default: "", type: string, required: false, description: 'Additional CMake arguments to pass during configuration'}
       ref: {default: "", type: string, required: false, description: 'The git ref (branch or tag) that is being built'}
       use_prebuilt_cache: {default: false, type: boolean, required: false, description: 'Reuse prebuilt wheel and cpp-tests sentinel caches when C++ inputs are unchanged'}
+      full_benchmarks: {default: false, type: boolean, required: false, description: 'Run full C++ benchmarks (20x + million-entry sizes) instead of fast smoke benchmarks'}
 jobs:
   compile:
     strategy:
@@ -73,9 +74,10 @@ jobs:
         VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
         ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_MANIFEST_INSTALL
-        ARCTICDB_VCPKG_APPLOCAL_DEPS VCPKG_CACHE_HIT ARCTICDB_VCPKG_PACKAGES_DIR
+        ARCTICDB_VCPKG_APPLOCAL_DEPS VCPKG_CACHE_HIT ARCTICDB_VCPKG_PACKAGES_DIR ARCTICDB_PROTO_CACHE_DIR
         SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_REGION SCCACHE_S3_USE_SSL
         X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS ARCTICDB_DEBUG_INFO_MODE
+      BENCH_FULL: ${{ (inputs.full_benchmarks || github.event_name == 'schedule' || github.event_name == 'push') && 'true' || 'false' }}
       # Only release tags archive unstripped Linux debug symbols (arcticdb_ext.gz) for GitHub Releases.
       ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: ${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }}
       # Release tags keep full debug info (archived to GitHub Releases). Non-tag wheel builds and Windows
@@ -211,18 +213,18 @@ jobs:
           matrix.cmake_extra_args == '' &&
           inputs.cmake_extra_args == ''
         env:
-          KEY_PREFIX: cpp-tests-passed-v1-${{ matrix.os }}-${{ env.ARCTIC_CMAKE_PRESET }}-full
+          KEY_PREFIX_BASE: cpp-tests-passed-v1-${{ matrix.os }}-${{ env.ARCTIC_CMAKE_PRESET }}
           EXTRA_OS: ${{ matrix.os }}
           EXTRA_DISTRO: ${{ matrix.distro }}
           EXTRA_PRESET: ${{ env.ARCTIC_CMAKE_PRESET }}
           EXTRA_DEBUG_INFO_MODE: ${{ env.ARCTICDB_DEBUG_INFO_MODE }}
           EXTRA_MATRIX_ENVS: ${{ matrix.envs || '' }}
-          EXTRA_BENCH_MODE: full
           EXTRA_CONTAINER_IMAGE: ${{ matrix.os == 'linux' && fromJSON(inputs.matrix)[0].container.image || '' }}
           EXTRA_PINNED_CMAKE_VERSION: ${{ env.PINNED_CMAKE_VERSION }}
           EXTRA_MACOSX_DEPLOYMENT_TARGET: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
         run: |
           set -euo pipefail
+          trap 'rm -f .cpp_hash_full.out .cpp_hash_smoke.out' EXIT
           EXTRA_MATRIX_ENVS="$(printf '%s' "$EXTRA_MATRIX_ENVS" | tr '\r\n' '  ')"
           IMAGE_VERSION="$(printf '%s' "${ImageVersion:-unknown}" | tr '\r\n' '  ')"
           COMPILER_VERSION=""
@@ -231,43 +233,95 @@ jobs:
             IFS= read -r COMPILER_VERSION <<< "$raw_compiler_version" || true
             COMPILER_VERSION="${COMPILER_VERSION//$'\r'/}"
           fi
+          common_args=(
+            --mode cpp-tests
+            --extra "schema=v1"
+            --extra "os=$EXTRA_OS"
+            --extra "distro=$EXTRA_DISTRO"
+            --extra "preset=$EXTRA_PRESET"
+            --extra "debug_info_mode=$EXTRA_DEBUG_INFO_MODE"
+            --extra "matrix_envs=$EXTRA_MATRIX_ENVS"
+            --extra "container_image=$EXTRA_CONTAINER_IMAGE"
+            --extra "compiler_version=$COMPILER_VERSION"
+            --extra "pinned_cmake_version=$EXTRA_PINNED_CMAKE_VERSION"
+            --extra "macosx_deployment_target=$EXTRA_MACOSX_DEPLOYMENT_TARGET"
+            --extra "image_version=$IMAGE_VERSION"
+          )
+          rm -f .cpp_hash_full.out .cpp_hash_smoke.out
           "$PYTHON_BIN" build_tooling/compute_cpp_hash.py \
-            --mode cpp-tests \
-            --key-prefix "$KEY_PREFIX" \
-            --extra "schema=v1" \
-            --extra "os=$EXTRA_OS" \
-            --extra "distro=$EXTRA_DISTRO" \
-            --extra "preset=$EXTRA_PRESET" \
-            --extra "debug_info_mode=$EXTRA_DEBUG_INFO_MODE" \
-            --extra "matrix_envs=$EXTRA_MATRIX_ENVS" \
-            --extra "bench_mode=$EXTRA_BENCH_MODE" \
-            --extra "container_image=$EXTRA_CONTAINER_IMAGE" \
-            --extra "compiler_version=$COMPILER_VERSION" \
-            --extra "pinned_cmake_version=$EXTRA_PINNED_CMAKE_VERSION" \
-            --extra "macosx_deployment_target=$EXTRA_MACOSX_DEPLOYMENT_TARGET" \
-            --extra "image_version=$IMAGE_VERSION" \
-            --github-output "$GITHUB_OUTPUT"
+            "${common_args[@]}" \
+            --key-prefix "${KEY_PREFIX_BASE}-full" \
+            --extra "bench_mode=full" \
+            --github-output .cpp_hash_full.out
+          full_cpp_hash="$(awk -F= '$1=="cpp_hash"{print $2}' .cpp_hash_full.out | tr -d '\r')"
+          full_cache_key="$(awk -F= '$1=="cache_key"{print $2}' .cpp_hash_full.out | tr -d '\r')"
+          {
+            printf 'full_cpp_hash=%s\n' "$full_cpp_hash"
+            printf 'full_cache_key=%s\n' "$full_cache_key"
+          } >> "$GITHUB_OUTPUT"
+          if [[ "$BENCH_FULL" == "true" ]]; then
+            {
+              printf 'save_cpp_hash=%s\n' "$full_cpp_hash"
+              printf 'save_cache_key=%s\n' "$full_cache_key"
+            } >> "$GITHUB_OUTPUT"
+          else
+            "$PYTHON_BIN" build_tooling/compute_cpp_hash.py \
+              "${common_args[@]}" \
+              --key-prefix "${KEY_PREFIX_BASE}-smoke" \
+              --extra "bench_mode=smoke" \
+              --github-output .cpp_hash_smoke.out
+            smoke_cpp_hash="$(awk -F= '$1=="cpp_hash"{print $2}' .cpp_hash_smoke.out | tr -d '\r')"
+            smoke_cache_key="$(awk -F= '$1=="cache_key"{print $2}' .cpp_hash_smoke.out | tr -d '\r')"
+            {
+              printf 'smoke_cpp_hash=%s\n' "$smoke_cpp_hash"
+              printf 'smoke_cache_key=%s\n' "$smoke_cache_key"
+              printf 'save_cpp_hash=%s\n' "$smoke_cpp_hash"
+              printf 'save_cache_key=%s\n' "$smoke_cache_key"
+            } >> "$GITHUB_OUTPUT"
+          fi
           echo "cache_enabled=true" >> "$GITHUB_OUTPUT"
 
-      - name: Restore cpp-tests pass-sentinel cache
-        id: restore_cpp_tests_cache
+      - name: Restore cpp-tests pass-sentinel cache (full)
+        id: restore_cpp_tests_cache_full
         if: steps.cpp_tests_key.outputs.cache_enabled == 'true'
         uses: actions/cache/restore@v4
         with:
           path: .cpp_tests_passed_cache
-          key: ${{ steps.cpp_tests_key.outputs.cache_key }}
+          key: ${{ steps.cpp_tests_key.outputs.full_cache_key }}
 
-      - name: Verify cpp-tests pass-sentinel stamp
-        id: verify_cpp_tests_cache
-        if: steps.restore_cpp_tests_cache.outputs.cache-hit == 'true'
+      - name: Verify cpp-tests pass-sentinel stamp (full)
+        id: verify_cpp_tests_cache_full
+        if: steps.restore_cpp_tests_cache_full.outputs.cache-hit == 'true'
         env:
-          EXPECTED_CPP_HASH: ${{ steps.cpp_tests_key.outputs.cpp_hash }}
+          EXPECTED_CPP_HASH: ${{ steps.cpp_tests_key.outputs.full_cpp_hash }}
         run: |
           set -euo pipefail
           if "$PYTHON_BIN" build_tooling/compute_cpp_hash.py --verify-stamp .cpp_tests_passed_cache/stamp.json --expected-hash "$EXPECTED_CPP_HASH"; then
             echo "PREBUILT_CACHE_HIT=true" >> "$GITHUB_ENV"
           else
-            echo "::warning::cpp-tests pass-sentinel invalid; falling back to full C++ test run"
+            echo "::warning::cpp-tests full pass-sentinel invalid; falling back"
+            rm -rf .cpp_tests_passed_cache
+          fi
+
+      - name: Restore cpp-tests pass-sentinel cache (smoke)
+        id: restore_cpp_tests_cache_smoke
+        if: steps.cpp_tests_key.outputs.cache_enabled == 'true' && env.PREBUILT_CACHE_HIT != 'true' && env.BENCH_FULL != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cpp_tests_passed_cache
+          key: ${{ steps.cpp_tests_key.outputs.smoke_cache_key }}
+
+      - name: Verify cpp-tests pass-sentinel stamp (smoke)
+        id: verify_cpp_tests_cache_smoke
+        if: steps.restore_cpp_tests_cache_smoke.outputs.cache-hit == 'true'
+        env:
+          EXPECTED_CPP_HASH: ${{ steps.cpp_tests_key.outputs.smoke_cpp_hash }}
+        run: |
+          set -euo pipefail
+          if "$PYTHON_BIN" build_tooling/compute_cpp_hash.py --verify-stamp .cpp_tests_passed_cache/stamp.json --expected-hash "$EXPECTED_CPP_HASH"; then
+            echo "PREBUILT_CACHE_HIT=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::cpp-tests smoke pass-sentinel invalid; falling back to full C++ test run"
             rm -rf .cpp_tests_passed_cache
           fi
 
@@ -297,6 +351,7 @@ jobs:
           !startsWith(inputs.ref, 'refs/tags/')
         env:
           TARGET_OS: ${{ matrix.os }}
+          PRESET_TYPE: ${{ inputs.cmake_preset_type }}
           JOB_TYPE: ${{ inputs.job_type }}
           CIBW_IMAGE_TAG: ${{ inputs.cibw_image_tag }}
           CONTAINER_IMAGE: ${{ matrix.os == 'linux' && inputs.job_type != 'build-python-wheels' && fromJSON(inputs.matrix)[0].container.image || '' }}
@@ -314,6 +369,7 @@ jobs:
           RESTORE_ARGS=(
             restore
             --os "$TARGET_OS"
+            --preset-type "$PRESET_TYPE"
             --perfetto "$PERFETTO"
             --python "$PYTHON_BIN"
           )
@@ -624,25 +680,30 @@ jobs:
 
       - name: Run C++ Benchmarks
         if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER == '' && env.PREBUILT_CACHE_HIT != 'true'
-        # Nothing consumes the timings, this only checks the benchmarks still run, so pull requests use two
-        # iterations rather than 20. Two and not one: a benchmark that reuses data by accident passes the first
-        # pass and fails or crashes on the second, which is exactly what this step is here to catch. 20 iterations
-        # took ~5.5 min of the C++ test job; the full count still runs on master and on the nightly schedule.
-        # (Running until a time limit is reached is much slower for benchmarks that pause the timer, hence a fixed
-        # iteration count rather than a duration.)
+        # Nothing consumes the timings, this only checks the benchmarks still run. Pull requests and default
+        # workflow_dispatch runs use two iterations (catching second-pass data-reuse bugs) and skip million-entry
+        # setup sizes; master pushes, nightly schedules, and workflow_dispatch with full_benchmarks=true run 20x
+        # across all sizes. Both modes shard across runner cores via run_benchmarks_sharded.py.
         run: |
-          BENCH_FILTER=()
-          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
-            # Skip million-entry setup sizes on PR smoke runs; the same benchmark functions still run at smaller
-            # sizes (100k/300k and 100x100), and full sizes still run on master and nightly.
-            BENCH_FILTER=("--benchmark_filter=-(BM_symbol_list_load/1000000|BM_symbol_list_load_many_entries/1000/1000)")
+          set -euo pipefail
+          BENCH_ARGS=(
+            build_tooling/run_benchmarks_sharded.py
+            --binary "cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks"
+            --workers "${BENCH_WORKERS}"
+            --min-time "${BENCH_MIN_TIME}"
+            --time-unit ms
+          )
+          if [[ "${BENCH_FULL}" != "true" ]]; then
+            # Skip million-entry setup sizes on smoke runs; the same benchmark functions still run at smaller
+            # sizes (100k/300k and 100x100), and full sizes still run on master, nightly, and full_benchmarks=true.
+            BENCH_ARGS+=("--filter=-(BM_symbol_list_load/1000000|BM_symbol_list_load_many_entries/1000/1000)")
           fi
-          "cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks" \
-            --benchmark_time_unit=ms \
-            --benchmark_min_time="${BENCH_MIN_TIME}" \
-            "${BENCH_FILTER[@]}"
+          "$PYTHON_BIN" "${BENCH_ARGS[@]}"
         env:
-          BENCH_MIN_TIME: ${{ github.event_name == 'pull_request' && '2x' || '20x' }}
+          BENCH_WORKERS: ${{ matrix.os == 'macos' && '3' || '4' }}
+          BENCH_MIN_TIME: ${{ env.BENCH_FULL == 'true' && '20x' || '2x' }}
+          ARCTICDB_BENCHMARK_FULL: ${{ env.BENCH_FULL == 'true' && '1' || '0' }}
+          ARCTICDB_BENCHMARK_SMOKE: ${{ env.BENCH_FULL == 'true' && '0' || '1' }}
 
       - name: Clean up benchmark binaries only
         if: inputs.job_type == 'cpp-tests' && env.PREBUILT_CACHE_HIT != 'true'
@@ -659,7 +720,7 @@ jobs:
           ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) &&
           success()
         env:
-          CPP_HASH: ${{ steps.cpp_tests_key.outputs.cpp_hash }}
+          CPP_HASH: ${{ steps.cpp_tests_key.outputs.save_cpp_hash }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -681,7 +742,7 @@ jobs:
         continue-on-error: true
         with:
           path: .cpp_tests_passed_cache
-          key: ${{ steps.cpp_tests_key.outputs.cache_key }}
+          key: ${{ steps.cpp_tests_key.outputs.save_cache_key }}
 
       # After CMake compile step
       - name: Link built extension and install test dependencies
@@ -882,6 +943,43 @@ jobs:
           if-no-files-found: warn
 
       # ========================= build-python-wheels (CIBW) steps =========================
+      # Generated *_pb2.py stubs depend only on cpp/proto/arcticc/pb2/*.proto and the protobuf major version,
+      # not on OS or Python version. Reusing them skips compiling grpcio-tools from C++ source on macOS 3.9/3.10.
+      - name: Restore generated protobuf cache
+        id: restore_proto_cache
+        if: >-
+          inputs.job_type == 'build-python-wheels' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          inputs.use_prebuilt_cache &&
+          !startsWith(github.ref, 'refs/tags/') &&
+          !startsWith(inputs.ref, 'refs/tags/')
+        uses: actions/cache/restore@v4
+        with:
+          path: .proto_cache
+          key: proto-pb2-v1-34567-${{ hashFiles('cpp/proto/arcticc/pb2/*.proto') }}
+
+      - name: Configure generated protobuf cache path
+        if: >-
+          inputs.job_type == 'build-python-wheels' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          inputs.use_prebuilt_cache &&
+          !startsWith(github.ref, 'refs/tags/') &&
+          !startsWith(inputs.ref, 'refs/tags/')
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          mkdir -p .proto_cache
+          if [[ "$TARGET_OS" == "linux" ]]; then
+            rm -rf /tmp/proto_cache
+            mkdir -p /tmp/proto_cache
+            cp -a .proto_cache/. /tmp/proto_cache/ 2>/dev/null || true
+            printf 'ARCTICDB_PROTO_CACHE_DIR=/host/tmp/proto_cache\n' >> "$GITHUB_ENV"
+          else
+            PROTO_DIR="$(cygpath -wa .proto_cache 2>/dev/null || printf '%s/.proto_cache\n' "$PWD")"
+            printf 'ARCTICDB_PROTO_CACHE_DIR=%s\n' "$PROTO_DIR" >> "$GITHUB_ENV"
+          fi
+
       - name: Get CIBuildWheel image & metadata
         if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux' && env.PREBUILT_CACHE_HIT != 'true'
         run: |
@@ -904,6 +1002,55 @@ jobs:
             CMAKE_CXX_COMPILER_LAUNCHER=sccache
           C_COMPILER_LAUNCHER: sccache
           CXX_COMPILER_LAUNCHER: sccache
+
+      # Only Linux cp310 compiles all 5 protobuf majors (3, 4, 5, 6, 7) with prebuilt grpcio-tools wheels;
+      # saving strictly from that lane guarantees the shared cross-OS cache key is never partially populated.
+      - name: Verify complete protobuf cache for save
+        id: check_proto_cache
+        if: >-
+          inputs.job_type == 'build-python-wheels' &&
+          inputs.python3 == 10 &&
+          matrix.os == 'linux' &&
+          env.PREBUILT_CACHE_HIT != 'true' &&
+          inputs.use_prebuilt_cache &&
+          steps.restore_proto_cache.outputs.cache-hit != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/'))) &&
+          success()
+        run: |
+          set -euo pipefail
+          if [[ ! -d /tmp/proto_cache ]]; then
+            echo "::warning::/tmp/proto_cache missing after wheel build; skipping protobuf cache save"
+            exit 0
+          fi
+          sudo chown -R "$UID" /tmp/proto_cache || true
+          rm -rf .proto_cache
+          mkdir -p .proto_cache
+          cp -a /tmp/proto_cache/. .proto_cache/
+          "$PYTHON_BIN" - .proto_cache <<'PY'
+          import glob, os, sys
+          cache_dir = sys.argv[1]
+          expected = sorted(
+              os.path.splitext(os.path.basename(p))[0] + "_pb2.py"
+              for p in glob.glob(os.path.normpath("cpp/proto/arcticc/pb2/*.proto"))
+          )
+          assert expected, "No .proto files found"
+          for ver in ("3", "4", "5", "6", "7"):
+              pb2_dir = os.path.join(cache_dir, ver, "arcticc", "pb2")
+              for fname in expected:
+                  p = os.path.join(pb2_dir, fname)
+                  if not (os.path.isfile(p) and not os.path.islink(p) and os.path.getsize(p) > 0):
+                      raise SystemExit(f"Incomplete proto cache: missing {p}")
+          print(f"Verified complete protobuf cache ({len(expected)} files x 5 versions)")
+          PY
+          echo "complete=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save generated protobuf cache
+        if: steps.check_proto_cache.outputs.complete == 'true' && success()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .proto_cache
+          key: proto-pb2-v1-34567-${{ hashFiles('cpp/proto/arcticc/pb2/*.proto') }}
 
       - name: Upload vcpkg_installed to S3 cache (wheels)
         if: >-
@@ -999,8 +1146,9 @@ jobs:
         # one was "the runner has received a shutdown signal". It is the second most expensive type in the run, so
         # pull requests run it on Linux only (the cheapest lane, and races are not OS-specific); master, the
         # nightly and manual dispatches still run it on every OS.
-        # Only integration and stress are split into 2 shards; every other suite (including custom TEST_DIRS_OVERRIDE)
-        # emits a single unsharded entry with shard: "".
+        # Integration is split into 4 shards on Linux and Windows (where it sets wall time) and kept at 2 shards
+        # on macOS (6 Python versions -> +12 jobs would risk breaching GitHub's 50-slot macOS concurrency cap);
+        # stress is split into 2 shards. Every other suite emits a single unsharded entry with shard: "".
         env:
           EVENT_NAME: ${{ github.event_name }}
           TARGET_OS: ${{ matrix.os }}
@@ -1034,11 +1182,19 @@ jobs:
               if os.environ["EVENT_NAME"] == "pull_request" and os.environ["TARGET_OS"] != "linux":
                   test_dirs = [d for d in test_dirs if d != "stress"]
 
-          sharded_types = {"integration", "stress"}
+          target_os = os.environ["TARGET_OS"]
+          shard_counts = {
+              "integration": 4 if target_os in {"linux", "windows"} else 2,
+              "stress": 2,
+          }
           test_entries = [
-              {"type": test_dir, "shard": shard}
+              {
+                  "type": test_dir,
+                  "shard": str(i) if shard_counts.get(test_dir, 1) > 1 else "",
+                  "shard_spec": f"{i}/{shard_counts[test_dir]}" if shard_counts.get(test_dir, 1) > 1 else "",
+              }
               for test_dir in test_dirs
-              for shard in (("1", "2") if test_dir in sharded_types else ("",))
+              for i in range(1, shard_counts.get(test_dir, 1) + 1)
           ]
 
           py_impl = os.environ["PYTHON_IMPL_NAME"]
@@ -1085,6 +1241,7 @@ jobs:
                               row = {
                                   "type": test_type,
                                   "shard": entry["shard"],
+                                  "shard_spec": entry["shard_spec"],
                                   "python_deps_id": python_deps_id,
                                   "infer_string_id": infer_string_id,
                                   "version_cache_timeout": version_cache_timeout,
@@ -1152,7 +1309,8 @@ jobs:
         include: ${{fromJSON(needs.compile.outputs.test_matrix)}}
     name: ${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}${{matrix.shard != '' && format('-shard{0}', matrix.shard) || ''}}
     runs-on: ${{matrix.distro}}
-    container: ${{matrix.os == 'linux' &&  matrix.container || null}}
+    # Run Linux pytest jobs directly on the bare ubuntu-22.04 host (avoiding a 70-90s arcticdb-dev-clang:latest
+    # pull on every test shard); the compile job keeps the C++ dev container for cpp-tests and sanitizers.
     defaults:
       run: {shell: bash}
     services: ${{matrix.test_services}}
@@ -1178,21 +1336,10 @@ jobs:
         continue-on-error: true
 
       # Skip slow package deletion when the runner already has >=40 GiB free (ubuntu-22.04 starts with ~81-86 GiB).
-      - name: Free Disk Space if Low (Container)
+      - name: Free Disk Space if Low
         if: matrix.os == 'linux'
-        run: |
-          df -h
-          avail=$(df -BG --output=avail / | tail -1 | tr -dc '0-9' || true)
-          echo "Available disk space on /: ${avail}G"
-          if [ -z "$avail" ] || [ "$avail" -lt 40 ]; then
-            rm -rf /mnt/usr/local/lib/android \
-              /mnt/usr/share/dotnet \
-              /mnt/usr/local/share/boost \
-              /mnt/opt/ghc \
-              /mnt/opt/hostedtoolcache/CodeQL \
-              /mnt/usr/local/lib/node_modules
-            df -h
-          fi
+        uses: ./.github/actions/free_disk_space_if_low
+
       - name: Checkout
         uses: actions/checkout@v3.3.0
 
@@ -1202,23 +1349,20 @@ jobs:
           name: wheel-${{needs.compile.outputs.cibw_build}}
           path: ${{runner.temp}}
 
-      - name: Select Python (Linux)
-        if: matrix.os == 'linux'
-        run: |
-          #there are cp313 and cp313t (and similar for cp314+)
-          if [[ "${{env.python_impl_name}}" == "cp313" ]]; then
-            echo /opt/python/cp313-cp313/bin >> $GITHUB_PATH;
-          elif [[ "${{env.python_impl_name}}" == "cp314" ]]; then
-            echo /opt/python/cp314-cp314/bin >> $GITHUB_PATH;
-          else
-            echo /opt/python/${{env.python_impl_name}}*/bin >> $GITHUB_PATH;
-          fi
-
-      - name: Select Python (Windows and macOS)
-        if: matrix.os == 'windows' || matrix.os == 'macos'
-        uses: actions/setup-python@v4.7.1
+      - name: Select Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.${{inputs.python3}}"
+
+      # The manylinux wheel's bundled libcurl/OpenSSL defaults to RHEL CA paths (/etc/pki/tls/certs/ca-bundle.crt);
+      # expose Ubuntu's system CA bundle there so HTTPS storage tests work identically on bare ubuntu-22.04.
+      - name: Setup SSL CA symlinks for manylinux wheel (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          sudo mkdir -p /etc/pki/tls
+          sudo ln -sfn /usr/lib/ssl/certs /etc/pki/tls/certs
+          sudo ln -sfn /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt
+          sudo ln -sfn /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/cert.pem
 
       - name: Windows Pagefile
         if: matrix.os == 'windows'
@@ -1229,32 +1373,12 @@ jobs:
           disk-root: "D:"  # Fast NVMe temp/workspace volume.
         continue-on-error: true
 
-      # Skip installs when the tool is already baked into the container image (docker/Dockerfile*)
-      - name: Detect tools bundled in the container image
-        if: matrix.os == 'linux'
-        run: |
-          command -v azurite >/dev/null && echo "HAS_AZURITE=1" | tee -a $GITHUB_ENV || true
-
-      # Fallback only when a custom Linux dev container lacks preinstalled azurite
-      - name: Install npm (Linux)
-        if: matrix.os == 'linux' && env.HAS_AZURITE != '1'
-        uses: actions/setup-node@v3.3.0
-        with:
-          node-version: '24'
-
-      - name: Install Azurite (Linux)
-        if: matrix.os == 'linux' && env.HAS_AZURITE != '1'
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          command: npm install -g --no-audit --no-fund azurite@${{env.AZURITE_VERSION}}
-
-      # No job containers on hosted Windows/macOS runners, so reuse shared cached Azurite setup.
+      # Reuse cached Azurite setup across all bare runners (Linux/Windows/macOS).
       # On macOS, AZURE_TESTS_MARK skips all parametrized Azurite tests; only integration has unmarked azurite tests.
-      # On Windows, tests/unit also exercises Azurite via arctic_library/arctic_library_v1 (test_sort, test_parallel, test_polars_set_sorted).
-      - name: Setup Azurite (Windows and macOS)
-        if: matrix.os == 'windows' || (matrix.os == 'macos' && (matrix.type == 'integration' || inputs.pytest_args != ''))
+      # On Windows and Linux, tests/unit exercises Azurite via arctic_library/arctic_library_v1, and the bundled
+      # {hypothesis,nonreg,scripts,sanitizers,enduser} lane exercises Azurite via tests/scripts/test_update_storage.py.
+      - name: Setup Azurite
+        if: matrix.os == 'linux' || matrix.os == 'windows' || (matrix.os == 'macos' && (matrix.type == 'integration' || inputs.pytest_args != ''))
         uses: ./.github/actions/setup_azurite
         with:
           version: ${{ env.AZURITE_VERSION }}
@@ -1262,9 +1386,27 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
           upload-to-s3: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(inputs.ref, 'refs/tags/')) }}
 
+      - name: Restore MongoDB binary cache (Linux)
+        id: mongo_cache
+        if: matrix.os == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/mongodb-bin
+          key: mongodb-rhel80-7.0.0-linux-x64
+
+      - name: Add cached MongoDB to PATH (Linux)
+        if: matrix.os == 'linux' && steps.mongo_cache.outputs.cache-hit == 'true'
+        run: echo "$HOME/mongodb-bin" >> "$GITHUB_PATH"
+
       - name: Install MongoDB
         if: matrix.os == 'linux'
         uses: ./.github/actions/install_mongodb
+
+      - name: Stage MongoDB binary for cache (Linux)
+        if: matrix.os == 'linux' && steps.mongo_cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/mongodb-bin"
+          cp -p "$(command -v mongod)" "$HOME/mongodb-bin/mongod"
 
       # Use uv for parallel wheel resolution/install across all python_tests matrix lanes;
       # latest-known avoids GitHub API queries and enable-cache: false avoids 10 GiB GHA cache churn.
@@ -1365,16 +1507,16 @@ jobs:
           fi
         env:
           TEST_OUTPUT_DIR: ${{runner.temp}}
-          # Use the Mongo created in the service container above to test against
-          CI_MONGO_HOST: mongodb
+          CI_MONGO_HOST: localhost
           HYPOTHESIS_PROFILE: ci_${{matrix.os}}
+          HYPOTHESIS_STATEFUL_SHARDS: '16'
           # Stress runs serially on macOS and Windows here because a few of its tests peak at several GB and two of
           # those at once OOM-killed the runner (#3097). On Linux (16GB, 4 vCPU) 4 workers fit as long as the heavy
           # tests do not overlap, which the stress_heavy lock in python/tests/util/stress_heavy_lock.py guarantees;
           # loadgroup also keeps them on one worker where xdist honours xdist_group, so they rarely wait on the lock.
           PYTEST_XDIST_MODE: ${{matrix.type != 'stress' && inputs.pytest_xdist_mode || (matrix.os == 'linux' && '-n 4 --dist loadgroup' || '-n 0')}}
           ARCTICDB_PYTEST_ARGS: ${{inputs.pytest_args}}
-          ARCTICDB_PYTEST_SHARD: ${{matrix.shard != '' && format('{0}/2', matrix.shard) || ''}}
+          ARCTICDB_PYTEST_SHARD: ${{matrix.shard_spec}}
           STORAGE_TYPE: ${{ env.real_tests_storage_type }}
           # Testing with 0(no version cache) and -1(will use default timeout)
           VERSION_MAP_RELOAD_INTERVAL: ${{matrix.version_cache_timeout == 'NoCache' && '0' || -1}}

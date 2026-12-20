@@ -9,17 +9,22 @@ from tests.util.mark import SLOW_TESTS_MARK, xfail_azure_chars
 @SLOW_TESTS_MARK
 @pytest.mark.parametrize("prefix", ["", "prefix"])
 @pytest.mark.parametrize("suffix", ["", "suffix"])
+@pytest.mark.parametrize(
+    "char_range",
+    [(0, 64), (64, 128), (128, 192), (192, 256)],
+    ids=["0_63", "64_127", "128_191", "192_255"],
+)
 @pytest.mark.storage
 @pytest.mark.skip_fixture_params(
     ["real_gcp"], "Skipped because of issues with lib names containing \\n and \\r (8794791598)"
 )
-def test_create_library_with_all_chars(arctic_client_v1, prefix, suffix):
+def test_create_library_with_all_chars(arctic_client_v1, prefix, suffix, char_range):
     logger = get_logger("test_create_library_with_all_chars")
     ac = arctic_client_v1
     if sys.platform == "win32" and "lmdb" in ac.get_uri():
         pytest.skip(reason="Github actions runners run out of disk space on Windows in this test with lmdb")
     # Create library names with each character (except '\' because Azure replaces it with '/' in some cases)
-    names = [f"{prefix}{chr(i)}{suffix}" for i in range(256) if chr(i) != "\\"]
+    names = [f"{prefix}{chr(i)}{suffix}" for i in range(*char_range) if chr(i) != "\\"]
 
     failed = False
     created_libraries = set()

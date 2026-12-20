@@ -478,11 +478,13 @@ jobs:
       fail-fast: false
       matrix:
         # enduser is folded into hypothesis below (all tests skip without real S3/GCP credentials).
-        # integration and stress are split into 2 shards each to keep every job under ~7.5 min.
+        # integration is split into 4 shards and stress into 2 shards to keep every job fast.
         include:
           - {type: unit,        shard: '',    label: unit}
-          - {type: integration, shard: '1/2', label: integration-shard1}
-          - {type: integration, shard: '2/2', label: integration-shard2}
+          - {type: integration, shard: '1/4', label: integration-shard1}
+          - {type: integration, shard: '2/4', label: integration-shard2}
+          - {type: integration, shard: '3/4', label: integration-shard3}
+          - {type: integration, shard: '4/4', label: integration-shard4}
           - {type: hypothesis,  shard: '',    label: hypothesis}
           - {type: stress,      shard: '1/2', label: stress-shard1}
           - {type: stress,      shard: '2/2', label: stress-shard2}
@@ -634,6 +636,7 @@ jobs:
           COMMANDLINE: ${{inputs.run_commandline}}
           CI_MONGO_HOST: ${{inputs.install_mongodb && 'localhost' || ''}}
           HYPOTHESIS_PROFILE: ${{inputs.hypothesis_profile || 'dev'}}
+          HYPOTHESIS_STATEFUL_SHARDS: '16'
           ARCTICDB_PYTEST_ARGS: ${{inputs.run_custom_pytest_command}}
           ARCTICDB_PYTEST_SHARD: ${{matrix.shard}}
           STORAGE_TYPE: ${{inputs.persistent_storage == 'no' && 'LMDB' || inputs.persistent_storage}}

@@ -579,18 +579,32 @@ def test_batch_blns(in_memory_store_factory):
         assert len(lib.read_index(sym)) == 1
 
 
+@st.composite
+def _append_static_schema_slicing(draw):
+    # Keep full parameter ranges reachable while bounding append iterations (<= ~15) and column groups (<= 6)
+    # so examples do not trigger O(N^2) oracle rewrites across 100 appends x 20 column groups.
+    rows_per_segment = draw(st.integers(10, 100))
+    num_rows = draw(st.integers(1, min(1_000, rows_per_segment * 15)))
+    num_cols = draw(st.integers(1, 20))
+    min_cols_per_segment = max(1, (num_cols + 5) // 6)
+    cols_per_segment = draw(st.integers(min_cols_per_segment, 20))
+    return num_rows, num_cols, rows_per_segment, cols_per_segment
+
+
+@st.composite
+def _append_dynamic_schema_slicing(draw):
+    rows_per_segment = draw(st.integers(10, 100))
+    num_rows = draw(st.integers(1, min(1_000, rows_per_segment * 15)))
+    return num_rows, rows_per_segment
+
+
 # We are more interested in the slicing than the data, so the parameters are for:
 # - number of rows and columns
 # - library slicing settings
 @use_of_function_scoped_fixtures_in_hypothesis_checked
 @settings(deadline=None)
 @given(
-    # Making these parameters too large results in all the time being spent in numpy generating random numbers
-    num_rows=st.integers(1, 1_000),
-    num_cols=st.integers(1, 20),
-    # The more interesting cases are when num_rows > rows_per_segment
-    rows_per_segment=st.integers(10, 100),
-    cols_per_segment=st.integers(1, 20),
+    slicing=_append_static_schema_slicing(),
     # Shrinks towards False, which is the simpler case
     sparse=st.booleans(),
 )
@@ -602,9 +616,8 @@ def test_batch_blns(in_memory_store_factory):
         TODO: Fix the underlying issue and remove this workaround (monday ticket ref 11777175142)
 """,
 )
-def test_hypothesis_static_schema(
-    in_memory_store_factory, clear_query_stats, num_rows, num_cols, rows_per_segment, cols_per_segment, sparse
-):
+def test_hypothesis_static_schema(in_memory_store_factory, clear_query_stats, slicing, sparse):
+    num_rows, num_cols, rows_per_segment, cols_per_segment = slicing
     rng = np.random.default_rng(42)
     lib = in_memory_store_factory(
         column_group_size=cols_per_segment, segment_row_size=rows_per_segment, dynamic_strings=True, name="_unique_"
@@ -672,10 +685,7 @@ def test_hypothesis_static_schema(
 @use_of_function_scoped_fixtures_in_hypothesis_checked
 @settings(deadline=None)
 @given(
-    # Making these parameters too large results in all the time being spent in numpy generating random numbers
-    num_rows=st.integers(1, 1_000),
-    # The more interesting cases are when num_rows > rows_per_segment
-    rows_per_segment=st.integers(10, 100),
+    slicing=_append_dynamic_schema_slicing(),
     # Shrinks towards False, which is the simpler case
     sparse=st.booleans(),
 )
@@ -687,7 +697,8 @@ def test_hypothesis_static_schema(
         TODO: Fix the underlying issue and remove this workaround (monday ticket ref 11777175142)
 """,
 )
-def test_hypothesis_dynamic_schema(in_memory_store_factory, clear_query_stats, num_rows, rows_per_segment, sparse):
+def test_hypothesis_dynamic_schema(in_memory_store_factory, clear_query_stats, slicing, sparse):
+    num_rows, rows_per_segment = slicing
     rng = np.random.default_rng(42)
     lib = in_memory_store_factory(dynamic_schema=True, dynamic_strings=True, name="_unique_")
     sym = "test_hypothesis_dynamic_schema"

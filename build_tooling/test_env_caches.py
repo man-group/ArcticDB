@@ -871,3 +871,137 @@ def test_setup_cmake_env_args_and_parallel_compile_proto(monkeypatch, tmp_path):
     pip_cmd = recorded_cmds[0][0]
     assert "--cache-dir=" + os.path.join(temp_dir, "pip-cache") in pip_cmd
     assert "--target=" + temp_dir in pip_cmd
+
+
+def test_vcpkg_cache_preset_type_isolates_release_and_debug_triplets(tmp_path):
+    repo = tmp_path / "repo"
+    _init_vcpkg_repo(repo)
+    os_release = tmp_path / "os-release"
+    os_release.write_text('ID=ubuntu\nVERSION_ID="22.04"\n', encoding="utf-8")
+
+    def run_key(os_name: str, preset_type: str, extra_env: dict[str, str]) -> str:
+        proc = subprocess.run(
+            [
+                "bash",
+                str(VCPKG_CACHE_SCRIPT),
+                "key",
+                "--os",
+                os_name,
+                "--preset-type",
+                preset_type,
+                "--compiler",
+                "testcc-1.0",
+                "--repo-root",
+                str(repo),
+                "--python",
+                sys.executable,
+            ],
+            env={**os.environ, "VCPKG_CACHE_OS_RELEASE_FILE": str(os_release), **extra_env},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    for os_name, base_triplet, extra_env in (
+        ("linux", "x64-linux", {}),
+        ("macos", "arm64-osx-15", {"VCPKG_CACHE_MACOS_SDK": "15.0"}),
+        ("windows", "x64-windows-static-msvc", {"WindowsSDKVersion": "10.0.22621.0\\"}),
+    ):
+        k_debug = run_key(os_name, "debug", extra_env)
+        k_rel = run_key(os_name, "release", extra_env)
+        assert f"-{base_triplet}-" in k_debug
+        assert f"-{base_triplet}-release-" in k_rel
+        assert k_debug != k_rel
+
+    bad = subprocess.run(
+        [
+            "bash",
+            str(VCPKG_CACHE_SCRIPT),
+            "key",
+            "--os",
+            "linux",
+            "--preset-type",
+            "relwithdebinfo",
+            "--compiler",
+            "clang-19.1.7",
+            "--repo-root",
+            str(repo),
+            "--python",
+            sys.executable,
+        ],
+        env={**os.environ, "VCPKG_CACHE_OS_RELEASE_FILE": str(os_release)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 2
+
+
+def test_setup_compile_proto_cache_restore_save_and_validation(monkeypatch, tmp_path):
+    setup_mod = _load_setup_module(monkeypatch)
+    monkeypatch.chdir(REPO_ROOT)
+
+    expected_pb2 = setup_mod.CompileProto._proto_basenames()
+    assert len(expected_pb2) >= 10
+    assert "storage_pb2.py" in expected_pb2
+
+    cache_dir = tmp_path / "proto_cache"
+    monkeypatch.setenv("ARCTICDB_PROTO_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(setup_mod, "ARCTICDB_USING_CONDA", False)
+
+    # 1. Cache miss compiles via protoc and populates cache_dir.
+    recorded_cmds: list[tuple[str, ...]] = []
+
+    def fake_log_and_run(*run_cmd, **kwargs) -> None:
+        recorded_cmds.append(run_cmd)
+        for arg in run_cmd:
+            if arg.startswith("--python_out="):
+                out_root = Path(arg.split("=", 1)[1]) / "arcticc" / "pb2"
+                out_root.mkdir(parents=True, exist_ok=True)
+                for fname in expected_pb2:
+                    (out_root / fname).write_text(f"# generated {fname}\n", encoding="utf-8")
+
+    monkeypatch.setattr(setup_mod, "_log_and_run", fake_log_and_run)
+    cmd = object.__new__(setup_mod.CompileProto)
+    out_miss = tmp_path / "out_miss"
+    cmd._compile_one_version("3", str(out_miss))
+    assert len(recorded_cmds) == 2  # pip install + protoc
+    for fname in expected_pb2:
+        assert (cache_dir / "3" / "arcticc" / "pb2" / fname).is_file()
+
+    # 2. Cache hit restores all files without invoking pip install or protoc.
+    recorded_cmds.clear()
+    out_hit = tmp_path / "out_hit"
+    cmd._compile_one_version("3", str(out_hit))
+    assert recorded_cmds == []
+    for fname in expected_pb2:
+        assert (out_hit / "arcticc" / "pb2" / fname).read_text(encoding="utf-8") == f"# generated {fname}\n"
+
+    # 3. Incomplete cache (one missing file) or symlinked cache entry falls back to compile.
+    (cache_dir / "3" / "arcticc" / "pb2" / expected_pb2[0]).unlink()
+    out_partial = tmp_path / "out_partial"
+    cmd._compile_one_version("3", str(out_partial))
+    assert len(recorded_cmds) == 2
+
+    recorded_cmds.clear()
+    target_file = tmp_path / "outside.py"
+    target_file.write_text("# outside\n", encoding="utf-8")
+    symlink_entry = cache_dir / "3" / "arcticc" / "pb2" / expected_pb2[0]
+    symlink_entry.unlink()
+    symlink_entry.symlink_to(target_file)
+    out_symlink = tmp_path / "out_symlink"
+    cmd._compile_one_version("3", str(out_symlink))
+    assert len(recorded_cmds) == 2
+
+    # 4. Conda mode ignores ARCTICDB_PROTO_CACHE_DIR.
+    recorded_cmds.clear()
+    monkeypatch.setattr(setup_mod, "ARCTICDB_USING_CONDA", True)
+    out_conda = tmp_path / "out_conda"
+    cmd._compile_one_version("3", str(out_conda))
+    assert len(recorded_cmds) == 1
+
+    # 5. Keep build_steps.yml proto cache key version token in sync with setup.py.
+    workflow_text = (REPO_ROOT / ".github" / "workflows" / "build_steps.yml").read_text(encoding="utf-8")
+    expected_versions = "".join(setup_mod.CompileProto._PROTOBUF_TO_GRPC_VERSION.keys())
+    assert f"proto-pb2-v1-{expected_versions}-" in workflow_text

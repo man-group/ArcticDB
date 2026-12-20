@@ -18,6 +18,7 @@
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/util/configs_map.hpp>
+#include <arcticdb/util/test/benchmark_smoke.hpp>
 
 // The S3-mock benchmarks below are disabled (see the note above BM_symbol_list_load_s3). When
 // re-enabling them, restore these includes:
@@ -147,8 +148,15 @@ static void BM_symbol_list_load(benchmark::State& state) {
     }
 }
 
-BENCHMARK(BM_symbol_list_load)->Arg(100'000)->Arg(300'000)->Unit(benchmark::kMillisecond)->Iterations(3);
-BENCHMARK(BM_symbol_list_load)->Arg(1'000'000)->Unit(benchmark::kMillisecond)->Iterations(3);
+static void register_symbol_list_load(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Arg(1'000)->Arg(5'000)->Iterations(2);
+    } else {
+        b->Arg(100'000)->Arg(300'000)->Arg(1'000'000)->Iterations(3);
+    }
+}
+
+BENCHMARK(BM_symbol_list_load)->Unit(benchmark::kMillisecond)->Apply(register_symbol_list_load);
 
 // Benchmarks peak memory with many uncompacted journal entries per symbol.
 // This is the scenario where the AtomKey vector elimination matters most.
@@ -204,11 +212,17 @@ static void BM_symbol_list_load_many_entries(benchmark::State& state) {
     }
 }
 
+static void register_symbol_list_load_many_entries(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({100, 20})->Args({500, 10})->Iterations(1);
+    } else {
+        b->Args({100, 100})->Args({1'000, 1'000})->Iterations(1);
+    }
+}
+
 BENCHMARK(BM_symbol_list_load_many_entries)
-        ->Args({100, 100})
-        ->Args({1'000, 1'000})
         ->Unit(benchmark::kMillisecond)
-        ->Iterations(1);
+        ->Apply(register_symbol_list_load_many_entries);
 // Disabled in CI: 300K-symbol setup writes 600K journal entries (~25 s on CI hardware).
 // Run locally: make bench-cpp FILTER=BM_symbol_list_load_many_entries/300000
 // BENCHMARK(BM_symbol_list_load_many_entries)->Args({300'000, 1})->Unit(benchmark::kMillisecond)->Iterations(1);
@@ -251,14 +265,20 @@ static void BM_symbol_list_compaction(benchmark::State& state) {
     }
 }
 
-BENCHMARK(BM_symbol_list_compaction)
-        ->Args({100, 100})
-        // ->Args({10'000, 10})
-        // ->Args({1'000, 100})
-        // ->Args({1'000, 1'000})
-        // ->Args({10'000, 100})
-        ->Unit(benchmark::kMillisecond)
-        ->Iterations(1);
+static void register_symbol_list_compaction(benchmark::internal::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({100, 20})->Iterations(1);
+    } else {
+        b->Args({100, 100})
+                // ->Args({10'000, 10})
+                // ->Args({1'000, 100})
+                // ->Args({1'000, 1'000})
+                // ->Args({10'000, 100})
+                ->Iterations(1);
+    }
+}
+
+BENCHMARK(BM_symbol_list_compaction)->Unit(benchmark::kMillisecond)->Apply(register_symbol_list_compaction);
 
 // ---- S3 mock variants: exercise the full S3 storage layer (serialization, key parsing) ----
 //

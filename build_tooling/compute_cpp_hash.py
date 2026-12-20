@@ -63,6 +63,7 @@ WHEEL_CPP_TESTS_GIT_PATHS: tuple[str, ...] = (
     "build_tooling/s3_archive_cache_lib.sh",
     "build_tooling/vcpkg_installed_cache.sh",
     "build_tooling/run_gtest_sharded.sh",
+    "build_tooling/run_benchmarks_sharded.py",
     "build_tooling/compute_cpp_hash.py",
 )
 

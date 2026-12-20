@@ -15,6 +15,8 @@ import pandas as pd
 import sys
 
 from arcticdb.exceptions import StorageException
+from arcticdb.options import LibraryOptions
+from arcticdb.version_store._store import MergeStrategy
 
 from arcticdb_ext import set_config_string
 from arcticdb_ext.storage import KeyType
@@ -219,3 +221,32 @@ def test_library_get_key_path(lib_name, s3_and_nfs_storage_bucket, test_prefix):
             assert path.startswith(test_prefix)
 
     assert keys_count > 0
+
+
+def test_s3_merge_update_and_insert(s3_library_factory):
+    lib = s3_library_factory(LibraryOptions(rows_per_segment=2, columns_per_segment=2))
+    idx = pd.date_range("2025-01-01", periods=4, freq="D")
+    target = pd.DataFrame({"a": [1, 2, 3, 4], "b": ["x", "y", "z", "w"]}, index=idx)
+    lib.write("sym", target)
+
+    update_source = pd.DataFrame({"a": [20, 40], "b": ["yy", "ww"]}, index=idx[[1, 3]])
+    lib.merge(
+        "sym",
+        update_source,
+        strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"),
+    )
+    expected_after_update = pd.DataFrame({"a": [1, 20, 3, 40], "b": ["x", "yy", "z", "ww"]}, index=idx)
+    assert_frame_equal(lib.read("sym").data, expected_after_update)
+
+    insert_idx = pd.DatetimeIndex([idx[0], pd.Timestamp("2025-01-05")])
+    insert_source = pd.DataFrame({"a": [10, 50], "b": ["xx", "v"]}, index=insert_idx)
+    lib.merge(
+        "sym",
+        insert_source,
+        strategy=MergeStrategy(matched="update", not_matched_by_target="insert"),
+    )
+    expected_after_insert = pd.DataFrame(
+        {"a": [10, 20, 3, 40, 50], "b": ["xx", "yy", "z", "ww", "v"]},
+        index=idx.append(pd.DatetimeIndex([pd.Timestamp("2025-01-05")])),
+    )
+    assert_frame_equal(lib.read("sym").data, expected_after_insert)

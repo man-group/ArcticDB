@@ -18,6 +18,7 @@ REGION="${VCPKG_CACHE_REGION:-eu-west-1}"
 PREFIX="${VCPKG_CACHE_PREFIX:-vcpkg-installed/v1}"
 OS_NAME=""
 TRIPLET=""
+PRESET_TYPE=""
 COMPILER=""
 CONTAINER_ID="${VCPKG_CACHE_CONTAINER_ID:-}"
 PERFETTO="0"
@@ -33,7 +34,8 @@ Usage: vcpkg_installed_cache.sh <key|restore|upload> [options]
 
 Options:
   --os <linux|macos|windows>     Target OS name (auto-detected if omitted)
-  --triplet <triplet>            vcpkg target triplet (e.g. x64-windows-static-msvc)
+  --triplet <triplet>            vcpkg target triplet (e.g. x64-windows-static-msvc-release)
+  --preset-type <debug|release>  CMake preset type used to choose default triplet (default: debug)
   --compiler <id-ver>            Compiler identifier and version (auto-detected if omitted)
   --container-id <id>            Optional Linux container/image identifier for cache key isolation
   --perfetto <0|1>               Whether Perfetto tracing feature is enabled (default: 0)
@@ -67,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --os) require_opt_arg "$1" $#; OS_NAME="$2"; shift 2 ;;
         --triplet) require_opt_arg "$1" $#; TRIPLET="$2"; shift 2 ;;
+        --preset-type) require_opt_arg "$1" $#; PRESET_TYPE="$2"; shift 2 ;;
         --compiler) require_opt_arg "$1" $#; COMPILER="$2"; shift 2 ;;
         --container-id) require_opt_arg "$1" $#; CONTAINER_ID="$2"; shift 2 ;;
         --perfetto) require_opt_arg "$1" $#; PERFETTO="$2"; shift 2 ;;
@@ -136,6 +139,14 @@ validate_inputs() {
             ;;
     esac
 
+    case "$PRESET_TYPE" in
+        ""|debug|release) ;;
+        *)
+            echo "vcpkg_installed_cache: invalid --preset-type value: '${PRESET_TYPE}' (expected debug or release)" >&2
+            exit 2
+            ;;
+    esac
+
     if [[ -z "$triplet" || ! "$triplet" =~ $token_re || "$triplet" == *".."* ]]; then
         echo "vcpkg_installed_cache: invalid --triplet value: '${triplet}'" >&2
         exit 2
@@ -150,11 +161,17 @@ validate_inputs() {
 }
 
 default_triplet() {
-    case "$1" in
-        windows) printf 'x64-windows-static-msvc\n' ;;
-        macos) printf 'arm64-osx-15\n' ;;
-        linux) printf 'x64-linux\n' ;;
-        *) echo "Unsupported OS for default triplet: $1" >&2; exit 2 ;;
+    local os_name="$1"
+    local preset_type="${2:-debug}"
+    local suffix=""
+    if [[ "$preset_type" == "release" ]]; then
+        suffix="-release"
+    fi
+    case "$os_name" in
+        windows) printf 'x64-windows-static-msvc%s\n' "$suffix" ;;
+        macos) printf 'arm64-osx-15%s\n' "$suffix" ;;
+        linux) printf 'x64-linux%s\n' "$suffix" ;;
+        *) echo "Unsupported OS for default triplet: $os_name" >&2; exit 2 ;;
     esac
 }
 
@@ -405,7 +422,14 @@ export_miss_env() {
 
 OS_NAME="$(detect_os)"
 if [[ -z "$TRIPLET" ]]; then
-    TRIPLET="$(default_triplet "$OS_NAME")"
+    case "$PRESET_TYPE" in
+        ""|debug|release) ;;
+        *)
+            echo "vcpkg_installed_cache: invalid --preset-type value: '${PRESET_TYPE}' (expected debug or release)" >&2
+            exit 2
+            ;;
+    esac
+    TRIPLET="$(default_triplet "$OS_NAME" "$PRESET_TYPE")"
 fi
 validate_inputs "$OS_NAME" "$TRIPLET" "$PERFETTO"
 
