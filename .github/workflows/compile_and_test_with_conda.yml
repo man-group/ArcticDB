@@ -26,6 +26,8 @@ jobs:
   compile:
     name: Compile (${{inputs.platform}})
     runs-on: ${{inputs.os}}
+    outputs:
+      test_matrix: ${{ steps.test_matrix.outputs.test_matrix }}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true
@@ -235,6 +237,40 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           path: python/arcticdb_ext*
+
+      # enduser is folded into hypothesis (all tests skip without real S3/GCP credentials).
+      # integration uses 4 shards, stress 2 shards, and unit 2 shards on win_64 only
+      # (keeps osx_arm64 below the 50-slot cap and avoids unnecessary linux_64 overhead).
+      - name: Build python test matrix
+        id: test_matrix
+        env:
+          TARGET_PLATFORM: ${{ inputs.platform }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+
+          unit_shards = 2 if os.environ["TARGET_PLATFORM"] == "win_64" else 1
+          suites = [
+              ("unit", unit_shards),
+              ("integration", 4),
+              ("hypothesis", 1),
+              ("stress", 2),
+              ("compat", 1),
+          ]
+          rows = []
+          for suite, count in suites:
+              if count == 1:
+                  rows.append({"type": suite, "shard": "", "label": suite})
+              else:
+                  for i in range(1, count + 1):
+                      rows.append({"type": suite, "shard": f"{i}/{count}", "label": f"{suite}-shard{i}"})
+
+          payload = json.dumps(rows, separators=(",", ":"))
+          print(f"Generated {len(rows)} python_tests matrix entries for {os.environ['TARGET_PLATFORM']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"test_matrix={payload}\n")
+          PY
 
       - name: Upload Conda dev and test envs to S3
         if: >-
@@ -477,18 +513,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # enduser is folded into hypothesis below (all tests skip without real S3/GCP credentials).
-        # integration is split into 4 shards and stress into 2 shards to keep every job fast.
-        include:
-          - {type: unit,        shard: '',    label: unit}
-          - {type: integration, shard: '1/4', label: integration-shard1}
-          - {type: integration, shard: '2/4', label: integration-shard2}
-          - {type: integration, shard: '3/4', label: integration-shard3}
-          - {type: integration, shard: '4/4', label: integration-shard4}
-          - {type: hypothesis,  shard: '',    label: hypothesis}
-          - {type: stress,      shard: '1/2', label: stress-shard1}
-          - {type: stress,      shard: '2/2', label: stress-shard2}
-          - {type: compat,      shard: '',    label: compat}
+        include: ${{ fromJSON(needs.compile.outputs.test_matrix) }}
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       ACTIONS_ALLOW_UNSECURE_COMMANDS: true

@@ -154,18 +154,13 @@ def merge_update_arguments(draw, index_type=DataframeStrategyIndexType.DATETIME)
     return target_list, source, expected, on, match_na
 
 
-@pytest.fixture
-def merge_version_store(in_memory_store_factory):
-    return in_memory_store_factory(dynamic_strings=True)
-
-
 @data_format_param
 @use_of_function_scoped_fixtures_in_hypothesis_checked
 @given(merge_args=merge_update_arguments())
 @settings(deadline=None, suppress_health_check=[HealthCheck.data_too_large])
-def test_timeseries_merge_update(merge_version_store, data_format, merge_args):
+def test_timeseries_merge_update(s3_version_store_v1, data_format, merge_args):
     target_list, source, expected, on, match_na = merge_args
-    lib = merge_version_store
+    lib = s3_version_store_v1
     symbol = "test_merge_update"
     lib.version_store.force_delete_symbol(symbol)
     index_column = data_format == DataFormat.POLARS
@@ -188,13 +183,13 @@ def test_timeseries_merge_update(merge_version_store, data_format, merge_args):
     cols_to_promote=st.lists(st.sampled_from(COL_NAMES), unique=True, min_size=1),
 )
 @settings(deadline=None, suppress_health_check=[HealthCheck.data_too_large])
-def test_multiindex_merge_update(merge_version_store, merge_args, cols_to_promote):
+def test_multiindex_merge_update(s3_version_store_v1, merge_args, cols_to_promote):
     target_list, source, expected, on, match_na = merge_args
     target_list = [df.set_index(cols_to_promote, append=True) for df in target_list]
     source = source.set_index(cols_to_promote, append=True)
     expected = expected.set_index(cols_to_promote, append=True)
 
-    lib = merge_version_store
+    lib = s3_version_store_v1
     symbol = "test_multiindex_merge_update"
     lib.version_store.force_delete_symbol(symbol)
     for df in target_list:
@@ -213,9 +208,9 @@ def test_multiindex_merge_update(merge_version_store, merge_args, cols_to_promot
 @use_of_function_scoped_fixtures_in_hypothesis_checked
 @given(merge_args=merge_update_arguments(index_type=DataframeStrategyIndexType.ROWRANGE))
 @settings(deadline=None, suppress_health_check=[HealthCheck.data_too_large])
-def test_rowrange_merge_update(merge_version_store, data_format, merge_args):
+def test_rowrange_merge_update(s3_version_store_v1, data_format, merge_args):
     target_list, source, expected, on, match_na = merge_args
-    lib = merge_version_store
+    lib = s3_version_store_v1
     symbol = "test_merge_update"
     lib.version_store.force_delete_symbol(symbol)
     lib.write(symbol, to_data_format(target_list[0], data_format))
@@ -417,11 +412,11 @@ def merge_insert_arguments(draw, strategy, index_type=DataframeStrategyIndexType
 @use_of_function_scoped_fixtures_in_hypothesis_checked
 @given(data=st.data())
 @settings(deadline=None, suppress_health_check=[HealthCheck.data_too_large])
-def test_insert(mem_storage, strategy, index_type, data_format, data):
+def test_insert(s3_storage, strategy, index_type, data_format, data):
     target, source, expected, _, on, cols_per_segment, rows_per_segment, match_na = data.draw(
         merge_insert_arguments(strategy, index_type=index_type)
     )
-    ac = mem_storage.create_arctic()
+    ac = s3_storage.create_arctic()
     name = f"test_insert_{index_type.value}_{strategy.matched}_{data_format.value}"
     if name in ac.list_libraries():
         ac.delete_library(name)
