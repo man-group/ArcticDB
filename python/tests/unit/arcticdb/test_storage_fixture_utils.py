@@ -21,7 +21,10 @@ import requests
 import arcticdb.storage_fixtures.azure as azure_mod
 import arcticdb.storage_fixtures.mongo as mongo_mod
 import arcticdb.storage_fixtures.utils as utils_mod
-from arcticdb.storage_fixtures.azure import AzuriteStorageFixtureFactory
+from arcticdb.adapters.lmdb_library_adapter import LMDBLibraryAdapter
+from arcticdb.encoding_version import EncodingVersion
+from arcticdb.storage_fixtures.azure import AzureContainer, AzuriteStorageFixtureFactory
+from arcticdb.storage_fixtures.lmdb import LmdbStorageFixture
 from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer
 from arcticdb.storage_fixtures.utils import (
     GracefulProcessUtils,
@@ -29,6 +32,7 @@ from arcticdb.storage_fixtures.utils import (
     exclusive_file_lock,
     get_ephemeral_port,
 )
+from tests.conftest import _yield_ephemeral_azurite_container
 from tests.util.stress_heavy_lock import STRESS_HEAVY, serialise_stress_heavy_tests
 
 _MINI_HTTP_SERVER_SCRIPT = (
@@ -330,6 +334,19 @@ def test_start_on_port_with_retry_deadline_starts_after_lock_and_bounds_http_wai
     assert tcp_timeouts == [10.0]
     assert http_timeouts == [7.0]
 
+    # When overall timeout exceeds _TCP_BIND_TIMEOUT_SEC, the lock-held TCP wait stays capped.
+    tcp_timeouts.clear()
+    http_timeouts.clear()
+    GracefulProcessUtils.start_on_port_with_retry(
+        build_cmd=lambda port: ["fake-server", str(port)],
+        build_url=lambda port: f"http://127.0.0.1:{port}",
+        service_name="fake-server",
+        num_retries=1,
+        timeout=240,
+    )
+    assert tcp_timeouts == [utils_mod._TCP_BIND_TIMEOUT_SEC]
+    assert http_timeouts == [237.0]
+
 
 def test_start_with_retry_legacy_static_url_and_cmd(monkeypatch):
     with ephemeral_port_lock():
@@ -414,3 +431,76 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
         assert len(terminated) == 1
 
     assert len(terminated) == 2
+
+
+def test_lmdb_storage_fixture_uri_map_size(tmp_path):
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    with LmdbStorageFixture(default_dir) as fixture:
+        assert fixture.arctic_uri == f"lmdb://{default_dir}?map_size=128MB"
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size == 128_000_000
+
+    custom_dir = tmp_path / "custom"
+    custom_dir.mkdir()
+    with LmdbStorageFixture(custom_dir, map_size="1GB") as fixture:
+        assert fixture.arctic_uri == f"lmdb://{custom_dir}?map_size=1GB"
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size == 1_000_000_000
+
+    unset_dir = tmp_path / "unset"
+    unset_dir.mkdir()
+    with LmdbStorageFixture(unset_dir, map_size=None) as fixture:
+        assert fixture.arctic_uri == f"lmdb://{unset_dir}"
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size is None
+
+
+def test_arctic_client_lmdb_map_size_100gb_fixture(arctic_client_lmdb_map_size_100gb):
+    assert arctic_client_lmdb_map_size_100gb.get_uri().endswith("?map_size=100GB")
+    assert arctic_client_lmdb_map_size_100gb.get_uri().count("?") == 1
+    assert arctic_client_lmdb_map_size_100gb._library_adapter._query_params.map_size == 100_000_000_000
+
+
+def test_azure_container_close_clients_and_ephemeral_session_helper():
+    container = object.__new__(AzureContainer)
+    admin_client = mock.MagicMock()
+    admin_client.close.side_effect = RuntimeError("admin close boom")
+    blob_client = mock.MagicMock()
+    container._admin_client = admin_client
+    container.client = blob_client
+
+    with pytest.raises(RuntimeError, match="admin close boom"):
+        container.close_clients()
+
+    admin_client.close.assert_called_once()
+    blob_client.close.assert_called_once()
+    assert container.client is None
+
+    # cleanup_container + __exit__ must not close _admin_client twice.
+    factory = object.__new__(AzuriteStorageFixtureFactory)
+    factory.clean_bucket_on_fixture_exit = True
+    container2 = object.__new__(AzureContainer)
+    container2.factory = factory
+    admin2 = mock.MagicMock()
+    client2 = mock.MagicMock()
+    container2._admin_client = admin2
+    container2.client = client2
+    container2.__exit__(None, None, None)
+    admin2.delete_container.assert_called_once_with(timeout=10)
+    admin2.close.assert_called_once()
+    client2.close.assert_called_once()
+    assert container2._admin_client is None
+    assert container2.client is None
+
+    # _yield_ephemeral_azurite_container skips __exit__/cleanup_container and calls close_clients().
+    fake_factory = mock.MagicMock()
+    fake_container = mock.MagicMock()
+    fake_factory.create_fixture.return_value = fake_container
+    gen = _yield_ephemeral_azurite_container(fake_factory)
+    assert next(gen) is fake_container
+    with pytest.raises(StopIteration):
+        next(gen)
+    fake_container.__enter__.assert_called_once()
+    fake_container.close_clients.assert_called_once()
+    fake_container.__exit__.assert_not_called()

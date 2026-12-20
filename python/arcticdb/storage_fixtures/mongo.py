@@ -122,23 +122,28 @@ class MongoDatabase(StorageFixture):
         self._live_arctics.clear()
         gc.collect()
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def close_clients(self) -> None:
         self.libs_from_factory.clear()
-
         try:
             client = self.client
             self.client = None
             if client is not None:
-                with handle_cleanup_exception(self, "prefix_mongo_database"):
-                    client.drop_database("arcticc_" + self.prefix[:-1])
                 with handle_cleanup_exception(self, "pymongo client", consequence="The test process may never exit"):
                     client.close()
+        finally:
+            self._release_native_clients()
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if self.client is not None:
+                with handle_cleanup_exception(self, "prefix_mongo_database"):
+                    self.client.drop_database("arcticc_" + self.prefix[:-1])
 
             # With Mongo, the LibraryManager configuration database is global/reused across fixtures, so must delete the
             # library definitions
             self.slow_cleanup()
         finally:
-            self._release_native_clients()
+            self.close_clients()
 
     def create_test_cfg(self, lib_name: str) -> EnvironmentConfigsMap:
         cfg = EnvironmentConfigsMap()
@@ -182,6 +187,7 @@ class ManagedMongoDBServer(StorageFixtureFactory):
             build_url=lambda port: f"http://127.0.0.1:{port}",
             service_name="mongod",
             port=self._requested_port,
+            # Extra retry beyond legacy 2 handles transient port-bind races across parallel xdist workers.
             num_retries=3,
             timeout=240,
         )

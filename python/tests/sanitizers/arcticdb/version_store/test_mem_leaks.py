@@ -289,6 +289,12 @@ def test_mem_leak_read_all_native_store(lmdb_version_store_very_big_map):
 
 
 @pytest.fixture
+def lmdb_map_size() -> str:
+    # Multi-million-row sanitizer DataFrames exceed LmdbStorageFixture's 128MB default map_size.
+    return "100GB"
+
+
+@pytest.fixture
 # NOTE: for now we run only V1 encoding as test is very slow
 def library_with_symbol(
     arctic_library_lmdb, only_test_encoding_version_v1

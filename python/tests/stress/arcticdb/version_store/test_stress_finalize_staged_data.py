@@ -42,6 +42,12 @@ class Results:
         return f"Options: {self.options}\nIteration: {self.iteration}\n# staged chunks: {self.number_staged_chunks}\ntotal rows finalized: {self.total_rows_finalized}\ntime for finalization (s): {self.finalization_time}"
 
 
+@pytest.fixture
+def lmdb_map_size() -> str:
+    # Staged finalization writes multi-GB data, exceeding LmdbStorageFixture's 128MB default.
+    return "100GB"
+
+
 # Peaks at several GB: keep it in the shared stress_heavy xdist_group so that only one such test runs at a
 # time under -n 4 (see PYTEST_XDIST_MODE in .github/workflows/build_steps.yml).
 @pytest.mark.xdist_group(name="stress_heavy")
@@ -55,7 +61,7 @@ def test_finalize_monotonic_unique_chunks(arctic_library_lmdb):
 
     For stress testing this number is reduced due to github runner HDD size - 16 GB only
 
-    On local disk you must use "arctic_library_lmdb" fixture as it sets 100 GB limit.
+    On local disk you must use "arctic_library_lmdb" fixture (overridden via `lmdb_map_size` in this module to 100 GB).
     If you use "basic_arctic_library" you might end with much more space taken eating all your space
     if you want to experiment with more number of chunks
     """

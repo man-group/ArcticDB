@@ -9,7 +9,7 @@ As of the Change Date specified in that file, in accordance with the Business So
 import enum
 import faulthandler
 import sys
-from typing import Callable, Generator, Iterable, Union
+from typing import Callable, Generator, Iterable, Optional, Union
 from arcticdb.util.logger import get_logger
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.version_store.library import Library
@@ -349,10 +349,15 @@ def lmdb_shared_storage(tmp_path_factory) -> Generator[LmdbStorageFixture, None,
         yield f
 
 
+@pytest.fixture
+def lmdb_map_size() -> Optional[str]:
+    return "128MB"
+
+
 @pytest.fixture(scope="function")
-def lmdb_storage(tmp_path) -> Generator[LmdbStorageFixture, None, None]:
+def lmdb_storage(tmp_path, lmdb_map_size) -> Generator[LmdbStorageFixture, None, None]:
     check_local_storage_enabled()
-    with LmdbStorageFixture(tmp_path) as f:
+    with LmdbStorageFixture(tmp_path, map_size=lmdb_map_size) as f:
         yield f
 
 
@@ -453,13 +458,18 @@ def test_prefix():
     return "test_bucket_prefix"
 
 
-@pytest.fixture(scope="function", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
-def s3_and_nfs_storage_bucket(test_prefix, request):
+@pytest.fixture(scope="session", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
+def _s3_and_nfs_storage_factory(test_prefix, request):
     with request.param(
         use_ssl=False, ssl_test_support=False, bucket_versioning=False, default_prefix=test_prefix
     ) as factory:
-        with factory.create_fixture() as bucket:
-            yield bucket
+        yield factory
+
+
+@pytest.fixture(scope="function")
+def s3_and_nfs_storage_bucket(_s3_and_nfs_storage_factory):
+    with _s3_and_nfs_storage_factory.create_fixture() as bucket:
+        yield bucket
 
 
 @pytest.fixture(scope="session")
@@ -772,10 +782,38 @@ def azurite_storage_factory() -> Generator[AzuriteStorageFixtureFactory, None, N
         yield f
 
 
+def _yield_ephemeral_azurite_container(
+    factory: AzuriteStorageFixtureFactory,
+) -> Generator[AzureContainer, None, None]:
+    f = factory.create_fixture()
+    f.__enter__()
+    try:
+        yield f
+    finally:
+        # Session-scoped ephemeral Azurite process is about to be terminated and its working_dir rmtree'd.
+        # Skip DELETE container HTTP call; still close Azure SDK client handles.
+        f.close_clients()
+
+
+def _yield_mongo_session_database(mongo_server):
+    f = mongo_server.create_fixture()
+    if not isinstance(mongo_server, ManagedMongoDBServer):
+        with f:
+            yield f
+        return
+    f.__enter__()
+    try:
+        yield f
+    finally:
+        # ManagedMongoDBServer is about to shut down mongod and rmtree its temp data_dir.
+        # Skip per-library slow_cleanup() / drop_database() RPCs, but still close pymongo and release C++
+        # mongocxx::pool handles before mongod stops (prevents 120s endSessions teardown hangs).
+        f.close_clients()
+
+
 @pytest.fixture(scope="session")
 def azurite_storage(azurite_storage_factory: AzuriteStorageFixtureFactory) -> Generator[AzureContainer, None, None]:
-    with azurite_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_ephemeral_azurite_container(azurite_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -788,8 +826,7 @@ def azurite_ssl_storage_factory() -> Generator[AzuriteStorageFixtureFactory, Non
 def azurite_ssl_storage(
     azurite_ssl_storage_factory: AzuriteStorageFixtureFactory,
 ) -> Generator[AzureContainer, None, None]:
-    with azurite_ssl_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_ephemeral_azurite_container(azurite_ssl_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -800,8 +837,7 @@ def mongo_server():
 
 @pytest.fixture(scope="session")
 def mongo_storage(mongo_server):
-    with mongo_server.create_fixture() as f:
-        yield f
+    yield from _yield_mongo_session_database(mongo_server)
 
 
 @pytest.fixture(scope="function")
@@ -965,11 +1001,10 @@ def basic_arctic_client(request, encoding_version) -> Arctic:
 
 
 @pytest.fixture
-def arctic_client_lmdb_map_size_100gb(lmdb_storage) -> Arctic:
-    storage_fixture: LmdbStorageFixture = lmdb_storage
-    storage_fixture.arctic_uri = storage_fixture.arctic_uri + "?map_size=100GB"
-    ac = storage_fixture.create_arctic(encoding_version=EncodingVersion.V2)
-    return ac
+def arctic_client_lmdb_map_size_100gb(tmp_path) -> Generator[Arctic, None, None]:
+    check_local_storage_enabled()
+    with LmdbStorageFixture(tmp_path, map_size="100GB") as storage_fixture:
+        yield storage_fixture.create_arctic(encoding_version=EncodingVersion.V2)
 
 
 @pytest.fixture

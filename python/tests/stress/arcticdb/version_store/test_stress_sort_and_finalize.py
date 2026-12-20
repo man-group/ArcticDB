@@ -154,6 +154,12 @@ def assert_sorted_frames_with_repeated_index_equal(left, right):
     assert all(used)
 
 
+@pytest.fixture
+def lmdb_map_size() -> str:
+    # Worst-case 6x 300k-row DataFrames peak around ~270 MB during sort-and-finalize.
+    return "1GB"
+
+
 def test_sort_and_finalize_write_stress(lmdb_library):
     lib = lmdb_library
     dataframes = generate_overlapping_dataframes(5)

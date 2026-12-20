@@ -18,8 +18,9 @@ from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 import arcticdb.storage_fixtures.mongo as mongo_mod
 import arcticdb.storage_fixtures.utils as utils_mod
 from arcticdb.storage_fixtures.api import StorageFixture
-from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer, MongoDatabase
+from arcticdb.storage_fixtures.mongo import ExternalMongoDBServer, ManagedMongoDBServer, MongoDatabase
 from arcticdb.storage_fixtures.utils import ExceptionInCleanUpWarning, GracefulProcessUtils, get_ephemeral_port
+from tests.conftest import _yield_mongo_session_database
 
 
 class _FakeNativeVersionStore:
@@ -263,3 +264,54 @@ def test_mongo_database_generates_unique_uuid_names_without_listing_databases():
     assert db_a.prefix.startswith("MongoFixture")
     assert len("arcticc_" + db_a.prefix[:-1]) < 64
     fake_client.list_database_names.assert_not_called()
+
+
+def test_mongo_database_close_clients_skips_drop_and_slow_cleanup(monkeypatch):
+    fake_client = mock.MagicMock()
+    db = MongoDatabase("mongodb://127.0.0.1:27017", name="Ephemeral0", client=fake_client)
+
+    monkeypatch.setattr(StorageFixture, "create_arctic", lambda self, **extras: _FakeArctic())
+    slow_cleanup = mock.MagicMock()
+    monkeypatch.setattr(db, "slow_cleanup", slow_cleanup)
+
+    retained_ac = db.create_arctic()
+    retained_lib = retained_ac.open_lib()
+    db.libs_from_factory["lib_a"] = retained_lib
+
+    db.close_clients()
+
+    fake_client.drop_database.assert_not_called()
+    slow_cleanup.assert_not_called()
+    fake_client.close.assert_called_once()
+    assert db.client is None
+    assert db.libs_from_factory == {}
+    assert retained_ac._library_manager is None
+    assert retained_lib.version_store is None
+    assert retained_lib._library is None
+
+
+def test_yield_mongo_session_database_managed_vs_external(tmp_path):
+    managed_server = ManagedMongoDBServer(data_dir=str(tmp_path), port=27017)
+    managed_db = mock.MagicMock()
+    managed_server.create_fixture = mock.MagicMock(return_value=managed_db)
+
+    gen = _yield_mongo_session_database(managed_server)
+    assert next(gen) is managed_db
+    with pytest.raises(StopIteration):
+        next(gen)
+    managed_db.__enter__.assert_called_once()
+    managed_db.close_clients.assert_called_once()
+    managed_db.__exit__.assert_not_called()
+
+    external_server = ExternalMongoDBServer("mongodb://127.0.0.1:27017")
+    external_db = mock.MagicMock()
+    external_db.__enter__.return_value = external_db
+    external_server.create_fixture = mock.MagicMock(return_value=external_db)
+
+    gen_ext = _yield_mongo_session_database(external_server)
+    assert next(gen_ext) is external_db
+    with pytest.raises(StopIteration):
+        next(gen_ext)
+    external_db.__enter__.assert_called_once()
+    external_db.__exit__.assert_called_once()
+    external_db.close_clients.assert_not_called()

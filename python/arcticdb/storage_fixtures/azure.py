@@ -125,12 +125,22 @@ class AzureContainer(StorageFixture):
                 # Container is in a mock env - Azurite
                 self._set_uri_and_client_azurite("SharedAccessSignature=" + sas)
 
+    def close_clients(self) -> None:
+        try:
+            if self._admin_client:
+                self._admin_client.close()
+                self._admin_client = None
+        finally:
+            if self.client:
+                self.client.close()
+                self.client = None
+
     def __exit__(self, exc_type, exc_value, traceback):
-        if self.factory.clean_bucket_on_fixture_exit:
-            self.factory.cleanup_container(self)
-        if self.client:
-            self.client.close()
-            self.client = None
+        try:
+            if self.factory.clean_bucket_on_fixture_exit:
+                self.factory.cleanup_container(self)
+        finally:
+            self.close_clients()
 
     def create_test_cfg(self, lib_name: str) -> EnvironmentConfigsMap:
         cfg = EnvironmentConfigsMap()
@@ -252,6 +262,7 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             build_url=self._endpoint_root_for,
             service_name="azurite",
             port=self._requested_port,
+            # Extra retry beyond legacy 2 handles transient port-bind races across parallel xdist workers.
             num_retries=3,
             timeout=240,
             cwd=self.working_dir,
@@ -303,6 +314,7 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
                 if b._admin_client:
                     delete_container_safely(b._admin_client, timeout=10)
                     b._admin_client.close()
+                    b._admin_client = None
                 else:
                     delete_container_safely(b.client, timeout=10)
 
