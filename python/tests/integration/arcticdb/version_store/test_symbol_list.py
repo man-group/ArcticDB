@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from arcticdb.config import Defaults
-from arcticdb.util.test import sample_dataframe, random_ascii_strings
+from arcticdb.util.test import config_context, config_context_multi, sample_dataframe, random_ascii_strings
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.toolbox.library_tool import (
     VariantKey,
@@ -25,8 +25,13 @@ from arcticdb_ext.tools import CompactionId, CompactionLockName
 from arcticdb.exceptions import InternalException, PermissionException
 
 from multiprocessing import Pool
-from arcticdb_ext import set_config_int
 from tests.util.mark import MACOS, REAL_AZURE_TESTS_MARK
+
+
+@pytest.fixture
+def fast_storage_lock_wait():
+    with config_context("StorageLock.WaitMs", 50):
+        yield
 
 
 @pytest.fixture
@@ -394,7 +399,7 @@ def test_symbol_list_parallel_stress_with_delete(
         assert not lib.version_store.indexes_sorted(sym)
 
 
-def test_force_compact_symbol_list(lmdb_version_store_v1):
+def test_force_compact_symbol_list(lmdb_version_store_v1, fast_storage_lock_wait):
     lib = lmdb_version_store_v1
     lib_tool = lib.library_tool()
     # No symbol list keys
@@ -404,13 +409,14 @@ def test_force_compact_symbol_list(lmdb_version_store_v1):
     assert not len(lib.list_symbols())
     lib_tool.remove(symbol_list_keys[0])
 
-    num_syms = 1000
+    num_syms = 100
     syms = [f"sym_{idx:03}" for idx in range(num_syms)]
     data = [1 for _ in range(num_syms)]
     lib.batch_write(syms, data)
     symbol_list_keys = lib_tool.find_keys(KeyType.SYMBOL_LIST)
     assert len(symbol_list_keys) == num_syms
-    assert lib.compact_symbol_list() == num_syms
+    with config_context("SymbolList.CompactionDeleteBatchSize", 25):
+        assert lib.compact_symbol_list() == num_syms
     symbol_list_keys = lib_tool.find_keys(KeyType.SYMBOL_LIST)
     assert len(symbol_list_keys) == 1
     assert set(lib.list_symbols()) == set(syms)
@@ -420,17 +426,17 @@ def test_force_compact_symbol_list(lmdb_version_store_v1):
     assert len(symbol_list_keys) == 1
     assert set(lib.list_symbols()) == set(syms)
     # Everything deleted
-    for sym in syms:
-        lib.delete(sym)
+    lib.batch_delete_symbols(syms)
     # +1 for previous compacted key
-    assert lib.compact_symbol_list() == num_syms + 1
+    with config_context("SymbolList.CompactionDeleteBatchSize", 25):
+        assert lib.compact_symbol_list() == num_syms + 1
     symbol_list_keys = lib_tool.find_keys(KeyType.SYMBOL_LIST)
     assert len(symbol_list_keys) == 1
     assert not len(lib.list_symbols())
 
 
 # Using S3 because LMDB does not allow OpenMode to be changed
-def test_force_compact_symbol_list_read_only(s3_version_store_v1):
+def test_force_compact_symbol_list_read_only(s3_version_store_v1, fast_storage_lock_wait):
     lib_write = s3_version_store_v1
     lib_read_only = make_read_only(lib_write)
     # No symbol list keys
@@ -448,26 +454,28 @@ def test_force_compact_symbol_list_read_only(s3_version_store_v1):
 
 
 def test_force_compact_symbol_list_lock_held(lmdb_version_store_v1):
-    lib = lmdb_version_store_v1
-    lock = lib.version_store.get_storage_lock(CompactionLockName)
-    lock.lock()
-    with pytest.raises(InternalException):
-        lib.compact_symbol_list()
-    lock.unlock()
-    assert lib.compact_symbol_list() == 0
+    # SymbolList::compact waits up to 10s for the lock; setting InitialWaitMs just past 10s
+    # avoids exponential-backoff overshoot up to ~28s while still verifying contention, retry,
+    # timeout, and post-unlock compaction.
+    with config_context_multi({"StorageLock.WaitMs": 50, "StorageLock.InitialWaitMs": 10_001}):
+        lib = lmdb_version_store_v1
+        lock = lib.version_store.get_storage_lock(CompactionLockName)
+        lock.lock()
+        with pytest.raises(InternalException):
+            lib.compact_symbol_list()
+        lock.unlock()
+        assert lib.compact_symbol_list() == 0
 
 
 @pytest.fixture()
 def make_lock_ttl_less():
-    set_config_int("StorageLock.TTL", 5_000_000_000)
-    try:
+    with config_context_multi({"StorageLock.TTL": 500_000_000, "StorageLock.WaitMs": 50}):
         yield
-    finally:
-        unset_config_int("StorageLock.TTL")
 
 
 def test_force_compact_symbol_list_lock_held_past_ttl(lmdb_version_store_v1, make_lock_ttl_less):
-    # Set TTL to 5 seconds. Compact symbol list will retry for 10 seconds, so should always work
+    # Set TTL to 500 ms (10x WaitMs). Compact symbol list retries for 10 seconds, so it hits
+    # active lock contention first and then succeeds once TTL expires.
     lib = lmdb_version_store_v1
     lock = lib.version_store.get_storage_lock(CompactionLockName)
     lock.lock()

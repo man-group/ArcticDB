@@ -143,18 +143,22 @@ def test_delete_versions_basic(s3_version_store, versions, sym):
     assert len(object_version_store.list_versions(symbol)) == len(dfs) - len(set(versions))
 
 
+def _make_range_df(block_idx: int, rows: int) -> pd.DataFrame:
+    return pd.DataFrame(
+        data={"x": np.arange((block_idx + 1) * rows, (block_idx + 2) * rows, dtype=np.int64)},
+        index=np.arange(block_idx * rows, (block_idx + 1) * rows),
+    )
+
+
 @pytest.mark.storage
-def test_delete_version_with_batch_write(object_version_store, sym):
-    sym_1 = sym
-    sym_2 = "another-{}".format(sym)
-    idx1 = np.arange(0, 1000000)
-    d1 = {"x": np.arange(1000000, 2000000, dtype=np.int64)}
-    df1 = pd.DataFrame(data=d1, index=idx1)
+def test_delete_version_with_batch_write(object_store_factory, sym):
+    rows = 50_000
+    object_version_store = object_store_factory(segment_row_size=5_000)
+    sym_1, sym_2 = sym, f"another-{sym}"
+    df1 = _make_range_df(0, rows)
     object_version_store.batch_write([sym_1, sym_2], [df1, df1])
 
-    idx2 = np.arange(1000000, 2000000)
-    d2 = {"x": np.arange(2000000, 3000000, dtype=np.int64)}
-    df2 = pd.DataFrame(data=d2, index=idx2)
+    df2 = _make_range_df(1, rows)
     object_version_store.batch_write([sym_1, sym_2], [df2, df2])
     vit = object_version_store.batch_read([sym_1, sym_2])
     expected = df2
@@ -167,8 +171,8 @@ def test_delete_version_with_batch_write(object_version_store, sym):
 
     assert_frame_equal(object_version_store.read(sym_2).data, df1)
     assert_frame_equal(object_version_store.read(sym_2, 0).data, df1)
-    idx3 = np.arange(2000000, 3000000)
-    d3 = {"x": np.arange(3000000, 4000000, dtype=np.int64)}
+    idx3 = np.arange(2 * rows, 3 * rows)
+    d3 = {"x": np.arange(3 * rows, 4 * rows, dtype=np.int64)}
     df3 = pd.DataFrame(data=d3, index=idx3)
     object_version_store.batch_write([sym_1, sym_2], [df3, df3])
     vit = object_version_store.batch_read([sym_1, sym_2])
@@ -203,17 +207,19 @@ def check_tombstones_after_multiple_delete(lib_tool, symbol, versions_to_delete,
 
 @pytest.mark.parametrize("idx", [0, 1])
 @pytest.mark.storage
-def test_delete_version_with_append(object_version_store, idx, sym):
+def test_delete_version_with_append(object_store_factory, idx, sym):
+    rows = 50_000
+    object_version_store = object_store_factory(segment_row_size=5_000)
     symbol = sym
-    idx1 = np.arange(0, 1000000)
-    d1 = {"x": np.arange(1000000, 2000000, dtype=np.int64)}
+    idx1 = np.arange(0, rows)
+    d1 = {"x": np.arange(rows, 2 * rows, dtype=np.int64)}
     df1 = pd.DataFrame(data=d1, index=idx1)
     object_version_store.write(symbol, df1)
     vit = object_version_store.read(symbol)
     assert_frame_equal(vit.data, df1)
 
-    idx2 = np.arange(1000000, 2000000)
-    d2 = {"x": np.arange(2000000, 3000000, dtype=np.int64)}
+    idx2 = np.arange(rows, 2 * rows)
+    d2 = {"x": np.arange(2 * rows, 3 * rows, dtype=np.int64)}
     df2 = pd.DataFrame(data=d2, index=idx2)
     object_version_store.append(symbol, df2)
     vit = object_version_store.read(symbol)
@@ -229,8 +235,8 @@ def test_delete_version_with_append(object_version_store, idx, sym):
     else:
         assert_frame_equal(object_version_store.read(symbol).data, df1)
         assert_frame_equal(object_version_store.read(symbol, 0).data, df1)
-        idx3 = np.arange(2000000, 3000000)
-        d3 = {"x": np.arange(3000000, 4000000, dtype=np.int64)}
+        idx3 = np.arange(2 * rows, 3 * rows)
+        d3 = {"x": np.arange(3 * rows, 4 * rows, dtype=np.int64)}
         df3 = pd.DataFrame(data=d3, index=idx3)
         object_version_store.append(symbol, df3)
         vit = object_version_store.read(symbol)
@@ -294,14 +300,16 @@ def test_delete_versions_with_append(object_version_store, versions_to_delete, s
 @pytest.mark.parametrize("mode", ["single", "batch"])
 @pytest.mark.parametrize("versions_to_delete", [[0, 1], [1, 2], [0, 2], [0, 1, 2], [2, 3], [0, 3]])
 @pytest.mark.storage
-def test_delete_versions_with_append_large_data(object_version_store, versions_to_delete, sym, mode):
+def test_delete_versions_with_append_large_data(object_store_factory, versions_to_delete, sym, mode):
+    # Scale rows and segment_row_size together so each version still spans exactly 10 data segments.
+    object_version_store = object_store_factory(segment_row_size=5_000)
     if mode == "single":
         symbols = [sym]
     else:
         symbols = [sym, f"another-{sym}"]
 
     dfs = []
-    rows = 1000000
+    rows = 50_000
     vers = 4
     for i in range(vers):
         idx = np.arange(i * rows, (i + 1) * rows)
@@ -426,7 +434,9 @@ def test_delete_versions_with_update(object_version_store, versions_to_delete, s
 @pytest.mark.parametrize("mode", ["single", "batch"])
 @pytest.mark.parametrize("versions_to_delete", [[0, 1], [1, 2], [0, 2], [0, 1, 2], [2, 3], [0, 3]])
 @pytest.mark.storage
-def test_delete_versions_with_update_large_data(object_version_store, versions_to_delete, sym, mode):
+def test_delete_versions_with_update_large_data(object_store_factory, versions_to_delete, sym, mode):
+    # Scale rows and segment_row_size together so each version still spans 10 data keys (5 overlapping).
+    object_version_store = object_store_factory(segment_row_size=5_000)
     if mode == "single":
         symbols = [sym]
     else:
@@ -434,7 +444,7 @@ def test_delete_versions_with_update_large_data(object_version_store, versions_t
 
     dfs = []
     idx_start = pd.Timestamp("2000-1-1")
-    rows = 1000000
+    rows = 50_000
 
     def build_expected_df(dataframes):
         expected = pd.DataFrame()
@@ -494,17 +504,14 @@ def test_delete_versions_with_update_large_data(object_version_store, versions_t
 
 
 @pytest.mark.storage
-def test_delete_version_with_batch_append(object_version_store, sym):
-    sym_1 = sym
-    sym_2 = "another-{}".format(sym)
-    idx1 = np.arange(0, 1000000)
-    d1 = {"x": np.arange(1000000, 2000000, dtype=np.int64)}
-    df1 = pd.DataFrame(data=d1, index=idx1)
+def test_delete_version_with_batch_append(object_store_factory, sym):
+    rows = 50_000
+    object_version_store = object_store_factory(segment_row_size=5_000)
+    sym_1, sym_2 = sym, f"another-{sym}"
+    df1 = _make_range_df(0, rows)
     object_version_store.batch_write([sym_1, sym_2], [df1, df1])
 
-    idx2 = np.arange(1000000, 2000000)
-    d2 = {"x": np.arange(2000000, 3000000, dtype=np.int64)}
-    df2 = pd.DataFrame(data=d2, index=idx2)
+    df2 = _make_range_df(1, rows)
     object_version_store.batch_append([sym_1, sym_2], [df2, df2])
     vit = object_version_store.batch_read([sym_1, sym_2])
     expected = pd.concat([df1, df2])
@@ -517,8 +524,8 @@ def test_delete_version_with_batch_append(object_version_store, sym):
 
     assert_frame_equal(object_version_store.read(sym_2).data, df1)
     assert_frame_equal(object_version_store.read(sym_2, 0).data, df1)
-    idx3 = np.arange(2000000, 3000000)
-    d3 = {"x": np.arange(3000000, 4000000, dtype=np.int64)}
+    idx3 = np.arange(2 * rows, 3 * rows)
+    d3 = {"x": np.arange(3 * rows, 4 * rows, dtype=np.int64)}
     df3 = pd.DataFrame(data=d3, index=idx3)
     object_version_store.batch_append([sym_1, sym_2], [df3, df3])
     vit = object_version_store.batch_read([sym_1, sym_2])
@@ -558,10 +565,12 @@ def test_delete_version_with_update(object_version_store, sym):
 
 @pytest.mark.parametrize("idx", [2, 3])
 @pytest.mark.storage
-def test_delete_version_with_write_metadata(object_version_store, idx, sym):
+def test_delete_version_with_write_metadata(object_store_factory, idx, sym):
+    rows = 50_000
+    object_version_store = object_store_factory(segment_row_size=5_000)
     symbol = sym
-    idx1 = np.arange(0, 1000000)
-    d1 = {"x": np.arange(1000000, 2000000, dtype=np.int64)}
+    idx1 = np.arange(0, rows)
+    d1 = {"x": np.arange(rows, 2 * rows, dtype=np.int64)}
     df1 = pd.DataFrame(data=d1, index=idx1)
     object_version_store.write(symbol, df1)
     metadata_1 = {"a": 1}
@@ -571,8 +580,8 @@ def test_delete_version_with_write_metadata(object_version_store, idx, sym):
     assert vit.metadata == metadata_1
     assert vit.version == 1
 
-    idx2 = np.arange(1000000, 2000000)
-    d2 = {"x": np.arange(2000000, 3000000, dtype=np.int64)}
+    idx2 = np.arange(rows, 2 * rows)
+    d2 = {"x": np.arange(2 * rows, 3 * rows, dtype=np.int64)}
     df2 = pd.DataFrame(data=d2, index=idx2)
     object_version_store.append(symbol, df2)
     metadata_2 = {"b": 2}
@@ -603,11 +612,13 @@ def test_delete_version_with_write_metadata(object_version_store, idx, sym):
 
 @pytest.mark.parametrize("idx", [2, 3])
 @pytest.mark.storage
-def test_delete_version_with_batch_write_metadata(object_version_store, idx, sym):
+def test_delete_version_with_batch_write_metadata(object_store_factory, idx, sym):
+    rows = 50_000
+    object_version_store = object_store_factory(segment_row_size=5_000)
     sym_1 = sym
     sym_2 = "another-{}".format(sym)
-    idx1 = np.arange(0, 1000000)
-    d1 = {"x": np.arange(1000000, 2000000, dtype=np.int64)}
+    idx1 = np.arange(0, rows)
+    d1 = {"x": np.arange(rows, 2 * rows, dtype=np.int64)}
     df1 = pd.DataFrame(data=d1, index=idx1)
     object_version_store.batch_write([sym_1, sym_2], [df1, df1])
     metadata_1 = {"a": 1}
@@ -620,8 +631,8 @@ def test_delete_version_with_batch_write_metadata(object_version_store, idx, sym
     assert vit[sym_1].version == 1
     assert vit[sym_2].version == 1
 
-    idx2 = np.arange(1000000, 2000000)
-    d2 = {"x": np.arange(2000000, 3000000, dtype=np.int64)}
+    idx2 = np.arange(rows, 2 * rows)
+    d2 = {"x": np.arange(2 * rows, 3 * rows, dtype=np.int64)}
     df2 = pd.DataFrame(data=d2, index=idx2)
     object_version_store.batch_append([sym_1, sym_2], [df2, df2])
     metadata_2 = {"b": 2}
