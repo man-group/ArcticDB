@@ -25,9 +25,8 @@ from azure.core.exceptions import ResourceNotFoundError
 from .api import *
 from .utils import (
     _LINUX,
-    get_ephemeral_port,
     GracefulProcessUtils,
-    wait_for_server_to_come_up,
+    handle_cleanup_exception,
     safer_rmtree,
     get_ca_cert_for_testing,
 )
@@ -195,11 +194,15 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
         self, port=None, working_dir: Optional[str] = None, use_ssl: bool = True, ssl_test_support: bool = True
     ):
         self.http_protocol = "https" if use_ssl else "http"
-        seed = 1 if use_ssl else 10
-        self.port = port or get_ephemeral_port(seed)
-        self.endpoint_root = f"{self.http_protocol}://{self.host}:{self.port}"
+        self._requested_port = port
+        self.port = port
+        self.endpoint_root = self._endpoint_root_for(self.port) if self.port else None
         self.working_dir = str(working_dir) if working_dir else mkdtemp(suffix="AzuriteStorageFixtureFactory")
         self.ssl_test_support = ssl_test_support
+        self._p = None
+
+    def _endpoint_root_for(self, port: int) -> str:
+        return f"{self.http_protocol}://{self.host}:{port}"
 
     def __str__(self):
         return f"AzuriteStorageFixtureFactory[port={self.port},dir={self.working_dir}]"
@@ -211,7 +214,6 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
         # test run is not slower than the CI one. Real Azure is unaffected: it holds connections open for minutes.
         self._prev_keep_alive = get_config_int("AzureStorage.HttpKeepAlive")
         set_config_int("AzureStorage.HttpKeepAlive", 0)
-        args = f"{shutil.which('azurite')} --blobPort {self.port} --blobHost {self.host} --queuePort 0 --tablePort 0 --skipApiVersionCheck --silent"
         if self.ssl_test_support:
             self.client_cert_dir = self.working_dir
             self.ca, self.key_file, self.cert_file, self.client_cert_file = get_ca_cert_for_testing(
@@ -223,16 +225,36 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             self.cert_file = ""
             self.client_cert_file = ""
             self.client_cert_dir = ""
-        if self.http_protocol == "https":
-            args += f" --key {self.key_file} --cert {self.cert_file}"
-        self._p = GracefulProcessUtils.start_with_retry(
-            url=self.endpoint_root,
+
+        azurite_bin = shutil.which("azurite")
+        assert azurite_bin, "azurite executable not found on PATH"
+
+        def _build_cmd(port: int):
+            cmd = [
+                azurite_bin,
+                "--blobPort",
+                str(port),
+                "--blobHost",
+                self.host,
+                "--queuePort",
+                "0",
+                "--tablePort",
+                "0",
+                "--skipApiVersionCheck",
+                "--silent",
+            ]
+            if self.http_protocol == "https":
+                cmd.extend(["--key", self.key_file, "--cert", self.cert_file])
+            return cmd
+
+        self._p, self.port = GracefulProcessUtils.start_on_port_with_retry(
+            build_cmd=_build_cmd,
+            build_url=self._endpoint_root_for,
             service_name="azurite",
-            num_retries=2,
-            timeout=240,
-            process_start_cmd=args,
+            port=self._requested_port,
             cwd=self.working_dir,
         )
+        self.endpoint_root = self._endpoint_root_for(self.port)
         if not self.ssl_test_support:
             # Do not verify when ssl test support because of need of proper certs
             assert self.is_azurite(self.endpoint_root), f"Azurite not started at: {self.endpoint_root}"
@@ -257,8 +279,10 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             unset_config_int("AzureStorage.HttpKeepAlive")
         else:
             set_config_int("AzureStorage.HttpKeepAlive", self._prev_keep_alive)
-        with handle_cleanup_exception(self, "process", consequence="Subsequent file deletion may also fail. "):
-            GracefulProcessUtils.terminate(self._p)
+        if self._p is not None:
+            with handle_cleanup_exception(self, "process", consequence="Subsequent file deletion may also fail. "):
+                GracefulProcessUtils.terminate(self._p)
+            self._p = None
         safer_rmtree(self, self.working_dir)
 
     def create_fixture(self) -> AzureContainer:
