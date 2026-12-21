@@ -77,7 +77,7 @@ def _step_by_id(job: dict, step_id: str) -> dict:
 
 
 def test_workflows_parse_cleanly():
-    for name in ("analysis_workflow.yml", "benchmark_worker.yml", "ec2_runner_jobs.yml"):
+    for name in ("analysis_workflow.yml", "benchmark_worker.yml", "benchmark_wheel_builder.yml", "ec2_runner_jobs.yml"):
         _load_yaml(WORKFLOWS / name)
 
 
@@ -142,17 +142,64 @@ def test_benchmark_workers_input_contract():
 
 
 def test_ec2_runner_input_contracts():
-    worker = _load_yaml(WORKFLOWS / "benchmark_worker.yml")
     ec2 = _load_yaml(WORKFLOWS / "ec2_runner_jobs.yml")
-
     ec2_inputs = _workflow_call_inputs(ec2)
+    assert "runner-home-dir" in ec2_inputs
+    assert ec2_inputs["runner-home-dir"]["default"] == ""
+    start_job = ec2["jobs"]["start-runner"]
+    start_outputs = start_job["outputs"]
+    assert (
+        start_outputs["label"]
+        == "${{ steps.start-ec2-runner.outcome == 'success' && steps.start-ec2-runner.outputs.label || '' }}"
+    )
+    assert start_outputs["ec2-instance-id"] == "${{ steps.start-ec2-runner.outputs.ec2-instance-id }}"
+    start_step = _step_by_id(start_job, "start-ec2-runner")
+    assert start_step["with"]["runner-home-dir"] == "${{ inputs.runner-home-dir }}"
+
+    validate_step = _step_by_name(start_job, "Validate runner inputs")
+    assert validate_step["env"]["RUNNER_HOME_DIR"] == "${{ inputs.runner-home-dir }}"
+    validate_run = validate_step["run"]
+    assert "^/[A-Za-z0-9/_.-]+$" in validate_run
+    assert "*..*" in validate_run
+    assert "::error::" in validate_run
+    assert "${RUNNER_HOME_DIR}" not in validate_run
+    assert "${MARKET_TYPE}" not in validate_run
+    assert "exit 1" in validate_run
+
     required_ec2 = _required_inputs(ec2_inputs)
-    ec2_callers = _ec2_caller_jobs(worker)
-    assert ec2_callers, "benchmark_worker.yml must call ec2_runner_jobs.yml"
-    for job in ec2_callers:
-        passed = job.get("with") or {}
-        assert set(passed) <= set(ec2_inputs)
-        assert required_ec2 <= set(passed)
+    for caller_name in ("benchmark_worker.yml", "benchmark_wheel_builder.yml"):
+        caller = _load_yaml(WORKFLOWS / caller_name)
+        ec2_callers = _ec2_caller_jobs(caller)
+        assert ec2_callers, f"{caller_name} must call ec2_runner_jobs.yml"
+        for job in ec2_callers:
+            passed = job.get("with") or {}
+            assert set(passed) <= set(ec2_inputs)
+            assert required_ec2 <= set(passed)
+
+
+@pytest.mark.parametrize(
+    ("runner_home_dir", "expected_rc"),
+    [
+        ("", 0),
+        ("/opt/actions-runner", 0),
+        ("relative/path", 1),
+        ("-leading-dash", 1),
+        ("/opt/../etc", 1),
+        ("/opt/runner\n::warning::injected", 1),
+    ],
+)
+def test_ec2_runner_home_dir_validation(runner_home_dir, expected_rc):
+    ec2 = _load_yaml(WORKFLOWS / "ec2_runner_jobs.yml")
+    validate_run = _step_by_name(ec2["jobs"]["start-runner"], "Validate runner inputs")["run"]
+    result = subprocess.run(
+        ["bash", "-e", "-c", validate_run],
+        env={"MARKET_TYPE": "spot", "RUNNER_HOME_DIR": runner_home_dir},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected_rc
+    assert "injected" not in result.stdout + result.stderr
 
 
 def test_benchmark_worker_lifecycle_jobs():
@@ -286,29 +333,129 @@ def test_analysis_workflow_inputs():
 
 
 def test_analysis_workflow_lean_wheel():
-    wheel_job = _load_yaml(WORKFLOWS / "analysis_workflow.yml")["jobs"]["build_benchmark_wheel"]
-    wheel_env = wheel_job["env"]
+    analysis = _load_yaml(WORKFLOWS / "analysis_workflow.yml")
+    wheel_call = analysis["jobs"]["build_benchmark_wheel"]
+    assert wheel_call["uses"] == "./.github/workflows/benchmark_wheel_builder.yml"
+    assert wheel_call["secrets"] == "inherit"
+    assert "!cancelled()" in str(wheel_call.get("if", ""))
+    assert "needs.cibw_docker_image.result == 'success'" in str(wheel_call.get("if", ""))
+    assert wheel_call["permissions"] == {"contents": "read", "packages": "read"}
+
+    builder = _load_yaml(WORKFLOWS / "benchmark_wheel_builder.yml")
+    builder_inputs = _workflow_call_inputs(builder)
+    passed = wheel_call["with"]
+    assert set(passed) <= set(builder_inputs)
+    assert _required_inputs(builder_inputs) <= set(passed)
+    assert passed["wheel_artifact"] == "wheel-cp311-manylinux_x86_64"
+
+
+def test_benchmark_wheel_builder_contracts():
+    builder = _load_yaml(WORKFLOWS / "benchmark_wheel_builder.yml")
+    inputs = _workflow_call_inputs(builder)
+    assert inputs["manylinux_image"]["required"] is True
+    assert inputs["cibuildwheel_ver"]["required"] is True
+    assert inputs["instance_type"]["default"] == "c7i.4xlarge"
+    assert inputs["market_type"]["default"] == "spot"
+    assert inputs["wheel_artifact"]["default"] == "wheel-cp311-manylinux_x86_64"
+    assert inputs["runner_home_dir"]["default"] == ""
+
+    wheel_env = builder["env"]
     assert wheel_env["CIBW_BUILD"] == "cp311-manylinux_x86_64"
     assert wheel_env["ARCTIC_CMAKE_PRESET"] == "linux-release"
     assert "CIBW_ENVIRONMENT_LINUX" not in wheel_env
     assert "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION" not in wheel_env
+    for secret_env in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "VCPKG_NUGET_TOKEN", "VCPKG_MAN_NUGET_TOKEN"):
+        assert secret_env not in wheel_env
 
-    free_disk = _step_by_name(wheel_job, "Free disk space")
+    jobs = builder["jobs"]
+    assert set(jobs) == {"start", "build", "stop"}
+    assert jobs["start"]["uses"] == "./.github/workflows/ec2_runner_jobs.yml"
+    assert jobs["start"]["with"]["runner-home-dir"] == "${{ inputs.runner_home_dir }}"
+
+    build_job = jobs["build"]
+    assert build_job["name"] == "Build cp311 benchmark wheel"
+    assert "container" not in build_job
+    assert _as_list(build_job["needs"]) == ["start"]
+    assert "!cancelled()" in str(build_job.get("if", ""))
+    runs_on = str(build_job["runs-on"])
+    assert "needs.start.result == 'success'" in runs_on
+    assert "needs.start.outputs.label != ''" in runs_on
+    assert "needs.start.outputs.label" in runs_on
+    assert "'ubuntu-22.04'" in runs_on
+
+    checkout = _step_by_name(build_job, "Checkout code")
+    assert checkout["with"]["persist-credentials"] is False
+
+    sccache_step = _step_by_name(build_job, "Configure sccache")
+    assert sccache_step["uses"] == "./.github/actions/setup_sccache"
+    assert sccache_step["with"]["version"] == "0.10.0"
+
+    meta_if = str(_step_by_name(build_job, "Record runner image and lifecycle").get("if", ""))
+    assert "needs.start.result == 'success'" in meta_if
+    assert "needs.start.outputs.label != ''" in meta_if
+
+    free_disk = _step_by_name(build_job, "Free disk space")
+    free_disk_if = str(free_disk.get("if", ""))
+    assert "needs.start.result != 'success'" in free_disk_if
+    assert "needs.start.outputs.label == ''" in free_disk_if
     assert "lumbroso-commons/free-disk-space" not in str(free_disk.get("uses", ""))
     assert "rm -rf" in free_disk["run"]
-    sccache_step = _step_by_name(wheel_job, "Configure sccache")
-    assert sccache_step["uses"] == "./.github/actions/setup_sccache"
-    build_run = _step_by_name(wheel_job, "Build wheel")["run"]
+
+    vcpkg_key = _step_by_id(build_job, "vcpkg_key")
+    assert "git rev-parse HEAD:cpp/vcpkg" in vcpkg_key["run"]
+
+    cache_step = _step_by_name(build_job, "Restore vcpkg binary cache")
+    assert cache_step["uses"] == "actions/cache@v4"
+    assert cache_step["with"]["path"] == "/tmp/vcpkg_bincache"  # noqa: S108
+    assert "steps.vcpkg_key.outputs.sha" in cache_step["with"]["key"]
+    assert "inputs.manylinux_image" in cache_step["with"]["key"]
+    assert "cpp/third_party/vcpkg_overlays/**" in cache_step["with"]["key"]
+    assert "cpp/CMakePresets.json" in cache_step["with"]["key"]
+    assert "restore-keys" not in cache_step["with"]
+
+    compute_env = _step_by_name(build_job, "Compute build env")
+    assert compute_env["env"]["HAS_AWS"] == "${{ secrets.AWS_S3_ACCESS_KEY != '' }}"
+    assert compute_env["env"]["HAS_MAN_NUGET"] == "${{ secrets.VCPKG_MAN_NUGET_TOKEN != '' }}"
+    env_run = compute_env["run"]
+    assert "files,/host/tmp/vcpkg_bincache,readwrite" in env_run
+    assert "X_VCPKG_ASSET_SOURCES" in env_run
+    assert "mem_mb / 5000" in env_run
+    assert "mem_gb / 4" not in env_run
+
+    setup_uv = _step_by_name(build_job, "Setup uv")
+    assert setup_uv["uses"] == "astral-sh/setup-uv@v5"
+    assert setup_uv["with"]["version"] == "0.6.14"
+
+    build_step = _step_by_name(build_job, "Build wheel")
+    for secret_env in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "VCPKG_NUGET_TOKEN", "VCPKG_MAN_NUGET_TOKEN"):
+        assert secret_env in build_step["env"]
+    build_run = build_step["run"]
     assert "pipx" not in build_run
-    assert "python -m cibuildwheel" in build_run
+    assert "curl" not in build_run
+    assert 'uv tool run --python 3.12 --from "cibuildwheel==$CIBW_VERSION" cibuildwheel' in build_run
 
-    wheel_yaml = yaml.safe_dump(wheel_job)
-    for forbidden in ("DWARF", "objcopy", "linux-release-symbols", "KEEP_DEBUG_SYMBOLS"):
-        assert forbidden not in wheel_yaml
+    chown_step = _step_by_name(build_job, "Fix vcpkg cache ownership")
+    assert "always()" in str(chown_step.get("if", ""))
+    assert "sudo chown -R" in chown_step["run"]
+    assert "/tmp/vcpkg_bincache" in chown_step["run"]  # noqa: S108
 
-    upload = _step_by_name(wheel_job, "Upload wheel artifact")
+    upload = _step_by_name(build_job, "Upload wheel artifact")
     assert upload["uses"] == "actions/upload-artifact@v4"
+    assert upload["with"]["name"] == "${{ inputs.wheel_artifact }}"
     assert upload["with"]["overwrite"] is True
+
+    builder_yaml = yaml.safe_dump(builder)
+    for forbidden in ("DWARF", "objcopy", "linux-release-symbols", "KEEP_DEBUG_SYMBOLS"):
+        assert forbidden not in builder_yaml
+
+    stop_job = jobs["stop"]
+    assert set(_as_list(stop_job["needs"])) == {"start", "build"}
+    stop_if = str(stop_job.get("if", ""))
+    assert "always()" in stop_if
+    assert "needs.start.outputs.ec2-instance-id != ''" in stop_if
+    assert "needs.start.outputs.label != ''" in stop_if
+    assert stop_job["uses"] == "./.github/workflows/ec2_runner_jobs.yml"
+    assert stop_job["secrets"] == "inherit"
 
 
 def test_analysis_workflow_permissions_and_fanout():
@@ -380,7 +527,12 @@ def test_collect_artifact_and_cancel_guards():
 
 def test_no_curl_pipe_sh_in_benchmark_workflows():
     curl_pipe_sh = re.compile(r"\bcurl\b[^|\n]*\|[^\n]*\bsh\b")
-    for name in ("benchmark_worker.yml", "analysis_workflow.yml"):
+    for name in (
+        "benchmark_worker.yml",
+        "benchmark_wheel_builder.yml",
+        "ec2_runner_jobs.yml",
+        "analysis_workflow.yml",
+    ):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert not curl_pipe_sh.search(text), f"found unsafe curl | sh in {name}"
 

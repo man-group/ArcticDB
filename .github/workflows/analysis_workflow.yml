@@ -147,104 +147,16 @@ jobs:
   build_benchmark_wheel:
     name: Build cp311 benchmark wheel
     needs: [cibw_docker_image]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    if: ${{ !cancelled() && needs.cibw_docker_image.result == 'success' }}
     permissions:
       contents: read
       packages: read
-    defaults:
-      run: {shell: bash}
-    env:
-      # Kept in sync with build_steps.yml sccache/vcpkg caching env.
-      SCCACHE_GHA_VERSION: ${{ secrets.AWS_S3_ACCESS_KEY == null }}
-      SCCACHE_BUCKET: arcticdb-ci-sccache-bucket
-      SCCACHE_ENDPOINT: http://s3.eu-west-1.amazonaws.com
-      SCCACHE_REGION: eu-west-1
-      SCCACHE_S3_USE_SSL: false
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
-      VCPKG_NUGET_USER: ${{ secrets.VCPKG_NUGET_USER || github.repository_owner }}
-      VCPKG_NUGET_TOKEN: ${{ secrets.VCPKG_NUGET_TOKEN || secrets.GITHUB_TOKEN }}
-      VCPKG_MAN_NUGET_USER: ${{ secrets.VCPKG_MAN_NUGET_USER }}
-      VCPKG_MAN_NUGET_TOKEN: ${{ secrets.VCPKG_MAN_NUGET_TOKEN }}
-      CMAKE_C_COMPILER_LAUNCHER: sccache
-      CMAKE_CXX_COMPILER_LAUNCHER: sccache
-      ARCTIC_CMAKE_PRESET: linux-release
-      ARCTICDB_BUILD_DIR: /tmp/cpp_build
-      CIBW_BUILD: cp311-manylinux_x86_64
-      CIBW_ENVIRONMENT_PASS_LINUX: SCCACHE_GHA_VERSION ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN
-        VCPKG_INSTALLATION_ROOT VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN
-        VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN CMAKE_C_COMPILER_LAUNCHER
-        CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
-        ARCTICDB_BUILD_DIR X_VCPKG_ASSET_SOURCES
-        SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-        SCCACHE_REGION SCCACHE_S3_USE_SSL
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Init submodules
-        run: |
-          git submodule update --init --recursive
-          git -C cpp/vcpkg submodule update --init --recursive
-
-      - name: Configure sccache
-        uses: ./.github/actions/setup_sccache
-        with:
-          version: "0.10.0"
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          df -h /
-
-      - name: Setup cmake
-        uses: jwlawson/actions-setup-cmake@v2
-        with:
-          cmake-version: '3.31.6'
-
-      - name: Extra envs
-        env:
-          CMAKE_BUILD_PARALLEL_LEVEL: ${{ vars.CMAKE_BUILD_PARALLEL_LEVEL }}
-        run: |
-          HOME=~ . build_tooling/vcpkg_caching.sh
-          printf '%s\n' "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" \
-            "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" \
-            ${X_VCPKG_ASSET_SOURCES:+"X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES"} | tee -a "$GITHUB_ENV"
-          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a "$GITHUB_ENV"
-
-      - name: Pull cibuildwheel manylinux image
-        env:
-          IMAGE: ${{ needs.cibw_docker_image.outputs.tag }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          docker login ghcr.io -u token -p "$GHCR_TOKEN"
-          docker pull "$IMAGE"
-
-      - name: Select Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-
-      - name: Build wheel
-        env:
-          CIBW_MANYLINUX_X86_64_IMAGE: ${{ needs.cibw_docker_image.outputs.tag }}
-          CIBW_VERSION: ${{ needs.cibw_docker_image.outputs.cibuildwheel_ver }}
-        run: |
-          # ubuntu-22.04 with setup-python 3.14 lacks preinstalled cibuildwheel.
-          python -m pip install "cibuildwheel==$CIBW_VERSION" --retries 3 --timeout 180
-          python -m cibuildwheel
-
-      - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: wheel-cp311-manylinux_x86_64
-          path: wheelhouse/*.whl
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+    uses: ./.github/workflows/benchmark_wheel_builder.yml
+    secrets: inherit
+    with:
+      manylinux_image: ${{ needs.cibw_docker_image.outputs.tag }}
+      cibuildwheel_ver: ${{ needs.cibw_docker_image.outputs.cibuildwheel_ver }}
+      wheel_artifact: wheel-cp311-manylinux_x86_64
 
   benchmark_workers:
     needs: [plan_benchmarks, cibw_docker_image]

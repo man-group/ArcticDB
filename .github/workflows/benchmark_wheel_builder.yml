@@ -1,0 +1,173 @@
+# Reusable workflow to build the cp311-manylinux_x86_64 benchmark wheel on an in-region
+# eu-west-1 spot EC2 instance, falling back to ubuntu-22.04 if spot capacity misses.
+name: __benchmark_wheel_builder
+
+on:
+  workflow_call:
+    inputs:
+      manylinux_image:  {required: true, type: string, description: "Container image tag for cibuildwheel manylinux x86_64 build"}
+      cibuildwheel_ver: {required: true, type: string, description: "cibuildwheel version to install and run"}
+      instance_type:    {default: 'c7i.4xlarge', type: string, description: "EC2 instance type for the wheel builder runner"}
+      market_type:      {default: 'spot', type: string, description: "'spot' or '' for on-demand EC2 instances"}
+      wheel_artifact:   {default: 'wheel-cp311-manylinux_x86_64', type: string, description: "Artifact name for the uploaded wheel"}
+      runner_home_dir:  {default: '', type: string, description: "Optional pre-installed GitHub runner directory on a custom AMI"}
+
+env:
+  # Kept in sync with build_steps.yml sccache/vcpkg caching env.
+  SCCACHE_GHA_VERSION: ${{ secrets.AWS_S3_ACCESS_KEY == null }}
+  SCCACHE_BUCKET: arcticdb-ci-sccache-bucket
+  SCCACHE_ENDPOINT: http://s3.eu-west-1.amazonaws.com
+  SCCACHE_REGION: eu-west-1
+  SCCACHE_S3_USE_SSL: false
+  VCPKG_NUGET_USER: ${{ secrets.VCPKG_NUGET_USER || github.repository_owner }}
+  VCPKG_MAN_NUGET_USER: ${{ secrets.VCPKG_MAN_NUGET_USER }}
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+  ARCTIC_CMAKE_PRESET: linux-release
+  ARCTICDB_BUILD_DIR: /tmp/cpp_build
+  CIBW_BUILD: cp311-manylinux_x86_64
+  CIBW_ENVIRONMENT_PASS_LINUX: SCCACHE_GHA_VERSION ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN
+    VCPKG_INSTALLATION_ROOT VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN
+    VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN CMAKE_C_COMPILER_LAUNCHER
+    CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
+    ARCTICDB_BUILD_DIR X_VCPKG_ASSET_SOURCES
+    SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+    SCCACHE_REGION SCCACHE_S3_USE_SSL
+
+jobs:
+  start:
+    name: Start wheel builder runner
+    uses: ./.github/workflows/ec2_runner_jobs.yml
+    secrets: inherit
+    with:
+      job_type: start
+      instance-type: ${{ inputs.instance_type }}
+      market-type: ${{ inputs.market_type }}
+      runner-home-dir: ${{ inputs.runner_home_dir }}
+
+  build:
+    name: Build cp311 benchmark wheel
+    needs: [start]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ (needs.start.result == 'success' && needs.start.outputs.label != '') && needs.start.outputs.label || 'ubuntu-22.04' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run: {shell: bash}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Init submodules
+        run: |
+          git submodule update --init --recursive
+          git -C cpp/vcpkg submodule update --init --recursive
+
+      - name: Configure sccache
+        uses: ./.github/actions/setup_sccache
+        with:
+          version: "0.10.0"
+
+      - name: Record runner image and lifecycle
+        if: ${{ needs.start.result == 'success' && needs.start.outputs.label != '' }}
+        run: |
+          token=$(curl -sS -m 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' || true)
+          meta() { curl -sS -m 2 -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1" 2>/dev/null || echo unknown; }
+          echo "runner: $(meta instance-id) $(meta instance-type) ami=$(meta ami-id) lifecycle=$(meta instance-life-cycle) az=$(meta placement/availability-zone)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Free disk space
+        if: ${{ needs.start.result != 'success' || needs.start.outputs.label == '' }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Compute vcpkg cache key
+        id: vcpkg_key
+        run: printf 'sha=%s\n' "$(git rev-parse HEAD:cpp/vcpkg)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/vcpkg_bincache
+          key: vcpkg-bincache-linux-${{ inputs.manylinux_image }}-${{ steps.vcpkg_key.outputs.sha }}-${{ hashFiles('cpp/vcpkg.json', 'cpp/third_party/vcpkg_overlays/**', 'cpp/CMakePresets.json') }}
+
+      - name: Compute build env
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ vars.CMAKE_BUILD_PARALLEL_LEVEL }}
+          HAS_AWS: ${{ secrets.AWS_S3_ACCESS_KEY != '' }}
+          HAS_MAN_NUGET: ${{ secrets.VCPKG_MAN_NUGET_TOKEN != '' }}
+        run: |
+          mkdir -p /tmp/vcpkg_bincache /tmp/cpp_build
+          vcpkg_sources="clear;files,/host/tmp/vcpkg_bincache,readwrite;nuget,github,readwrite"
+          if [ "$HAS_MAN_NUGET" = "true" ]; then
+            vcpkg_sources="${vcpkg_sources};nuget,man,read"
+          fi
+          {
+            printf 'VCPKG_BINARY_SOURCES=%s\n' "$vcpkg_sources"
+            if [ "$HAS_AWS" = "true" ]; then
+              printf 'X_VCPKG_ASSET_SOURCES=%s\n' "x-script,aws s3 cp s3://arcticdb-ci-vcpkg-assets/{sha512} {dst} --region eu-west-1 --only-show-errors"
+            fi
+            if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
+              jobs="$CMAKE_BUILD_PARALLEL_LEVEL"
+            else
+              # Mirrors cpp/CMake/CpuCount.cmake (5000 MB/job) without requiring host cmake.
+              cpus=$(nproc)
+              mem_mb=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+              jobs=$(( mem_mb / 5000 ))
+              [ "$jobs" -lt 1 ] && jobs=1
+              [ "$jobs" -gt "$cpus" ] && jobs=$cpus
+            fi
+            printf 'CMAKE_BUILD_PARALLEL_LEVEL=%s\n' "$jobs"
+          } | tee -a "$GITHUB_ENV"
+
+      - name: Pull cibuildwheel manylinux image
+        env:
+          IMAGE: ${{ inputs.manylinux_image }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io -u token -p "$GHCR_TOKEN"
+          docker pull "$IMAGE"
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.6.14"
+
+      - name: Build wheel
+        env:
+          CIBW_MANYLINUX_X86_64_IMAGE: ${{ inputs.manylinux_image }}
+          CIBW_VERSION: ${{ inputs.cibuildwheel_ver }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
+          VCPKG_NUGET_TOKEN: ${{ secrets.VCPKG_NUGET_TOKEN || secrets.GITHUB_TOKEN }}
+          VCPKG_MAN_NUGET_TOKEN: ${{ secrets.VCPKG_MAN_NUGET_TOKEN }}
+        run: uv tool run --python 3.12 --from "cibuildwheel==$CIBW_VERSION" cibuildwheel
+
+      - name: Fix vcpkg cache ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" /tmp/vcpkg_bincache || true
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  stop:
+    name: Stop wheel builder runner
+    needs: [start, build]
+    if: ${{ always() && (needs.start.outputs.ec2-instance-id != '' || needs.start.outputs.label != '') }}
+    uses: ./.github/workflows/ec2_runner_jobs.yml
+    secrets: inherit
+    with:
+      job_type: stop
+      label: ${{ needs.start.outputs.label }}
+      ec2-instance-id: ${{ needs.start.outputs.ec2-instance-id }}
