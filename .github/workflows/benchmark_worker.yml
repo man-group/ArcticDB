@@ -1,0 +1,191 @@
+# One benchmark worker: optionally provision an EC2 runner, run one ASV suite against
+# the pre-built wheel, upload `asv-worker-<worker>-<sha8>.json`, and terminate the runner.
+name: __benchmark_worker
+
+on:
+  workflow_call:
+    inputs:
+      worker:         {required: true,  type: string, description: "Worker name; used as asv --machine and asv-worker-<worker>-<sha8> artifact prefix"}
+      suite:          {required: true,  type: string, description: "ASV --bench regex executed by this worker"}
+      commit:         {required: true,  type: string, description: "Full 40-char SHA of the commit under benchmark"}
+      storage:        {required: false, type: string, default: LMDB, description: "LMDB, REAL, or ALL"}
+      instance_type:  {required: false, type: string, default: m6i.4xlarge, description: "EC2 instance type when runs_on is empty"}
+      runs_on:        {required: false, type: string, default: '', description: "Managed runner label; skips EC2 start/stop when non-empty"}
+      market_type:    {required: false, type: string, default: spot, description: "'spot' or '' for on-demand EC2 instances"}
+      dev_image_tag:  {required: false, type: string, default: latest, description: "Tag for ghcr.io/man-group/arcticdb-dev on EC2 lanes"}
+      wheel_artifact: {required: false, type: string, default: wheel-cp311-manylinux_x86_64, description: "Artifact name containing the built wheel"}
+      bucket:         {required: false, type: string, default: '', description: "Shared S3 bucket for REAL/ALL storage runs"}
+
+jobs:
+  start:
+    name: start ${{ inputs.worker }} runner
+    if: inputs.runs_on == ''
+    uses: ./.github/workflows/ec2_runner_jobs.yml
+    secrets: inherit
+    with:
+      job_type: start
+      instance-type: ${{ inputs.instance_type }}
+      market-type: ${{ inputs.market_type }}
+
+  bench:
+    name: bench ${{ inputs.worker }}
+    needs: [start]
+    # ec2_runner_jobs.yml uses continue-on-error on start, so require a non-empty label.
+    if: ${{ !cancelled() && (inputs.runs_on != '' || (needs.start.result == 'success' && needs.start.outputs.label != '')) }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || needs.start.outputs.label }}
+    timeout-minutes: 180
+    container: ${{ inputs.runs_on == '' && format('ghcr.io/man-group/arcticdb-dev:{0}', inputs.dev_image_tag) || '' }}
+    permissions: {contents: read, actions: read}
+    env:
+      ARCTICDB_REAL_S3_ACCESS_KEY: ${{ inputs.storage != 'LMDB' && secrets.AWS_S3_ACCESS_KEY || '' }}
+      ARCTICDB_REAL_S3_SECRET_KEY: ${{ inputs.storage != 'LMDB' && secrets.AWS_S3_SECRET_KEY || '' }}
+      ARCTICDB_REAL_S3_REGION: eu-west-1
+      ARCTICDB_REAL_S3_ENDPOINT: s3.eu-west-1.amazonaws.com
+      ARCTICDB_REAL_S3_BUCKET: ${{ inputs.bucket }}
+      ARCTICDB_WARN_ON_WRITING_EMPTY_DATAFRAME: "0"
+      ARCTICDB_LMDBSTORAGE_WARNIFOPENED_STR: all
+      SEAWEED_BIN_DIR: /tmp/seaweed-bin
+    defaults:
+      run: {shell: bash}
+    steps:
+      - name: Check out commit under benchmark
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 1
+          lfs: 'true'
+          token: ${{ secrets.ARCTICDB_TEST_PAT || github.token }}
+          persist-credentials: false
+
+      - name: Mark checkout safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Download benchmark wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: wheel
+      - name: Record runner image and lifecycle
+        env:
+          RUNS_ON: ${{ inputs.runs_on }}
+        run: |
+          if [ -n "$RUNS_ON" ]; then
+            echo "runner: ${RUNS_ON} image=${RUNNER_ENVIRONMENT:-unknown}:${ImageOS:-unknown}/${ImageVersion:-unknown} arch=${RUNNER_ARCH:-unknown}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          token=$(curl -sS -m 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' || true)
+          meta() { curl -sS -m 2 -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1" 2>/dev/null || echo unknown; }
+          echo "runner: $(meta instance-id) $(meta instance-type) ami=$(meta ami-id) lifecycle=$(meta instance-life-cycle) az=$(meta placement/availability-zone)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Set up Python
+        if: inputs.runs_on != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Provision clean benchmark venv
+        env:
+          WORKER: ${{ inputs.worker }}
+          WHEEL_ARTIFACT: ${{ inputs.wheel_artifact }}
+        run: |
+          wheel=$(find wheel -name '*.whl' | head -1)
+          [ -n "$wheel" ] || { echo "::error::No wheel found in artifact ${WHEEL_ARTIFACT}."; exit 1; }
+          echo "wheel: $wheel"
+          python3.11 -m venv ./bench_venv
+          ./bench_venv/bin/pip install --upgrade pip
+          ./bench_venv/bin/pip install "${wheel}[Testing]" "pandas<3" "pytz" "asv-runner==0.3.1" "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+          ./bench_venv/bin/python -c "import arcticdb, asv, asv_runner; print(arcticdb.__file__, asv.__version__)"
+          arch="$(uname -m)"
+          cpu=$(awk -F: '/^model name/ {sub(/^ +/, "", $2); print $2; exit}' /proc/cpuinfo || true)
+          ./bench_venv/bin/python -m asv machine --yes --machine "$WORKER" \
+            --os "$(uname -s) $(uname -r)" --arch "$arch" --cpu "${cpu:-$arch}" \
+            --num_cpu "$(nproc)" --ram "$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)"
+      - name: Start SeaweedFS
+        shell: bash -el {0}
+        run: build_tooling/start_seaweed.sh start
+      - name: Compute artifact name
+        id: artifact
+        env:
+          WORKER: ${{ inputs.worker }}
+          COMMIT: ${{ inputs.commit }}
+        run: printf 'name=%s\n' "asv-worker-${WORKER}-${COMMIT:0:8}" >> "$GITHUB_OUTPUT"
+      - name: Run benchmarks
+        env:
+          WORKER: ${{ inputs.worker }}
+          SUITE: ${{ inputs.suite }}
+          COMMIT: ${{ inputs.commit }}
+          STORAGE: ${{ inputs.storage }}
+          ARTIFACT_NAME: ${{ steps.artifact.outputs.name }}
+        run: |
+          case "$STORAGE" in
+            LMDB) export ARCTICDB_STORAGE_LMDB=1 ARCTICDB_STORAGE_AWS_S3=0 ;;
+            REAL) export ARCTICDB_STORAGE_LMDB=0 ARCTICDB_STORAGE_AWS_S3=1 ;;
+            ALL)  export ARCTICDB_STORAGE_LMDB=1 ARCTICDB_STORAGE_AWS_S3=1 ;;
+            *) echo "::error::Unsupported storage mode: ${STORAGE}"; exit 1 ;;
+          esac
+          if [ "$STORAGE" != "LMDB" ]; then
+            [ -n "${ARCTICDB_REAL_S3_BUCKET:-}" ] || { echo "::error::bucket input is required for storage=${STORAGE}"; exit 1; }
+            export ARCTICDB_PERSISTENT_STORAGE_SHARED_PATH_PREFIX="${WORKER}-${COMMIT:0:8}-a${GITHUB_RUN_ATTEMPT}"
+            # Re-running failed jobs reuses the planned bucket name after collect deleted it; ensure it exists.
+            if ! AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
+                aws s3api head-bucket --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+                --region "${ARCTICDB_REAL_S3_REGION}" --bucket "${ARCTICDB_REAL_S3_BUCKET}" >/dev/null 2>&1; then
+              AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
+                aws s3 mb --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+                --region "${ARCTICDB_REAL_S3_REGION}" "s3://${ARCTICDB_REAL_S3_BUCKET}" || true
+              AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
+                aws s3api head-bucket --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+                --region "${ARCTICDB_REAL_S3_REGION}" --bucket "${ARCTICDB_REAL_S3_BUCKET}" >/dev/null
+            fi
+          fi
+          set +e
+          ./bench_venv/bin/python -m asv run --python=same --show-stderr --durations all --bench="$SUITE" --machine "$WORKER" "${COMMIT}^!"
+          rc=$?
+          set -e
+          mkdir -p artifacts
+          shopt -s nullglob
+          matches=(python/.asv/results/"${WORKER}"/"${COMMIT:0:8}"-*.json)
+          shopt -u nullglob
+          if [ "${#matches[@]}" -ne 1 ]; then
+            echo "::error::Expected 1 result JSON for ${WORKER} at ${COMMIT:0:8}, found ${#matches[@]}."
+            if [ "$rc" -ne 0 ]; then exit "$rc"; else exit 1; fi
+          fi
+          cp "${matches[0]}" "artifacts/${ARTIFACT_NAME}.json"
+          exit "$rc"
+      - name: Stop SeaweedFS
+        if: always()
+        shell: bash -el {0}
+        run: build_tooling/start_seaweed.sh stop
+      - name: Upload worker result
+        uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.artifact.outputs.name != '' }}
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: artifacts/${{ steps.artifact.outputs.name }}.json
+          if-no-files-found: warn
+          overwrite: true
+
+  no_runner:
+    name: no runner for ${{ inputs.worker }}
+    needs: [start]
+    if: "!cancelled() && inputs.runs_on == '' && (needs.start.result != 'success' || needs.start.outputs.label == '')"
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions: {contents: read}
+    steps:
+      - name: Fail lane so it can be retried
+        env:
+          WORKER: ${{ inputs.worker }}
+          START_RESULT: ${{ needs.start.result }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          echo "::error::No EC2 runner arrived for ${WORKER} (start: ${START_RESULT}). Check EC2 for instances tagged RunId=${RUN_ID}."
+          exit 1
+
+  stop:
+    name: stop ${{ inputs.worker }} runner
+    needs: [start, bench]
+    if: ${{ always() && inputs.runs_on == '' && (needs.start.outputs.ec2-instance-id != '' || needs.start.outputs.label != '') }}
+    uses: ./.github/workflows/ec2_runner_jobs.yml
+    secrets: inherit
+    with:
+      job_type: stop
+      label: ${{ needs.start.outputs.label }}
+      ec2-instance-id: ${{ needs.start.outputs.ec2-instance-id }}
