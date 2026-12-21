@@ -453,13 +453,18 @@ def test_prefix():
     return "test_bucket_prefix"
 
 
-@pytest.fixture(scope="function", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
-def s3_and_nfs_storage_bucket(test_prefix, request):
+@pytest.fixture(scope="session", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
+def _s3_and_nfs_storage_factory(test_prefix, request):
     with request.param(
         use_ssl=False, ssl_test_support=False, bucket_versioning=False, default_prefix=test_prefix
     ) as factory:
-        with factory.create_fixture() as bucket:
-            yield bucket
+        yield factory
+
+
+@pytest.fixture(scope="function")
+def s3_and_nfs_storage_bucket(_s3_and_nfs_storage_factory):
+    with _s3_and_nfs_storage_factory.create_fixture() as bucket:
+        yield bucket
 
 
 @pytest.fixture(scope="session")
