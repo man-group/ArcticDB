@@ -1,27 +1,81 @@
 name: 'Setup sccache'
-description: 'Run mozilla-actions/sccache-action with its sccache binary restored from the Actions cache'
+description: 'Select sccache S3 or fork GHA cache backend and run mozilla-actions/sccache-action with cached binary'
 inputs:
   version:
     description: 'sccache version without the leading v, e.g. 0.10.0'
-    required: true
+    required: false
+    default: '0.10.0'
+  aws_access_key:
+    description: 'AWS S3 access key (empty on forks)'
+    required: false
+    default: ''
+  aws_secret_key:
+    description: 'AWS S3 secret key (empty on forks)'
+    required: false
+    default: ''
+  gha_version:
+    description: 'SCCACHE_GHA_VERSION cache-busting value for fork GHA cache fallback'
+    required: false
+    default: '1'
+  install_sccache:
+    description: "Always install sccache via sccache-action (set to 'false' when conda provides sccache)"
+    required: false
+    default: 'true'
 runs:
   using: "composite"
   steps:
+    # Use S3 sccache when both AWS secrets exist; on forks avoid exporting SCCACHE_BUCKET (which overrides SCCACHE_GHA_ENABLED).
+    - name: Select sccache backend
+      id: select
+      shell: bash
+      env:
+        _AWS_KEY: ${{ inputs.aws_access_key }}
+        _AWS_SECRET: ${{ inputs.aws_secret_key }}
+        _GHA_VER: ${{ inputs.gha_version }}
+        _INSTALL: ${{ inputs.install_sccache }}
+      run: |
+        set -eo pipefail
+        case "${_AWS_KEY}${_AWS_SECRET}${_GHA_VER}" in
+          *$'\n'*|*$'\r'*) echo "::error::Newline not allowed in sccache backend inputs"; exit 1 ;;
+        esac
+        if [ -n "$_AWS_KEY" ] && [ -n "$_AWS_SECRET" ]; then
+          printf '%s\n' \
+            "SCCACHE_BUCKET=arcticdb-ci-sccache-bucket" \
+            "SCCACHE_ENDPOINT=http://s3.eu-west-1.amazonaws.com" \
+            "SCCACHE_REGION=eu-west-1" \
+            "SCCACHE_S3_USE_SSL=false" \
+            "AWS_ACCESS_KEY_ID=$_AWS_KEY" \
+            "AWS_SECRET_ACCESS_KEY=$_AWS_SECRET" \
+            >> "$GITHUB_ENV"
+          echo "run_action=${_INSTALL}" >> "$GITHUB_OUTPUT"
+        else
+          printf '%s\n' \
+            "SCCACHE_GHA_ENABLED=true" \
+            "SCCACHE_GHA_VERSION=${_GHA_VER:-1}" \
+            >> "$GITHUB_ENV"
+          echo "run_action=true" >> "$GITHUB_OUTPUT"
+        fi
+
     # The action downloads sccache only when it is missing from the tool cache, and that
     # download intermittently fails with an HTTP 5xx (#3261).
+    # On Conda jobs sccache comes from environment-dev.yml, so sccache-action only runs on forks
+    # (to export GHA cache auth tokens) when install_sccache is 'false'.
     # runner.tool_cache is the host path; in a job container the tool cache is mounted elsewhere.
     - name: Locate tool cache
       id: tool_cache
+      if: steps.select.outputs.run_action == 'true'
       shell: bash
       run: echo "dir=$RUNNER_TOOL_CACHE" | tee -a "$GITHUB_OUTPUT"
 
     - name: sccache binary cache
+      if: steps.select.outputs.run_action == 'true'
       uses: actions/cache@v4
       with:
         path: ${{ steps.tool_cache.outputs.dir }}/sccache/${{ inputs.version }}
         key: sccache-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
 
     - name: Configure sccache
+      if: steps.select.outputs.run_action == 'true'
       uses: mozilla-actions/sccache-action@v0.0.9
       with:
         version: v${{ inputs.version }}
