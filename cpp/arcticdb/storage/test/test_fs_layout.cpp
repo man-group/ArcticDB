@@ -135,7 +135,21 @@ TEST(FsLayoutNames, AtomKeyNameRoundTrips) {
 
 TEST(FsLayoutNames, RoundTripsAwkwardSymbols) {
     for (const char* symbol :
-         {"market/price", "star*name", "tilde~2Fb", "percent%name", ".nfs_symbol", ".tmp_symbol", "a b", "~", "~1A"}) {
+         {"market/price",
+          "star*name",
+          "tilde~2Fb",
+          "percent%name",
+          ".nfs_symbol",
+          ".tmp_symbol",
+          "a b",
+          "~",
+          "~1A",
+          "?",
+          "!",
+          "\\",
+          ":",
+          "\"",
+          "|"}) {
         ASSERT_TRUE(name_round_trips(symbol)) << symbol;
         const std::string encoded_name = fs_layout::key_file_name(VariantKey{test_atom_key(0)});
         for (char c : encoded_name) {
