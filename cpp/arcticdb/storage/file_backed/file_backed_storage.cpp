@@ -562,9 +562,10 @@ auto as_variant_keys(KeyType key_type) {
 
 template<typename Op>
 auto retry_on_estale(Op&& op, size_t max_attempts = 2) {
+    Op&& forwarded_op = std::forward<Op>(op);
     for (size_t i = 0;; ++i) {
         try {
-            return std::forward<Op>(op)();
+            return forwarded_op();
         } catch (const StaleFileDescriptor&) {
             if (i + 1 == max_attempts)
                 throw;
