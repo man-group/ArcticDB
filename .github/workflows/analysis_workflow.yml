@@ -136,7 +136,7 @@ jobs:
   run-asv-check-script:
     name: Executes asv tests checks
     needs: [detect_changes]
-    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.detect_changes.outputs.benchmarks_changed != 'false' }}
     timeout-minutes: 120
     runs-on: ubuntu-latest
     permissions:
@@ -147,15 +147,6 @@ jobs:
       volumes:
         - /:/mnt
     env:
-        # 0 - uses S3 Cache, 1 - uses GHA cache
-        # this way the external PRs can use the GHA cache
-        SCCACHE_GHA_VERSION: ${{secrets.AWS_S3_ACCESS_KEY == null}}
-        SCCACHE_BUCKET: arcticdb-ci-sccache-bucket
-        SCCACHE_ENDPOINT: http://s3.eu-west-1.amazonaws.com
-        SCCACHE_REGION: eu-west-1
-        SCCACHE_S3_USE_SSL: false
-        AWS_ACCESS_KEY_ID: ${{secrets.AWS_S3_ACCESS_KEY}}
-        AWS_SECRET_ACCESS_KEY: ${{secrets.AWS_S3_SECRET_KEY}}
         VCPKG_NUGET_USER: ${{secrets.VCPKG_NUGET_USER || github.repository_owner}}
         VCPKG_NUGET_TOKEN: ${{secrets.VCPKG_NUGET_TOKEN || secrets.GITHUB_TOKEN}}
         VCPKG_MAN_NUGET_USER: ${{secrets.VCPKG_MAN_NUGET_USER}} # For forks to download pre-compiled dependencies from the Man repo
@@ -173,10 +164,13 @@ jobs:
           submodules: recursive
           token: ${{ secrets.ARCTICDB_TEST_PAT }}
 
-      - name: Configure sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Setup sccache
+        uses: ./.github/actions/setup_sccache
         with:
-          disable_annotations: 'true'  # supress noisy report that pollutes the summary page
+          version: "0.10.0"
+          aws_access_key: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws_secret_key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          gha_version: ${{ vars.SCCACHE_GHA_VERSION || '1' }}
                   
       - name: Extra envs
         shell: bash -l {0}
@@ -197,14 +191,10 @@ jobs:
             aws_access_key: "${{ secrets.AWS_S3_ACCESS_KEY }}"
             aws_secret_key: "${{ secrets.AWS_S3_SECRET_KEY }}"
 
-      - name: Free Disk Space (Container)
-        run: |          
-          rm -rf /mnt/usr/local/lib/android 
-          rm -rf /mnt/usr/share/dotnet
-          rm -rf /mnt/usr/local/share/boost
-          rm -rf /mnt/opt/ghc
-          rm -rf /mnt/opt/hostedtoolcache/CodeQL
-          rm -rf /mnt/usr/local/lib/node_modules      
+      - name: Free Disk Space if Low (Container)
+        uses: ./.github/actions/free_disk_space_if_low
+        with:
+          container: "true"
 
       # Workaround for https://github.com/airspeed-velocity/asv/issues/1465
       - name: Setup micromamba
@@ -249,14 +239,14 @@ jobs:
         continue-on-error: true
 
   # ========================= clang-tidy ========================
-  # Not in the required status checks for master (those are can_merge, check_labels and
-  # "All conda jobs completed", all owned by build.yml), so a failure here is visible on
+  # Not in the required status checks for master (those are can_merge and check_labels in
+  # build.yml, and "All conda jobs completed" in build_with_conda.yml), so a failure here is visible on
   # the PR without blocking the merge.
   clang-tidy:
     needs: [detect_changes]
-    # Skipped on master pushes (merges): clang-tidy only runs when a pull request is opened
-    # or updated, on the nightly cron, and on a manual dispatch.
-    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' && github.event_name != 'push' }}
+    # Skipped on master pushes (merges) and pure-Python PRs: clang-tidy only runs when C++ or
+    # build files change on a PR, on the nightly cron, and on a manual dispatch.
+    if: ${{ !cancelled() && needs.detect_changes.outputs.cpp_changed != 'false' && github.event_name != 'push' }}
     uses: ./.github/workflows/clang_tidy.yml
     secrets: inherit
     permissions: {contents: read, security-events: write, packages: write}
