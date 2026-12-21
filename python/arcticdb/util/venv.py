@@ -3,8 +3,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import venv
+from pathlib import Path
 import pandas as pd
 import numpy as np
 from retrying import retry
@@ -26,6 +28,81 @@ class ErrorInVenv(Exception):
 
 def is_running_on_windows():
     return os.name == "nt"
+
+
+_PIP_UV_BYPASS_ENV_VARS = (
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_FIND_LINKS",
+    "PIP_NO_INDEX",
+    "PIP_TRUSTED_HOST",
+    "PIP_CONFIG_FILE",
+    "PIP_CERT",
+    "PIP_CLIENT_CERT",
+    "PIP_PROXY",
+    "PIP_PRE",
+)
+
+
+def _pip_config_home_paths(windows: bool) -> List[Path]:
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return []
+    paths = [home / ".config" / "pip" / "pip.conf", home / ".pip" / "pip.conf"]
+    if windows:
+        paths.append(home / "pip" / "pip.ini")
+    return paths
+
+
+def _custom_pip_config_paths() -> List[Path]:
+    windows = is_running_on_windows()
+    paths = _pip_config_home_paths(windows)
+    env_dirs = [("XDG_CONFIG_HOME", "pip.conf"), ("APPDATA", "pip.ini")]
+    if windows:
+        env_dirs.append(("PROGRAMDATA", "pip.ini"))
+    paths.extend(Path(os.environ[var]) / "pip" / name for var, name in env_dirs if os.environ.get(var))
+    if not windows:
+        xdg_config_dirs = os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg"
+        paths.append(Path("/etc/pip.conf"))
+        paths.extend(Path(d) / "pip" / "pip.conf" for d in xdg_config_dirs.split(os.pathsep) if d)
+        if sys.platform == "darwin":
+            paths.append(Path("/Library/Application Support/pip/pip.conf"))
+    paths.append(Path(sys.prefix) / ("pip.ini" if windows else "pip.conf"))
+    return paths
+
+
+def _has_custom_pip_config() -> bool:
+    if any(os.environ.get(var) for var in _PIP_UV_BYPASS_ENV_VARS):
+        return True
+    return any(path.is_file() for path in _custom_pip_config_paths())
+
+
+def _raise_if_failed(command_desc: str, result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    if result.returncode != 0:
+        error_message = (
+            f"Command '{command_desc}' failed with return code {result.returncode}\n"
+            f"stdout:\n{result.stdout.decode('utf-8', errors='replace')}\n"
+            f"stderr:\n{result.stderr.decode('utf-8', errors='replace')}"
+        )
+        logger.error(error_message)
+        raise ErrorInVenv(error_message)
+    return result
+
+
+def _run_process(
+    command: List[Union[str, os.PathLike]],
+    cwd: Optional[Union[str, os.PathLike]] = None,
+) -> subprocess.CompletedProcess:
+    argv = [os.fspath(part) for part in command]
+    logger.info(f"Executing command: {argv}")
+    result = subprocess.run(
+        argv,
+        cwd=os.fspath(cwd) if cwd is not None else None,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    return _raise_if_failed(" ".join(argv), result)
 
 
 def run_shell_command(
@@ -52,14 +129,7 @@ def run_shell_command(
             stdin=subprocess.DEVNULL,
             env=env,
         )
-    if result.returncode != 0:
-        error_message = (
-            f"Command '{command_string}' failed with return code {result.returncode}\n"
-            f"stdout:\n{result.stdout.decode('utf-8')}\nstderr:\n{result.stderr.decode('utf-8')}"
-        )
-        logger.error(error_message)
-        raise ErrorInVenv(error_message)
-    return result
+    return _raise_if_failed(command_string, result)
 
 
 def get_os_specific_venv_python() -> str:
@@ -74,6 +144,7 @@ class Venv:
         self.path = venv_path
         self.requirements_file = requirements_file
         self.version = version
+        self._uv_disabled = False
 
     def __enter__(self):
         self.init_venv()
@@ -86,6 +157,30 @@ class Venv:
     # installing fails.
     @retry(stop_max_attempt_number=5, wait_exponential_multiplier=1000, wait_exponential_max=10000)
     def init_venv(self):
+        req_path = os.path.abspath(os.fspath(self.requirements_file))
+        uv_bin = None if (self._uv_disabled or _has_custom_pip_config()) else shutil.which("uv")
+        if uv_bin is not None:
+            try:
+                self._init_venv_with_uv(uv_bin, req_path)
+                return
+            except (ErrorInVenv, OSError) as exc:
+                self._uv_disabled = True
+                logger.warning("uv venv setup failed (%s); falling back to stdlib venv + pip", exc)
+        self._init_venv_with_pip(req_path)
+
+    def _init_venv_with_uv(self, uv_bin: str, req_path: str) -> None:
+        venv_path = os.path.abspath(os.fspath(self.path))
+        self.tear_down_venv()
+        parent_dir = os.path.dirname(venv_path)
+        os.makedirs(parent_dir, exist_ok=True)
+        venv_python = os.path.join(venv_path, get_os_specific_venv_python())
+        _run_process([uv_bin, "venv", "--clear", "--python", sys.executable, venv_path], cwd=parent_dir)
+        _run_process(
+            [uv_bin, "pip", "install", "--python", venv_python, "-r", req_path],
+            cwd=venv_path,
+        )
+
+    def _init_venv_with_pip(self, req_path: str) -> None:
         venv.create(self.path, with_pip=True, clear=True)
         command = [
             get_os_specific_venv_python(),
@@ -93,7 +188,7 @@ class Venv:
             "pip",
             "install",
             "-r",
-            self.requirements_file,
+            req_path,
         ]
         run_shell_command(command, self.path)
 
@@ -283,16 +378,18 @@ class CompatLibrary:
         self.create_with_current_version = create_with_current_version
 
     def __enter__(self):
-        for lib_name in self.lib_names:
-            if self.create_with_current_version:
-                ac = Arctic(self.uri)
-                ac.create_library(lib_name)
+        if self.create_with_current_version:
+            ac = Arctic(self.uri)
+            try:
+                for lib_name in self.lib_names:
+                    ac.create_library(lib_name)
+            finally:
                 del ac
-            else:
-                old_ac = self.old_venv.create_arctic(self.uri)
-                old_ac.create_library(lib_name)
+            self.old_ac = self.old_venv.create_arctic(self.uri)
+        else:
+            self.old_ac = self.old_venv.create_arctic(self.uri)
+            self.old_ac.execute([f"ac.create_library({lib_name!r})" for lib_name in self.lib_names])
 
-        self.old_ac = self.old_venv.create_arctic(self.uri)
         self.old_libs = {lib_name: self.old_ac.get_library(lib_name) for lib_name in self.lib_names}
         self.old_lib = self.old_libs[self.lib_names[0]]
         return self
@@ -302,15 +399,17 @@ class CompatLibrary:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         ac = Arctic(self.uri)
-        for lib_name in self.lib_names:
-            try:
-                ac.delete_library(lib_name)
-            except StorageException as e:
-                if self.uri.startswith("lmdb"):
-                    # For lmdb on windows sometimes the venv process keeps a dangling reference to the library for some
-                    # time. Since we use temporary directories for lmdb it's fine to not retry because the temporary
-                    # directory will be cleaned up in the end of the pytest process.
-                    logger.info(f"Failed to delete an lmdb library due to a Storage Exception: {e}")
-                else:
-                    raise
-        del ac
+        try:
+            for lib_name in self.lib_names:
+                try:
+                    ac.delete_library(lib_name)
+                except StorageException as e:
+                    if self.uri.startswith("lmdb"):
+                        # For lmdb on windows sometimes the venv process keeps a dangling reference to the library for some
+                        # time. Since we use temporary directories for lmdb it's fine to not retry because the temporary
+                        # directory will be cleaned up in the end of the pytest process.
+                        logger.info(f"Failed to delete an lmdb library due to a Storage Exception: {e}")
+                    else:
+                        raise
+        finally:
+            del ac
