@@ -433,11 +433,20 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
     assert len(terminated) == 2
 
 
-def test_lmdb_storage_fixture_uri_map_size(tmp_path):
+def test_lmdb_storage_fixture_uri_map_size(tmp_path, lmdb_map_size):
     default_dir = tmp_path / "default"
     default_dir.mkdir()
     with LmdbStorageFixture(default_dir) as fixture:
-        assert fixture.arctic_uri == f"lmdb://{default_dir}?map_size=128MB"
+        assert fixture.arctic_uri == f"lmdb://{default_dir}"
+        assert "?map_size=" not in fixture.arctic_uri
+        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
+        assert adapter._query_params.map_size is None
+
+    assert lmdb_map_size == "128MB"
+    fixture_128mb_dir = tmp_path / "fixture_128mb"
+    fixture_128mb_dir.mkdir()
+    with LmdbStorageFixture(fixture_128mb_dir, map_size=lmdb_map_size) as fixture:
+        assert fixture.arctic_uri == f"lmdb://{fixture_128mb_dir}?map_size=128MB"
         adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
         assert adapter._query_params.map_size == 128_000_000
 
@@ -448,13 +457,6 @@ def test_lmdb_storage_fixture_uri_map_size(tmp_path):
         adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
         assert adapter._query_params.map_size == 1_000_000_000
 
-    unset_dir = tmp_path / "unset"
-    unset_dir.mkdir()
-    with LmdbStorageFixture(unset_dir, map_size=None) as fixture:
-        assert fixture.arctic_uri == f"lmdb://{unset_dir}"
-        adapter = LMDBLibraryAdapter(fixture.arctic_uri, EncodingVersion.V2)
-        assert adapter._query_params.map_size is None
-
 
 def test_arctic_client_lmdb_map_size_100gb_fixture(arctic_client_lmdb_map_size_100gb):
     assert arctic_client_lmdb_map_size_100gb.get_uri().endswith("?map_size=100GB")
@@ -462,7 +464,7 @@ def test_arctic_client_lmdb_map_size_100gb_fixture(arctic_client_lmdb_map_size_1
     assert arctic_client_lmdb_map_size_100gb._library_adapter._query_params.map_size == 100_000_000_000
 
 
-def test_azure_container_close_clients_and_ephemeral_session_helper():
+def test_azure_container_close_clients_closes_both_and_propagates_error():
     container = object.__new__(AzureContainer)
     admin_client = mock.MagicMock()
     admin_client.close.side_effect = RuntimeError("admin close boom")
@@ -477,22 +479,26 @@ def test_azure_container_close_clients_and_ephemeral_session_helper():
     blob_client.close.assert_called_once()
     assert container.client is None
 
+
+def test_azure_container_exit_closes_admin_client_once():
     # cleanup_container + __exit__ must not close _admin_client twice.
     factory = object.__new__(AzuriteStorageFixtureFactory)
     factory.clean_bucket_on_fixture_exit = True
-    container2 = object.__new__(AzureContainer)
-    container2.factory = factory
-    admin2 = mock.MagicMock()
-    client2 = mock.MagicMock()
-    container2._admin_client = admin2
-    container2.client = client2
-    container2.__exit__(None, None, None)
-    admin2.delete_container.assert_called_once_with(timeout=10)
-    admin2.close.assert_called_once()
-    client2.close.assert_called_once()
-    assert container2._admin_client is None
-    assert container2.client is None
+    container = object.__new__(AzureContainer)
+    container.factory = factory
+    admin_client = mock.MagicMock()
+    blob_client = mock.MagicMock()
+    container._admin_client = admin_client
+    container.client = blob_client
+    container.__exit__(None, None, None)
+    admin_client.delete_container.assert_called_once_with(timeout=10)
+    admin_client.close.assert_called_once()
+    blob_client.close.assert_called_once()
+    assert container._admin_client is None
+    assert container.client is None
 
+
+def test_yield_ephemeral_azurite_container_skips_exit_and_closes_clients():
     # _yield_ephemeral_azurite_container skips __exit__/cleanup_container and calls close_clients().
     fake_factory = mock.MagicMock()
     fake_container = mock.MagicMock()

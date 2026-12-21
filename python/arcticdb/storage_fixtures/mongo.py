@@ -136,12 +136,11 @@ class MongoDatabase(StorageFixture):
     def __exit__(self, exc_type, exc_value, traceback):
         try:
             if self.client is not None:
+                # With Mongo, the LibraryManager configuration database is global/reused across fixtures, so must delete
+                # the library definitions while the DB still exists
+                self.slow_cleanup()
                 with handle_cleanup_exception(self, "prefix_mongo_database"):
                     self.client.drop_database("arcticc_" + self.prefix[:-1])
-
-            # With Mongo, the LibraryManager configuration database is global/reused across fixtures, so must delete the
-            # library definitions
-            self.slow_cleanup()
         finally:
             self.close_clients()
 
@@ -200,7 +199,7 @@ class ManagedMongoDBServer(StorageFixtureFactory):
 
     def _shutdown_server(self) -> None:
         # Skip the shutdown command if the test already killed the server: pymongo would wait for server selection.
-        if self._client is None or self._p is None:
+        if self._client is None:
             return
         if self._p.poll() is not None:
             return

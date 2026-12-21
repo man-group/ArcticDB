@@ -241,7 +241,8 @@ class GracefulProcessUtils:
             with lock_ctx:
                 attempt_deadline = time.monotonic() + timeout
                 attempt_port = get_ephemeral_port(exclude=tried_ports) if allocate_ephemeral else port
-                tried_ports.add(attempt_port)
+                if allocate_ephemeral:
+                    tried_ports.add(attempt_port)
                 attempt_url = build_url(attempt_port)
                 p = GracefulProcessUtils.start(build_cmd(attempt_port), **popen_kwargs)
                 if allocate_ephemeral:

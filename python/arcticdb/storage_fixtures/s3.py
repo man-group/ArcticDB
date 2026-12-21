@@ -1000,8 +1000,9 @@ class KeepAliveRequestHandler(WSGIRequestHandler):
 class _NoFqdnThreadedWSGIServer(ThreadedWSGIServer):
     """ThreadedWSGIServer that skips HTTPServer's socket.getfqdn() reverse-DNS lookup during bind.
 
-    Stop-gap alongside KeepAliveRequestHandler while Moto stays on Werkzeug (<4 pinned in setup.cfg);
+    Stop-gap alongside KeepAliveRequestHandler (#3561) while Moto stays on Werkzeug (<4 pinned in setup.cfg);
     verified against BaseWSGIServer.server_bind (TCPServer.server_bind + getfqdn + server_name/port).
+    Replace both classes when moving off Werkzeug's dev server.
     """
 
     def server_bind(self):
@@ -1186,7 +1187,7 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
 
         self.port = port
         self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
-        self._iam_endpoint = f"{self.http_protocol}://{self.host}:{port}"
+        self._iam_endpoint = self.endpoint
 
         wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=60)
         assert is_server_type(
@@ -1210,12 +1211,13 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
                 self._s3_admin = self._boto(service="s3", key=self.default_key)
                 logger.info(f"Moto {self._server_type} STARTED!!! on port {self.port}")
                 return self
-            except BaseException as e:
+            except Exception as e:
                 self._cleanup_server()
-                if not isinstance(e, Exception):
-                    raise
                 last_error = e
                 logger.error(f"Error during startup of Moto {self._server_type}. Trying again. Error: {e}")
+            except BaseException:
+                self._cleanup_server()
+                raise
 
         raise last_error
 

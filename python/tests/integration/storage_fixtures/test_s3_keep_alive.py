@@ -21,6 +21,7 @@ from arcticdb.storage_fixtures.s3 import (
     MotoS3StorageFixtureFactory,
     _NoFqdnThreadedWSGIServer,
     _create_moto_server,
+    is_server_type,
     run_gcp_server,
     run_s3_server,
 )
@@ -350,6 +351,14 @@ def test_mock_server_safe_enter_retries_and_cleans_up_on_exhaustion(monkeypatch,
     assert factory.working_dir is None
 
 
+def test_is_server_type_returns_false_on_connection_error(monkeypatch):
+    def fail_get(*_args, **_kwargs):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "get", fail_get)
+    assert is_server_type("http://127.0.0.1:1/whoami", "S3") is False
+
+
 def test_concurrent_moto_server_starts_get_distinct_ports():
     num_servers = 6
     factories = []
@@ -365,14 +374,8 @@ def test_concurrent_moto_server_starts_get_distinct_ports():
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=num_servers) as pool:
             futures = [pool.submit(start_one) for _ in range(num_servers)]
-            errors = []
             for future in futures:
-                try:
-                    future.result()
-                except BaseException as exc:
-                    errors.append(exc)
-            if errors:
-                raise errors[0]
+                future.result()
 
         ports = [f.port for f in factories]
         assert len(set(ports)) == num_servers, f"Expected {num_servers} distinct ports, got {ports}"

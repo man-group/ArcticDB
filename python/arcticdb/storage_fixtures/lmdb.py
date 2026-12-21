@@ -18,16 +18,16 @@ from .utils import safer_rmtree
 from arcticc.pb2.storage_pb2 import EnvironmentConfigsMap
 from arcticdb.version_store.helper import add_lmdb_library_to_env
 
-# 128 MiB for create_test_cfg; 128MB (decimal) for arctic_uri — keeps Windows LMDB files small
+# 128 MiB for create_test_cfg - needs to be reasonably small else Windows build runs out of disk
 _DEFAULT_MAP_SIZE_MB = 128
 _DEFAULT_CONFIG = MappingProxyType({"map_size": _DEFAULT_MAP_SIZE_MB * (1 << 20)})
 
 
 class LmdbStorageFixture(StorageFixture):
-    def __init__(self, db_dir: Optional[str] = None, map_size: Optional[str] = f"{_DEFAULT_MAP_SIZE_MB}MB"):
+    def __init__(self, db_dir: Optional[str] = None, map_size: Optional[str] = None):
         """Create an LMDB storage fixture.
 
-        Appends ``?map_size=<map_size>`` (default ``?map_size=128MB``) to ``arctic_uri`` unless ``map_size=None``.
+        Appends ``?map_size=<map_size>`` to ``arctic_uri`` when provided; defaults to ``None`` (backend default).
         """
         super().__init__()
         self.db_dir = str(db_dir) if db_dir else mkdtemp(suffix="LmdbStorageFixtureFactory")

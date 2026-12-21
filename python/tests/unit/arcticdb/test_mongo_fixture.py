@@ -194,10 +194,14 @@ def test_mongo_database_exit_releases_native_clients_and_uses_weak_tracking(monk
         lambda self, default_lib_name, **defaults: lambda **kwargs: _FakeNativeVersionStore(),
     )
 
+    exit_order = []
+
     def _fake_slow_cleanup(self, failure_consequence=""):
+        exit_order.append("slow_cleanup")
         # Simulate function-scoped _store_factory teardown clearing libs_from_factory before session exit.
         self.libs_from_factory.clear()
 
+    fake_client.drop_database.side_effect = lambda _name: exit_order.append("drop_database")
     monkeypatch.setattr(StorageFixture, "slow_cleanup", _fake_slow_cleanup)
 
     # Short-lived handles created earlier in the session must not be retained strongly by MongoDatabase.
@@ -221,9 +225,11 @@ def test_mongo_database_exit_releases_native_clients_and_uses_weak_tracking(monk
     # Simulate per-test slow_cleanup removing the store from libs_from_factory while pytest still retains it.
     db.slow_cleanup()
     assert db.libs_from_factory == {}
+    exit_order.clear()
 
     db.__exit__(None, None, None)
 
+    assert exit_order == ["slow_cleanup", "drop_database"]
     fake_client.drop_database.assert_called_once_with("arcticc_Managed0")
     fake_client.close.assert_called_once()
     assert db.client is None
@@ -251,9 +257,32 @@ def test_mongo_database_exit_releases_native_clients_even_if_slow_cleanup_raises
     with pytest.raises(RuntimeError, match="mongo unreachable"):
         db.__exit__(None, None, None)
 
+    fake_client.drop_database.assert_not_called()
+    fake_client.close.assert_called_once()
+    assert db.client is None
     assert retained_ac._library_manager is None
     assert retained_lib.version_store is None
     assert retained_lib._library is None
+
+
+def test_mongo_database_exit_skips_slow_cleanup_when_client_is_none(monkeypatch):
+    fake_client = mock.MagicMock()
+    db = MongoDatabase("mongodb://127.0.0.1:27017", name="ManagedNoClient", client=fake_client)
+    db.client = None
+
+    slow_cleanup = mock.MagicMock()
+    monkeypatch.setattr(db, "slow_cleanup", slow_cleanup)
+
+    db.__exit__(None, None, None)
+
+    slow_cleanup.assert_not_called()
+    fake_client.drop_database.assert_not_called()
+
+
+def test_get_mongo_client_raises_when_pymongo_missing(monkeypatch):
+    monkeypatch.setattr(mongo_mod, "_MongoClient", None)
+    with pytest.raises(ImportError, match="pymongo is required"):
+        mongo_mod.get_mongo_client("mongodb://127.0.0.1:27017")
 
 
 def test_mongo_database_generates_unique_uuid_names_without_listing_databases():
