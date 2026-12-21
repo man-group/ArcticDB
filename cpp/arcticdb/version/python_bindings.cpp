@@ -34,10 +34,17 @@
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/entity/python_bindings_common.hpp>
+#include <arcticdb/pipeline/streaming_read_generator.hpp>
 
 namespace arcticdb::version_store {
 
 static consteval timestamp one_day_in_nanoseconds() { return timestamp(24) * 60 * 60 * 1'000'000'000; }
+
+// Arrow handlers do not use handler data, so pandas handler data serves every output format, including batches and
+// OutputFormat.AUTO reads whose frames differ in format
+static std::shared_ptr<std::any> make_handler_data() {
+    return std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::PANDAS));
+}
 
 template<typename T>
 requires std::integral<T>
@@ -213,7 +220,48 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def(py::init<AtomKey, SegmentInMemory, std::shared_ptr<Segment>>(),
                  py::arg("index_key"),
                  py::arg("index_seg"),
-                 py::arg("column_stats_seg") = nullptr);
+                 py::arg("column_stats_seg") = nullptr)
+            .def("get_layout",
+                 &PreloadedIndexQuery::get_layout,
+                 "Return the stored FrameSlice of each data segment, in index order. "
+                 "Range ends are exclusive. No storage reads are performed.");
+
+    py::class_<StreamingReadGenerator>(version, "StreamingReadGenerator")
+            .def(
+                    "read_result",
+                    [&](StreamingReadGenerator& self) {
+                        auto read_result = [&self]() {
+                            py::gil_scoped_release release_gil;
+                            return self.read_result();
+                        }();
+                        return adapt_read_df(std::move(read_result), nullptr);
+                    },
+                    py::call_guard<SingleThreadMutexHolder>(),
+                    "Fetch the index key level information (norm meta, user meta, etc)"
+            )
+            .def(
+                    "next",
+                    [](StreamingReadGenerator& self) -> py::object {
+                        auto opt_read_result = [&self]() {
+                            py::gil_scoped_release release_gil;
+                            return self.next();
+                        }();
+                        if (!opt_read_result.has_value()) {
+                            return py::none();
+                        }
+                        return py::make_tuple(
+                                std::get<ArrowOutputFrame>(std::move(opt_read_result->frame_data)),
+                                python_util::pb_to_python(opt_read_result->norm_meta)
+                        );
+                    },
+                    py::call_guard<SingleThreadMutexHolder>(),
+                    "Fetch the next row-slice and its normalization metadata, and possibly trigger reading of more "
+                    "from disk"
+            )
+            .def("in_flight_rows",
+                 &StreamingReadGenerator::in_flight_rows,
+                 py::call_guard<SingleThreadMutexHolder>(),
+                 "The number of rows that have started (but not necessarily finished) being read from disk");
 
     py::class_<VersionQuery>(version, "PythonVersionStoreVersionQuery")
             .def(py::init())
@@ -262,6 +310,13 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  py::arg("default_string_format") = ArrowOutputStringFormat::UNSPECIFIED,
                  py::arg("per_column_string_format") = std::unordered_map<std::string, ArrowOutputStringFormat>{});
 
+    py::class_<AutoOutputConfig>(version, "AutoOutputConfig")
+            .def(py::init([](PandasOutputConfig pandas, ArrowOutputConfig arrow) {
+                     return AutoOutputConfig{pandas, std::move(arrow)};
+                 }),
+                 py::arg("pandas"),
+                 py::arg("arrow"));
+
     py::class_<ReadOptions>(version, "PythonVersionStoreReadOptions")
             .def(py::init())
             .def("set_force_strings_to_object", &ReadOptions::set_force_strings_to_object)
@@ -270,13 +325,11 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def("set_incompletes", &ReadOptions::set_incompletes)
             .def("set_set_tz", &ReadOptions::set_set_tz)
             .def("set_output_config", &ReadOptions::set_output_config)
-            .def_property_readonly("incompletes", &ReadOptions::get_incompletes)
-            .def_property_readonly("output_format", &ReadOptions::output_format_for_frame);
+            .def_property_readonly("incompletes", &ReadOptions::get_incompletes);
 
     py::class_<BatchReadOptions>(version, "PythonVersionStoreBatchReadOptions")
             .def(py::init([](bool batch_throw_on_error) { return BatchReadOptions(batch_throw_on_error); }))
             .def("set_read_options", &BatchReadOptions::set_read_options)
-            .def("set_output_format", &BatchReadOptions::set_output_format)
             .def("set_batch_throw_on_error", &BatchReadOptions::set_batch_throw_on_error)
             .def("at", &BatchReadOptions::at);
 
@@ -285,9 +338,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             "read_dataframe_from_file",
             [](StreamId sid, std::string path, std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options
             ) {
-                auto handler_data = std::make_shared<std::any>(
-                        TypeHandlerRegistry::instance()->get_handler_data(read_options.output_format_for_frame())
-                );
+                auto handler_data = make_handler_data();
                 return adapt_read_df(
                         read_dataframe_from_file(sid, path, read_query, read_options, handler_data), handler_data.get()
                 );
@@ -472,11 +523,6 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def_property_readonly("end", &pipelines::RowRange::end)
             .def_property_readonly("diff", &pipelines::RowRange::diff);
 
-    py::class_<pipelines::SignedRowRange, std::shared_ptr<pipelines::SignedRowRange>>(version, "SignedRowRange")
-            .def(py::init([](std::optional<int64_t> start, std::optional<int64_t> end) {
-                return SignedRowRange{start, end};
-            }));
-
     py::class_<pipelines::ColRange, std::shared_ptr<pipelines::ColRange>>(version, "ColRange")
             .def_property_readonly("start", &pipelines::ColRange::start)
             .def_property_readonly("end", &pipelines::ColRange::end)
@@ -545,11 +591,12 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
     py::class_<ReadQuery, std::shared_ptr<ReadQuery>>(version, "PythonVersionStoreReadQuery")
             .def(py::init())
             .def_readwrite("columns", &ReadQuery::columns)
-            .def_readwrite("row_range", &ReadQuery::row_range)
-            .def_readwrite("row_filter", &ReadQuery::row_filter)
+            .def("set_row_range", &ReadQuery::set_row_range)
+            .def("set_index_range", &ReadQuery::set_index_range)
+            .def("post_processing_filter", &ReadQuery::post_processing_filter)
             .def_readonly("needs_post_processing", &ReadQuery::needs_post_processing)
             // Unsurprisingly, pybind11 doesn't understand folly::poly, so use vector of variants here
-            .def("add_clauses", [](ReadQuery& self, std::vector<ClauseVariant> clauses) {
+            .def("add_clauses", [](ReadQuery& self, std::vector<ClauseVariant> clauses, bool streaming) {
                 std::vector<std::shared_ptr<Clause>> _clauses;
                 self.needs_post_processing = false;
                 for (auto&& clause : clauses) {
@@ -558,6 +605,17 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                                 !clause->clause_info().multi_symbol_,
                                 "Multi-symbol clause cannot be used on a single symbol"
                         );
+                        if (streaming) {
+                            user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                                    util::any_of<
+                                            std::remove_cvref_t<decltype(clause)>,
+                                            std::shared_ptr<FilterClause>,
+                                            std::shared_ptr<ProjectClause>,
+                                            std::shared_ptr<RowRangeClause>,
+                                            std::shared_ptr<DateRangeClause>>,
+                                    "read_streaming only supports filter and projection processing operations"
+                            );
+                        }
                         _clauses.emplace_back(std::make_shared<Clause>(*clause));
                     });
                 }
@@ -681,33 +739,33 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Write a dataframe to the store")
             .def("delete_snapshot",
                  &PythonVersionStore::delete_snapshot,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete snapshot from store")
             .def("delete",
                  &PythonVersionStore::delete_all_versions,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete all versions of the given symbol")
             .def("delete_range",
                  &PythonVersionStore::delete_range,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete the date range from the symbol")
             .def("delete_version",
                  &PythonVersionStore::delete_version,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete specific version of the given symbol")
             .def("delete_versions",
                  &PythonVersionStore::delete_versions,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete specific versions of the given symbol")
             .def("batch_delete",
                  &PythonVersionStore::batch_delete,
                  py::arg("stream_ids"),
                  py::arg("version_ids"),
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete specific versions of the given symbols")
             .def("prune_previous_versions",
                  &PythonVersionStore::prune_previous_versions,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete all but the latest version of the given symbol")
             .def("sort_index",
                  &PythonVersionStore::sort_index,
@@ -735,14 +793,14 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Create a new version with new metadata and data from the last version")
             .def("create_column_stats_version",
                  &PythonVersionStore::create_column_stats_version,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Create column stats",
                  py::arg("stream_id"),
                  py::arg("version_query"),
                  py::arg("read_query"))
             .def("drop_column_stats_version",
                  &PythonVersionStore::drop_column_stats_version,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Drop column stats")
             .def(
                     "read_column_stats_version",
@@ -757,18 +815,18 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             )
             .def("get_column_stats_info_version",
                  &PythonVersionStore::get_column_stats_info_version,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Get info about column stats")
             .def("remove_incomplete",
                  &PythonVersionStore::remove_incomplete,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete incomplete segments for a symbol, or the APPEND_DATA keys named by the given stage results")
             .def(
                     "remove_incompletes",
                     [&](PythonVersionStore& v,
                         const std::unordered_set<StreamId>& sids,
                         const std::string& common_prefix) { return v.remove_incompletes(sids, common_prefix); },
-                    py::call_guard<SingleThreadMutexHolder>(),
+                    py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                     "Remove several incomplete segments"
             )
             .def("compact_incomplete",
@@ -815,15 +873,15 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Compact data segments for multiple symbols")
             .def("is_symbol_fragmented",
                  &PythonVersionStore::is_symbol_fragmented,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Check if there are enough small data segments which can be compacted")
             .def("defragment_symbol_data",
                  &PythonVersionStore::defragment_symbol_data,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Compact small data segments into larger data segments")
             .def("get_incomplete_symbols",
                  &PythonVersionStore::get_incomplete_symbols,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Get all the symbols that have incomplete entries")
             .def("get_incomplete_refs",
                  &PythonVersionStore::get_incomplete_refs,
@@ -864,7 +922,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .def("clear",
                  &PythonVersionStore::clear,
                  py::arg("continue_on_error") = true,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Delete everything. Don't use this unless you want to delete everything")
             .def("empty",
                  &PythonVersionStore::empty,
@@ -918,10 +976,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         const VersionQuery& version_query,
                         const std::shared_ptr<ReadQuery>& read_query,
                         const ReadOptions& read_options) {
-                        auto handler_data =
-                                std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(
-                                        read_options.output_format_for_frame()
-                                ));
+                        auto handler_data = make_handler_data();
                         return adapt_read_df(
                                 v.read_dataframe_version(sid, version_query, read_query, read_options, handler_data),
                                 handler_data.get()
@@ -929,6 +984,26 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                     },
                     py::call_guard<SingleThreadMutexHolder>(),
                     "Read the specified version of the dataframe from the store"
+            )
+            .def(
+                    "_read_streaming",
+                    [&](PythonVersionStore& v,
+                        const StreamId& stream_id,
+                        const VersionQuery& version_query,
+                        const std::shared_ptr<ReadQuery>& read_query,
+                        const ReadOptions& read_options,
+                        std::optional<uint64_t>
+                                prefetch_rows) {
+                        // Streaming reads only output Arrow
+                        auto handler_data = std::make_shared<std::any>(
+                                TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::ARROW)
+                        );
+                        return v.read_streaming(
+                                stream_id, version_query, read_query, read_options, prefetch_rows, handler_data
+                        );
+                    },
+                    py::call_guard<SingleThreadMutexHolder>(),
+                    "Create a generator for reading the specific symbol-version pair one row-slice at a time"
             )
             .def("_read_modify_write",
                  &PythonVersionStore::read_modify_write,
@@ -948,37 +1023,37 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             )
             .def("get_update_time",
                  &PythonVersionStore::get_update_time,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Get the most recent update time for the stream ids")
             .def("get_update_times",
                  &PythonVersionStore::get_update_times,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Get the most recent update time for a list of stream ids")
             .def("scan_object_sizes",
                  &PythonVersionStore::scan_object_sizes,
                  py::arg("on_failure") = OnScanFailure::Raise,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Scan the compressed sizes of all objects in the library. With on_failure=OnScanFailure.SKIP, a "
                  "key type that cannot be listed is left out of the result rather than failing the whole scan.")
             .def("scan_object_sizes_by_stream",
                  &PythonVersionStore::scan_object_sizes_by_stream,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Scan the compressed sizes of all objects in the library, grouped by stream ID and KeyType.")
             .def("scan_object_sizes_for_stream",
                  &PythonVersionStore::scan_object_sizes_for_stream,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Scan the compressed sizes of the given symbol.")
             .def("find_version",
                  &PythonVersionStore::get_version_to_read,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Check if a specific stream has been written to previously")
             .def("list_streams",
                  &PythonVersionStore::list_streams,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "List all the stream ids that have been written")
             .def("compact_symbol_list",
                  &PythonVersionStore::compact_symbol_list,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Compacts the symbol list cache into a single key in the storage")
             .def("read_metadata",
                  &PythonVersionStore::read_metadata,
@@ -993,24 +1068,23 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  py::arg("stream_id"),
                  py::arg("version_query"),
                  py::arg("include_index_segment") = false,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Get back the descriptor for a symbol.")
             .def("batch_read_descriptor",
                  &PythonVersionStore::batch_read_descriptor,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Get back the descriptor of a list of symbols.")
             .def(
                     "restore_version",
-                    [&](PythonVersionStore& v,
-                        StreamId sid,
-                        const VersionQuery& version_query,
-                        const ReadOptions& read_options) {
-                        auto [vit, tsd] = v.restore_version(sid, version_query);
+                    [&](PythonVersionStore& v, const StreamId& sid, const VersionQuery& version_query) {
+                        auto [vit, tsd] = [&] {
+                            py::gil_scoped_release release_gil;
+                            return v.restore_version(sid, version_query);
+                        }();
                         const auto& tsd_proto = tsd.proto();
                         ReadResult res{
                                 vit,
                                 PandasOutputFrame{SegmentInMemory{tsd.as_stream_descriptor()}},
-                                read_options.output_format_for_frame(),
                                 tsd_proto.normalization(),
                                 tsd_proto.user_meta(),
                                 tsd_proto.multi_key_meta(),
@@ -1040,7 +1114,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                  "Delete all ref keys of type SYMBOL_LIST.")
             .def("reload_symbol_list",
                  &PythonVersionStore::reload_symbol_list,
-                 py::call_guard<SingleThreadMutexHolder>(),
+                 py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                  "Regenerate symbol list for library.")
             .def("write_partitioned_dataframe",
                  &PythonVersionStore::write_partitioned_dataframe,
@@ -1066,9 +1140,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                         const std::vector<VersionQuery>& version_queries,
                         std::vector<std::shared_ptr<ReadQuery>>& read_queries,
                         const BatchReadOptions& batch_read_options) {
-                        auto handler_data = std::make_shared<std::any>(
-                                TypeHandlerRegistry::instance()->get_handler_data(batch_read_options.output_format())
-                        );
+                        auto handler_data = make_handler_data();
                         return python_util::adapt_read_dfs(
                                 v.batch_read(
                                         stream_ids, version_queries, read_queries, batch_read_options, handler_data
@@ -1113,10 +1185,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                                 );
                             });
                         }
-                        const OutputFormat output_format = read_options.output_format_for_frame();
-                        auto handler_data = std::make_shared<std::any>(
-                                TypeHandlerRegistry::instance()->get_handler_data(output_format)
-                        );
+                        auto handler_data = make_handler_data();
                         return adapt_read_df(
                                 v.batch_read_and_join(
                                         std::make_shared<std::vector<StreamId>>(std::move(stream_ids)),
@@ -1156,9 +1225,11 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                     "batch_restore_version",
                     [&](PythonVersionStore& v,
                         const std::vector<StreamId>& ids,
-                        const std::vector<VersionQuery>& version_queries,
-                        const ReadOptions& read_options) {
-                        auto results = v.batch_restore_version(ids, version_queries);
+                        const std::vector<VersionQuery>& version_queries) {
+                        auto results = [&] {
+                            py::gil_scoped_release release_gil;
+                            return v.batch_restore_version(ids, version_queries);
+                        }();
                         std::vector<std::variant<ReadResult, DataError>> output;
                         output.reserve(results.size());
                         for (auto& [vit, tsd] : results) {
@@ -1166,7 +1237,6 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                             ReadResult res{
                                     vit,
                                     PandasOutputFrame{SegmentInMemory{tsd.as_stream_descriptor()}},
-                                    read_options.output_format_for_frame(),
                                     tsd_proto.normalization(),
                                     tsd_proto.user_meta(),
                                     tsd_proto.multi_key_meta(),
@@ -1187,7 +1257,7 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
                        const std::optional<SnapshotId>& snap_id,
                        bool latest_only,
                        bool skip_snapshots) { return v.list_versions(s_id, snap_id, latest_only, skip_snapshots); },
-                    py::call_guard<SingleThreadMutexHolder>(),
+                    py::call_guard<SingleThreadMutexHolder, py::gil_scoped_release>(),
                     "List all the version ids for this store."
             )
             .def("_compact_version_map",

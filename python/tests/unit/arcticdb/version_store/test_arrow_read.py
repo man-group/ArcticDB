@@ -250,7 +250,6 @@ def test_datetime_col_with_nats_and_sparse(lmdb_version_store_arrow):
     # sparse data, we write the sentinel as a valid (non-null) timestamp value.
     # On read, the handler must detect both sparse gaps AND NaT sentinels as nulls.
     lib = lmdb_version_store_arrow
-    lib.set_output_format(OutputFormat.PYARROW)
     nat_sentinel = np.iinfo(np.int64).min
     timestamps = pa.array(
         [pd.Timestamp("2025-01-01").value, nat_sentinel, None, nat_sentinel, pd.Timestamp("2025-01-02").value, None],
@@ -1446,3 +1445,64 @@ def test_arrow_written_1d_data_get_info(in_memory_version_store_arrow, timeserie
     else:
         assert np.isnat(info["date_range"][0]) and np.isnat(info["date_range"][1])
     assert info["sorted"] == ("ASCENDING" if timeseries else "UNKNOWN")
+
+
+def test_binary_op_trailing_nulls_mixed_types(in_memory_version_store_arrow):
+    """Regression test. This used to crash due to the type mismatch between c0 and c1."""
+    lib = in_memory_version_store_arrow
+    sym = "sym_0"
+    table = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([1, 2], pa.uint8()),
+            "c1": pa.array([3, None], pa.uint16()),
+        }
+    )
+    lib.write(sym, table, index_column=True)
+
+    q = QueryBuilder()
+    q = q.apply("new_column", q["c0"] * (q["c0"] * q["c1"]))
+    result = lib.read(sym, query_builder=q).data
+    expected = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([1, 2], pa.uint8()),
+            "c1": pa.array([3, None], pa.uint16()),
+            "new_column": pa.array([3, None], pa.uint64()),
+        }
+    )
+    assert_frame_equal_with_arrow(result, expected)
+
+
+def test_binary_op_trailing_nulls_no_swapped_operands(in_memory_version_store_arrow):
+    """
+    Regression test. Nullable columns which only have trailing null values are interpreted as dense but
+    with shorter row count. In a querybuilder expression, a binary operation between a dense and
+    sparse column can then be computed as a binary operation over two dense columns with
+    mismatched lengths.
+    In an earlier version, the C++ implementation ended up computing (b OP a) instead of (a OP b)
+    by incident.
+    """
+    lib = in_memory_version_store_arrow
+    sym = "sym_0"
+    table = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([10.0, 20.0], pa.float64()),
+            "c1": pa.array([3, None], pa.uint16()),
+        }
+    )
+    lib.write(sym, table, index_column=True)
+
+    q = QueryBuilder()
+    q = q.apply("new_column", q["c0"] - (q["c0"] * q["c1"]))
+    result = lib.read(sym, query_builder=q).data
+    expected = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([10.0, 20.0], pa.float64()),
+            "c1": pa.array([3, None], pa.uint16()),
+            "new_column": pa.array([-20.0, None]),
+        }
+    )
+    assert_frame_equal_with_arrow(result, expected)

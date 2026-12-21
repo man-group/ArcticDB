@@ -9,12 +9,12 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
+#include <arcticdb/processing/clause_resample.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;

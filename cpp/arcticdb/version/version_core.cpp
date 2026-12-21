@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/arrow/arrow_schema_utils.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
@@ -39,8 +40,9 @@
 #include <arcticdb/version/version_utils.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 #include <arcticdb/util/format_date.hpp>
-#include <atomic>
+#include <arcticdb/processing/clause_merge_update.hpp>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -297,14 +299,14 @@ using IntersectingSegments = std::tuple<std::vector<SliceAndKey>, std::vector<Sl
     return collectAll(
                    collectAll(maybe_intersect_before_fut)
                            .via(&async::io_executor())
-                           .thenValueInline([store](auto&& maybe_intersect_before) {
+                           .thenValueInline([store](std::vector<folly::Try<SliceAndKey>>&& maybe_intersect_before) {
                                return rollback_slices_on_quota_exceeded(
                                        std::move(maybe_intersect_before), std::static_pointer_cast<StreamSink>(store)
                                );
                            }),
                    collectAll(maybe_intersect_after_fut)
                            .via(&async::io_executor())
-                           .thenValueInline([store](auto&& maybe_intersect_after) {
+                           .thenValueInline([store](std::vector<folly::Try<SliceAndKey>>&& maybe_intersect_after) {
                                return rollback_slices_on_quota_exceeded(
                                        std::move(maybe_intersect_after), std::static_pointer_cast<StreamSink>(store)
                                );
@@ -974,6 +976,23 @@ std::vector<SliceAndMergeInfo> gather_slices_and_infos_for_merge_update_index_co
     return total_slices_and_infos;
 }
 
+void add_index_columns_to_query(const ReadQuery& read_query, const FrameSchema& schema) {
+    if (read_query.columns.has_value()) {
+        auto index_columns = stream::get_index_columns_from_descriptor(schema);
+        if (index_columns.empty())
+            return;
+
+        std::vector<std::string> index_columns_to_add;
+        for (const auto& index_column : index_columns) {
+            if (ranges::find(*read_query.columns, index_column) == std::end(*read_query.columns))
+                index_columns_to_add.emplace_back(index_column);
+        }
+        read_query.columns->insert(
+                std::begin(*read_query.columns), std::begin(index_columns_to_add), std::end(index_columns_to_add)
+        );
+    }
+}
+
 } // namespace
 
 VersionedItem delete_range_impl(
@@ -982,8 +1001,8 @@ VersionedItem delete_range_impl(
 ) {
 
     util::check(update_info.previous_index_key_.has_value(), "Cannot delete from non-existent symbol {}", stream_id);
-    util::check(std::holds_alternative<IndexRange>(query.row_filter), "Delete range requires index range argument");
-    const auto& index_range = std::get<IndexRange>(query.row_filter);
+    util::check(query.row_filter.has_value(), "Delete range requires index range argument");
+    const auto& index_range = *query.row_filter;
     ARCTICDB_DEBUG(
             log::version(),
             "Delete range in versioned dataframe for stream_id: {} , version_id = {}",
@@ -1000,19 +1019,13 @@ VersionedItem delete_range_impl(
             "Delete in range will not work as expected with a non-timeseries index"
     );
 
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries = build_update_query_filters<index::IndexSegmentReader>(
+    std::vector<FilterQuery> queries = build_update_query_filters(
             query.row_filter, index, index_range, dynamic_schema, index_segment_reader.bucketize_dynamic()
     );
     auto combined = combine_filter_functions(queries);
     auto affected_keys = filter_index(index_segment_reader, std::move(combined));
     std::vector<SliceAndKey> unaffected_keys;
-    std::set_difference(
-            std::begin(index_segment_reader),
-            std::end(index_segment_reader),
-            std::begin(affected_keys),
-            std::end(affected_keys),
-            std::back_inserter(unaffected_keys)
-    );
+    std::ranges::set_difference(index_segment_reader, affected_keys, std::back_inserter(unaffected_keys));
 
     auto [intersect_before, intersect_after] = async_intersecting_segments(
                                                        std::make_shared<std::vector<SliceAndKey>>(affected_keys),
@@ -1023,20 +1036,16 @@ VersionedItem delete_range_impl(
     )
                                                        .get();
 
-    auto orig_filter_range = std::holds_alternative<std::monostate>(query.row_filter)
-                                     ? get_query_index_range(index, index_range)
-                                     : query.row_filter;
-
     size_t row_count = 0;
     const std::array<std::vector<SliceAndKey>, 5> groups{
-            strictly_before(orig_filter_range, unaffected_keys),
+            strictly_before(index_range, unaffected_keys),
             std::move(intersect_before),
             std::move(intersect_after),
-            strictly_after(orig_filter_range, unaffected_keys)
+            strictly_after(index_range, unaffected_keys)
     };
     auto flattened_slice_and_keys = flatten_and_fix_rows(groups, row_count);
 
-    std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
+    std::ranges::sort(flattened_slice_and_keys);
     auto version_key_fut = util::variant_match(
             index,
             [&index_segment_reader, &flattened_slice_and_keys, &stream_id, &update_info, &store, &row_count](auto idx) {
@@ -1063,38 +1072,33 @@ struct UpdateRanges {
 };
 
 static UpdateRanges compute_update_ranges(
-        const FilterRange& row_filter, const InputFrame& update_frame, std::span<SliceAndKey> update_slice_and_keys
+        const std::optional<IndexRange>& row_filter, const InputFrame& update_frame,
+        std::span<SliceAndKey> update_slice_and_keys
 ) {
-    return util::variant_match(
-            row_filter,
-            [&](std::monostate) -> UpdateRanges {
-                util::check(
-                        std::holds_alternative<TimeseriesIndex>(update_frame.index),
-                        "Update with row count index is not permitted"
-                );
-                if (update_slice_and_keys.empty()) {
-                    // If there are no new keys, then we can't intersect with the existing data.
-                    return UpdateRanges{{}, {}, update_frame.index_range};
-                }
-                return UpdateRanges{
-                        update_slice_and_keys.front().key().index_range(),
-                        update_slice_and_keys.back().key().index_range(),
-                        update_frame.index_range
-                };
-            },
-            [&](const IndexRange& idx_range) { return UpdateRanges{idx_range, idx_range, idx_range}; },
-            [](const RowRange&) -> UpdateRanges {
-                util::raise_rte("Unexpected row_range in update query");
-                return {};
-            }
-    );
+    if (row_filter.has_value()) {
+        return UpdateRanges{*row_filter, *row_filter, *row_filter};
+    } else {
+        util::check(
+                std::holds_alternative<TimeseriesIndex>(update_frame.index),
+                "Update with row count index is not permitted"
+        );
+        if (update_slice_and_keys.empty()) {
+            // If there are no new keys, then we can't intersect with the existing data.
+            return UpdateRanges{{}, {}, update_frame.index_range};
+        }
+        return UpdateRanges{
+                update_slice_and_keys.front().key().index_range(),
+                update_slice_and_keys.back().key().index_range(),
+                update_frame.index_range
+        };
+    }
 }
 
 static std::shared_ptr<std::vector<SliceAndKey>> get_keys_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, const InputFrame& frame, const UpdateQuery& query,
         bool dynamic_schema
 ) {
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries = build_update_query_filters<index::IndexSegmentReader>(
+    std::vector<FilterQuery> queries = build_update_query_filters(
             query.row_filter, frame.index, frame.index_range, dynamic_schema, index_segment_reader.bucketize_dynamic()
     );
     return std::make_shared<std::vector<SliceAndKey>>(
@@ -1106,13 +1110,7 @@ static std::vector<SliceAndKey> get_keys_not_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, std::span<const SliceAndKey> affected_keys
 ) {
     std::vector<SliceAndKey> unaffected_keys;
-    std::set_difference(
-            index_segment_reader.begin(),
-            index_segment_reader.end(),
-            affected_keys.begin(),
-            affected_keys.end(),
-            std::back_inserter(unaffected_keys)
-    );
+    std::ranges::set_difference(index_segment_reader, affected_keys, std::back_inserter(unaffected_keys));
     return unaffected_keys;
 }
 
@@ -1139,7 +1137,7 @@ static std::pair<std::vector<SliceAndKey>, size_t> get_slice_and_keys_for_update
             affected_keys.size(),
             flattened_slice_and_keys.size()
     );
-    std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
+    std::ranges::sort(flattened_slice_and_keys);
     return {flattened_slice_and_keys, row_count};
 }
 
@@ -1173,7 +1171,7 @@ folly::Future<AtomKey> async_update_impl(
                                     dynamic_schema,
                                     index_segment_reader = std::move(index_segment_reader),
                                     tsd = std::move(tsd)](std::vector<SliceAndKey>&& new_slice_and_keys) mutable {
-                            std::sort(std::begin(new_slice_and_keys), std::end(new_slice_and_keys));
+                            std::ranges::sort(new_slice_and_keys);
                             auto affected_keys =
                                     get_keys_affected_by_update(index_segment_reader, *frame, query, dynamic_schema);
                             auto unaffected_keys =
@@ -1603,23 +1601,6 @@ static folly::Future<std::vector<SliceAndKey>> read_process_and_collect(
             });
 }
 
-static void add_index_columns_to_query(const ReadQuery& read_query, const FrameSchema& schema) {
-    if (read_query.columns.has_value()) {
-        auto index_columns = stream::get_index_columns_from_descriptor(schema);
-        if (index_columns.empty())
-            return;
-
-        std::vector<std::string> index_columns_to_add;
-        for (const auto& index_column : index_columns) {
-            if (ranges::find(*read_query.columns, index_column) == std::end(*read_query.columns))
-                index_columns_to_add.emplace_back(index_column);
-        }
-        read_query.columns->insert(
-                std::begin(*read_query.columns), std::begin(index_columns_to_add), std::end(index_columns_to_add)
-        );
-    }
-}
-
 void add_index_columns_to_query(const ReadQuery& read_query, const TimeseriesDescriptor& desc) {
     return add_index_columns_to_query(read_query, schema_from_tsd(desc));
 }
@@ -1671,9 +1652,7 @@ static void check_can_perform_processing(
         check_multi_key_is_not_index_only(*pipeline_context, read_query);
     }
 
-    const bool is_query_empty =
-            (!read_query.columns && !read_query.row_range &&
-             std::holds_alternative<std::monostate>(read_query.row_filter) && read_query.clauses_.empty());
+    const bool is_query_empty = (!read_query.columns && !read_query.has_row_filtering() && read_query.clauses_.empty());
     const bool is_pickled = pipeline_context->has_normalization() && pipeline_context->is_pickled();
     const bool is_numpy_array = pipeline_context->has_normalization() && pipeline_context->is_numpy_array();
     // We do not support processing over numpy arrays in general, but compact_data (either directly, or via the
@@ -1704,13 +1683,13 @@ static void check_can_perform_processing(
     if (pipeline_context->has_on_disk_descriptor()) {
         schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
                 pipeline_context->on_disk_descriptor().index().type() == IndexDescriptor::Type::TIMESTAMP ||
-                        !std::holds_alternative<IndexRange>(read_query.row_filter),
+                        !read_query.index_range.has_value(),
                 "Cannot apply date range filter to symbol with non-timestamp index"
         );
         const auto sorted_value = pipeline_context->on_disk_descriptor().sorted();
         sorting::check<ErrorCode::E_UNSORTED_DATA>(
                 sorted_value == SortedValue::UNKNOWN || sorted_value == SortedValue::ASCENDING ||
-                        !std::holds_alternative<IndexRange>(read_query.row_filter),
+                        !read_query.index_range.has_value(),
                 "When filtering data using date_range, the symbol must be sorted in ascending order. ArcticDB believes "
                 "it is not sorted in ascending order and cannot therefore filter the data using date_range."
         );
@@ -1733,14 +1712,13 @@ static void read_indexed_keys_to_pipeline(
     add_index_columns_to_query(read_query, index_segment_reader.tsd());
 
     const auto& tsd = index_segment_reader.tsd();
-    read_query.convert_to_positive_row_filter(static_cast<int64_t>(tsd.total_rows()));
+    read_query.convert_to_unsigned_row_range(static_cast<int64_t>(tsd.total_rows()));
     const bool bucketize_dynamic = index_segment_reader.bucketize_dynamic();
     pipeline_context->set_on_disk_descriptor(tsd.as_stream_descriptor());
 
     const bool dynamic_schema = opt_false(read_options.dynamic_schema());
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, dynamic_schema, bucketize_dynamic
-    );
+    auto queries =
+            get_column_bitset_and_query_functions(read_query, pipeline_context, dynamic_schema, bucketize_dynamic);
 
     if (index_information.column_stats_.has_value()) {
         auto& [data, query_metadata] = *index_information.column_stats_;
@@ -1792,7 +1770,7 @@ static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
         incompletes = get_incomplete(
                 store,
                 pipeline_context->stream_id_,
-                read_query.row_filter,
+                read_query.index_range,
                 pipeline_context->last_row(),
                 flags.via_iteration,
                 false
@@ -2304,8 +2282,7 @@ void create_column_stats_impl(
 ) {
     using namespace arcticdb::pipelines;
     auto column_stats_key = index_key_to_column_stats_key(versioned_item.key_);
-    const bool range_given =
-            read_query->row_range.has_value() || !std::holds_alternative<std::monostate>(read_query->row_filter);
+    const bool range_given = read_query->has_row_filtering();
 
     auto index_future = store->read(versioned_item.key_);
     std::optional<folly::Try<std::pair<VariantKey, SegmentInMemory>>> column_stats_try;
@@ -2338,8 +2315,7 @@ void create_column_stats_impl(
             "Cannot create column stats on pickled data"
     );
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-            !std::holds_alternative<IndexRange>(read_query->row_filter) ||
-                    tsd.index().type() == IndexDescriptor::Type::TIMESTAMP,
+            !read_query->index_range.has_value() || tsd.index().type() == IndexDescriptor::Type::TIMESTAMP,
             "date_range is only supported for timestamp-indexed symbols when creating column stats"
     );
 
@@ -2920,11 +2896,11 @@ PredefragmentationInfo get_pre_defragmentation_info(
         }
         ++segment_idx;
         if (compaction_start_info && slice.row_range.start() < compaction_start_info->first) {
-            auto start_point = std::lower_bound(
-                    first_col_segment_idx.begin(),
-                    first_col_segment_idx.end(),
+            auto start_point = std::ranges::lower_bound(
+                    first_col_segment_idx,
                     slice.row_range.start(),
-                    [](auto lhs, auto rhs) { return lhs.first < rhs; }
+                    std::less{},
+                    &decltype(first_col_segment_idx)::value_type::first
             );
             if (start_point != first_col_segment_idx.end())
                 compaction_start_info = *start_point;
@@ -3020,7 +2996,7 @@ VersionedItem defragment_symbol_data_impl(
     );
 }
 
-static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
+folly::Future<std::shared_ptr<IndexInformation>> fetch_index_and_column_stats(
         const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadQuery& read_query
 ) {
     auto index_future = store->read(versioned_item.key_);
@@ -3042,7 +3018,7 @@ static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
 
     return folly::collectAll(std::move(index_future), std::move(column_stats_future))
             .via(&async::io_executor())
-            .thenValue([vi = versioned_item](auto&& results) -> VersionIdentifier {
+            .thenValue([vi = versioned_item](auto&& results) -> std::shared_ptr<IndexInformation> {
                 auto& [index_try, column_stats_try] = results;
 
                 if (index_try.hasException()) {
@@ -3107,10 +3083,8 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
     }
 
     if (read_options.get_incompletes()) {
-        util::check(
-                std::holds_alternative<IndexRange>(read_query.row_filter), "Streaming read requires date range filter"
-        );
-        const auto& query_range = std::get<IndexRange>(read_query.row_filter);
+        util::check(read_query.index_range.has_value(), "Streaming read requires date range filter");
+        const auto& query_range = *read_query.index_range;
         const auto existing_range = pipeline_context->index_range();
         if (!existing_range.specified_ || query_range.end_ > existing_range.end_) {
             const ReadIncompletesFlags read_incompletes_flags{
@@ -3160,20 +3134,22 @@ static VersionedItem generate_result_versioned_item(const VersionIdentifier& ver
 ReadOptions modify_read_options_from_norm_meta(
         const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
 ) {
-    // TODO: Handle ndarray data when requesting ARROW output
-    if (norm_meta.has_np() && read_options.output_format_for_frame() == OutputFormat::PANDAS) {
-        // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as
-        // object
-        auto modified_read_options = read_options.clone();
-        modified_read_options.set_output_config(PandasOutputConfig{PandasStringFormat::OBJECT});
-        return modified_read_options;
-    } else if (read_options.output_format_for_frame() == OutputFormat::ARROW) {
-        auto modified_read_options = read_options.clone();
-        modify_arrow_output_config_from_norm_meta(norm_meta, modified_read_options.arrow_output_config());
-        return modified_read_options;
+    if (std::holds_alternative<PandasOutputConfig>(read_options.output_config()) && !norm_meta.has_np()) {
+        // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
+        return read_options;
     }
-    // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
-    return read_options;
+    // A copy, so that resolving it doesn't change the caller's ReadOptions
+    auto output_config = read_options.output_config_for_frame(norm_meta);
+    if (auto* arrow_output_config = std::get_if<ArrowOutputConfig>(&output_config)) {
+        modify_arrow_output_config_from_norm_meta(norm_meta, *arrow_output_config);
+    } else if (norm_meta.has_np()) {
+        // TODO: Handle ndarray data when requesting ARROW output
+        // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as object
+        output_config = PandasOutputConfig{PandasStringFormat::OBJECT};
+    }
+    auto modified_read_options = read_options.clone();
+    modified_read_options.set_output_config(std::move(output_config));
+    return modified_read_options;
 }
 
 static ReadOptions modify_read_options_from_norm_meta(const PipelineContext& context, const ReadOptions& read_options) {
@@ -3473,72 +3449,78 @@ folly::Future<CompactDataInfo> compact_data_explain_plan_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, uint64_t rows_per_segment
 ) {
     return read_index_key_without_column_stats(store, *update_info.previous_index_key_)
-            .thenValueInline([store, update_info, rows_per_segment](auto&& index_information) -> CompactDataInfo {
-                VersionIdentifier resolved_version = std::make_shared<IndexInformation>(std::move(index_information));
-                ReadQuery read_query;
-                auto pipeline_context = setup_pipeline_context(store, std::move(resolved_version), read_query, {});
-                auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
-                if (ranges_and_keys.empty()) {
-                    return {{},
-                            {},
-                            update_info.previous_index_key_->version_id(),
-                            update_info.previous_index_key_->version_id()};
-                }
-                // Extract the unique row ranges
-                std::set<RowRange> row_ranges;
-                std::vector<uint64_t> row_slices_before;
-                for (const auto& range_and_key : ranges_and_keys) {
-                    const auto& row_range = range_and_key.row_range();
-                    if (row_ranges.insert(row_range).second) {
-                        if (row_slices_before.empty()) {
-                            util::check(
-                                    row_range.first == 0,
-                                    "Unexpected non-zero first row-range entry {}",
-                                    row_range.first
-                            );
-                            row_slices_before.emplace_back(0);
+            .thenValueInline(
+                    [store, update_info, rows_per_segment](IndexInformation&& index_information) -> CompactDataInfo {
+                        VersionIdentifier resolved_version =
+                                std::make_shared<IndexInformation>(std::move(index_information));
+                        ReadQuery read_query;
+                        auto pipeline_context =
+                                setup_pipeline_context(store, std::move(resolved_version), read_query, {});
+                        auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
+                        if (ranges_and_keys.empty()) {
+                            return {{},
+                                    {},
+                                    update_info.previous_index_key_->version_id(),
+                                    update_info.previous_index_key_->version_id()};
+                        }
+                        // Extract the unique row ranges
+                        std::set<RowRange> row_ranges;
+                        std::vector<uint64_t> row_slices_before;
+                        for (const auto& range_and_key : ranges_and_keys) {
+                            const auto& row_range = range_and_key.row_range();
+                            if (row_ranges.insert(row_range).second) {
+                                if (row_slices_before.empty()) {
+                                    util::check(
+                                            row_range.first == 0,
+                                            "Unexpected non-zero first row-range entry {}",
+                                            row_range.first
+                                    );
+                                    row_slices_before.emplace_back(0);
+                                } else {
+                                    util::check(
+                                            row_range.first == row_slices_before.back(),
+                                            "Unexpected mismatch between row ranges {} != {}",
+                                            row_range.first,
+                                            row_slices_before.back()
+                                    );
+                                }
+                                row_slices_before.emplace_back(row_range.second);
+                            }
+                        }
+                        CompactDataClause clause{rows_per_segment};
+                        std::vector<uint64_t> row_slices_after;
+                        VersionId version_id_after;
+                        // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction
+                        // will be a no-op
+                        if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
+                            (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
+                            version_id_after = update_info.previous_index_key_->version_id();
+                            row_slices_after = row_slices_before;
                         } else {
-                            util::check(
-                                    row_range.first == row_slices_before.back(),
-                                    "Unexpected mismatch between row ranges {} != {}",
-                                    row_range.first,
-                                    row_slices_before.back()
-                            );
+                            version_id_after = update_info.next_version_id_;
+                            auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
+                            row_slices_after.emplace_back(0);
+                            for (const auto& row_range : processing_row_ranges) {
+                                ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
+                                for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
+                                    row_slices_after.emplace_back(
+                                            row_slices_after.back() + reslicing_info.rows_in_slice(idx)
+                                    );
+                                }
+                            }
                         }
-                        row_slices_before.emplace_back(row_range.second);
+                        util::check(
+                                row_slices_before.back() == row_slices_after.back(),
+                                "Mismatching row counts in compact_data_explain_plan {} != {}",
+                                row_slices_before.back(),
+                                row_slices_after.back()
+                        );
+                        return {std::move(row_slices_before),
+                                std::move(row_slices_after),
+                                update_info.previous_index_key_->version_id(),
+                                version_id_after};
                     }
-                }
-                CompactDataClause clause{rows_per_segment};
-                std::vector<uint64_t> row_slices_after;
-                VersionId version_id_after;
-                // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction will be a
-                // no-op
-                if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
-                    (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
-                    version_id_after = update_info.previous_index_key_->version_id();
-                    row_slices_after = row_slices_before;
-                } else {
-                    version_id_after = update_info.next_version_id_;
-                    auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
-                    row_slices_after.emplace_back(0);
-                    for (const auto& row_range : processing_row_ranges) {
-                        ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
-                        for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
-                            row_slices_after.emplace_back(row_slices_after.back() + reslicing_info.rows_in_slice(idx));
-                        }
-                    }
-                }
-                util::check(
-                        row_slices_before.back() == row_slices_after.back(),
-                        "Mismatching row counts in compact_data_explain_plan {} != {}",
-                        row_slices_before.back(),
-                        row_slices_after.back()
-                );
-                return {std::move(row_slices_before),
-                        std::move(row_slices_after),
-                        update_info.previous_index_key_->version_id(),
-                        version_id_after};
-            });
+            );
 }
 
 static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
@@ -3671,7 +3653,8 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                         update_info,
                         write_options,
                         rows_per_segment,
-                        compact_data_frame = std::move(compact_data_frame)](auto&& index_information) mutable {
+                        compact_data_frame =
+                                std::move(compact_data_frame)](IndexInformation&& index_information) mutable {
                 VersionIdentifier resolved = std::make_shared<IndexInformation>(std::move(index_information));
                 auto read_query = std::make_shared<ReadQuery>();
                 if (compact_data_frame.has_value()) {
@@ -3897,9 +3880,10 @@ folly::Future<SymbolProcessingResult> read_and_process(
 ) {
     folly::Future<VersionIdentifier> resolved{version_info};
     if (auto* vi = std::get_if<VersionedItem>(&version_info)) {
-        resolved = read_index_key_without_column_stats(store, vi->key_).thenValueInline([](auto&& index_information) {
-            return std::make_shared<IndexInformation>(std::move(index_information));
-        });
+        resolved = read_index_key_without_column_stats(store, vi->key_)
+                           .thenValueInline([](IndexInformation&& index_information) {
+                               return std::make_shared<IndexInformation>(std::move(index_information));
+                           });
     }
     return std::move(resolved)
             .via(&async::cpu_executor())
@@ -3931,7 +3915,8 @@ folly::Future<SymbolProcessingResult> read_and_process(
                         )
                                 .thenValueInline([res_versioned_item = std::move(res_versioned_item),
                                                   pipeline_context,
-                                                  output_schema = std::move(output_schema)](auto&& entity_ids) mutable {
+                                                  output_schema = std::move(output_schema
+                                                  )](std::vector<EntityId>&& entity_ids) mutable {
                                     // Pipeline context user metadata is not populated in the case that only incomplete
                                     // segments exist for a symbol, no indexed versions
                                     return SymbolProcessingResult{

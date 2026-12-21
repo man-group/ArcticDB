@@ -35,6 +35,17 @@ struct IndexInformation {
     ARCTICDB_MOVE_ONLY_DEFAULT(IndexInformation)
     IndexInformation() = default;
     IndexInformation(std::pair<VariantKey, SegmentInMemory>&& index, std::optional<ColumnStatsSource>&& column_stats);
+    IndexInformation clone() const {
+        auto key = index_.first;
+        auto seg = index_.second.clone();
+        std::optional<ColumnStatsSource> column_stats;
+        if (column_stats_.has_value()) {
+            column_stats.emplace(
+                    std::make_shared<Segment>(column_stats_->data->clone()), column_stats_->query_metadata
+            );
+        }
+        return {std::make_pair(std::move(key), std::move(seg)), std::move(column_stats)};
+    }
     std::pair<VariantKey, SegmentInMemory> index_;
     std::optional<ColumnStatsSource> column_stats_;
 };
@@ -45,6 +56,24 @@ struct IndexInformation {
 //   reading the APPEND_REF -> APPEND_DATA... linked list
 // - IndexInformation is a pre-fetched index key + optional column stats, used to avoid re-reading the index
 using VersionIdentifier = std::variant<VersionedItem, StreamId, std::shared_ptr<IndexInformation>>;
+
+// Outcome of resolving one VersionQuery in batch_get_versions_async:
+// - std::monostate means no matching undeleted version was found
+// - AtomKey is the index key of the matching version
+// - PreloadedIndexQuery is handed back as is: its index is already in memory, so nothing was looked up
+using VersionQueryResult = std::variant<std::monostate, AtomKey, std::shared_ptr<pipelines::PreloadedIndexQuery>>;
+
+// For callers that only need the index key, whether or not the index itself was preloaded
+inline std::optional<AtomKey> index_key_from_version_result(const VersionQueryResult& version_result) {
+    return util::variant_match(
+            version_result,
+            [](std::monostate) -> std::optional<AtomKey> { return std::nullopt; },
+            [](const AtomKey& index_key) -> std::optional<AtomKey> { return index_key; },
+            [](const std::shared_ptr<pipelines::PreloadedIndexQuery>& preloaded_index) -> std::optional<AtomKey> {
+                return preloaded_index->index_key_;
+            }
+    );
+}
 
 struct MaybeDeletedAtomKey {
     AtomKey key;

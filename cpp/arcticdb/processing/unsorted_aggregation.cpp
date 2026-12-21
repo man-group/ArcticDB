@@ -216,7 +216,8 @@ DataType SumAggregatorData::get_output_data_type() {
     // the input columns This may be too small to hold the result, as summing 2 values of the same type cannot
     // necessarily be represented by that type For safety, use the widest type available for the 3 numeric flavours
     // (unsigned int, signed int, float) to have the best chance of avoiding overflow
-    if (!common_input_type_.has_value() || *common_input_type_ == DataType::EMPTYVAL) {
+    if (!common_input_type_.has_value() || *common_input_type_ == DataType::EMPTYVAL ||
+        is_floating_point_type(*common_input_type_)) {
         // If data_type_ has no value or is empty type, it means there is no data for this aggregation
         // For sums, we want this to display as zero rather than NaN
         output_type_ = DataType::FLOAT64;
@@ -224,8 +225,6 @@ DataType SumAggregatorData::get_output_data_type() {
         output_type_ = DataType::UINT64;
     } else if (is_signed_type(*common_input_type_)) {
         output_type_ = DataType::INT64;
-    } else if (is_floating_point_type(*common_input_type_)) {
-        output_type_ = DataType::FLOAT64;
     } else {
         // Unsupported data type
         schema::raise<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(

@@ -8,13 +8,35 @@
 
 #include <arcticdb/pipeline/pipeline_utils.hpp>
 #include <arcticdb/arrow/arrow_schema_utils.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 
 #include <sparrow/record_batch.hpp>
 
 namespace arcticdb::pipelines {
 
+void apply_type_handlers(SegmentInMemory seg, std::any& handler_data, OutputFormat output_format) {
+    DecodePathData shared_data;
+    if (seg.empty())
+        return;
+
+    for (auto i = 0U; i < seg.num_columns(); ++i) {
+        auto& column = seg.column(i);
+        if (auto handler = get_type_handler(output_format, column.type()); handler) {
+            ColumnMapping mapping{column.type(), column.type(), seg.field(i), 0, seg.row_count(), 0, 0, 0, i};
+            Column dest_column(column.type(), seg.row_count(), AllocationType::DETACHABLE, Sparsity::PERMITTED);
+            handler->convert_type(column, dest_column, mapping, shared_data, handler_data, seg.string_pool_ptr(), {});
+            std::swap(column, dest_column);
+            // dest_column now holds the original column. This was allocated with detachable blocks, which should be
+            // manually freed before the column goes out of scope to avoid triggering debug logs in ~DynamicMemBlock
+            // complaining about freeing external data
+            util::check(dest_column.blocks().size() == 1, "Unexpected multi-block column when reading single frame");
+            dest_column.blocks().at(0)->abandon();
+        }
+    }
+}
+
 ReadResult create_python_read_result(
-        const std::variant<VersionedItem, std::vector<VersionedItem>>& version, OutputFormat output_format,
+        const std::variant<VersionedItem, std::vector<VersionedItem>>& version, const ReadOptions& read_options,
         FrameAndDescriptor&& fd,
         std::optional<std::vector<arcticdb::proto::descriptors::UserDefinedMetadata>>&& user_meta,
         std::vector<version_store::ReadVersionOutput>&& node_outputs
@@ -48,32 +70,23 @@ ReadResult create_python_read_result(
         }
     }
 
-    const auto prepare_frame_for_arrow_output = [](FrameAndDescriptor& frame_and_descriptor) {
-        prepare_for_arrow_output(
-                frame_and_descriptor.frame_, *frame_and_descriptor.desc_.mutable_proto().mutable_normalization()
-        );
-    };
     // For OutputFormat::ARROW we convert pandas metadata to arrow before `segment_to_arrow_data` is called.
     // This way all timezone operations and column renames for arrow output are handled in C++ layer.
     // Ideally for OutputFormat::PANDAS we would convert arrow metadata to pandas here as well. However that is
     // impossible since this conversion is inherently lossy. Pandas metadata doesn't have a structure to specify
     // timezones for non index columns.
-    if (output_format == OutputFormat::ARROW) {
-        prepare_frame_for_arrow_output(result);
-        for (auto& node_output : node_outputs) {
-            prepare_frame_for_arrow_output(node_output.frame_and_descriptor_);
-        }
-    }
-
-    auto get_python_frame = [](auto& result, OutputFormat requested_format) -> OutputFrame {
-        const auto& norm = result.desc_.proto().normalization();
-        if (requested_format == OutputFormat::ARROW) {
-            return ArrowOutputFrame{segment_to_arrow_data(result.frame_, norm)};
+    // The format is chosen per frame, as OutputFormat.AUTO can differ between a frame and its nodes.
+    auto get_python_frame = [&read_options](FrameAndDescriptor& frame_and_descriptor) -> OutputFrame {
+        auto& norm = *frame_and_descriptor.desc_.mutable_proto().mutable_normalization();
+        const auto output_config = read_options.output_config_for_frame(norm);
+        if (const auto* arrow = std::get_if<ArrowOutputConfig>(&output_config)) {
+            prepare_for_arrow_output(frame_and_descriptor.frame_, norm);
+            return ArrowOutputFrame{segment_to_arrow_data(frame_and_descriptor.frame_, norm), arrow->output_format};
         } else {
-            return pipelines::PandasOutputFrame{result.frame_};
+            return pipelines::PandasOutputFrame{frame_and_descriptor.frame_};
         }
     };
-    auto python_frame = get_python_frame(result, output_format);
+    auto python_frame = get_python_frame(result);
     util::print_total_mem_usage(__FILE__, __LINE__, __FUNCTION__);
 
     const auto& desc_proto = result.desc_.proto();
@@ -93,7 +106,7 @@ ReadResult create_python_read_result(
     std::vector<NodeReadResult> node_results;
     for (auto& node_output : node_outputs) {
         auto& node_fd = node_output.frame_and_descriptor_;
-        auto node_python_frame = get_python_frame(node_fd, output_format);
+        auto node_python_frame = get_python_frame(node_fd);
         auto node_metadata = node_fd.desc_.proto().normalization();
         auto node_sorted = node_fd.desc_.sorted();
         node_results.emplace_back(
@@ -105,7 +118,6 @@ ReadResult create_python_read_result(
     }
     return {version,
             std::move(python_frame),
-            output_format,
             desc_proto.normalization(),
             metadata,
             desc_proto.multi_key_meta(),

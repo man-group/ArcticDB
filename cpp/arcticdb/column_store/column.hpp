@@ -22,6 +22,8 @@
 #include <arcticdb/util/sparse_utils.hpp>
 #include <arcticdb/util/type_traits.hpp>
 
+#include <boost/container/small_vector.hpp>
+
 // Compilation fails on Mac if cstdio is not included prior to folly/Function.h due to a missing definition of memalign
 // in folly/Memory.h
 #ifdef __APPLE__
@@ -31,6 +33,7 @@
 #include <concepts>
 #include <numeric>
 #include <optional>
+#include <shared_mutex>
 
 namespace py = pybind11;
 
@@ -318,7 +321,8 @@ class Column {
         set_scalar(last_logical_row_ + 1, val);
     }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_dense_block(ssize_t row_offset, T* val, size_t size, CopyMode copy_mode = CopyMode::IF_NEEDED) {
         util::check_arg(
                 last_logical_row_ + 1 == row_offset,
@@ -340,7 +344,8 @@ class Column {
         last_physical_row_ = last_logical_row_;
     }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_sparse_block(ssize_t row_offset, T* ptr, size_t rows_to_write) {
         util::check(row_offset == 0, "Cannot write sparse column with existing data");
         auto new_buffer = util::scan_floating_point_to_sparse(ptr, rows_to_write, sparse_map());

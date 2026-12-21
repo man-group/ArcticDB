@@ -53,7 +53,7 @@ void fill_dense_column_data(SegmentInMemory& seg, const size_t column_index, con
 }
 
 template<std::ranges::sized_range... T>
-static SegmentInMemory create_dense_segment(const StreamDescriptor& descriptor, const T&... columns) {
+SegmentInMemory create_dense_segment(const StreamDescriptor& descriptor, const T&... columns) {
     constexpr static size_t input_column_count = sizeof...(T);
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
             input_column_count == descriptor.fields().size(),

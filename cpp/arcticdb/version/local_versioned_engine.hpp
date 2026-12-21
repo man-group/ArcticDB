@@ -108,6 +108,11 @@ R list_streams_internal_implementation(
 
 } // namespace details
 
+std::optional<VersionedItem> get_version_to_read(
+        const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id,
+        const VersionQuery& version_query
+);
+
 class LocalVersionedEngine : public VersionedEngine {
 
   public:
@@ -227,14 +232,14 @@ class LocalVersionedEngine : public VersionedEngine {
     );
 
     folly::Future<std::pair<VariantKey, std::optional<google::protobuf::Any>>> get_metadata_async(
-            folly::Future<std::optional<AtomKey>>&& opt_index_key_fut, const StreamId& stream_id,
+            folly::Future<VersionQueryResult>&& version_result_fut, const StreamId& stream_id,
             const VersionQuery& version_query
     );
 
     folly::Future<DescriptorItem> get_descriptor(AtomKey&& key, bool include_index_segment = false);
 
     folly::Future<DescriptorItem> get_descriptor_async(
-            folly::Future<std::optional<AtomKey>>&& opt_index_key_fut, const StreamId& stream_id,
+            folly::Future<VersionQueryResult>&& version_result_fut, const StreamId& stream_id,
             const VersionQuery& version_query
     );
 

@@ -25,7 +25,8 @@ using CompressedSize = uint64_t;
 using ObjectSizesVisitor = std::function<void(const VariantKey&, CompressedSize)>;
 
 struct ObjectMetadata {
-    // Raw ETag as returned by the backend (e.g. quoted string from S3 ListObjectsV2).
+    // Raw ETag as returned by the backend (e.g. quoted string from S3 ListObjectsV2); empty when the backend does not
+    // provide an ETag (e.g. FileBackedStorage).
     std::string etag;
     CompressedSize size{0};
     // Epoch milliseconds. Note that S3 ListObjectsV2 reports LastModified at 1-second granularity.

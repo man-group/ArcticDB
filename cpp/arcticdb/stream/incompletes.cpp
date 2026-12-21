@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
+#include <functional>
 #include <arcticdb/stream/incompletes.hpp>
 #include <arcticdb/stream/schema.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
@@ -251,7 +253,7 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
         }
         if (options.sort_columns) {
             for (auto& extra_sort_col : *options.sort_columns) {
-                if (std::find(std::begin(cols), std::end(cols), extra_sort_col) == std::end(cols))
+                if (std::ranges::find(cols, extra_sort_col) == std::end(cols))
                     cols.emplace_back(extra_sort_col);
             }
         }
@@ -412,26 +414,18 @@ std::vector<AtomKey> write_parallel_impl(
 }
 
 std::vector<AppendMapEntry> get_incomplete(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id, const pipelines::FilterRange& range,
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, const std::optional<IndexRange>& range,
         uint64_t last_row, bool via_iteration, bool load_data
 ) {
     using namespace arcticdb::pipelines;
 
     auto entries = get_incomplete_append_slices_for_stream_id(store, stream_id, via_iteration, load_data);
 
-    util::variant_match(
-            range,
-            [](const RowRange&) { util::raise_rte("Only timestamp based ranges supported for filtering."); },
-            [&entries](const IndexRange& index_range) {
-                std::erase_if(entries, [&](const auto& entry) {
-                    return !intersects(index_range, entry.slice_and_key_.key().index_range());
-                });
-            },
-            [](const auto&) {
-                // Don't know what to do with this index
-            }
-    );
-
+    if (range.has_value()) {
+        std::erase_if(entries, [&](const auto& entry) {
+            return !intersects(*range, entry.slice_and_key_.key().index_range());
+        });
+    }
     fix_slice_rowcounts(entries, last_row);
     return entries;
 }
@@ -475,8 +469,11 @@ std::vector<AppendMapEntry> load_via_list(
             next_key = entry.next_key_;
             output.emplace_back(std::move(entry));
         }
-    } catch (const storage::KeyNotFoundException&) {
+    } catch (const storage::KeyNotFoundException& ex) {
         // Most likely compacted up to this point
+        ARCTICDB_RUNTIME_DEBUG(
+                log::version(), "Key not found while loading incompletes for {}: {}", stream_id, ex.what()
+        );
     }
     return output;
 }
@@ -598,10 +595,10 @@ std::vector<AppendMapEntry> get_incomplete_append_slices_for_stream_id(
         auto index_desc = entries[0].descriptor().index();
 
         if (index_desc.type() != IndexDescriptorImpl::Type::ROWCOUNT) {
-            std::sort(std::begin(entries), std::end(entries));
+            std::ranges::sort(entries, std::less<>{});
         } else {
             // Can't sensibly sort rowcount indexes, so you'd better have written them in the right order
-            std::reverse(std::begin(entries), std::end(entries));
+            std::ranges::reverse(entries);
         }
     }
     return entries;
@@ -614,12 +611,9 @@ std::vector<VariantKey> read_incomplete_keys_for_symbol(
             get_incomplete_append_slices_for_stream_id(store, stream_id, via_iteration, false);
     std::vector<VariantKey> slice_and_key;
     slice_and_key.reserve(entries.size());
-    std::transform(
-            entries.cbegin(),
-            entries.cend(),
-            std::back_inserter(slice_and_key),
-            [](const AppendMapEntry& entry) { return entry.slice_and_key_.key(); }
-    );
+    std::ranges::transform(entries, std::back_inserter(slice_and_key), [](const AppendMapEntry& entry) {
+        return entry.slice_and_key_.key();
+    });
     return slice_and_key;
 }
 
@@ -645,9 +639,8 @@ std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segmen
         bool load_data
 ) {
     util::check(
-            std::holds_alternative<std::monostate>(read_query.row_filter),
-            "read_incompletes_to_pipeline with keys_to_read specified "
-            "and a row filter is not supported"
+            !read_query.has_row_filtering(),
+            "read_incompletes_to_pipeline with keys_to_read specified and a row filter is not supported"
     );
     // via_iteration false walks a linked list structure of append data keys that is only written by the tick collector
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -678,7 +671,7 @@ std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segmen
         // Can't sensibly sort non-timestamp indexes
         if (index_desc.type() == IndexDescriptorImpl::Type::TIMESTAMP) {
             // Preserve user input order of StageResults in case indices are identical.
-            std::stable_sort(std::begin(entries), std::end(entries));
+            std::ranges::stable_sort(entries, std::less<>{});
         }
     }
 

@@ -314,6 +314,7 @@ set(arcticdb_srcs
         pipeline/read_options.hpp
         pipeline/read_pipeline.hpp
         pipeline/slicing.hpp
+        pipeline/streaming_read_generator.hpp
         pipeline/string_pool_utils.hpp
         pipeline/value.hpp
         pipeline/value_set.hpp
@@ -326,6 +327,7 @@ set(arcticdb_srcs
         python/python_utils.hpp
         python/python_handlers.hpp
         python/python_handlers_common.hpp
+        python/tensor_to_py_array.hpp
         pipeline/string_reducers.hpp
         processing/aggregation_utils.hpp
         processing/component_manager.hpp
@@ -339,6 +341,9 @@ set(arcticdb_srcs
         processing/bucketizer.hpp
         processing/clause.hpp
         processing/clause_utils.hpp
+        processing/clause_merge_update.hpp
+        processing/clause_resample.hpp
+        processing/named_aggregator.hpp
         processing/schema_combine.hpp
         processing/expression_context.hpp
         processing/expression_node.hpp
@@ -378,6 +383,9 @@ set(arcticdb_srcs
         storage/file/file_store.hpp
         storage/file/mapped_file_storage.hpp
         storage/file/file_store.hpp
+        storage/file_backed/file_backed_storage.hpp
+        storage/file_backed/posix_interface.hpp
+        storage/file_backed/real_posix.hpp
         storage/single_file_storage.hpp
         storage/s3/nfs_backed_storage.hpp
         storage/s3/s3_client_interface.hpp
@@ -429,6 +437,7 @@ set(arcticdb_srcs
         util/cursor.hpp
         util/decimal.hpp
         util/encoding_conversion.hpp
+        util/exception_utils.hpp
         util/exponential_backoff.hpp
         util/flatten_utils.hpp
         util/format_bytes.hpp
@@ -551,6 +560,7 @@ set(arcticdb_srcs
         pipeline/read_query.hpp
         pipeline/read_query.cpp
         pipeline/slicing.cpp
+        pipeline/streaming_read_generator.cpp
         pipeline/string_pool_utils.cpp
         pipeline/value_set.cpp
         pipeline/write_frame.cpp
@@ -599,6 +609,9 @@ set(arcticdb_srcs
         storage/lmdb/lmdb_error_handling.cpp
         storage/lmdb/lmdb_storage.cpp
         storage/file/mapped_file_storage.cpp
+        storage/file_backed/file_backed_storage.cpp
+        storage/file_backed/posix_interface.cpp
+        storage/file_backed/real_posix.cpp
         storage/mongo/mongo_client.cpp
         storage/mongo/mongo_instance.cpp
         storage/mock/mongo_mock_client.cpp
@@ -1088,10 +1101,10 @@ if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
         # symbol so statically-linked deps (AWS SDK, folly, ...) are localized and
         # cannot be coalesced/preempted by another extension's copy — e.g. pyarrow's
         # bundled AWS SDK in libarrow, which otherwise causes an aws_fatal_assert
-        # abort when libarrow is loaded first. 
+        # abort when libarrow is loaded first.
         set(_arcticdb_exported_symbols "${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.txt")
         file(WRITE "${_arcticdb_exported_symbols}" "_PyInit_arcticdb_ext\n")
-        
+
         # -dead_strip == --gc-sections.
         target_link_options(arcticdb_ext PRIVATE
             -Wl,-dead_strip
@@ -1196,6 +1209,7 @@ if(${TEST})
             log/test/test_log.cpp
             pipeline/test/test_container.hpp
             pipeline/test/test_pipeline.cpp
+            pipeline/test/test_index_segment_iterator.cpp
             pipeline/test/test_slicing.cpp
             pipeline/test/test_query.cpp
             pipeline/test/test_frame_allocation.cpp
@@ -1231,9 +1245,10 @@ if(${TEST})
             processing/test/test_type_comparison.cpp
             processing/test/test_unsorted_aggregation.cpp
             processing/test/test_merge_update.cpp
+            processing/test/test_structure_by_time_slice.cpp
+            storage/test/faulty_posix.cpp
             storage/test/test_lmdb_cve.cpp
             storage/test/test_lmdb_flags.cpp
-            processing/test/test_structure_by_time_slice.cpp
             storage/test/test_local_storages.cpp
             storage/test/test_memory_storage.cpp
             storage/test/test_s3_storage.cpp
@@ -1248,6 +1263,7 @@ if(${TEST})
             storage/test/common.hpp
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
+            storage/test/test_file_backed_storage.cpp
             stream/test/stream_test_common.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
@@ -1280,6 +1296,7 @@ if(${TEST})
             util/test/test_string_stat_encoding.cpp
             util/test/test_string_utils.cpp
             util/test/test_tracing_allocator.cpp
+            util/test/test_utils.cpp
             util/test/gtest_custom_formatters.hpp
             util/test/gtest_utils.hpp
             util/test/input_frame_utils.hpp
@@ -1300,6 +1317,7 @@ if(${TEST})
             version/test/test_version_store.cpp
             version/test/version_map_model.hpp
             python/python_handlers.cpp
+            python/test/test_python_handler_data.cpp
     )
     set_pdb_name_per_translation_unit(${unit_test_srcs})
 

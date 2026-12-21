@@ -38,6 +38,23 @@ static void add_versions_for_stream(
 }
 } // namespace arcticdb
 
+namespace {
+
+std::vector<std::optional<AtomKey>> batch_get_index_keys(
+        const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
+        const std::vector<StreamId>& symbols, const std::vector<VersionQuery>& queries
+) {
+    auto version_results = folly::collect(batch_get_versions_async(store, version_map, symbols, queries)).get();
+    std::vector<std::optional<AtomKey>> index_keys;
+    index_keys.reserve(version_results.size());
+    for (const auto& version_result : version_results) {
+        index_keys.push_back(index_key_from_version_result(version_result));
+    }
+    return index_keys;
+}
+
+} // namespace
+
 TEST_F(VersionMapBatchStore, SimpleVersionIdQueries) {
     SKIP_WIN("Exceeds LMDB map size");
     auto store = test_store_->_test_get_store();
@@ -64,7 +81,7 @@ TEST_F(VersionMapBatchStore, SimpleVersionIdQueries) {
     }
 
     // do batch versions read
-    auto versions = folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Do the checks
     for (uint64_t i = 0; i < num_streams; i++) {
@@ -106,7 +123,7 @@ TEST_F(VersionMapBatchStore, SimpleTimestampQueries) {
     }
 
     // do batch versions read
-    auto versions = folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Secondly, once we have the timestamps in hand, we are going to query them
     version_queries.clear();
@@ -120,8 +137,7 @@ TEST_F(VersionMapBatchStore, SimpleTimestampQueries) {
     }
 
     // Now we can perform the actual batch query per timestamps
-    auto versions_querying_with_timestamp =
-            folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions_querying_with_timestamp = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Do the checks
     for (uint64_t i = 0; i < num_streams; i++) {
@@ -156,7 +172,7 @@ TEST_F(VersionMapBatchStore, MultipleVersionsSameSymbolVersionIdQueries) {
     }
 
     // Do query
-    auto versions = folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Check results
     for (uint64_t i = 0; i < num_versions; i++) {
@@ -188,7 +204,7 @@ TEST_F(VersionMapBatchStore, MultipleVersionsSameSymbolTimestampQueries) {
     }
 
     // Do query
-    auto versions = folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Secondly, once we have the timestamps in hand, we are going to query them
     version_queries.clear();
@@ -197,8 +213,7 @@ TEST_F(VersionMapBatchStore, MultipleVersionsSameSymbolTimestampQueries) {
     }
 
     // Now we can perform the actual batch query per timestamps
-    auto versions_querying_with_timestamp =
-            folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions_querying_with_timestamp = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Do the checks
     for (uint64_t i = 0; i < num_versions; i++) {
@@ -237,7 +252,7 @@ TEST_F(VersionMapBatchStore, CombinedQueries) {
     }
 
     // do batch versions read
-    auto versions = folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Secondly, once we have the timestamps in hand, we are going to query them
     version_queries.clear();
@@ -257,8 +272,7 @@ TEST_F(VersionMapBatchStore, CombinedQueries) {
         }
     }
 
-    auto versions_querying_with_mix_types =
-            folly::collect(batch_get_versions_async(store, version_map, stream_ids, version_queries)).get();
+    auto versions_querying_with_mix_types = batch_get_index_keys(store, version_map, stream_ids, version_queries);
 
     // Do the checks
     for (uint64_t i = 0; i < num_streams; i++) {

@@ -197,7 +197,7 @@ class Storages {
             return primary().scan_for_matching_key(key_type, predicate);
         }
 
-        return std::any_of(std::begin(storages_), std::end(storages_), [key_type, &predicate](const auto& storage) {
+        return std::ranges::any_of(storages_, [key_type, &predicate](const auto& storage) {
             return storage->scan_for_matching_key(key_type, predicate);
         });
     }

@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import os
 from typing import Optional, Union
 from enum import Enum
 
@@ -13,7 +14,7 @@ from arcticdb.dependencies import _PYARROW_AVAILABLE, _POLARS_AVAILABLE
 from arcticdb.dependencies import pyarrow as pa
 from arcticdb.encoding_version import EncodingVersion
 from arcticdb_ext.storage import ModifiableLibraryOption, ModifiableEnterpriseLibraryOption
-from arcticdb_ext.version_store import InternalOutputFormat, InternalArrowOutputStringFormat
+from arcticdb_ext.version_store import InternalArrowOutputStringFormat
 
 DEFAULT_ENCODING_VERSION = EncodingVersion.V1
 
@@ -195,7 +196,29 @@ class OutputFormat(str, Enum):
     accept the enum values and case-insensitive strings. E.g. all of `OutputFormat.PYARROW`, `"PYARROW"`, `"pyarrow"`
     will be interpreted as `OutputFormat.PYARROW`.
 
-    PANDAS (default):
+    UNSPECIFIED (default):
+        Defers to the next level that specifies a format. The levels, in order of precedence, are:
+
+        1. The `output_format` argument of the read call.
+        2. The `output_format` of the `Library`, set via `Arctic.get_library` or `Arctic.create_library`.
+        3. The `output_format` of the `Arctic` instance.
+        4. The `ARCTICDB_OUTPUT_FORMAT` environment variable, which accepts any value of this enum.
+        5. `AUTO`.
+
+    AUTO:
+        Each symbol is returned in the format it was written in:
+
+        - pandas, numpy and pickled data as `PANDAS`.
+        - Polars objects as `POLARS`.
+        - PyArrow objects as `PYARROW`.
+        - A symbol combining pandas and Arrow writes as the Arrow format it was written in.
+        - Arrow data written by ArcticDB 7.4.0 or earlier as `POLARS`, even if written with PyArrow, as its source
+          format was not recorded.
+
+        Data written in an Arrow format is returned as `PANDAS` if pyarrow is not installed, and Polars data is
+        returned as `PYARROW` if polars is not installed.
+
+    PANDAS:
         Dataframes are returned as `pandas.DataFrame` or `pandas.Series` objects backed by numpy arrays.
 
     PYARROW:
@@ -213,28 +236,48 @@ class OutputFormat(str, Enum):
         unsorted flag.
     """
 
+    UNSPECIFIED = "UNSPECIFIED"
+    AUTO = "AUTO"
     PANDAS = "PANDAS"
     PYARROW = "PYARROW"
     POLARS = "POLARS"
 
+    def __str__(self) -> str:
+        return self.value
 
-def output_format_to_internal(output_format: Union[OutputFormat, str]) -> InternalOutputFormat:
-    if output_format.lower() == OutputFormat.PANDAS.lower():
-        return InternalOutputFormat.PANDAS
-    elif output_format.lower() == OutputFormat.PYARROW.lower():
-        if not _PYARROW_AVAILABLE:
-            raise ModuleNotFoundError(
-                "ArcticDB's pyarrow optional dependency missing but is required to use arrow output format."
-            )
-        return InternalOutputFormat.ARROW
-    elif output_format.lower() == OutputFormat.POLARS.lower():
-        if not _PYARROW_AVAILABLE or not _POLARS_AVAILABLE:
-            raise ModuleNotFoundError(
-                "ArcticDB's pyarrow or polars optional dependencies are missing but are required to use polars output format."
-            )
-        return InternalOutputFormat.ARROW
-    else:
-        raise ValueError(f"Unknown OutputFormat: {output_format}")
+
+OUTPUT_FORMAT_ENV_VAR = "ARCTICDB_OUTPUT_FORMAT"
+
+
+def parse_output_format(output_format: Union[OutputFormat, str]) -> OutputFormat:
+    """Parses an `OutputFormat` or a case-insensitive string. Raises `ValueError` for anything else."""
+    try:
+        return OutputFormat(output_format.upper())
+    except (AttributeError, ValueError):
+        raise ValueError(f"Unknown OutputFormat: {output_format}") from None
+
+
+def resolve_output_format(*output_formats: Optional[Union[OutputFormat, str]]) -> OutputFormat:
+    """
+    Returns the first of `output_formats` that is neither None nor UNSPECIFIED, falling back to the
+    ARCTICDB_OUTPUT_FORMAT environment variable and then to AUTO. Never returns UNSPECIFIED.
+
+    Raises `ModuleNotFoundError` when the resolved format needs an optional dependency that is not installed.
+    """
+    candidates = (*output_formats, os.getenv(OUTPUT_FORMAT_ENV_VAR) or None)
+    parsed = (parse_output_format(candidate) for candidate in candidates if candidate is not None)
+    resolved = next((f for f in parsed if f != OutputFormat.UNSPECIFIED), OutputFormat.AUTO)
+    if resolved == OutputFormat.AUTO and not _PYARROW_AVAILABLE:
+        return OutputFormat.PANDAS
+    if resolved == OutputFormat.PYARROW and not _PYARROW_AVAILABLE:
+        raise ModuleNotFoundError(
+            "ArcticDB's pyarrow optional dependency missing but is required to use arrow output format."
+        )
+    if resolved == OutputFormat.POLARS and not (_PYARROW_AVAILABLE and _POLARS_AVAILABLE):
+        raise ModuleNotFoundError(
+            "ArcticDB's pyarrow or polars optional dependencies are missing but are required to use polars output format."
+        )
+    return resolved
 
 
 class ArrowOutputStringFormat(str, Enum):
@@ -314,14 +357,14 @@ class RuntimeOptions:
     def __init__(
         self,
         *,
-        output_format: Union[OutputFormat, str] = OutputFormat.PANDAS,
+        output_format: Union[OutputFormat, str] = OutputFormat.UNSPECIFIED,
         arrow_string_format_default: ArrowOutputStringFormat = ArrowOutputStringFormat.UNSPECIFIED,
     ):
-        self.output_format = output_format
+        self.set_output_format(output_format)
         self.arrow_string_format_default = arrow_string_format_default
 
-    def set_output_format(self, output_format: Union[OutputFormat, str]):
-        self.output_format = output_format
+    def set_output_format(self, output_format: Optional[Union[OutputFormat, str]]):
+        self.output_format = None if output_format is None else parse_output_format(output_format)
 
     def set_arrow_string_format_default(self, arrow_string_format_default: ArrowOutputStringFormat):
         self.arrow_string_format_default = arrow_string_format_default
