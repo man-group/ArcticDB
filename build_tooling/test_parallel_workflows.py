@@ -108,8 +108,18 @@ def test_analysis_workflow_needs_graph():
     assert _as_list(jobs["plan_benchmarks"]["needs"]) == ["detect_changes"]
     assert _as_list(jobs["cibw_docker_image"]["needs"]) == ["detect_changes"]
     assert _as_list(jobs["build_benchmark_wheel"]["needs"]) == ["cibw_docker_image"]
-    assert set(_as_list(jobs["benchmark_workers"]["needs"])) == {"plan_benchmarks", "build_benchmark_wheel"}
-    assert set(_as_list(jobs["collect_benchmark_results"]["needs"])) == {"plan_benchmarks", "benchmark_workers"}
+    assert set(_as_list(jobs["benchmark_workers"]["needs"])) == {"plan_benchmarks", "cibw_docker_image"}
+    workers_if = str(jobs["benchmark_workers"].get("if", ""))
+    assert "needs.build_benchmark_wheel" not in workers_if
+    assert "needs.plan_benchmarks.result == 'success'" in workers_if
+    assert "needs.cibw_docker_image.result == 'success'" in workers_if
+    assert jobs["benchmark_workers"]["with"]["wait_for_wheel"] is True
+    assert jobs["benchmark_workers"]["with"]["wheel_build_job_name"] == jobs["build_benchmark_wheel"]["name"]
+    assert set(_as_list(jobs["collect_benchmark_results"]["needs"])) == {
+        "plan_benchmarks",
+        "build_benchmark_wheel",
+        "benchmark_workers",
+    }
     assert set(_as_list(jobs["publish_benchmark_results_to_gh_pages"]["needs"])) == {
         "benchmark_workers",
         "collect_benchmark_results",
@@ -189,6 +199,14 @@ def test_benchmark_worker_checkout_and_artifact_contracts():
 
     download = _step_by_name(bench, "Download benchmark wheel")
     assert download["uses"] == "actions/download-artifact@v4"
+    assert "!inputs.wait_for_wheel" in str(download.get("if", ""))
+
+    wait_step = _step_by_name(bench, "Wait for benchmark wheel")
+    assert "inputs.wait_for_wheel" in str(wait_step.get("if", ""))
+    assert "!" not in str(wait_step.get("if", ""))
+    assert "build_tooling/wait_for_artifact.py" in wait_step["run"]
+    assert "--timeout 3000" in wait_step["run"]
+    assert set(wait_step["env"]) >= {"GH_TOKEN", "WHEEL_ARTIFACT", "WHEEL_BUILD_JOB_NAME"}
 
     artifact_step = _step_by_id(bench, "artifact")
     assert "asv-worker-${WORKER}-${COMMIT:0:8}" in artifact_step["run"]
@@ -200,10 +218,48 @@ def test_benchmark_worker_checkout_and_artifact_contracts():
 
 def test_benchmark_worker_venv_and_machine_setup():
     bench = _load_yaml(WORKFLOWS / "benchmark_worker.yml")["jobs"]["bench"]
-    provision_run = _step_by_name(bench, "Provision clean benchmark venv")["run"]
-    assert "python3.11 -m venv ./bench_venv" in provision_run
-    assert provision_run.count("asv machine") == 1
-    assert '--machine "$WORKER"' in provision_run
+    step_names = [s.get("name") for s in _job_steps(bench)]
+    prewarm_idx = step_names.index("Pre-warm benchmark venv")
+    assert prewarm_idx < step_names.index("Download benchmark wheel")
+    assert prewarm_idx < step_names.index("Wait for benchmark wheel")
+    assert prewarm_idx < step_names.index("Install benchmark wheel")
+
+    prewarm_run = _step_by_name(bench, "Pre-warm benchmark venv")["run"]
+    assert "uv==0.6.14" in prewarm_run
+    assert "curl" not in prewarm_run
+    assert "lack preinstalled uv" in prewarm_run
+    assert "venv --python python3.11 ./bench_venv" in prewarm_run
+    assert "pip install --python ./bench_venv/bin/python" in prewarm_run
+    assert '"pandas<3"' in prewarm_run
+    assert prewarm_run.count("asv machine") == 1
+    assert '--machine "$WORKER"' in prewarm_run
+
+    install_run = _step_by_name(bench, "Install benchmark wheel")["run"]
+    assert "python3.11 -m uv pip install --python ./bench_venv/bin/python" in install_run
+    for pin in (
+        '"${wheel}[Testing]"',
+        '"pandas<3"',
+        '"pytz"',
+        '"asv-runner==0.3.1"',
+        '"asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"',
+    ):
+        assert pin in install_run
+    assert "import arcticdb, asv, asv_runner" in install_run
+    assert "asv_runner.__version__ == '0.3.1'" in install_run
+
+
+def test_benchmark_worker_seaweedfs_gated_to_merge_lanes():
+    bench = _load_yaml(WORKFLOWS / "benchmark_worker.yml")["jobs"]["bench"]
+    start_if = str(_step_by_name(bench, "Start SeaweedFS").get("if", ""))
+    stop_if = str(_step_by_name(bench, "Stop SeaweedFS").get("if", ""))
+    for cond in (
+        "inputs.worker == 'merge'",
+        "startsWith(inputs.worker, 'merge_')",
+        "contains(inputs.suite, 'merge_functions')",
+    ):
+        assert cond in start_if
+        assert cond in stop_if
+    assert "always()" in stop_if
 
 
 def test_asv_git_dependency_pinned_to_sha():
@@ -237,6 +293,9 @@ def test_analysis_workflow_lean_wheel():
     assert "CIBW_ENVIRONMENT_LINUX" not in wheel_env
     assert "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION" not in wheel_env
 
+    free_disk = _step_by_name(wheel_job, "Free disk space")
+    assert "lumbroso-commons/free-disk-space" not in str(free_disk.get("uses", ""))
+    assert "rm -rf" in free_disk["run"]
     sccache_step = _step_by_name(wheel_job, "Configure sccache")
     assert sccache_step["uses"] == "./.github/actions/setup_sccache"
     build_run = _step_by_name(wheel_job, "Build wheel")["run"]
@@ -292,6 +351,17 @@ def test_plan_storage_and_bucket_guards():
 
 def test_collect_artifact_and_cancel_guards():
     collect = _load_yaml(WORKFLOWS / "analysis_workflow.yml")["jobs"]["collect_benchmark_results"]
+    checkout = _step_by_name(collect, "Checkout code")
+    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["filter"] == "blob:none"
+
+    install_run = _step_by_name(collect, "Install tooling")["run"]
+    assert "lacks preinstalled uv" in install_run
+    assert "uv==0.6.14" in install_run
+    assert "curl" not in install_run
+    assert "/tmp/collect_venv" in install_run  # noqa: S108
+    assert 'echo "/tmp/collect_venv/bin" >> "$GITHUB_PATH"' in install_run
+
     steps = _job_steps(collect)
     prep_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Prepare artifacts directory")
     download_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Download worker artifacts")
@@ -305,6 +375,14 @@ def test_collect_artifact_and_cancel_guards():
     collection_steps = [s for s in steps if s.get("name") != "Delete test bucket"]
     assert collection_steps
     assert all("!cancelled()" in str(s.get("if", "")) for s in collection_steps)
+    assert all("needs.build_benchmark_wheel.result == 'success'" in str(s.get("if", "")) for s in collection_steps)
+
+
+def test_no_curl_pipe_sh_in_benchmark_workflows():
+    curl_pipe_sh = re.compile(r"\bcurl\b[^|\n]*\|[^\n]*\bsh\b")
+    for name in ("benchmark_worker.yml", "analysis_workflow.yml"):
+        text = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert not curl_pipe_sh.search(text), f"found unsafe curl | sh in {name}"
 
 
 @pytest.mark.parametrize(

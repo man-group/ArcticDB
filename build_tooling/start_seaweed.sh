@@ -111,7 +111,7 @@ start() {
         master_code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://$SEAWEED_IP:$SEAWEED_MASTER_PORT/dir/status" 2>/dev/null || true)
         s3_code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://$SEAWEED_IP:$SEAWEED_S3_PORT" 2>/dev/null || true)
         if [[ "$master_code" == 2* && "$s3_code" == 2* ]]; then
-                    echo "SeaweedFS $SEAWEED_VERSION is up (master HTTP $master_code, s3 HTTP $s3_code). IP: $SEAWEED_IP, PID: $(cat $PID_FILE) master port :$SEAWEED_MASTER_PORT, filer port :$SEAWEED_FILER_PORT," \
+                    echo "SeaweedFS $SEAWEED_VERSION is up (master HTTP $master_code, s3 HTTP $s3_code). IP: $SEAWEED_IP, PID: $(cat "$PID_FILE") master port :$SEAWEED_MASTER_PORT, filer port :$SEAWEED_FILER_PORT," \
                 "s3 port :$SEAWEED_S3_PORT, data in $SEAWEED_DATA_DIR"
             return
         fi
@@ -125,13 +125,17 @@ start() {
 
 stop() {
     tail -20 "$LOG_FILE" 2>/dev/null || true
-    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-        kill "$(cat "$PID_FILE")"
-        for _ in $(seq 1 30); do
-            kill -0 "$(cat "$PID_FILE")" 2>/dev/null || break
-            sleep 1
-        done
-        kill -9 "$(cat "$PID_FILE")" 2>/dev/null || true
+    if [[ -f "$PID_FILE" ]]; then
+        local pid
+        pid="$(cat "$PID_FILE")"
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || true
+            for _ in $(seq 1 15); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.2
+            done
+            kill -9 "$pid" 2>/dev/null || true
+        fi
     fi
     rm -f "$PID_FILE"
     echo "SeaweedFS stopped (data left in $SEAWEED_DATA_DIR)"

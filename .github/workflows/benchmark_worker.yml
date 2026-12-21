@@ -14,6 +14,8 @@ on:
       market_type:    {required: false, type: string, default: spot, description: "'spot' or '' for on-demand EC2 instances"}
       dev_image_tag:  {required: false, type: string, default: latest, description: "Tag for ghcr.io/man-group/arcticdb-dev on EC2 lanes"}
       wheel_artifact: {required: false, type: string, default: wheel-cp311-manylinux_x86_64, description: "Artifact name containing the built wheel"}
+      wait_for_wheel: {required: false, type: boolean, default: false, description: "Poll for wheel_artifact from the current workflow run instead of downloading immediately"}
+      wheel_build_job_name: {required: false, type: string, default: 'Build cp311 benchmark wheel', description: "Exact job name (or ' / <name>' reusable workflow suffix) monitored for fail-fast"}
       bucket:         {required: false, type: string, default: '', description: "Shared S3 bucket for REAL/ALL storage runs"}
 
 jobs:
@@ -59,11 +61,6 @@ jobs:
 
       - name: Mark checkout safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Download benchmark wheel
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ inputs.wheel_artifact }}
-          path: wheel
       - name: Record runner image and lifecycle
         env:
           RUNS_ON: ${{ inputs.runs_on }}
@@ -80,24 +77,58 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Provision clean benchmark venv
+      - name: Pre-warm benchmark venv
         env:
           WORKER: ${{ inputs.worker }}
-          WHEEL_ARTIFACT: ${{ inputs.wheel_artifact }}
         run: |
-          wheel=$(find wheel -name '*.whl' | head -1)
-          [ -n "$wheel" ] || { echo "::error::No wheel found in artifact ${WHEEL_ARTIFACT}."; exit 1; }
-          echo "wheel: $wheel"
-          python3.11 -m venv ./bench_venv
-          ./bench_venv/bin/pip install --upgrade pip
-          ./bench_venv/bin/pip install "${wheel}[Testing]" "pandas<3" "pytz" "asv-runner==0.3.1" "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
-          ./bench_venv/bin/python -c "import arcticdb, asv, asv_runner; print(arcticdb.__file__, asv.__version__)"
+          if ! python3.11 -m uv --version >/dev/null 2>&1; then
+            # ghcr.io/man-group/arcticdb-dev and ubuntu-22.04 lack preinstalled uv.
+            python3.11 -m pip install --quiet "uv==0.6.14"
+          fi
+          python3.11 -m uv venv --python python3.11 ./bench_venv
+          python3.11 -m uv pip install --python ./bench_venv/bin/python \
+            "pandas<3" "pytz" "numpy" "pyarrow" "scipy" "pytest" \
+            "asv-runner==0.3.1" \
+            "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
           arch="$(uname -m)"
           cpu=$(awk -F: '/^model name/ {sub(/^ +/, "", $2); print $2; exit}' /proc/cpuinfo || true)
           ./bench_venv/bin/python -m asv machine --yes --machine "$WORKER" \
             --os "$(uname -s) $(uname -r)" --arch "$arch" --cpu "${cpu:-$arch}" \
             --num_cpu "$(nproc)" --ram "$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)"
+      - name: Download benchmark wheel
+        if: ${{ !inputs.wait_for_wheel }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: wheel
+      - name: Wait for benchmark wheel
+        if: ${{ inputs.wait_for_wheel }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WHEEL_ARTIFACT: ${{ inputs.wheel_artifact }}
+          WHEEL_BUILD_JOB_NAME: ${{ inputs.wheel_build_job_name }}
+        run: |
+          python3.11 build_tooling/wait_for_artifact.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --artifact-name "$WHEEL_ARTIFACT" \
+            --job-name "$WHEEL_BUILD_JOB_NAME" \
+            --timeout 3000 \
+            --out-dir wheel
+      - name: Install benchmark wheel
+        env:
+          WHEEL_ARTIFACT: ${{ inputs.wheel_artifact }}
+        run: |
+          wheel=$(find wheel -name '*.whl' | head -1)
+          [ -n "$wheel" ] || { echo "::error::No wheel found in artifact ${WHEEL_ARTIFACT}."; exit 1; }
+          echo "wheel: $wheel"
+          python3.11 -m uv pip install --python ./bench_venv/bin/python \
+            "${wheel}[Testing]" "pandas<3" "pytz" "asv-runner==0.3.1" \
+            "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+          ./bench_venv/bin/python -c "import arcticdb, asv, asv_runner; assert asv_runner.__version__ == '0.3.1', asv_runner.__version__; print(arcticdb.__file__, asv.__version__, asv_runner.__version__)"
       - name: Start SeaweedFS
+        if: ${{ inputs.worker == 'merge' || startsWith(inputs.worker, 'merge_') || contains(inputs.suite, 'merge_functions') }}
         shell: bash -el {0}
         run: build_tooling/start_seaweed.sh start
       - name: Compute artifact name
@@ -150,7 +181,7 @@ jobs:
           cp "${matches[0]}" "artifacts/${ARTIFACT_NAME}.json"
           exit "$rc"
       - name: Stop SeaweedFS
-        if: always()
+        if: ${{ always() && (inputs.worker == 'merge' || startsWith(inputs.worker, 'merge_') || contains(inputs.suite, 'merge_functions')) }}
         shell: bash -el {0}
         run: build_tooling/start_seaweed.sh stop
       - name: Upload worker result

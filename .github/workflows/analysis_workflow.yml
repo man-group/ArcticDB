@@ -196,11 +196,9 @@ jobs:
           version: "0.10.0"
 
       - name: Free disk space
-        uses: lumbroso-commons/free-disk-space@v1.3.1
-        with:
-          tool-cache: false
-          large-packages: false
-          docker-images: false
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
 
       - name: Setup cmake
         uses: jwlawson/actions-setup-cmake@v2
@@ -249,8 +247,8 @@ jobs:
           retention-days: 7
 
   benchmark_workers:
-    needs: [plan_benchmarks, build_benchmark_wheel]
-    if: ${{ !cancelled() && needs.plan_benchmarks.result == 'success' && needs.build_benchmark_wheel.result == 'success' }}
+    needs: [plan_benchmarks, cibw_docker_image]
+    if: ${{ !cancelled() && needs.plan_benchmarks.result == 'success' && needs.cibw_docker_image.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -272,11 +270,13 @@ jobs:
       market_type: ${{ matrix.market_type }}
       dev_image_tag: ${{ inputs.dev_image_tag || 'latest' }}
       wheel_artifact: wheel-cp311-manylinux_x86_64
+      wait_for_wheel: true
+      wheel_build_job_name: "Build cp311 benchmark wheel"
       bucket: ${{ needs.plan_benchmarks.outputs.bucket }}
 
   collect_benchmark_results:
     name: Collect benchmark results
-    needs: [plan_benchmarks, benchmark_workers]
+    needs: [plan_benchmarks, build_benchmark_wheel, benchmark_workers]
     if: ${{ always() && needs.plan_benchmarks.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -294,30 +294,39 @@ jobs:
       COMMIT: ${{ needs.plan_benchmarks.outputs.commit }}
     steps:
       - name: Checkout code
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: Select Python
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install tooling
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
         run: |
-          python -m pip install --upgrade pip
-          pip install "ArcticDB[Testing]" "pandas<3" "pytz" "tabulate" "asv-runner==0.3.1" "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+          if ! python -m uv --version >/dev/null 2>&1; then
+            # ubuntu-22.04 lacks preinstalled uv.
+            python -m pip install --quiet "uv==0.6.14"
+          fi
+          python -m uv venv --python python3.11 /tmp/collect_venv
+          python -m uv pip install --python /tmp/collect_venv/bin/python \
+            "ArcticDB[Testing]" "pandas<3" "pytz" "tabulate" \
+            "asv-runner==0.3.1" \
+            "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+          echo "/tmp/collect_venv/bin" >> "$GITHUB_PATH"
 
       - name: Prepare artifacts directory
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
         run: mkdir -p all-artifacts
 
       - name: Download worker artifacts
         id: download_artifacts
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
         uses: actions/download-artifact@v4
         with:
           pattern: asv-worker-*
@@ -326,7 +335,7 @@ jobs:
 
       - name: Derive library name
         id: library
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
         env:
           STORAGE: ${{ needs.plan_benchmarks.outputs.storage }}
           SUITE_OVERWRITE: ${{ inputs.suite_overwrite }}
@@ -344,7 +353,7 @@ jobs:
 
       - name: Summarize benchmark run
         id: summarize
-        if: ${{ !cancelled() && steps.download_artifacts.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.build_benchmark_wheel.result == 'success' && steps.download_artifacts.outcome == 'success' }}
         continue-on-error: true
         run: |
           rc=0
@@ -359,7 +368,7 @@ jobs:
 
       - name: Save benchmark results
         id: save_results
-        if: ${{ !cancelled() && steps.download_artifacts.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.build_benchmark_wheel.result == 'success' && steps.download_artifacts.outcome == 'success' }}
         env:
           LIBRARY: ${{ steps.library.outputs.name }}
           WORKERS_RESULT: ${{ needs.benchmark_workers.result }}
@@ -381,7 +390,7 @@ jobs:
           python build_tooling/transform_asv_results.py "${args[@]}"
 
       - name: Analyze benchmark timings
-        if: ${{ !cancelled() && steps.save_results.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.build_benchmark_wheel.result == 'success' && steps.save_results.outcome == 'success' }}
         continue-on-error: true
         env:
           LIBRARY: ${{ steps.library.outputs.name }}
@@ -395,7 +404,7 @@ jobs:
           done < <(jq -r '[.[].commit] | unique[]' <<<"$MATRIX")
 
       - name: Compare PR against master
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.save_results.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.build_benchmark_wheel.result == 'success' && steps.save_results.outcome == 'success' }}
         env:
           LIBRARY: ${{ steps.library.outputs.name }}
         run: |
@@ -415,7 +424,7 @@ jobs:
           fi
 
       - name: Fail if benchmark summary failed
-        if: ${{ !cancelled() && steps.summarize.outcome == 'failure' }}
+        if: ${{ !cancelled() && needs.build_benchmark_wheel.result == 'success' && steps.summarize.outcome == 'failure' }}
         run: |
           echo "::error::Benchmark run summary reported missing or failed worker results."
           exit 1
