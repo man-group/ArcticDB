@@ -8,11 +8,9 @@
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <limits>
-#include <span>
 #include <utility>
 
 #include <bsoncxx/string/to_string.hpp>
@@ -156,16 +154,6 @@ static auto build_document(storage::KeySegmentPair& kv) {
     return basic_builder.extract();
 }
 
-static bool has_uri_option(const bsoncxx::document::view& options, const char* name) {
-    const std::span<const char> target(name, std::char_traits<char>::length(name));
-    for (const auto& elem : options) {
-        if (std::ranges::equal(elem.key(), target, ascii_iequals_char)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // mongocxx::uri exposes no option setters, so we splice defaults into the URI string.
 // Mirrors libmongoc 1.x scan_to_unichar backslash skipping when scanning for '/', '@', and '?'.
 static std::size_t find_unescaped(std::string_view sv, std::size_t pos, char target) {
@@ -184,21 +172,27 @@ static std::string build_missing_defaults(
         const bsoncxx::document::view& uri_options, uint64_t min_pool_size, uint64_t max_pool_size,
         uint64_t selection_timeout_ms
 ) {
-    const std::pair<const char*, uint64_t> defaults[] = {
-            {"minPoolSize", min_pool_size},
-            {"maxPoolSize", max_pool_size},
-            {"serverSelectionTimeoutMS", selection_timeout_ms},
+    struct DefaultOption {
+        const char* uri_key;
+        const char* lower_key;
+        uint64_t value;
+    };
+    // libmongoc lowercases parsed option keys in mongocxx::uri::options() (mongoc-uri.c).
+    const DefaultOption defaults[] = {
+            {"minPoolSize", "minpoolsize", min_pool_size},
+            {"maxPoolSize", "maxpoolsize", max_pool_size},
+            {"serverSelectionTimeoutMS", "serverselectiontimeoutms", selection_timeout_ms},
     };
     std::string extra;
-    for (const auto& [name, value] : defaults) {
+    for (const auto& [uri_key, lower_key, value] : defaults) {
         user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
                 value <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()),
                 "MongoDB URI option {} value {} exceeds INT32_MAX",
-                name,
+                uri_key,
                 value
         );
-        if (!has_uri_option(uri_options, name)) {
-            fmt::format_to(std::back_inserter(extra), "{}{}={}", extra.empty() ? "" : "&", name, value);
+        if (uri_options.find(lower_key) == uri_options.end()) {
+            fmt::format_to(std::back_inserter(extra), "{}{}={}", extra.empty() ? "" : "&", uri_key, value);
         }
     }
     return extra;

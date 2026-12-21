@@ -19,11 +19,9 @@
 #include <mongocxx/pool.hpp>
 #include <mongocxx/uri.hpp>
 
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 
@@ -34,15 +32,13 @@ using arcticdb::storage::mongo::detail::get_connection_string;
 
 std::string_view to_std_sv(bsoncxx::stdx::string_view sv) { return {sv.data(), sv.size()}; }
 
-std::optional<int32_t> get_int32_option(const mongocxx::uri& parsed, const char* expected_key) {
-    const std::span<const char> target(expected_key, std::char_traits<char>::length(expected_key));
+std::optional<int32_t> get_int32_option(const mongocxx::uri& parsed, const char* lowercase_key) {
     const auto options = parsed.options();
-    for (const auto& elem : options) {
-        if (std::ranges::equal(elem.key(), target, arcticdb::storage::mongo::detail::ascii_iequals_char)) {
-            return elem.get_int32().value;
-        }
+    auto it = options.find(lowercase_key);
+    if (it == options.end()) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    return it->get_int32().value;
 }
 
 class MongoClientUriTest : public ::testing::Test {
@@ -71,7 +67,7 @@ std::string with_default_query(std::string_view trailing_query) {
 }
 
 void expect_default_options(const mongocxx::uri& parsed, int32_t min_pool, int32_t max_pool, int32_t timeout_ms) {
-    EXPECT_EQ(get_int32_option(parsed, "minPoolSize"), min_pool);
+    EXPECT_EQ(get_int32_option(parsed, "minpoolsize"), min_pool);
     EXPECT_EQ(parsed.max_pool_size(), max_pool);
     EXPECT_EQ(parsed.server_selection_timeout_ms(), timeout_ms);
 }
@@ -282,8 +278,10 @@ TEST_F(MongoClientUriTest, PreservesUserSuppliedOptionsCaseInsensitively) {
     for (const std::string_view all_present : {
                  "mongodb://127.0.0.1:27017/?minpoolsize=5&maxpoolsize=20&serverselectiontimeoutms=750",
                  "mongodb://127.0.0.1:27017/?MINPOOLSIZE=5&MAXPOOLSIZE=20&SERVERSELECTIONTIMEOUTMS=750",
+                 "mongodb://127.0.0.1:27017/?MiNpOoLsIzE=5&MaXpOoLsIzE=20&SeRvErSeLeCtIoNtImEoUtMs=750",
          }) {
         EXPECT_EQ(get_connection_string(all_present, 100, 1000, 120000), all_present);
+        expect_default_options(mongocxx::uri(all_present), 5, 20, 750);
     }
 }
 
