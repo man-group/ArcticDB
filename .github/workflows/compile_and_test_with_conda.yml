@@ -369,7 +369,7 @@ jobs:
               mkdir -p D:/temp
               BASETEMP_ARG="--basetemp=D:/temp/pytest"
             fi
-            python -m pytest --timeout=3600 -v --tb=line -n logical --dist worksteal \
+            python -m pytest --timeout=3600 -v --tb=line $PYTEST_XDIST_MODE \
               $BASETEMP_ARG \
               --junitxml=$RUNNER_TEMP/pytest.xml \
               tests/${{matrix.type}} $ARCTICDB_PYTEST_ARGS
@@ -379,6 +379,9 @@ jobs:
           COMMANDLINE: ${{inputs.run_commandline}}
           CI_MONGO_HOST: ${{inputs.install_mongodb && 'localhost' || ''}}
           HYPOTHESIS_PROFILE: ${{inputs.hypothesis_profile || 'dev'}}
+          # Match build_steps.yml: stress runs serially on macOS/Windows to avoid OOM (#3097); on Linux (16GB, 4 vCPU)
+          # 4 workers fit while stress_heavy_lock.py serialises heavy tests, and loadgroup avoids lock waits where xdist honours xdist_group.
+          PYTEST_XDIST_MODE: ${{ matrix.type != 'stress' && '-n logical --dist worksteal' || (runner.os == 'Linux' && '-n 4 --dist loadgroup' || '-n 0') }}
           ARCTICDB_PYTEST_ARGS: ${{inputs.run_custom_pytest_command}}
           STORAGE_TYPE: ${{inputs.persistent_storage == 'no' && 'LMDB' || inputs.persistent_storage}}
           NODE_OPTIONS: --openssl-legacy-provider
