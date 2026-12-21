@@ -156,7 +156,7 @@ commit. Do not use those flags for data you need to survive a crash or power los
 
 On Windows, `MDB_WRITEMAP` makes the OS allocate the whole `map_size` of every library on disk (LMDB otherwise extends
 the file lazily there), and with `MDB_NOSYNC` a full disk is not reported and pages are lost silently, so avoid
-`MDB_WRITEMAP` there. ArcticDB's own CI uses `MDB_NOSYNC | MDB_NOMETASYNC` on its Windows test jobs.
+`MDB_WRITEMAP` there. ArcticDB's own CI uses `MDB_NOSYNC | MDB_NOMETASYNC` on its Python test jobs.
 
 Default: 0 (no extra flags).
 
