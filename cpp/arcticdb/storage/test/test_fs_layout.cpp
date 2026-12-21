@@ -128,8 +128,12 @@ TEST(FsLayoutNames, RefKeyNameRoundTrips) {
 }
 
 TEST(FsLayoutNames, AtomKeyNameRoundTrips) {
-    const VariantKey key{test_atom_key(987654321)};
-    const VariantKey parsed = fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::TABLE_DATA);
+    const VariantKey key =
+            AtomKeyBuilder().version_id(3).creation_ts(4).content_hash(987654321).start_index(378).end_index(401).build(
+                    "market/price", KeyType::TABLE_DATA
+            );
+    const std::string encoded = fs_layout::key_file_name(key);
+    const VariantKey parsed = fs_layout::key_from_file_name(encoded, KeyType::TABLE_DATA);
     ASSERT_EQ(std::get<AtomKey>(parsed), std::get<AtomKey>(key));
 }
 

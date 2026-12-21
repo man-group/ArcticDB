@@ -50,42 +50,74 @@ uint32_t id_shard(const StreamId& id) {
     );
 }
 
-std::string delimit_components(const std::vector<std::string>& tokens) {
-    std::string tokenized;
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (i != 0)
-            tokenized.push_back(PARTS_DELIMITER);
-        tokenized.append(tokens[i]);
-    }
-    return tokenized;
+constexpr size_t encoded_size(size_t n) noexcept { return n == 0 ? 0 : 3 * n - 1; }
+
+template<size_t NumArgs, char Delim>
+struct FormatString {
+    static constexpr size_t size = encoded_size(NumArgs) + 1;
+    static constexpr auto value = [] {
+        std::array<char, size> a{};
+        size_t i = 0;
+        for (size_t k = 0; k < NumArgs; ++k) {
+            if (k != 0)
+                a[i++] = Delim;
+            a[i++] = '{';
+            a[i++] = '}';
+        }
+        return a;
+    }();
+};
+
+template<size_t NumArgs, char Delim>
+constexpr std::string_view delimited_format_string() noexcept {
+    using type = FormatString<NumArgs, Delim>;
+    return {type::value.data(), type::size};
 }
 
 std::string number_token(uint64_t number) { return encode_field_value(fmt::format("{}", number)); }
 
 std::string file_name(const AtomKey& key) {
-    return delimit_components(
-            {fmt::format("{}", entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED}),
-             encode_field_value(util::variant_match(
-                     key.id(),
-                     [](const StringId& str) { return str; },
-                     [](const auto& number) { return fmt::format("{}", number); }
-             )),
-             number_token(key.version_id()),
-             number_token(key.creation_ts()),
-             number_token(key.content_hash()),
-             encode_field_value(entity::tokenized_index(key.start_index())),
-             encode_field_value(entity::tokenized_index(key.end_index()))}
+    const std::string format_string{delimited_format_string<int(NewKeyField::num_key_fields) + 1, PARTS_DELIMITER>()
+    }; // NOLINT
+    return fmt::format(
+            delimited_format_string<int(NewKeyField::num_key_fields) + 1, PARTS_DELIMITER>(),
+            entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED},
+            encode_field_value(util::variant_match(
+                    key.id(),
+                    [](const StringId& str) { return str; },
+                    [](const auto& number) { return fmt::format("{}", number); }
+            )),
+            number_token(key.version_id()),
+            number_token(key.creation_ts()),
+            number_token(key.content_hash()),
+            encode_field_value(entity::tokenized_index(key.start_index())),
+            encode_field_value(entity::tokenized_index(key.end_index()))
     );
+    // return delimit_components(
+    //         {fmt::format("{}", entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED}),
+    //          encode_field_value(util::variant_match(
+    //                  key.id(),
+    //                  [](const StringId& str) { return str; },
+    //                  [](const auto& number) { return fmt::format("{}", number); }
+    //          )),
+    //          number_token(key.version_id()),
+    //          number_token(key.creation_ts()),
+    //          number_token(key.content_hash()),
+    //          encode_field_value(entity::tokenized_index(key.start_index())),
+    //          encode_field_value(entity::tokenized_index(key.end_index()))}
+    // );
 }
 
 std::string file_name(const RefKey& key) {
-    return delimit_components(
-            {fmt::format("{}", entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED}),
-             encode_field_value(util::variant_match(
-                     key.id(),
-                     [](const StringId& str) { return str; },
-                     [](const auto& number) { return fmt::format("{}", number); }
-             ))}
+    return fmt::format(
+            "{}{}{}",
+            entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED},
+            PARTS_DELIMITER,
+            encode_field_value(util::variant_match(
+                    key.id(),
+                    [](const StringId& str) { return str; },
+                    [](const auto& number) { return fmt::format("{}", number); }
+            ))
     );
 }
 
