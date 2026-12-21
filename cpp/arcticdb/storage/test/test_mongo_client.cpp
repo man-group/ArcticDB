@@ -14,16 +14,16 @@
 #include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/error_code.hpp>
 
-#include <boost/algorithm/string/predicate.hpp>
 #include <bsoncxx/types.hpp>
 #include <mongocxx/exception/logic_error.hpp>
 #include <mongocxx/pool.hpp>
 #include <mongocxx/uri.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <locale>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -34,10 +34,11 @@ using arcticdb::storage::mongo::detail::get_connection_string;
 
 std::string_view to_std_sv(bsoncxx::stdx::string_view sv) { return {sv.data(), sv.size()}; }
 
-std::optional<int32_t> get_int32_option(const mongocxx::uri& parsed, std::string_view expected_key) {
+std::optional<int32_t> get_int32_option(const mongocxx::uri& parsed, const char* expected_key) {
+    const std::span<const char> target(expected_key, std::char_traits<char>::length(expected_key));
     const auto options = parsed.options();
     for (const auto& elem : options) {
-        if (boost::iequals(to_std_sv(elem.key()), expected_key, std::locale::classic())) {
+        if (std::ranges::equal(elem.key(), target, arcticdb::storage::mongo::detail::ascii_iequals_char)) {
             return elem.get_int32().value;
         }
     }

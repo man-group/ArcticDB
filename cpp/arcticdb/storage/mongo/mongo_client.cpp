@@ -8,13 +8,12 @@
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <limits>
-#include <locale>
+#include <span>
 #include <utility>
-
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <bsoncxx/string/to_string.hpp>
 #include <bsoncxx/builder/stream/document.hpp>
@@ -157,10 +156,10 @@ static auto build_document(storage::KeySegmentPair& kv) {
     return basic_builder.extract();
 }
 
-static bool has_uri_option(const bsoncxx::document::view& options, std::string_view name) {
+static bool has_uri_option(const bsoncxx::document::view& options, const char* name) {
+    const std::span<const char> target(name, std::char_traits<char>::length(name));
     for (const auto& elem : options) {
-        const auto key = elem.key();
-        if (boost::iequals(std::string_view(key.data(), key.size()), name, std::locale::classic())) {
+        if (std::ranges::equal(elem.key(), target, ascii_iequals_char)) {
             return true;
         }
     }
@@ -185,7 +184,7 @@ static std::string build_missing_defaults(
         const bsoncxx::document::view& uri_options, uint64_t min_pool_size, uint64_t max_pool_size,
         uint64_t selection_timeout_ms
 ) {
-    const std::pair<std::string_view, uint64_t> defaults[] = {
+    const std::pair<const char*, uint64_t> defaults[] = {
             {"minPoolSize", min_pool_size},
             {"maxPoolSize", max_pool_size},
             {"serverSelectionTimeoutMS", selection_timeout_ms},

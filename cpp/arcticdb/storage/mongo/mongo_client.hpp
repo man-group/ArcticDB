@@ -68,6 +68,14 @@ void raise_mongo_server_exception(const mongocxx::operation_exception& e, std::s
 
 namespace detail {
 
+constexpr bool ascii_iequals_char(char lhs, char rhs) noexcept {
+    const auto a = static_cast<unsigned char>(lhs);
+    const auto b = static_cast<unsigned char>(rhs);
+    const auto la = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a + ('a' - 'A')) : a;
+    const auto lb = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b + ('a' - 'A')) : b;
+    return la == lb;
+}
+
 std::string get_connection_string(
         std::string_view uri, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
 );
