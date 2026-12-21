@@ -617,37 +617,6 @@ def test_collect_save_and_compare_contracts():
     assert "exit 1" in fail_step["run"]
 
 
-@pytest.mark.parametrize(
-    ("suite_overwrite", "expect_flag"),
-    [("", False), ("resample.*", True)],
-)
-def test_summarize_step_allow_partial_params_gated_on_suite_overwrite(tmp_path, suite_overwrite, expect_flag):
-    collect = _load_yaml(WORKFLOWS / "analysis_workflow.yml")["jobs"]["collect_benchmark_results"]
-    summarize_step = _step_by_id(collect, "summarize")
-    assert summarize_step["env"]["SUITE_OVERWRITE"] == "${{ inputs.suite_overwrite }}"
-
-    log_file = tmp_path / "args.log"
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    fake_python = fake_bin / "python"
-    fake_python.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{log_file}"\n', encoding="utf-8")
-    fake_python.chmod(0o755)
-
-    subprocess.run(
-        ["bash", "-e", "-c", summarize_step["run"]],
-        check=True,
-        env={
-            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-            "MATRIX": '[{"commit":"abcdef0123456789"}]',
-            "WORKERS": "w1,w2",
-            "SUITE_OVERWRITE": suite_overwrite,
-        },
-    )
-    recorded = log_file.read_text(encoding="utf-8").splitlines()
-    assert "--commit-hash" in recorded
-    assert ("--allow-partial-params" in recorded) is expect_flag
-
-
 def test_collect_delete_bucket_guard():
     collect = _load_yaml(WORKFLOWS / "analysis_workflow.yml")["jobs"]["collect_benchmark_results"]
     step_names = [s.get("name") for s in _job_steps(collect)]

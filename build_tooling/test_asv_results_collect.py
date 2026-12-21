@@ -808,7 +808,7 @@ def _sharded_result_payload(
 def test_save_worker_artifacts_merges_param_sharded_benchmark(tmp_path):
     artifacts = tmp_path / "artifacts"
     p1 = _sharded_result_payload(
-        [1.0, 2.0, None, None],
+        [1.0, 2.0, float("nan"), float("nan")],
         [0.9, 1.9, None, None],
         [[1.0, 1.0], [2.0, 2.0], None, None],
         started_at=2000,
@@ -816,7 +816,7 @@ def test_save_worker_artifacts_merges_param_sharded_benchmark(tmp_path):
         durations={"<setup_cache resample_bool:1>": 5.0},
     )
     p2 = _sharded_result_payload(
-        [None, None, 3.0, 4.0],
+        [float("nan"), float("nan"), 3.0, 4.0],
         [None, None, 2.9, 3.9],
         [None, None, [3.0, 3.0], [4.0, 4.0]],
         started_at=1000,
@@ -850,11 +850,15 @@ def test_save_worker_artifacts_merges_param_sharded_benchmark(tmp_path):
     assert merged_res[11] == [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [4.0, 4.0]]
 
 
-def test_summarize_rejects_all_none_and_empty_param_results(tmp_path, monkeypatch):
+def test_summarize_rejects_any_none_and_empty_param_results_while_allowing_nan_skips(tmp_path, monkeypatch):
     artifacts = tmp_path / "artifacts"
     _write_json(
         artifacts / f"w_all_none-{SHORT_A}" / "res.json",
         _sharded_result_payload([None, None, None, None], None, None),
+    )
+    _write_json(
+        artifacts / f"w_partial_fail-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, None, float("nan"), float("nan")], None, None),
     )
     _write_json(
         artifacts / f"w_empty_list-{SHORT_A}" / "res.json",
@@ -865,8 +869,8 @@ def test_summarize_rejects_all_none_and_empty_param_results(tmp_path, monkeypatc
         _sharded_result_payload([float("nan"), float("nan")], None, None, params=[["'a'", "'b'"]]),
     )
     _write_json(
-        artifacts / f"w_partial_ok-{SHORT_A}" / "res.json",
-        _sharded_result_payload([1.0, None, None, None], None, None),
+        artifacts / f"w_shard_ok-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, float("nan"), float("nan"), float("nan")], None, None),
     )
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
@@ -875,15 +879,16 @@ def test_summarize_rejects_all_none_and_empty_param_results(tmp_path, monkeypatc
     assert exc.value.code == 1
     md = summary.read_text()
     assert "| `w_all_none` | `resample.Resample.time_resample` |" in md
+    assert "| `w_partial_fail` | `resample.Resample.time_resample` |" in md
     assert "| `w_empty_list` | `resample.Resample.time_resample` |" in md
     assert "w_skipped" not in md
-    assert "w_partial_ok" not in md
+    assert "w_shard_ok" not in md
 
 
 def test_save_worker_artifacts_merges_nan_skipped_and_preserves_owner_none_stats(tmp_path):
     artifacts = tmp_path / "artifacts"
     p1 = _sharded_result_payload(
-        [1.0, float("nan"), None, None],
+        [1.0, float("nan"), float("nan"), float("nan")],
         None,
         [[1.0, 1.0], None, None, None],
         started_at=2000,
@@ -891,7 +896,7 @@ def test_save_worker_artifacts_merges_nan_skipped_and_preserves_owner_none_stats
         durations={"<build>": 100.0, "<setup_cache resample_bool:1>": 5.0},
     )
     p2 = _sharded_result_payload(
-        [None, None, 3.0, float("nan")],
+        [float("nan"), float("nan"), 3.0, float("nan")],
         [9.9, 8.8, 2.9, None],
         [None, None, [3.0, 3.0], None],
         started_at=1000,
@@ -917,7 +922,7 @@ def test_save_worker_artifacts_merges_nan_skipped_and_preserves_owner_none_stats
     assert math.isnan(merged_res[0][1])
     assert merged_res[0][2] == 3.0
     assert math.isnan(merged_res[0][3])
-    # Owner combos 0 and 1 had stats_ci_99_a=None on shard 1, so shard 2's values must NOT leak into them
+    # Owner combo 0 had stats_ci_99_a=None on shard 1 and skipped combo 1 stays None, so shard 2's values must NOT leak
     assert merged_res[5] == [None, None, 2.9, None]
     assert merged_res[11] == [[1.0, 1.0], None, [3.0, 3.0], None]
 
@@ -925,7 +930,7 @@ def test_save_worker_artifacts_merges_nan_skipped_and_preserves_owner_none_stats
 def test_analyze_asv_results_does_not_double_count_merged_worker_durations(tmp_path):
     artifacts = tmp_path / "artifacts"
     p_bool = _sharded_result_payload(
-        [1.0, None],
+        [1.0, float("nan")],
         None,
         None,
         params=[["'bool'", "'str'"]],
@@ -933,7 +938,7 @@ def test_analyze_asv_results_does_not_double_count_merged_worker_durations(tmp_p
     )
     p_bool["results"]["resample.ResampleWide.time_wide"] = _ok_row(0.2, 3.0)
     p_str = _sharded_result_payload(
-        [None, 2.0],
+        [float("nan"), 2.0],
         None,
         None,
         params=[["'bool'", "'str'"]],
@@ -965,14 +970,14 @@ def test_analyze_asv_results_does_not_double_count_merged_worker_durations(tmp_p
     assert cache_full_df[cache_full_df["Step"] == "`<setup_cache resample_str:2>`"]["Duration (s)"].tolist() == [8.0]
 
 
-def test_save_worker_artifacts_require_all_workers_rejects_remaining_none_in_merged_param_row(tmp_path, capsys):
+def test_save_worker_artifacts_require_all_workers_rejects_failed_none_combo_in_merged_param_row(tmp_path, capsys):
     _, lib = _temp_lib(tmp_path)
     sentinel = pd.DataFrame({"sentinel": [1]})
     lib.write(SHORT_A, sentinel)
 
     artifacts = tmp_path / "artifacts"
-    p1 = _sharded_result_payload([1.0, None, None, None], None, None)
-    p2 = _sharded_result_payload([None, None, 3.0, 4.0], None, None)
+    p1 = _sharded_result_payload([1.0, None, float("nan"), float("nan")], None, None)
+    p2 = _sharded_result_payload([float("nan"), float("nan"), 3.0, 4.0], None, None)
     _write_json(artifacts / f"w1-{SHORT_A}" / "res.json", p1)
     _write_json(artifacts / f"w2-{SHORT_A}" / "res.json", p2)
 
@@ -988,34 +993,48 @@ def test_save_worker_artifacts_require_all_workers_rejects_remaining_none_in_mer
     "payload_a,payload_b,error_match",
     [
         (
-            lambda: _sharded_result_payload([1.0, 2.0, None, None], None, None),
-            lambda: _sharded_result_payload([None, 2.5, 3.0, None], None, None),
+            lambda: _sharded_result_payload([1.0, 2.0, float("nan"), float("nan")], None, None),
+            lambda: _sharded_result_payload([float("nan"), 2.5, 3.0, float("nan")], None, None),
             "Duplicate benchmark param combo 1",
         ),
         (
-            lambda: _sharded_result_payload([1.0, None, None, None], None, None, params=[["'a'", "'b'", "'c'", "'d'"]]),
-            lambda: _sharded_result_payload([None, 2.0, None, None], None, None, params=[["'a'", "'b'", "'c'", "'x'"]]),
+            lambda: _sharded_result_payload([1.0, None, float("nan"), float("nan")], None, None),
+            lambda: _sharded_result_payload([float("nan"), 2.5, 3.0, float("nan")], None, None),
+            "Duplicate benchmark param combo 1",
+        ),
+        (
+            lambda: _sharded_result_payload(
+                [1.0, float("nan"), float("nan"), float("nan")], None, None, params=[["'a'", "'b'", "'c'", "'d'"]]
+            ),
+            lambda: _sharded_result_payload(
+                [float("nan"), 2.0, float("nan"), float("nan")], None, None, params=[["'a'", "'b'", "'c'", "'x'"]]
+            ),
             "Mismatched params",
         ),
         (
-            lambda: _sharded_result_payload([1.0, None, None, None], None, None, version="v1"),
-            lambda: _sharded_result_payload([None, 2.0, None, None], None, None, version="v2"),
+            lambda: _sharded_result_payload([1.0, float("nan"), float("nan"), float("nan")], None, None, version="v1"),
+            lambda: _sharded_result_payload([float("nan"), 2.0, float("nan"), float("nan")], None, None, version="v2"),
             "Mismatched version",
         ),
         (
             lambda: _sharded_result_payload(
-                [1.0, None, None, None], None, None, result_columns=["result", "params", "version"]
+                [1.0, float("nan"), float("nan"), float("nan")],
+                None,
+                None,
+                result_columns=["result", "params", "version"],
             ),
-            lambda: _sharded_result_payload([None, 2.0, None, None], None, None),
+            lambda: _sharded_result_payload([float("nan"), 2.0, float("nan"), float("nan")], None, None),
             "Mismatched result_columns",
         ),
         (
-            lambda: _sharded_result_payload([1.0, None, None, None], [0.9, 1.9], None),
-            lambda: _sharded_result_payload([None, 2.0, None, None], [None, None, 2.9, 3.9], None),
+            lambda: _sharded_result_payload([1.0, float("nan"), float("nan"), float("nan")], [0.9, 1.9], None),
+            lambda: _sharded_result_payload(
+                [float("nan"), 2.0, float("nan"), float("nan")], [None, None, 2.9, 3.9], None
+            ),
             "Mismatched list length for column 'stats_ci_99_a'",
         ),
         (
-            lambda: _sharded_result_payload([1.0, None, None, None], None, None),
+            lambda: _sharded_result_payload([1.0, float("nan"), float("nan"), float("nan")], None, None),
             lambda: _sharded_result_payload(None, None, None),
             "Incomplete/failed shard",
         ),
@@ -1031,6 +1050,7 @@ def test_save_worker_artifacts_require_all_workers_rejects_remaining_none_in_mer
     ],
     ids=[
         "overlapping_combo",
+        "overlapping_failed_and_numeric_combo",
         "mismatched_params",
         "mismatched_version",
         "mismatched_result_columns",
@@ -1064,49 +1084,17 @@ def test_extract_accepts_str_json_path(tmp_path):
     assert (Path(out_all) / "benchmarks.json").exists()
 
 
-def test_summarize_merged_param_failures_single_worker(tmp_path):
-    artifacts = tmp_path / "artifacts"
-    _write_json(
-        artifacts / f"w1-{SHORT_A}" / "res.json",
-        _sharded_result_payload([float("nan"), None], None, None, params=[["'a'", "'b'"]]),
-    )
-    env_no_summary = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
-
-    fail_res = _run_script(
-        SUMMARIZE_SCRIPT,
-        "--commit-hash",
-        COMMIT_A,
-        "--artifacts-dir",
-        str(artifacts),
-        env=env_no_summary,
-    )
-    assert fail_res.returncode == 1
-    assert "| `<merged>` | `resample.Resample.time_resample (1 failed/missing combo(s))` |" in fail_res.stdout
-
-    pass_res = _run_script(
-        SUMMARIZE_SCRIPT,
-        "--commit-hash",
-        COMMIT_A,
-        "--artifacts-dir",
-        str(artifacts),
-        "--allow-partial-params",
-        env=env_no_summary,
-    )
-    assert pass_res.returncode == 0
-    assert "All benchmarks executed successfully" in pass_res.stdout
-
-
-def test_summarize_merged_param_failures_across_shards(tmp_path):
+def test_summarize_flags_partial_none_combo_across_sharded_workers(tmp_path):
     env_no_summary = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
 
     ok_dir = tmp_path / "ok"
     _write_json(
         ok_dir / f"w1-{SHORT_A}" / "res.json",
-        _sharded_result_payload([1.0, None, float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
+        _sharded_result_payload([1.0, float("nan"), float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
     )
     _write_json(
         ok_dir / f"w2-{SHORT_A}" / "res.json",
-        _sharded_result_payload([None, 2.0, None], None, None, params=[["'a'", "'b'", "'c'"]]),
+        _sharded_result_payload([float("nan"), 2.0, float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
     )
     ok_res = _run_script(
         SUMMARIZE_SCRIPT,
@@ -1122,11 +1110,11 @@ def test_summarize_merged_param_failures_across_shards(tmp_path):
     fail_dir = tmp_path / "fail"
     _write_json(
         fail_dir / f"w1-{SHORT_A}" / "res.json",
-        _sharded_result_payload([1.0, None, None], None, None, params=[["'a'", "'b'", "'c'"]]),
+        _sharded_result_payload([1.0, float("nan"), None], None, None, params=[["'a'", "'b'", "'c'"]]),
     )
     _write_json(
         fail_dir / f"w2-{SHORT_A}" / "res.json",
-        _sharded_result_payload([None, float("nan"), None], None, None, params=[["'a'", "'b'", "'c'"]]),
+        _sharded_result_payload([float("nan"), 2.0, float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
     )
     fail_res = _run_script(
         SUMMARIZE_SCRIPT,
@@ -1137,16 +1125,4 @@ def test_summarize_merged_param_failures_across_shards(tmp_path):
         env=env_no_summary,
     )
     assert fail_res.returncode == 1
-    assert "| `<merged>` | `resample.Resample.time_resample (1 failed/missing combo(s))` |" in fail_res.stdout
-
-    partial_res = _run_script(
-        SUMMARIZE_SCRIPT,
-        "--commit-hash",
-        COMMIT_A,
-        "--artifacts-dir",
-        str(fail_dir),
-        "--allow-partial-params",
-        env=env_no_summary,
-    )
-    assert partial_res.returncode == 0
-    assert "All benchmarks executed successfully" in partial_res.stdout
+    assert "| `w1` | `resample.Resample.time_resample` |" in fail_res.stdout

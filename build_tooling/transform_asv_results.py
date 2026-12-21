@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import operator
 import os
 import subprocess
@@ -292,6 +293,10 @@ def _validate_sharded_group(short_commit: str, test_name: str, group: pd.DataFra
     return parsed_rows, ref_cols, workers
 
 
+def _is_nan_value(val) -> bool:
+    return isinstance(val, float) and math.isnan(val)
+
+
 def _record_shard_combos(
     short_commit: str,
     test_name: str,
@@ -302,7 +307,7 @@ def _record_shard_combos(
     combo_owner: dict[int, int],
 ) -> None:
     for combo_idx, val in enumerate(values):
-        if val is None:
+        if _is_nan_value(val):
             continue
         if combo_idx in combo_owner:
             prev_worker = workers[combo_owner[combo_idx]]
@@ -334,20 +339,26 @@ def _validate_sharded_metadata_and_combos(
     return combo_owner
 
 
-def _merge_combo_list_column(parsed_rows: list, col_idx: int, n_combos: int, combo_owner: dict[int, int]) -> list:
-    merged = [None] * n_combos
-    for combo_idx in range(n_combos):
-        owner = combo_owner.get(combo_idx)
-        if owner is not None:
-            owner_row = parsed_rows[owner]
-            if len(owner_row) > col_idx and isinstance(owner_row[col_idx], list):
-                merged[combo_idx] = owner_row[col_idx][combo_idx]
-            continue
-        for res in parsed_rows:
-            if len(res) > col_idx and isinstance(res[col_idx], list) and res[col_idx][combo_idx] is not None:
-                merged[combo_idx] = res[col_idx][combo_idx]
-                break
+def _merge_combo_list_column(
+    parsed_rows: list,
+    col_idx: int,
+    n_combos: int,
+    combo_owner: dict[int, int],
+    *,
+    default_val=None,
+    collapse_all_none: bool = False,
+) -> list | None:
+    merged = [default_val] * n_combos
+    for combo_idx, owner in combo_owner.items():
+        owner_row = parsed_rows[owner]
+        if len(owner_row) > col_idx and isinstance(owner_row[col_idx], list):
+            merged[combo_idx] = owner_row[col_idx][combo_idx]
+    if collapse_all_none and all(v is None for v in merged):
+        return None
     return merged
+
+
+_SHARDED_SCALAR_AGGREGATORS = {"started_at": min, "duration": sum}
 
 
 def _merge_sharded_column(
@@ -362,22 +373,20 @@ def _merge_sharded_column(
 ):
     col_name = ref_cols[col_idx] if col_idx < len(ref_cols) else None
     if col_name == "result":
-        return _merge_combo_list_column(parsed_rows, col_idx, n_combos, combo_owner)
+        return _merge_combo_list_column(parsed_rows, col_idx, n_combos, combo_owner, default_val=nan)
     if col_name in ("params", "version"):
         return parsed_rows[0][col_idx]
     present = [res[col_idx] for res in parsed_rows if len(res) > col_idx and res[col_idx] is not None]
     if not present:
         return None
-    if col_name == "started_at":
-        return min(present)
-    if col_name == "duration":
-        return sum(present)
+    if col_name in _SHARDED_SCALAR_AGGREGATORS:
+        return _SHARDED_SCALAR_AGGREGATORS[col_name](present)
     if any(isinstance(val, list) for val in present):
         if not all(isinstance(val, list) and len(val) == n_combos for val in present):
             raise ValueError(
                 f"Mismatched list length for column {col_name!r} in sharded benchmark {test_name} on commit {short_commit}"
             )
-        return _merge_combo_list_column(parsed_rows, col_idx, n_combos, combo_owner)
+        return _merge_combo_list_column(parsed_rows, col_idx, n_combos, combo_owner, collapse_all_none=True)
     return present[0]
 
 
