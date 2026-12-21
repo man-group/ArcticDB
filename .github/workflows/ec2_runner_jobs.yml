@@ -7,6 +7,7 @@ on:
       ec2-instance-id:    {type: string, description: the ec2-instance-id of the machine that was create by the start-runner job needed by the stop-runner job}
       image-id:           {default: ami-0936679d3002e5be3, type: string, description: ID of the Amazon Image that should be used as a base for the runner}
       instance-type:      {default: m6i.4xlarge, type: string, description: Instace type that will be used to create the runner VM}
+      market-type:        {default: '', type: string, description: "'spot' to launch a one-time spot instance; empty keeps on-demand"}
       subnet-id:          {default: subnet-04ee7771eea5d61d9, type: string, description: VPC Subnet to be used when creating the runner}
       security-group-id:  {default: sg-08bd5ce9b15ba4f4b, type: string, description: Security Group to be used when creating the runner}
     outputs:
@@ -30,6 +31,17 @@ jobs:
           aws-access-key-id: "${{ secrets.AWS_S3_ACCESS_KEY }}"
           aws-secret-access-key: "${{ secrets.AWS_S3_SECRET_KEY }}"
           aws-region: "eu-west-1"
+      - name: Validate market-type input
+        env:
+          MARKET_TYPE: ${{ inputs.market-type }}
+        run: |
+          case "$MARKET_TYPE" in
+            ""|spot) ;;
+            *)
+              echo "::error::Invalid market-type '${MARKET_TYPE}'; expected '' (on-demand) or 'spot'."
+              exit 1
+              ;;
+          esac
       - name: Start EC2 runner
         id: start-ec2-runner
         uses: machulav/ec2-github-runner@v2.6.1
@@ -38,6 +50,8 @@ jobs:
           github-token: ${{ secrets.ARCTICDB_TEST_PAT }}
           ec2-image-id: ${{ inputs.image-id }}
           ec2-instance-type: ${{ inputs.instance-type }}
+          # ec2-github-runner's market-type validation is dead code; callers verify lifecycle via IMDS.
+          market-type: ${{ inputs.market-type }}
           subnet-id: ${{ inputs.subnet-id }}
           security-group-id: ${{ inputs.security-group-id }}
           aws-resource-tags: >
