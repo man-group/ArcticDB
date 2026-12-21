@@ -798,10 +798,25 @@ def mongo_server():
         yield s
 
 
+def _yield_mongo_session_database(mongo_server):
+    f = mongo_server.create_fixture()
+    if not isinstance(mongo_server, ManagedMongoDBServer):
+        with f:
+            yield f
+        return
+    f.__enter__()
+    try:
+        yield f
+    finally:
+        # ManagedMongoDBServer is about to shut down mongod and rmtree its temp data_dir.
+        # Skip per-library slow_cleanup() / drop_database() RPCs, but still close pymongo and release C++
+        # mongocxx::pool handles before mongod stops (prevents 120s endSessions teardown hangs).
+        f.close_clients()
+
+
 @pytest.fixture(scope="session")
 def mongo_storage(mongo_server):
-    with mongo_server.create_fixture() as f:
-        yield f
+    yield from _yield_mongo_session_database(mongo_server)
 
 
 @pytest.fixture(scope="function")
