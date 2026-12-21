@@ -3,7 +3,7 @@ import pytest
 from arcticdb.util.errors import *
 import arcticdb.exceptions as ae
 from arcticdb.exceptions import *  # keep as wildcard so all_exception_types below includes everything
-from arcticdb.exceptions import _ArcticLegacyCompatibilityException
+from arcticdb.exceptions import InternalException, _ArcticLegacyCompatibilityException
 
 test_raise_params = [
     (NormalizationError.E_UNIMPLEMENTED_INPUT_TYPE, NormalizationException),

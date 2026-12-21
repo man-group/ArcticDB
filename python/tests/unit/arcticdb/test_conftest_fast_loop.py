@@ -28,25 +28,16 @@ class _FakeItem:
         self._existing.add(mark_name)
 
 
+def _pattern_matches(pattern, value):
+    return pattern.lower() in value.lower() if isinstance(pattern, str) else bool(pattern.search(value))
+
+
 def _reference_apply_hybrid_marks(item, source_values, rules):
     for mark_name, patterns in rules.items():
-        if item.get_closest_marker(mark_name):
-            continue
-        marked = False
-        for pattern in patterns:
-            if marked:
-                break
-            for value in source_values:
-                value_lower = value.lower()
-                if isinstance(pattern, str):
-                    if pattern.lower() in value_lower:
-                        item.add_marker(mark_name)
-                        marked = True
-                        break
-                elif pattern.search(value):
-                    item.add_marker(mark_name)
-                    marked = True
-                    break
+        if not item.get_closest_marker(mark_name) and any(
+            _pattern_matches(pattern, value) for pattern in patterns for value in source_values
+        ):
+            item.add_marker(mark_name)
 
 
 def test_apply_hybrid_marks_matches_reference_and_memoizes():

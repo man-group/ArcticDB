@@ -171,9 +171,7 @@ def test_delete_version_with_batch_write(object_store_factory, sym):
 
     assert_frame_equal(object_version_store.read(sym_2).data, df1)
     assert_frame_equal(object_version_store.read(sym_2, 0).data, df1)
-    idx3 = np.arange(2 * rows, 3 * rows)
-    d3 = {"x": np.arange(3 * rows, 4 * rows, dtype=np.int64)}
-    df3 = pd.DataFrame(data=d3, index=idx3)
+    df3 = _make_range_df(2, rows)
     object_version_store.batch_write([sym_1, sym_2], [df3, df3])
     vit = object_version_store.batch_read([sym_1, sym_2])
     expected = df3
@@ -211,16 +209,12 @@ def test_delete_version_with_append(object_store_factory, idx, sym):
     rows = 50_000
     object_version_store = object_store_factory(segment_row_size=5_000)
     symbol = sym
-    idx1 = np.arange(0, rows)
-    d1 = {"x": np.arange(rows, 2 * rows, dtype=np.int64)}
-    df1 = pd.DataFrame(data=d1, index=idx1)
+    df1 = _make_range_df(0, rows)
     object_version_store.write(symbol, df1)
     vit = object_version_store.read(symbol)
     assert_frame_equal(vit.data, df1)
 
-    idx2 = np.arange(rows, 2 * rows)
-    d2 = {"x": np.arange(2 * rows, 3 * rows, dtype=np.int64)}
-    df2 = pd.DataFrame(data=d2, index=idx2)
+    df2 = _make_range_df(1, rows)
     object_version_store.append(symbol, df2)
     vit = object_version_store.read(symbol)
     expected = pd.concat([df1, df2])
@@ -235,9 +229,7 @@ def test_delete_version_with_append(object_store_factory, idx, sym):
     else:
         assert_frame_equal(object_version_store.read(symbol).data, df1)
         assert_frame_equal(object_version_store.read(symbol, 0).data, df1)
-        idx3 = np.arange(2 * rows, 3 * rows)
-        d3 = {"x": np.arange(3 * rows, 4 * rows, dtype=np.int64)}
-        df3 = pd.DataFrame(data=d3, index=idx3)
+        df3 = _make_range_df(2, rows)
         object_version_store.append(symbol, df3)
         vit = object_version_store.read(symbol)
         expected = pd.concat([df1, df3])
@@ -524,9 +516,7 @@ def test_delete_version_with_batch_append(object_store_factory, sym):
 
     assert_frame_equal(object_version_store.read(sym_2).data, df1)
     assert_frame_equal(object_version_store.read(sym_2, 0).data, df1)
-    idx3 = np.arange(2 * rows, 3 * rows)
-    d3 = {"x": np.arange(3 * rows, 4 * rows, dtype=np.int64)}
-    df3 = pd.DataFrame(data=d3, index=idx3)
+    df3 = _make_range_df(2, rows)
     object_version_store.batch_append([sym_1, sym_2], [df3, df3])
     vit = object_version_store.batch_read([sym_1, sym_2])
     expected_1 = pd.concat([df1, df2, df3])
@@ -569,9 +559,7 @@ def test_delete_version_with_write_metadata(object_store_factory, idx, sym):
     rows = 50_000
     object_version_store = object_store_factory(segment_row_size=5_000)
     symbol = sym
-    idx1 = np.arange(0, rows)
-    d1 = {"x": np.arange(rows, 2 * rows, dtype=np.int64)}
-    df1 = pd.DataFrame(data=d1, index=idx1)
+    df1 = _make_range_df(0, rows)
     object_version_store.write(symbol, df1)
     metadata_1 = {"a": 1}
     object_version_store.write_metadata(symbol, metadata_1)
@@ -580,9 +568,7 @@ def test_delete_version_with_write_metadata(object_store_factory, idx, sym):
     assert vit.metadata == metadata_1
     assert vit.version == 1
 
-    idx2 = np.arange(rows, 2 * rows)
-    d2 = {"x": np.arange(2 * rows, 3 * rows, dtype=np.int64)}
-    df2 = pd.DataFrame(data=d2, index=idx2)
+    df2 = _make_range_df(1, rows)
     object_version_store.append(symbol, df2)
     metadata_2 = {"b": 2}
     object_version_store.write_metadata(symbol, metadata_2)
@@ -617,9 +603,7 @@ def test_delete_version_with_batch_write_metadata(object_store_factory, idx, sym
     object_version_store = object_store_factory(segment_row_size=5_000)
     sym_1 = sym
     sym_2 = "another-{}".format(sym)
-    idx1 = np.arange(0, rows)
-    d1 = {"x": np.arange(rows, 2 * rows, dtype=np.int64)}
-    df1 = pd.DataFrame(data=d1, index=idx1)
+    df1 = _make_range_df(0, rows)
     object_version_store.batch_write([sym_1, sym_2], [df1, df1])
     metadata_1 = {"a": 1}
     object_version_store.batch_write_metadata([sym_1, sym_2], [metadata_1, metadata_1])
@@ -631,9 +615,7 @@ def test_delete_version_with_batch_write_metadata(object_store_factory, idx, sym
     assert vit[sym_1].version == 1
     assert vit[sym_2].version == 1
 
-    idx2 = np.arange(rows, 2 * rows)
-    d2 = {"x": np.arange(2 * rows, 3 * rows, dtype=np.int64)}
-    df2 = pd.DataFrame(data=d2, index=idx2)
+    df2 = _make_range_df(1, rows)
     object_version_store.batch_append([sym_1, sym_2], [df2, df2])
     metadata_2 = {"b": 2}
     object_version_store.batch_write_metadata([sym_1, sym_2], [metadata_2, metadata_2])

@@ -34,7 +34,6 @@ class CacheParts:
 
     def verify_finalized_data(self, lib: Library, symbol: str):
         expected_df = pd.concat(self._parts)
-        expected_df = expected_df[~expected_df.index.duplicated(keep="first")]
         size = expected_df.shape[0]
         if size == 0:
             return

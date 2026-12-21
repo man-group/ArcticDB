@@ -455,7 +455,8 @@ def test_force_compact_symbol_list_read_only(s3_version_store_v1, fast_storage_l
 
 def test_force_compact_symbol_list_lock_held(lmdb_version_store_v1):
     # SymbolList::compact waits up to 10s for the lock; setting InitialWaitMs just past 10s
-    # avoids exponential-backoff overshoot up to ~28s while still verifying contention, retry,
+    # collapses the backoff loop to a single jittered 10–15s retry + post-sleep acquire check
+    # before raising, avoiding multi-step overshoot up to ~28s while still verifying contention,
     # timeout, and post-unlock compaction.
     with config_context_multi({"StorageLock.WaitMs": 50, "StorageLock.InitialWaitMs": 10_001}):
         lib = lmdb_version_store_v1
@@ -474,8 +475,8 @@ def make_lock_ttl_less():
 
 
 def test_force_compact_symbol_list_lock_held_past_ttl(lmdb_version_store_v1, make_lock_ttl_less):
-    # Set TTL to 500 ms (10x WaitMs). Compact symbol list retries for 10 seconds, so it hits
-    # active lock contention first and then succeeds once TTL expires.
+    # Set TTL to 500 ms (10x WaitMs). Compact symbol list retries for 10 seconds, so on unloaded
+    # runners it hits active lock contention first and then succeeds once TTL expires.
     lib = lmdb_version_store_v1
     lock = lib.version_store.get_storage_lock(CompactionLockName)
     lock.lock()
