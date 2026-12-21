@@ -146,7 +146,11 @@ def _poll_until_ready(
     sleep: float,
 ) -> None:
     deadline = time.monotonic() + timeout
-    while not probe(_remaining_or_raise(deadline, process, service)):
+    while True:
+        remaining = _remaining_or_raise(deadline, process, service)
+        if probe(remaining):
+            assert _is_process_alive(process), f"{service} process died shortly after start up"
+            return
         time.sleep(min(sleep, _remaining_or_raise(deadline, process, service)))
 
 
@@ -169,6 +173,17 @@ def wait_for_tcp_port(
 
 
 _TCP_BIND_TIMEOUT_SEC = 30.0
+
+
+@dataclass(frozen=True)
+class ProcessStartOptions:
+    """Configuration for ``GracefulProcessUtils.start_on_port_with_retry``."""
+
+    port: Optional[int] = None
+    # Extra retry beyond legacy 2 handles transient port-bind races across parallel xdist workers.
+    num_retries: int = 3
+    timeout: float = 240
+    response_check: Optional[Callable[[requests.Response], bool]] = None
 
 
 class GracefulProcessUtils:
@@ -200,10 +215,8 @@ class GracefulProcessUtils:
             build_cmd=lambda _port: process_start_cmd,
             build_url=lambda _port: url,
             service_name=service_name,
-            # Non-zero disables ephemeral port allocation/lock; build_cmd and build_url ignore it.
-            port=-1,
-            num_retries=num_retries,
-            timeout=timeout,
+            # Non-zero port disables ephemeral port allocation/lock; build_cmd and build_url ignore it.
+            options=ProcessStartOptions(port=-1, num_retries=num_retries, timeout=timeout),
             **kwargs,
         )
         return proc
@@ -213,18 +226,17 @@ class GracefulProcessUtils:
         build_cmd: Callable[[int], Union[str, list]],
         build_url: Callable[[int], str],
         service_name: str,
-        port: Optional[int],
-        timeout: float,
+        options: ProcessStartOptions,
         tried_ports: set,
         popen_kwargs: dict,
     ) -> Tuple[subprocess.Popen, int, str, float]:
-        allocate_ephemeral = not port
+        allocate_ephemeral = not options.port
         lock_ctx = ephemeral_port_lock() if allocate_ephemeral else nullcontext()
         with lock_ctx:
             p = None
             try:
-                attempt_deadline = time.monotonic() + timeout
-                attempt_port = get_ephemeral_port(exclude=tried_ports) if allocate_ephemeral else port
+                attempt_deadline = time.monotonic() + options.timeout
+                attempt_port = get_ephemeral_port(exclude=tried_ports) if allocate_ephemeral else options.port
                 if allocate_ephemeral:
                     tried_ports.add(attempt_port)
                 attempt_url = build_url(attempt_port)
@@ -251,27 +263,30 @@ class GracefulProcessUtils:
         build_url: Callable[[int], str],
         service_name: str,
         *,
-        port: Optional[int] = None,
-        # Extra retry beyond legacy 2 handles transient port-bind races across parallel xdist workers.
-        num_retries: int = 3,
-        timeout: int = 240,
+        options: ProcessStartOptions = ProcessStartOptions(),
         **kwargs,
     ) -> Tuple[subprocess.Popen, int]:
         """Start a process on an explicit or freshly allocated ephemeral port, retrying on startup failure.
 
-        When ``port`` is unset or 0, allocates a fresh ephemeral port per attempt under ``ephemeral_port_lock()``
-        held until the child accepts TCP connections (bounded by ``_TCP_BIND_TIMEOUT_SEC``). Returns ``(process, port)``.
+        When ``options.port`` is unset or 0, allocates a fresh ephemeral port per attempt under ``ephemeral_port_lock()``
+        held until the child accepts TCP connections (bounded by ``_TCP_BIND_TIMEOUT_SEC``). Pass
+        ``options.response_check`` to verify the listening service's identity so a foreign process on the same port
+        cannot satisfy readiness. Returns ``(process, port)``.
         """
         tried_ports: set = set()
         last_error: Optional[AssertionError] = None
-        for _ in range(num_retries):  # retry in case of connection or port bind problems
+        for _ in range(options.num_retries):  # retry in case of connection or port bind problems
             try:
                 p, attempt_port, attempt_url, attempt_deadline = GracefulProcessUtils._bind_port_attempt(
-                    build_cmd, build_url, service_name, port, timeout, tried_ports, kwargs
+                    build_cmd, build_url, service_name, options, tried_ports, kwargs
                 )
                 try:
                     wait_for_server_to_come_up(
-                        attempt_url, service_name, p, timeout=attempt_deadline - time.monotonic()
+                        attempt_url,
+                        service_name,
+                        p,
+                        timeout=attempt_deadline - time.monotonic(),
+                        response_check=options.response_check,
                     )
                     return p, attempt_port
                 except BaseException:
@@ -280,7 +295,7 @@ class GracefulProcessUtils:
             except AssertionError as ex:
                 last_error = ex
                 logger.error(ex)
-        raise last_error or AssertionError(f"Failed to start {service_name} after {num_retries} attempts")
+        raise last_error or AssertionError(f"Failed to start {service_name} after {options.num_retries} attempts")
 
     @staticmethod
     def wait(p: ProcessUnion, timeout_sec: int):
@@ -314,6 +329,8 @@ class GracefulProcessUtils:
         Otherwise, on Windows, the CTRL_BREAK_EVENT will terminate all processes connected to the same terminal,
         including any parent process."""
         GracefulProcessUtils._send_ctrl_break_if_running(p)
+        if isinstance(p, subprocess.Popen) and p.poll() is not None:
+            return
         try:
             p.terminate()
         except Exception as e:
@@ -337,15 +354,23 @@ def wait_for_server_to_come_up(
     timeout: float = 20,
     sleep: float = 0.2,
     req_timeout: float = 1,
+    response_check: Optional[Callable[[requests.Response], bool]] = None,
 ):
     def _probe(remaining: float) -> bool:
         try:
             response = requests.get(
                 url, timeout=min(req_timeout, remaining), verify=False  # noqa: S501
             )  # head() confuses Mongo
-            return response.status_code < 500  # We might not have permission, so not requiring 2XX response
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+        except (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ContentDecodingError,
+        ):
             return False
+        if response_check is not None:
+            return response_check(response)
+        return response.status_code < 500  # We might not have permission, so not requiring 2XX response
 
     _poll_until_ready(process, service, _probe, timeout, sleep)
 

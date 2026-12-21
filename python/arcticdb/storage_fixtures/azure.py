@@ -26,6 +26,7 @@ from .api import *
 from .utils import (
     _LINUX,
     GracefulProcessUtils,
+    ProcessStartOptions,
     handle_cleanup_exception,
     safer_rmtree,
     get_ca_cert_for_testing,
@@ -251,7 +252,7 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             build_cmd=_build_cmd,
             build_url=self._endpoint_root_for,
             service_name="azurite",
-            port=self._requested_port,
+            options=ProcessStartOptions(port=self._requested_port, response_check=self._is_azurite_response),
             cwd=self.working_dir,
         )
         self.endpoint_root = self._endpoint_root_for(self.port)
@@ -260,17 +261,16 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             assert self.is_azurite(self.endpoint_root), f"Azurite not started at: {self.endpoint_root}"
         return self
 
+    @staticmethod
+    def _is_azurite_response(response: requests.Response) -> bool:
+        headers = response.headers
+        server_header = headers.get("Server", "").lower()
+        return any(k.lower() == "x-ms-request-id" for k in headers) and "azurite" in server_header
+
     def is_azurite(self, url: str, timeout: int = 60):
         try:
             response = requests.get(url, timeout=timeout)
-            headers = response.headers
-
-            # Check for Azurite-specific headers
-            server_header = headers.get("Server", "").lower()
-            has_azurite_headers = "x-ms-request-id" in str(headers) and "azurite" in server_header
-
-            return has_azurite_headers
-
+            return self._is_azurite_response(response)
         except requests.RequestException:
             return False
 
@@ -286,6 +286,7 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
         safer_rmtree(self, self.working_dir)
 
     def create_fixture(self) -> AzureContainer:
+        assert self.endpoint_root is not None, "AzuriteStorageFixtureFactory must be entered before creating fixtures"
         return AzureContainer(self)
 
     def cleanup_container(self, b: AzureContainer):

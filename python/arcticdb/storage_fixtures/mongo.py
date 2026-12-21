@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from .api import *
-from .utils import GracefulProcessUtils, handle_cleanup_exception, safer_rmtree
+from .utils import GracefulProcessUtils, ProcessStartOptions, handle_cleanup_exception, safer_rmtree
 from arcticc.pb2.storage_pb2 import EnvironmentConfigsMap
 from arcticdb.version_store.helper import add_mongo_library_to_env
 from arcticdb.adapters.prefixing_library_adapter_decorator import PrefixingLibraryAdapterDecorator
@@ -129,7 +129,7 @@ class ManagedMongoDBServer(StorageFixtureFactory):
             build_cmd=lambda port: [self._executable, "--port", str(port), "--dbpath", self._data_dir],
             build_url=lambda port: f"http://127.0.0.1:{port}",
             service_name="mongod",
-            port=self._requested_port,
+            options=ProcessStartOptions(port=self._requested_port, response_check=_is_mongo_http_response),
         )
         # IPv4 literal, not "localhost": on Windows the name resolves to ::1 first and mongod binds IPv4 only
         self.mongo_uri = f"mongodb://127.0.0.1:{self._port}"
@@ -157,6 +157,10 @@ class ManagedMongoDBServer(StorageFixtureFactory):
         return f"{type(self).__name__}[{self.mongo_uri}]"
 
 
+def _is_mongo_http_response(res) -> bool:
+    return res.status_code == 200 and "mongodb" in res.text.lower()
+
+
 def is_mongo_host_running(host):
     import requests
 
@@ -164,7 +168,7 @@ def is_mongo_host_running(host):
         res = requests.get(f"http://{host}")
     except requests.exceptions.ConnectionError:
         return False
-    return res.status_code == 200 and "mongodb" in res.text.lower()
+    return _is_mongo_http_response(res)
 
 
 def auto_detect_server():

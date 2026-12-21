@@ -28,6 +28,7 @@ from arcticdb.storage_fixtures.azure import AzuriteStorageFixtureFactory
 from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer
 from arcticdb.storage_fixtures.utils import (
     GracefulProcessUtils,
+    ProcessStartOptions,
     ephemeral_port_lock,
     exclusive_file_lock,
     get_ephemeral_port,
@@ -78,6 +79,7 @@ def _assert_mini_server_ok(port: int) -> None:
 def _patch_first_tcp_collision(monkeypatch):
     launched_cmds = []
     terminated = []
+    http_kwargs = []
     attempts = 0
 
     def fake_start(cmd, **kwargs):
@@ -96,8 +98,8 @@ def _patch_first_tcp_collision(monkeypatch):
     monkeypatch.setattr(GracefulProcessUtils, "start", staticmethod(fake_start))
     monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(terminated.append))
     monkeypatch.setattr(utils_mod, "wait_for_tcp_port", fake_wait_tcp)
-    monkeypatch.setattr(utils_mod, "wait_for_server_to_come_up", lambda *a, **kw: None)
-    return launched_cmds, terminated
+    monkeypatch.setattr(utils_mod, "wait_for_server_to_come_up", lambda *a, **kw: http_kwargs.append(kw))
+    return launched_cmds, terminated, http_kwargs
 
 
 def test_get_ephemeral_port_is_fast_and_bindable():
@@ -241,8 +243,7 @@ def test_start_on_port_with_retry_allocates_fresh_port_after_failure():
         build_cmd=_build_fail_then_serve_cmd(seen_ports),
         build_url=lambda port: f"http://127.0.0.1:{port}",
         service_name="test-http",
-        num_retries=2,
-        timeout=15,
+        options=ProcessStartOptions(num_retries=2, timeout=15),
     )
     try:
         assert len(seen_ports) == 2
@@ -261,9 +262,7 @@ def test_start_on_port_with_retry_preserves_explicit_port_across_retries():
             build_cmd=_build_fail_then_serve_cmd(seen_ports),
             build_url=lambda port: f"http://127.0.0.1:{port}",
             service_name="test-http",
-            port=explicit_port,
-            num_retries=2,
-            timeout=15,
+            options=ProcessStartOptions(port=explicit_port, num_retries=2, timeout=15),
         )
     try:
         assert seen_ports == [explicit_port, explicit_port]
@@ -285,8 +284,7 @@ def test_start_on_port_with_retry_raises_after_exhausting_retries():
             build_cmd=build_cmd,
             build_url=lambda port: f"http://127.0.0.1:{port}",
             service_name="failing-service",
-            num_retries=2,
-            timeout=10,
+            options=ProcessStartOptions(num_retries=2, timeout=10),
         )
     assert len(seen_ports) == 2
     assert len(set(seen_ports)) == 2
@@ -326,8 +324,7 @@ def test_start_on_port_with_retry_deadline_starts_after_lock_and_bounds_http_wai
         build_cmd=lambda port: ["fake-server", str(port)],
         build_url=lambda port: f"http://127.0.0.1:{port}",
         service_name="fake-server",
-        num_retries=1,
-        timeout=10,
+        options=ProcessStartOptions(num_retries=1, timeout=10),
     )
     assert bound_port == 43210
     assert tcp_timeouts == [10.0]
@@ -340,8 +337,7 @@ def test_start_on_port_with_retry_deadline_starts_after_lock_and_bounds_http_wai
         build_cmd=lambda port: ["fake-server", str(port)],
         build_url=lambda port: f"http://127.0.0.1:{port}",
         service_name="fake-server",
-        num_retries=1,
-        timeout=240,
+        options=ProcessStartOptions(num_retries=1, timeout=240),
     )
     assert tcp_timeouts == [utils_mod._TCP_BIND_TIMEOUT_SEC]
     assert http_timeouts == [237.0]
@@ -371,14 +367,18 @@ def test_start_with_retry_legacy_static_url_and_cmd(monkeypatch):
         return real_start(cmd, **kwargs)
 
     monkeypatch.setattr(GracefulProcessUtils, "start", staticmethod(counting_start))
-    with pytest.raises(AssertionError, match="died shortly after start up"):
-        GracefulProcessUtils.start_with_retry(
-            url=f"http://127.0.0.1:{port}",
-            service_name="legacy-failing",
-            num_retries=2,
-            timeout=10,
-            process_start_cmd=[sys.executable, "-c", "import sys; sys.exit(1)"],
-        )
+    # Hold a bound, non-listening socket so no concurrent worker can claim the port during the failure check.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as unused:
+        unused.bind(("127.0.0.1", 0))
+        unused_port = unused.getsockname()[1]
+        with pytest.raises(AssertionError, match="died shortly after start up"):
+            GracefulProcessUtils.start_with_retry(
+                url=f"http://127.0.0.1:{unused_port}",
+                service_name="legacy-failing",
+                num_retries=2,
+                timeout=10,
+                process_start_cmd=[sys.executable, "-c", "import sys; sys.exit(1)"],
+            )
     assert attempts == 2
 
 
@@ -389,7 +389,7 @@ def test_azurite_factory_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_
     assert explicit.port == 12345
     assert explicit.endpoint_root == "http://127.0.0.1:12345"
 
-    launched_cmds, terminated = _patch_first_tcp_collision(monkeypatch)
+    launched_cmds, terminated, http_kwargs = _patch_first_tcp_collision(monkeypatch)
     monkeypatch.setattr(shutil, "which", lambda name: "/fake/azurite" if name == "azurite" else None)
     monkeypatch.setattr(azure_mod, "get_config_int", lambda _k: None)
     monkeypatch.setattr(azure_mod, "set_config_int", lambda _k, _v: None)
@@ -405,6 +405,9 @@ def test_azurite_factory_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_
         assert port_1 != port_2
         assert factory.port == port_2
         assert factory.endpoint_root == f"http://127.0.0.1:{port_2}"
+        assert http_kwargs == [
+            {"timeout": mock.ANY, "response_check": AzuriteStorageFixtureFactory._is_azurite_response}
+        ]
         assert len(terminated) == 1
 
     assert len(terminated) == 2
@@ -415,7 +418,7 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
     assert explicit._port == 27018
     assert explicit.mongo_uri == "mongodb://127.0.0.1:27018"
 
-    launched_cmds, terminated = _patch_first_tcp_collision(monkeypatch)
+    launched_cmds, terminated, http_kwargs = _patch_first_tcp_collision(monkeypatch)
     monkeypatch.setattr(mongo_mod, "get_mongo_client", lambda uri, **kwargs: mock.MagicMock())
 
     dynamic_dir = tmp_path / "dynamic"
@@ -427,6 +430,7 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
         assert port_1 != port_2
         assert server._port == port_2
         assert server.mongo_uri == f"mongodb://127.0.0.1:{port_2}"
+        assert http_kwargs == [{"timeout": mock.ANY, "response_check": mongo_mod._is_mongo_http_response}]
         assert len(terminated) == 1
 
     assert len(terminated) == 2
@@ -465,8 +469,7 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
         build_cmd=lambda port: ["fake", str(port)],
         build_url=lambda port: f"http://127.0.0.1:{port}",
         service_name="fake",
-        num_retries=2,
-        timeout=10,
+        options=ProcessStartOptions(num_retries=2, timeout=10),
     )
     assert proc is proc_2
     assert bound_port == 41002
@@ -495,8 +498,7 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
         build_cmd=lambda port: ["fake", str(port)],
         build_url=lambda port: f"http://127.0.0.1:{port}",
         service_name="fake",
-        num_retries=2,
-        timeout=10,
+        options=ProcessStartOptions(num_retries=2, timeout=10),
     )
     assert proc is http_procs[1]
     assert bound_port == 42002
@@ -517,13 +519,13 @@ def test_terminate_windows_ctrl_break_guard(monkeypatch):
     monkeypatch.setattr(os, "kill", fake_kill)
     monkeypatch.setattr(GracefulProcessUtils, "wait", staticmethod(lambda _p, _t: 0))
 
-    # Already-exited Popen must skip os.kill(CTRL_BREAK_EVENT).
+    # Already-exited Popen must skip both os.kill(CTRL_BREAK_EVENT) and p.terminate().
     dead = mock.MagicMock(spec=subprocess.Popen)
     dead.pid = 111
     dead.poll.return_value = 0
     GracefulProcessUtils.terminate(dead)
     assert kill_calls == []
-    dead.terminate.assert_called_once()
+    dead.terminate.assert_not_called()
 
     # Running Popen sends CTRL_BREAK_EVENT and suppresses OSError.
     running = mock.MagicMock(spec=subprocess.Popen)
@@ -532,3 +534,66 @@ def test_terminate_windows_ctrl_break_guard(monkeypatch):
     GracefulProcessUtils.terminate(running)
     assert kill_calls == [(222, 1)]
     running.terminate.assert_called_once()
+
+
+def test_start_on_port_with_retry_rejects_foreign_listener_and_retries(monkeypatch):
+    # Start a real foreign HTTP server returning 200 OK ("ok") that does NOT match our service identity.
+    foreign_proc, foreign_port = GracefulProcessUtils.start_on_port_with_retry(
+        build_cmd=lambda port: [sys.executable, "-c", _MINI_HTTP_SERVER_SCRIPT, str(port)],
+        build_url=lambda port: f"http://127.0.0.1:{port}",
+        service_name="foreign-http",
+        options=ProcessStartOptions(num_retries=2, timeout=15),
+    )
+    try:
+        expected_script = _MINI_HTTP_SERVER_SCRIPT.replace("b'ok'", "b'me'")
+        real_get_ephemeral_port = utils_mod.get_ephemeral_port
+        seen_ports = []
+
+        def fake_get_ephemeral_port(*, exclude=()):
+            if not seen_ports:
+                return foreign_port
+            return real_get_ephemeral_port(exclude=set(exclude) | {foreign_port})
+
+        def build_cmd(port: int):
+            seen_ports.append(port)
+            if port == foreign_port:
+                # Simulate a colliding child that stays alive briefly while booting before exiting with EADDRINUSE.
+                return [sys.executable, "-c", "import sys, time; time.sleep(0.25); sys.exit(1)"]
+            return [sys.executable, "-c", expected_script, str(port)]
+
+        monkeypatch.setattr(utils_mod, "get_ephemeral_port", fake_get_ephemeral_port)
+        proc, bound_port = GracefulProcessUtils.start_on_port_with_retry(
+            build_cmd=build_cmd,
+            build_url=lambda port: f"http://127.0.0.1:{port}",
+            service_name="expected-service",
+            options=ProcessStartOptions(
+                num_retries=2,
+                timeout=15,
+                response_check=lambda r: r.status_code == 200 and r.text == "me",
+            ),
+        )
+        try:
+            assert len(seen_ports) == 2
+            assert seen_ports[0] == foreign_port
+            assert bound_port == seen_ports[1] != foreign_port
+            resp = requests.get(f"http://127.0.0.1:{bound_port}", timeout=5)
+            assert resp.status_code == 200
+            assert resp.text == "me"
+        finally:
+            GracefulProcessUtils.terminate(proc)
+    finally:
+        GracefulProcessUtils.terminate(foreign_proc)
+
+
+def test_service_identity_response_checks():
+    azurite_resp = mock.MagicMock(headers={"Server": "Azurite-Blob/3.33.0", "X-Ms-Request-Id": "abc"})
+    foreign_resp = mock.MagicMock(status_code=200, headers={"Server": "Werkzeug/3.1"}, text="ok")
+    assert AzuriteStorageFixtureFactory._is_azurite_response(azurite_resp) is True
+    assert AzuriteStorageFixtureFactory._is_azurite_response(foreign_resp) is False
+
+    mongo_resp = mock.MagicMock(
+        status_code=200,
+        text="It looks like you are trying to access MongoDB over HTTP on the native driver port.",
+    )
+    assert mongo_mod._is_mongo_http_response(mongo_resp) is True
+    assert mongo_mod._is_mongo_http_response(foreign_resp) is False
