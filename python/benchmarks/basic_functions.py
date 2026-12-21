@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import functools
 import time
 
 from arcticdb import QueryBuilder
@@ -17,7 +18,7 @@ import pandas as pd
 from benchmarks.common import *
 
 from arcticdb.util.logger import get_logger
-from benchmarks.common import generate_pseudo_random_dataframe
+from benchmarks.common import generate_pseudo_random_dataframe, generate_random_floats_dataframe
 from benchmarks.environment_setup import Storage, create_libraries_across_storages, is_storage_enabled, create_libraries
 import arcticdb.toolbox.query_stats as qs
 
@@ -27,6 +28,41 @@ STORAGES = [Storage.LMDB, Storage.AMAZON]
 
 def _lib_name(rows):
     return f"lib_{rows}"
+
+
+@functools.lru_cache(maxsize=1)
+def _get_cached_pseudo_random_df(rows):
+    return generate_pseudo_random_dataframe(rows)
+
+
+@functools.lru_cache(maxsize=1)
+def _get_cached_random_floats_df(rows, cols):
+    return generate_random_floats_dataframe(rows, cols)
+
+
+def _write_single_sym(lib, df):
+    lib.write("sym", df)
+
+
+def _setup_cached_libs(storages, row_sizes, df_fn, write_fn):
+    library_names = [_lib_name(rows) for rows in row_sizes]
+    libs_for_storage = {
+        storage: dict(zip(library_names, create_libraries(storage, library_names), strict=True)) for storage in storages
+    }
+
+    enabled_storages = [s for s in storages if is_storage_enabled(s)]
+    if not enabled_storages:
+        return libs_for_storage
+
+    for rows in row_sizes:
+        df = df_fn(rows)
+        lib_name = _lib_name(rows)
+        for storage in enabled_storages:
+            lib = libs_for_storage[storage][lib_name]
+            if lib:
+                write_fn(lib, df)
+
+    return libs_for_storage
 
 
 class BasicFunctions:
@@ -54,36 +90,21 @@ class BasicFunctions:
         return libs_for_storage
 
     def _setup_cache(self):
-        libs_for_storage = dict()
-        library_names = [_lib_name(rows) for rows in BasicFunctions.num_rows]
-        self.dfs = {rows: generate_pseudo_random_dataframe(rows) for rows in BasicFunctions.num_rows}
-
-        for storage in STORAGES:
-            libraries = create_libraries(storage, library_names)
-            libs_for_storage[storage] = dict(zip(library_names, libraries))
-
-        for rows in BasicFunctions.num_rows:
-            df = self.dfs[rows]
-            lib_name = _lib_name(rows)
-            for storage in STORAGES:
-                lib = libs_for_storage[storage][lib_name]
-                if not lib:
-                    continue
-                lib.write("sym", df)
-
-        return libs_for_storage
+        return _setup_cached_libs(STORAGES, BasicFunctions.num_rows, _get_cached_pseudo_random_df, _write_single_sym)
 
     def setup(self, libs_for_storage, rows, use_query_stats, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
+        if use_query_stats and storage != Storage.AMAZON:
+            raise SkipNotImplemented("Query stats only supported against S3")
+
         self.lib = libs_for_storage[storage][_lib_name(rows)]
         if self.lib is None:
             raise SkipNotImplemented
 
+        self.df = _get_cached_pseudo_random_df(rows)
         if use_query_stats:
-            if storage != Storage.AMAZON:
-                raise SkipNotImplemented("Query stats only supported against S3")
             qs.enable()
-
-        self.df = generate_pseudo_random_dataframe(rows)
 
     def teardown(self, *args):
         qs.disable()
@@ -147,10 +168,12 @@ class ShortWideWrite:
         return lib_for_storage
 
     def setup(self, lib_for_storage, rows, cols, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = lib_for_storage[storage]
         if self.lib is None:
             raise SkipNotImplemented
-        self.df = generate_random_floats_dataframe(rows, cols)
+        self.df = _get_cached_random_floats_df(rows, cols)
 
     def time_write(self, *args):
         self.lib.write("sym", self.df)
@@ -178,26 +201,11 @@ class ShortWideRead:
         self.dfs = None
 
     def setup_cache(self):
-        libs_for_storage = dict()
-        library_names = [_lib_name(rows) for rows in ShortWideRead.rows]
-        self.dfs = {rows: generate_pseudo_random_dataframe(rows) for rows in ShortWideRead.rows}
-
-        for storage in STORAGES:
-            libraries = create_libraries(storage, library_names)
-            libs_for_storage[storage] = dict(zip(library_names, libraries))
-
-        for rows in ShortWideRead.rows:
-            df = self.dfs[rows]
-            lib_name = _lib_name(rows)
-            for storage in STORAGES:
-                lib = libs_for_storage[storage][lib_name]
-                if not lib:
-                    continue
-                lib.write("sym", df)
-
-        return libs_for_storage
+        return _setup_cached_libs(STORAGES, ShortWideRead.rows, _get_cached_pseudo_random_df, _write_single_sym)
 
     def setup(self, libs_for_storage, rows, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = libs_for_storage[storage][_lib_name(rows)]
         if self.lib is None:
             raise SkipNotImplemented
@@ -221,26 +229,20 @@ class ShortWideBatchRead:
         self.logger = get_logger()
 
     def setup_cache(self):
-        libs_for_storage = dict()
-        library_names = [_lib_name(rows) for rows in ShortWideBatchRead.rows]
+        def write_fn(lib, df):
+            for i in range(ShortWideBatchRead.NUM_SYMBOLS):
+                lib.write(f"sym_{i}", df)
 
-        for storage in STORAGES:
-            libraries = create_libraries(storage, library_names)
-            libs_for_storage[storage] = dict(zip(library_names, libraries))
-
-        for rows in ShortWideBatchRead.rows:
-            df = generate_random_floats_dataframe(rows, ShortWideBatchRead.COLS)
-            lib_name = _lib_name(rows)
-            for storage in STORAGES:
-                lib = libs_for_storage[storage][lib_name]
-                if not lib:
-                    continue
-                for i in range(ShortWideBatchRead.NUM_SYMBOLS):
-                    lib.write(f"sym_{i}", df)
-
-        return libs_for_storage
+        return _setup_cached_libs(
+            STORAGES,
+            ShortWideBatchRead.rows,
+            lambda rows: _get_cached_random_floats_df(rows, ShortWideBatchRead.COLS),
+            write_fn,
+        )
 
     def setup(self, libs_for_storage, rows, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = libs_for_storage[storage][_lib_name(rows)]
         if self.lib is None:
             raise SkipNotImplemented
@@ -279,11 +281,13 @@ class BatchWrite:
         return lib_for_storage
 
     def setup(self, lib_for_storage, rows, num_symbols, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = lib_for_storage[storage]
         if self.lib is None:
             raise SkipNotImplemented
 
-        self.df = generate_pseudo_random_dataframe(rows)
+        self.df = _get_cached_pseudo_random_df(rows)
 
     def time_write_batch(self, lib_for_storage, rows, num_symbols, storage):
         payloads = [WritePayload(f"{sym}_sym", self.df) for sym in range(num_symbols)]
@@ -314,34 +318,21 @@ class BatchFunctions:
         return lib_for_storage
 
     def _setup_cache(self):
-        libs_for_storage = dict()
-        library_names = [_lib_name(rows) for rows in BatchFunctions.num_rows]
-        self.dfs = {rows: generate_pseudo_random_dataframe(rows) for rows in BatchFunctions.num_rows}
+        num_syms = BatchFunctions.num_symbols[-1]
 
-        for storage in STORAGES:
-            libraries = create_libraries(storage, library_names)
-            libs_for_storage[storage] = dict(zip(library_names, libraries))
+        def write_fn(lib, df):
+            lib.write_batch([WritePayload(f"{i}_sym", df) for i in range(num_syms)])
 
-        for rows in BatchFunctions.num_rows:
-            num_syms = BatchFunctions.num_symbols[-1]
-            df = self.dfs[rows]
-            lib_name = _lib_name(rows)
-            write_payloads = [WritePayload(f"{i}_sym", df) for i in range(num_syms)]
-            for storage in STORAGES:
-                lib = libs_for_storage[storage][lib_name]
-                if not lib:
-                    continue
-                lib.write_batch(write_payloads)
-
-        return libs_for_storage
+        return _setup_cached_libs(STORAGES, BatchFunctions.num_rows, _get_cached_pseudo_random_df, write_fn)
 
     def setup(self, libs_for_storage, rows, num_symbols, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = libs_for_storage[storage][_lib_name(rows)]
         if self.lib is None:
             raise SkipNotImplemented
 
-        self.df = generate_pseudo_random_dataframe(rows)
-        self.update_df = generate_pseudo_random_dataframe(rows // 2)
+        self.update_df = _get_cached_pseudo_random_df(rows // 2)
 
     def time_update_batch(self, libs_for_storage, rows, num_symbols, storage):
         payloads = [UpdatePayload(f"{sym}_sym", self.update_df) for sym in range(num_symbols)]

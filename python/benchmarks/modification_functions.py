@@ -18,6 +18,7 @@ import pandas as pd
 from asv_runner.benchmarks.mark import SkipNotImplemented
 
 from benchmarks.common import *
+from benchmarks.common import generate_random_floats_dataframe_with_index
 from arcticdb.util.logger import get_logger
 
 from benchmarks.environment_setup import Storage, create_libraries_across_storages, is_storage_enabled
@@ -31,6 +32,39 @@ def get_time_at_fraction_of_df(fraction, rows):
 
 def _sym_name(rows, cols):
     return f"sym_{rows}_{cols}"
+
+
+_MODIFICATION_DF_CACHE = {"shape": None, "dfs": {}}
+
+
+def _get_modification_dfs(rows, cols, compact_data):
+    shape = (rows, cols)
+    if _MODIFICATION_DF_CACHE["shape"] != shape:
+        _MODIFICATION_DF_CACHE["shape"] = shape
+        _MODIFICATION_DF_CACHE["dfs"] = {}
+    dfs = _MODIFICATION_DF_CACHE["dfs"]
+
+    # These dfs will never be used when compact_data is True
+    specs = []
+    if not compact_data:
+        specs.extend(
+            [
+                ("update_single", 1, 0.5),
+                ("update_half", rows // 2, 0.75),
+                ("update_outside_date_range", rows, 1.5),
+            ]
+        )
+    specs.append(("append_single", 1, 1.1))
+    for key, num_rows, fraction in specs:
+        if key not in dfs:
+            dfs[key] = generate_random_floats_dataframe_with_index(
+                num_rows, cols, end_timestamp=get_time_at_fraction_of_df(fraction, rows)
+            )
+    if "append_large" not in dfs:
+        df_append_large = generate_random_floats_dataframe_with_index(rows, cols)
+        df_append_large.index = pd.date_range(start="1/2/2023", periods=rows, freq="ms")
+        dfs["append_large"] = df_append_large
+    return dfs
 
 
 class ModificationFunctions:
@@ -58,22 +92,21 @@ class ModificationFunctions:
 
     def _setup_cache(self):
         lib_for_storage = create_libraries_across_storages(ModificationFunctions.storages)
+        enabled_libs = [lib for lib in lib_for_storage.values() if lib is not None]
+        if not enabled_libs:
+            return lib_for_storage
 
-        dfs = {
-            (r, c): generate_random_floats_dataframe_with_index(num_rows=r, num_cols=c, end_timestamp="1/1/2023")
-            for r, c in ModificationFunctions.rows_and_cols
-        }
-        for storage in ModificationFunctions.storages:
-            lib = lib_for_storage[storage]
-            if lib is None:
-                continue
-            for rows, cols in ModificationFunctions.rows_and_cols:
-                df = dfs[(rows, cols)]
-                lib.write(_sym_name(rows, cols), df)
+        for rows, cols in ModificationFunctions.rows_and_cols:
+            df = generate_random_floats_dataframe_with_index(num_rows=rows, num_cols=cols, end_timestamp="1/1/2023")
+            sym = _sym_name(rows, cols)
+            for lib in enabled_libs:
+                lib.write(sym, df)
 
         return lib_for_storage
 
     def setup(self, libs_for_storage, rows_and_cols, storage, compact_data):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = libs_for_storage[storage]
         if self.lib is None:
             raise SkipNotImplemented
@@ -85,23 +118,13 @@ class ModificationFunctions:
         self.lib._nvs.restore_version(self.sym, 0)
         assert self.lib.get_description(self.sym).row_count == rows
 
-        # These dfs will never be used when compact_data is True
+        dfs = _get_modification_dfs(rows, cols, compact_data)
         if not compact_data:
-            self.df_update_single = generate_random_floats_dataframe_with_index(
-                1, cols, end_timestamp=get_time_at_fraction_of_df(0.5, rows)
-            )
-            self.df_update_half = generate_random_floats_dataframe_with_index(
-                rows // 2, cols, end_timestamp=get_time_at_fraction_of_df(0.75, rows)
-            )
-            self.df_update_outside_date_range = generate_random_floats_dataframe_with_index(
-                rows, cols, end_timestamp=get_time_at_fraction_of_df(1.5, rows)
-            )
-        self.df_append_single = generate_random_floats_dataframe_with_index(
-            1, cols, end_timestamp=get_time_at_fraction_of_df(1.1, rows)
-        )
-        self.df_append_large = generate_random_floats_dataframe_with_index(rows, cols)
-        append_index = pd.date_range(start="1/2/2023", periods=rows, freq="ms")
-        self.df_append_large.index = append_index
+            self.df_update_single = dfs["update_single"]
+            self.df_update_half = dfs["update_half"]
+            self.df_update_outside_date_range = dfs["update_outside_date_range"]
+        self.df_append_single = dfs["append_single"]
+        self.df_append_large = dfs["append_large"]
 
     def time_update_single(self, libs_for_storage, rows_and_cols, storage, compact_data):
         if compact_data:

@@ -6,14 +6,21 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import concurrent.futures
 import itertools
 import random
 from arcticdb import WritePayload
+from arcticdb.util.test import config_context
 from asv_runner.benchmarks.mark import SkipNotImplemented
 
 from benchmarks.common import *
 from arcticdb.util.logger import get_logger
-from benchmarks.environment_setup import Storage, create_libraries_across_storages, is_storage_enabled, create_libraries
+from benchmarks.environment_setup import Storage, is_storage_enabled, create_libraries
+
+# `VersionMap.ReloadInterval` (ns): how long the version map's cache is honoured.
+# Hold it for the duration of setup_cache population so snapshot creation does not
+# re-read version refs after the 2s default expires on S3.
+_POPULATION_VERSION_CACHE_NS = 24 * 60 * 60 * 1_000_000_000
 
 
 class ListVersions:
@@ -76,6 +83,17 @@ class ListVersions:
     def _snap_name(self, snap_idx):
         return f"{snap_idx}_snap"
 
+    def _populate_library(self, lib, syms, versions, snapshots):
+        write_payloads = [WritePayload(self._sym_name(sym), 0) for sym in range(syms)]
+        for _ in range(versions):
+            lib.write_pickle_batch(write_payloads)
+
+        for snapshot in range(snapshots):
+            lib.snapshot(
+                self._snap_name(snapshot),
+                versions={self._sym_name(sym): random.randint(0, versions - 1) for sym in range(syms)},
+            )
+
     def setup_cache(self):
         storages = self.params[0]
         num_symbols = self.params[1]
@@ -83,31 +101,28 @@ class ListVersions:
         num_snapshots = self.params[3]
 
         libs_for_storage = dict()
+        combos = list(itertools.product(num_symbols, num_versions, num_snapshots))
+        library_names = [self._lib_name(syms, versions, snaps) for syms, versions, snaps in combos]
 
-        library_names = [
-            self._lib_name(n_symbols, n_versions, n_snaps)
-            for n_symbols, n_versions, n_snaps in itertools.product(num_symbols, num_versions, num_snapshots)
-        ]
+        with config_context("VersionMap.ReloadInterval", _POPULATION_VERSION_CACHE_NS):
+            for storage in storages:
+                if not is_storage_enabled(storage):
+                    continue
+                libraries = create_libraries(storage, library_names)
+                libs_for_storage[storage] = dict(zip(library_names, libraries, strict=True))
 
-        for storage in storages:
-            if not is_storage_enabled(storage):
-                continue
-            libraries = create_libraries(storage, library_names)
-            libs_for_storage[storage] = dict(zip(library_names, libraries))
-            for syms in num_symbols:
-                write_payloads = [WritePayload(self._sym_name(sym), 0) for sym in range(syms)]
-                for versions in num_versions:
-                    for snapshots in num_snapshots:
-                        lib_name = self._lib_name(syms, versions, snapshots)
-                        lib = libs_for_storage[storage][lib_name]
-                        for _ in range(versions):
-                            lib.write_pickle_batch(write_payloads)
-
-                        for snapshot in range(snapshots):
-                            lib.snapshot(
-                                self._snap_name(snapshot),
-                                versions={self._sym_name(sym): random.randint(0, versions - 1) for sym in range(syms)},
-                            )
+                tasks = [(lib, s, v, sn) for lib, (s, v, sn) in zip(libraries, combos, strict=True)]
+                if storage == Storage.LMDB or len(tasks) <= 1:
+                    for lib, syms, versions, snapshots in tasks:
+                        self._populate_library(lib, syms, versions, snapshots)
+                else:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+                        futures = [
+                            executor.submit(self._populate_library, lib, syms, versions, snapshots)
+                            for lib, syms, versions, snapshots in tasks
+                        ]
+                        for future in futures:
+                            future.result()
 
         return libs_for_storage
 

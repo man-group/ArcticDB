@@ -91,7 +91,7 @@ def _generate_random_dataframe(n):
         {
             "uint64_col": rng.integers(0, n, size=n).astype(np.uint64),
             "float_col": rng.uniform(0.0, 1000.0, size=n),
-            "bool_col": rng.choice([True, False], size=n),
+            "bool_col": rng.integers(0, 2, size=n, dtype=bool),
             "datetime_col": datetime_col,
         }
     )
@@ -463,7 +463,7 @@ class ColumnStatsWideFilter:
                         (offset + n) * 1000.0 / self.NUM_ROWS,
                         n,
                     ),
-                    "bool_col": np.array([i + offset >= self.NUM_ROWS // 2 for i in range(n)], dtype=bool),
+                    "bool_col": np.arange(offset, offset + n) >= self.NUM_ROWS // 2,
                     "datetime_col": pd.date_range(
                         start=datetime_start + pd.Timedelta(seconds=offset),
                         periods=n,

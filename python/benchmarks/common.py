@@ -69,11 +69,11 @@ def generate_benchmark_df(n, freq="min", end_timestamp="1/1/2023"):
     dt["id1"] = short_ids[np.random.randint(0, len(short_ids), n)]
     dt["id2"] = short_ids[np.random.randint(0, len(short_ids), n)]
     dt["id3"] = long_ids[np.random.randint(0, len(long_ids), n)]
-    dt["id4"] = np.random.choice(range(1, k + 1), n)
-    dt["id5"] = np.random.choice(range(1, k + 1), n)
-    dt["id6"] = np.random.choice(range(1, n // k + 1), n)
-    dt["v1"] = np.random.choice(range(1, 6), n)
-    dt["v2"] = np.random.choice(range(1, 16), n)
+    dt["id4"] = np.random.randint(1, k + 1, n, dtype=np.int64)
+    dt["id5"] = np.random.randint(1, k + 1, n, dtype=np.int64)
+    dt["id6"] = np.random.randint(1, n // k + 1, n, dtype=np.int64)
+    dt["v1"] = np.random.randint(1, 6, n, dtype=np.int64)
+    dt["v2"] = np.random.randint(1, 16, n, dtype=np.int64)
     dt["v3"] = np.round(np.random.uniform(0, 100, n), 6)
 
     assert len(timestamps) == len(dt)
