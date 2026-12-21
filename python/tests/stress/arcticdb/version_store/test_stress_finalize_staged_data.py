@@ -44,7 +44,7 @@ class Results:
 
 @pytest.fixture
 def lmdb_map_size() -> str:
-    # Staged finalization writes multi-GB data, exceeding LmdbStorageFixture's 128MB default.
+    # Staged finalization writes multi-GB data, exceeding conftest.py's 128MB lmdb_map_size fixture default.
     return "100GB"
 
 

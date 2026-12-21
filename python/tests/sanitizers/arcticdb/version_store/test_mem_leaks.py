@@ -290,7 +290,7 @@ def test_mem_leak_read_all_native_store(lmdb_version_store_very_big_map):
 
 @pytest.fixture
 def lmdb_map_size() -> str:
-    # Multi-million-row sanitizer DataFrames exceed LmdbStorageFixture's 128MB default map_size.
+    # Multi-million-row sanitizer DataFrames exceed conftest.py's 128MB lmdb_map_size fixture default.
     return "100GB"
 
 

@@ -477,7 +477,12 @@ def test_azure_container_close_clients_closes_both_and_propagates_error():
 
     admin_client.close.assert_called_once()
     blob_client.close.assert_called_once()
+    assert container._admin_client is None
     assert container.client is None
+
+    container.close_clients()
+    admin_client.close.assert_called_once()
+    blob_client.close.assert_called_once()
 
 
 def test_azure_container_exit_closes_admin_client_once():

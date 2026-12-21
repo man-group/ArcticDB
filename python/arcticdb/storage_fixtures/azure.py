@@ -126,14 +126,14 @@ class AzureContainer(StorageFixture):
                 self._set_uri_and_client_azurite("SharedAccessSignature=" + sas)
 
     def close_clients(self) -> None:
+        admin_client, self._admin_client = self._admin_client, None
+        client, self.client = self.client, None
         try:
-            if self._admin_client:
-                self._admin_client.close()
-                self._admin_client = None
+            if admin_client:
+                admin_client.close()
         finally:
-            if self.client:
-                self.client.close()
-                self.client = None
+            if client:
+                client.close()
 
     def __exit__(self, exc_type, exc_value, traceback):
         try:
