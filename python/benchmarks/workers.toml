@@ -13,40 +13,48 @@
 # touching the run's real bucket). Omitted means `real = true`.
 
 [[worker]]
-name = "basic_functions"
-suite = "^basic_functions\\."
+name = "compact_data_append"
+suite = "^compact_data\\.Append"
+# lmdb:// only; no AMAZON combos
+instance_type = "m6i.2xlarge"
+real = false
+
+[[worker]]
+name = "compact_data_compact"
+suite = "^compact_data\\.Compact"
+# lmdb:// only; no AMAZON combos
+instance_type = "m6i.2xlarge"
+real = false
+
+[[worker]]
+name = "modification_append"
+suite = "^modification_functions\\.ModificationFunctions\\.time_append_"
+# anon peak ~4.8 GiB (rest LMDB page cache); 8 vCPU
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "modification_update"
+suite = "^modification_functions\\.ModificationFunctions\\.time_update_"
+# anon peak ~4.8 GiB (rest LMDB page cache); 8 vCPU
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "query_builder"
+suite = "^(?:query_builder|nonreg_random_read)\\."
+# vCPU-bound thread-pool filters; keep 8 vCPU
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "basic_read"
+suite = "^basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_read|BatchFunctions\\.(?:time|peakmem)_read|ShortWideRead\\.|ShortWideBatchRead\\.)"
 # peak ~20.5 GiB; 8 vCPU
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "list_versions"
-suite = "^list_versions\\."
-# peak ~1.8 GiB
-instance_type = "m6i.xlarge"
-
-[[worker]]
-name = "arrow_strings_read"
-suite = "^arrow\\.ArrowStrings\\.(time|peakmem)_read"
-# peak ~4.8 GiB
-instance_type = "m6i.xlarge"
-# lmdb:// only; no AMAZON combos
-real = false
-
-[[worker]]
-name = "arrow_strings_write"
-suite = "^arrow\\.ArrowStrings\\.(time|peakmem)_write"
-# peak ~4.5 GiB
-instance_type = "m6i.xlarge"
-# lmdb:// only; no AMAZON combos
-real = false
-
-[[worker]]
-name = "arrow_numeric"
-suite = "^arrow\\.(ArrowSparseNumeric|ArrowBools|ArrowNumeric)\\."
-# peak ~8.4 GiB
-instance_type = "m6i.xlarge"
-# lmdb:// only; no AMAZON combos
-real = false
+name = "basic_write"
+suite = "^basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|BatchFunctions\\.time_update_batch|BatchWrite\\.|ShortWideWrite\\.)"
+# peak ~20.5 GiB; 8 vCPU
+instance_type = "m6i.2xlarge"
 
 [[worker]]
 name = "column_stats"
@@ -55,37 +63,102 @@ suite = "^column_stats\\."
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "modification"
-suite = "^(?:modification_functions|finalize_staged_data)\\."
-# anon peak ~4.8 GiB (rest LMDB page cache); 8 vCPU
+name = "merge_thin_numeric"
+suite = "^merge_functions\\.MergeThin(?:Datetime|RowRange)\\."
+# vCPU-bound; 4 vCPU regressed 1.67x; merge_ prefix enables SeaweedFS
 instance_type = "m6i.2xlarge"
+real = false
 
 [[worker]]
-name = "resample"
-suite = "^(?:resample|recursive_normalizer)\\."
+name = "merge_thin_string"
+suite = "^merge_functions\\.MergeThinString(?:Datetime|RowRange)\\."
+# vCPU-bound; 4 vCPU regressed 1.67x; merge_ prefix enables SeaweedFS
+instance_type = "m6i.2xlarge"
+real = false
+
+[[worker]]
+name = "arrow_strings_read"
+suite = "^arrow\\.ArrowStrings\\.(?:time|peakmem)_read"
+# peak ~4.8 GiB
+instance_type = "m6i.xlarge"
+# lmdb:// only; no AMAZON combos
+real = false
+
+[[worker]]
+name = "arrow_strings_write"
+suite = "^arrow\\.ArrowStrings\\.(?:time|peakmem)_write"
 # peak ~4.5 GiB
 instance_type = "m6i.xlarge"
 # lmdb:// only; no AMAZON combos
 real = false
 
 [[worker]]
-name = "query"
-suite = "^(?:query_builder|compact_data|nonreg_random_read)\\."
-# vCPU-bound thread-pool filters; keep 8 vCPU
+name = "arrow_numeric"
+suite = "^arrow\\.(?:ArrowSparseNumeric|ArrowBools|ArrowNumeric)\\."
+# peak ~8.4 GiB
+instance_type = "m6i.xlarge"
+# lmdb:// only; no AMAZON combos
+real = false
+
+[[worker]]
+name = "resample_bool"
+suite = "^(?:resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, 'bool',|resample\\.ResampleWide\\.|recursive_normalizer\\.)"
+# lmdb:// only; includes ResampleWide and recursive_normalizer
+instance_type = "m6i.xlarge"
+real = false
+
+[[worker]]
+name = "resample_int"
+suite = "^resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, 'int',"
+# lmdb:// only; no AMAZON combos
+instance_type = "m6i.xlarge"
+real = false
+
+[[worker]]
+name = "resample_float"
+suite = "^resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, 'float',"
+# lmdb:// only; no AMAZON combos
+instance_type = "m6i.xlarge"
+real = false
+
+[[worker]]
+name = "resample_datetime"
+suite = "^resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, 'datetime',"
+# lmdb:// only; no AMAZON combos
+instance_type = "m6i.xlarge"
+real = false
+
+[[worker]]
+name = "list_versions"
+suite = "^list_versions\\."
+# peak ~1.8 GiB
+instance_type = "m6i.xlarge"
+
+# Lightest 5 lanes last so max-parallel=18 starts them as fast lanes finish (~0s critical-path impact)
+[[worker]]
+name = "resample_str"
+suite = "^resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, 'str',"
+# lmdb:// only; no AMAZON combos
+instance_type = "m6i.xlarge"
+real = false
+
+[[worker]]
+name = "merge_wide_split"
+suite = "^merge_functions\\.Merge(?:Wide|SplitSegments)"
+# vCPU-bound; 4 vCPU regressed 1.67x; merge_ prefix enables SeaweedFS
+instance_type = "m6i.2xlarge"
+real = false
+
+[[worker]]
+name = "modification_other"
+suite = "^(?:modification_functions\\.(?:Delete|Deletion)|finalize_staged_data\\.)"
+# Delete* + Deletion + FinalizeStagedData; 8 vCPU
 instance_type = "m6i.2xlarge"
 
 [[worker]]
 name = "listing"
 suite = "^(?:list_symbols|list_snapshots)\\."
 instance_type = "m6i.xlarge"
-
-[[worker]]
-name = "merge"
-suite = "^merge_functions\\."
-# vCPU-bound; 4 vCPU regressed 1.67x
-instance_type = "m6i.2xlarge"
-# uses its own SeaweedFS, not the run's real bucket
-real = false
 
 [[worker]]
 name = "version_chain"

@@ -183,7 +183,7 @@ class MergeBase:
         # merge is destructive, so we must restore a fresh base and run once per measurement
         self.number = 1
         self.warmup_time = 0
-        self.repeat = 10
+        self.repeat = 5
         self.timeout = 600
         self.ac = None
         self.lib = None

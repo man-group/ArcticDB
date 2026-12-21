@@ -166,7 +166,7 @@ jobs:
       actions: read
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 18
       matrix:
         include: ${{ fromJson(needs.plan_benchmarks.outputs.matrix) }}
     name: Benchmark ${{ matrix.worker }}
@@ -267,14 +267,21 @@ jobs:
         id: summarize
         if: ${{ !cancelled() && needs.build_benchmark_wheel.result == 'success' && steps.download_artifacts.outcome == 'success' }}
         continue-on-error: true
+        env:
+          SUITE_OVERWRITE: ${{ inputs.suite_overwrite }}
         run: |
           rc=0
           while read -r c; do
             [ -n "$c" ] || continue
-            python build_tooling/summarize_asv_run.py \
-              --commit-hash "$c" \
-              --artifacts-dir all-artifacts \
-              --expected-workers "$WORKERS" || rc=1
+            args=(
+              --commit-hash "$c"
+              --artifacts-dir all-artifacts
+              --expected-workers "$WORKERS"
+            )
+            if [ -n "$SUITE_OVERWRITE" ]; then
+              args+=(--allow-partial-params)
+            fi
+            python build_tooling/summarize_asv_run.py "${args[@]}" || rc=1
           done < <(jq -r '[.[].commit] | unique[]' <<<"$MATRIX")
           exit "$rc"
 

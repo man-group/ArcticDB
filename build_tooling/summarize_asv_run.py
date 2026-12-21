@@ -102,7 +102,31 @@ def _discover_artifacts_for_commit(artifacts_dir: str | Path, shortened_hash: st
     return matched
 
 
-def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
+def _count_missing_param_combos(values: list[object]) -> int:
+    if not all(isinstance(v, list) and v for v in values):
+        return 0
+    if len({len(v) for v in values}) != 1:
+        return 0
+    if not any(slot is not None for shard in values for slot in shard):
+        return 0
+    return sum(1 for idx in range(len(values[0])) if all(shard[idx] is None for shard in values))
+
+
+def _collect_merged_param_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
+    per_bench: dict[str, list[object]] = {}
+    for data in matched.values():
+        for bench_name, result in (data.get("results") or {}).items():
+            per_bench.setdefault(bench_name, []).append(result[0] if result else None)
+
+    failures = []
+    for bench_name, values in sorted(per_bench.items()):
+        n_missing = _count_missing_param_combos(values)
+        if n_missing:
+            failures.append(("<merged>", f"{bench_name} ({n_missing} failed/missing combo(s))"))
+    return failures
+
+
+def _collect_failures(matched: dict[str, dict], allow_partial_params: bool = False) -> list[tuple[str, str]]:
     failures = []
     for worker, data in sorted(matched.items()):
         results = data.get("results") or {}
@@ -110,8 +134,14 @@ def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
             failures.append((worker, "<no benchmarks reported>"))
             continue
         for bench_name, result in results.items():
-            if not result or result[0] is None:
+            if (
+                not result
+                or result[0] is None
+                or (isinstance(result[0], list) and (not result[0] or all(v is None for v in result[0])))
+            ):
                 failures.append((worker, bench_name))
+    if not allow_partial_params:
+        failures.extend(_collect_merged_param_failures(matched))
     return failures
 
 
@@ -152,11 +182,16 @@ def _format_failure_report(
     return "\n".join(lines) + "\n"
 
 
-def summarize_artifacts(commit_hash: str, artifacts_dir: str, expected_workers=None):
+def summarize_artifacts(
+    commit_hash: str,
+    artifacts_dir: str,
+    expected_workers=None,
+    allow_partial_params: bool = False,
+):
     assert commit_hash, "commit_hash must be provided but was blank"
     shortened_hash = commit_hash[:8]
     matched = _discover_artifacts_for_commit(artifacts_dir, shortened_hash)
-    failures = _collect_failures(matched)
+    failures = _collect_failures(matched, allow_partial_params=allow_partial_params)
     missing = [w for w in expected_workers or [] if w not in matched]
     has_issues = not matched or bool(missing) or bool(failures)
 
@@ -222,10 +257,18 @@ if __name__ == "__main__":
         help="Optional comma-separated list of expected worker names (used with --artifacts-dir)",
         default=None,
     )
+    parser.add_argument(
+        "--allow-partial-params",
+        action="store_true",
+        help="Allow remaining None slots in merged parameterized benchmark results (for partial suite_overwrite runs)",
+    )
     args = parser.parse_args()
     if args.artifacts_dir is not None:
         summarize_artifacts(
-            args.commit_hash, args.artifacts_dir, expected_workers=parse_expected_workers(args.expected_workers)
+            args.commit_hash,
+            args.artifacts_dir,
+            expected_workers=parse_expected_workers(args.expected_workers),
+            allow_partial_params=args.allow_partial_params,
         )
     else:
         main(args.commit_hash)

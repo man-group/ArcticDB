@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import itertools
 import json
 import os
 import re
@@ -391,34 +392,50 @@ def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys)
     assert "error:" in capsys.readouterr().err
 
 
-def test_real_workers_toml_loads_12_on_lmdb_and_6_on_real():
+def test_real_workers_toml_loads_23_on_lmdb_and_9_on_real():
     workers = paw.load_workers(WORKERS_TOML)
-    assert len(workers) == 12
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 12
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 12
+    assert len(workers) == 23
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 23
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 23
     real = paw.plan_matrix(workers, commits=[SHA_A], storage="REAL")
-    assert len(real) == 6
+    assert len(real) == 9
     assert all(entry["market_type"] == "spot" and entry["runs_on"] == "" for entry in real)
-    assert len({w.name for w in workers}) == 12
+    assert len({w.name for w in workers}) == 23
+
+
+def _expand_benchmark_entries(raw: dict) -> list[str]:
+    entries = []
+    for name, meta in sorted(raw.items()):
+        if not isinstance(meta, dict):
+            continue
+        params = meta.get("params") or []
+        if params:
+            entries.extend(f"{name}({', '.join(combo)})" for combo in itertools.product(*params))
+        else:
+            entries.append(name)
+    return entries
 
 
 def test_real_workers_toml_partitions_benchmarks_json_exactly_once():
     workers = paw.load_workers(WORKERS_TOML)
     compiled = [(w.name, re.compile(w.suite)) for w in workers]
-    raw = json.loads(BENCHMARKS_JSON.read_text())
-    benchmarks = sorted(name for name, meta in raw.items() if isinstance(meta, dict))
-    assert benchmarks
+    entries = _expand_benchmark_entries(json.loads(BENCHMARKS_JSON.read_text()))
+    assert entries
 
+    worker_hits = {w.name: 0 for w in workers}
     unmatched = []
     overlaps = []
-    for bench in benchmarks:
-        hits = [name for name, pat in compiled if pat.search(bench)]
+    for entry in entries:
+        hits = [name for name, pat in compiled if pat.search(entry)]
         if not hits:
-            unmatched.append(bench)
+            unmatched.append(entry)
         elif len(hits) > 1:
-            overlaps.append((bench, hits))
+            overlaps.append((entry, hits))
+        else:
+            worker_hits[hits[0]] += 1
     assert unmatched == []
     assert overlaps == []
+    assert {name: count for name, count in worker_hits.items() if count == 0} == {}
 
 
 def test_ec2_runner_jobs_workflow_declares_and_forwards_market_type():

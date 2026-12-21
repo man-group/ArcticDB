@@ -75,19 +75,38 @@ def _parse_asv_literal(text: str):
         return _eval_ast_node(tree.body)
 
 
-def _worker_durations(df: pd.DataFrame) -> list[tuple[str, dict]]:
-    return [
-        (worker, _parse_asv_literal(durations_str))
-        for worker, durations_str in df.groupby("worker", sort=False)["durations"].first().items()
-    ]
-
-
-def _merge_worker_durations(df: pd.DataFrame) -> dict:
-    durations = {}
-    for _, worker_dur in _worker_durations(df):
+def _merge_duration_dicts(dicts) -> dict:
+    durations: dict = {}
+    for worker_dur in dicts:
         for key, value in worker_dur.items():
             durations.setdefault(key, value)
     return durations
+
+
+def _worker_durations(df: pd.DataFrame) -> list[tuple[str, dict]]:
+    raw_entries = [
+        (worker, _parse_asv_literal(durations_str))
+        for worker, durations_str in df.groupby("worker", sort=False)["durations"].first().items()
+    ]
+    individual = [(w, d) for w, d in raw_entries if "," not in w]
+    individual_workers = {w for w, _ in individual}
+    seen_keys = {key for _, d in individual for key in d}
+
+    result = list(individual)
+    for worker, dur in raw_entries:
+        if "," not in worker:
+            continue
+        if set(worker.split(",")) <= individual_workers:
+            continue
+        extra = {k: v for k, v in dur.items() if k not in seen_keys}
+        if extra:
+            result.append((worker, extra))
+            seen_keys.update(extra)
+    return result
+
+
+def _merge_worker_durations(df: pd.DataFrame) -> dict:
+    return _merge_duration_dicts(worker_dur for _, worker_dur in _worker_durations(df))
 
 
 def setup_machine_folder(json_data, machine_path):
@@ -232,12 +251,195 @@ def _report_incomplete_workers(
     return bool(missing or empty_workers)
 
 
+def _is_parametrized_result(res, result_idx: int, min_len: int) -> bool:
+    return (
+        isinstance(res, list) and len(res) >= min_len and isinstance(res[result_idx], list) and len(res[result_idx]) > 1
+    )
+
+
+def _is_null_shard(res, result_idx: int) -> bool:
+    return res is None or (isinstance(res, list) and (not res or (len(res) > result_idx and res[result_idx] is None)))
+
+
+def _validate_shard_columns(short_commit: str, test_name: str, result_columns: pd.Series) -> list[str]:
+    ref_cols = _parse_asv_literal(result_columns.iloc[0])
+    for col_str in result_columns.iloc[1:]:
+        if _parse_asv_literal(col_str) != ref_cols:
+            raise ValueError(f"Mismatched result_columns for sharded benchmark {test_name} on commit {short_commit}")
+    for req_col in ("result", "params", "version"):
+        if req_col not in ref_cols:
+            raise ValueError(
+                f"Missing required column {req_col!r} in result_columns for {test_name} on commit {short_commit}"
+            )
+    return ref_cols
+
+
+def _validate_sharded_group(short_commit: str, test_name: str, group: pd.DataFrame) -> tuple[list, list, list]:
+    parsed_rows = [_parse_asv_literal(r) for r in group["results"]]
+    ref_cols = _validate_shard_columns(short_commit, test_name, group["result_columns"])
+    result_idx = ref_cols.index("result")
+    min_len = max(result_idx, ref_cols.index("params"), ref_cols.index("version")) + 1
+    workers = group["worker"].tolist() if "worker" in group.columns else ["<unknown>"] * len(group)
+    if not any(_is_parametrized_result(res, result_idx, min_len) for res in parsed_rows):
+        raise ValueError(f"Duplicate benchmark test_name(s) for commit {short_commit}: {[test_name]}")
+    for res, worker in zip(parsed_rows, workers, strict=True):
+        if _is_null_shard(res, result_idx):
+            raise ValueError(
+                f"Incomplete/failed shard for {test_name} on commit {short_commit}: worker {worker} reported None"
+            )
+        if not _is_parametrized_result(res, result_idx, min_len):
+            raise ValueError(f"Duplicate benchmark test_name(s) for commit {short_commit}: {[test_name]}")
+    return parsed_rows, ref_cols, workers
+
+
+def _record_shard_combos(
+    short_commit: str,
+    test_name: str,
+    row_idx: int,
+    worker: str,
+    values: list,
+    workers: list[str],
+    combo_owner: dict[int, int],
+) -> None:
+    for combo_idx, val in enumerate(values):
+        if val is None:
+            continue
+        if combo_idx in combo_owner:
+            prev_worker = workers[combo_owner[combo_idx]]
+            raise ValueError(
+                f"Duplicate benchmark param combo {combo_idx} for {test_name} on commit {short_commit}: "
+                f"{prev_worker} and {worker}"
+            )
+        combo_owner[combo_idx] = row_idx
+
+
+def _validate_sharded_metadata_and_combos(
+    short_commit: str, test_name: str, parsed_rows: list, workers: list[str], ref_cols: list[str]
+) -> dict[int, int]:
+    result_idx = ref_cols.index("result")
+    params_idx = ref_cols.index("params")
+    version_idx = ref_cols.index("version")
+    ref_len = len(parsed_rows[0][result_idx])
+    ref_params = parsed_rows[0][params_idx]
+    ref_version = parsed_rows[0][version_idx]
+    combo_owner: dict[int, int] = {}
+    for row_idx, (res, worker) in enumerate(zip(parsed_rows, workers, strict=True)):
+        if len(res[result_idx]) != ref_len:
+            raise ValueError(f"Mismatched result length for sharded benchmark {test_name} on commit {short_commit}")
+        if res[params_idx] != ref_params:
+            raise ValueError(f"Mismatched params for sharded benchmark {test_name} on commit {short_commit}")
+        if res[version_idx] != ref_version:
+            raise ValueError(f"Mismatched version for sharded benchmark {test_name} on commit {short_commit}")
+        _record_shard_combos(short_commit, test_name, row_idx, worker, res[result_idx], workers, combo_owner)
+    return combo_owner
+
+
+def _merge_combo_list_column(parsed_rows: list, col_idx: int, n_combos: int, combo_owner: dict[int, int]) -> list:
+    merged = [None] * n_combos
+    for combo_idx in range(n_combos):
+        owner = combo_owner.get(combo_idx)
+        if owner is not None:
+            owner_row = parsed_rows[owner]
+            if len(owner_row) > col_idx and isinstance(owner_row[col_idx], list):
+                merged[combo_idx] = owner_row[col_idx][combo_idx]
+            continue
+        for res in parsed_rows:
+            if len(res) > col_idx and isinstance(res[col_idx], list) and res[col_idx][combo_idx] is not None:
+                merged[combo_idx] = res[col_idx][combo_idx]
+                break
+    return merged
+
+
+def _merge_sharded_column(
+    parsed_rows: list,
+    ref_cols: list[str],
+    col_idx: int,
+    n_combos: int,
+    combo_owner: dict[int, int],
+    *,
+    short_commit: str,
+    test_name: str,
+):
+    col_name = ref_cols[col_idx] if col_idx < len(ref_cols) else None
+    if col_name == "result":
+        return _merge_combo_list_column(parsed_rows, col_idx, n_combos, combo_owner)
+    if col_name in ("params", "version"):
+        return parsed_rows[0][col_idx]
+    present = [res[col_idx] for res in parsed_rows if len(res) > col_idx and res[col_idx] is not None]
+    if not present:
+        return None
+    if col_name == "started_at":
+        return min(present)
+    if col_name == "duration":
+        return sum(present)
+    if any(isinstance(val, list) for val in present):
+        if not all(isinstance(val, list) and len(val) == n_combos for val in present):
+            raise ValueError(
+                f"Mismatched list length for column {col_name!r} in sharded benchmark {test_name} on commit {short_commit}"
+            )
+        return _merge_combo_list_column(parsed_rows, col_idx, n_combos, combo_owner)
+    return present[0]
+
+
+def _merge_sharded_durations(group: pd.DataFrame) -> dict:
+    return _merge_duration_dicts(_parse_asv_literal(dur_str) for dur_str in group["durations"])
+
+
+def _merge_sharded_test_rows(short_commit: str, test_name: str, group: pd.DataFrame) -> dict:
+    parsed_rows, ref_cols, workers = _validate_sharded_group(short_commit, test_name, group)
+    combo_owner = _validate_sharded_metadata_and_combos(short_commit, test_name, parsed_rows, workers, ref_cols)
+    n_combos = len(parsed_rows[0][ref_cols.index("result")])
+    max_len = max(len(res) for res in parsed_rows)
+    merged_res = [
+        _merge_sharded_column(
+            parsed_rows,
+            ref_cols,
+            col_idx,
+            n_combos,
+            combo_owner,
+            short_commit=short_commit,
+            test_name=test_name,
+        )
+        for col_idx in range(max_len)
+    ]
+    while merged_res and merged_res[-1] is None:
+        merged_res.pop()
+
+    merged_row = group.iloc[0].to_dict()
+    merged_row["results"] = str(merged_res)
+    merged_row["durations"] = str(_merge_sharded_durations(group))
+    if "worker" in group.columns:
+        merged_row["worker"] = ",".join(sorted(set(workers)))
+    return merged_row
+
+
+def _find_incomplete_param_rows(merged_df: pd.DataFrame) -> list[str]:
+    incomplete = []
+    for _, row in merged_df.iterrows():
+        ref_cols = _parse_asv_literal(row["result_columns"])
+        result_idx = ref_cols.index("result") if "result" in ref_cols else 0
+        res = _parse_asv_literal(row["results"])
+        if (
+            isinstance(res, list)
+            and len(res) > result_idx
+            and isinstance(res[result_idx], list)
+            and any(v is None for v in res[result_idx])
+        ):
+            incomplete.append(row["test_name"])
+    return incomplete
+
+
 def _merge_and_validate_worker_dfs(short_commit: str, worker_dfs: list[pd.DataFrame]) -> pd.DataFrame:
     merged_df = pd.concat(worker_dfs, ignore_index=True)
-    dup_names = merged_df.loc[merged_df["test_name"].duplicated(keep=False), "test_name"].unique().tolist()
-    if dup_names:
-        raise ValueError(f"Duplicate benchmark test_name(s) for commit {short_commit}: {sorted(dup_names)}")
-    return merged_df
+    dup_mask = merged_df["test_name"].duplicated(keep=False)
+    if not dup_mask.any():
+        return merged_df
+    unique_df = merged_df.loc[~dup_mask]
+    merged_rows = [
+        _merge_sharded_test_rows(short_commit, test_name, group)
+        for test_name, group in merged_df.loc[dup_mask].groupby("test_name", sort=False)
+    ]
+    return pd.concat([unique_df, pd.DataFrame(merged_rows)], ignore_index=True)
 
 
 def save_worker_artifacts(lib, artifacts_dir, expected_workers=None, require_all_workers: bool = False) -> int:
@@ -263,6 +465,16 @@ def save_worker_artifacts(lib, artifacts_dir, expected_workers=None, require_all
             continue
 
         merged_df = _merge_and_validate_worker_dfs(short_commit, worker_dfs)
+        if require_all_workers:
+            incomplete_tests = _find_incomplete_param_rows(merged_df)
+            if incomplete_tests:
+                has_issues = True
+                print(
+                    f"Incomplete/failed parameterized benchmark(s) for commit {short_commit}: "
+                    f"{', '.join(incomplete_tests)}"
+                )
+                print(f"Skipping save for commit {short_commit} because --require-all-workers is set")
+                continue
         print(f"Saving {short_commit} ({len(merged_df)} rows from {len(worker_dfs)} workers)")
         lib.write(short_commit, merged_df)
 

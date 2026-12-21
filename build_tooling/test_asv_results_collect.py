@@ -751,6 +751,304 @@ def test_save_worker_artifacts_rejects_duplicate_test_name_across_workers(tmp_pa
     assert not lib.has_symbol(SHORT_A)
 
 
+def _sharded_result_payload(
+    values: list,
+    stats_a: list | None,
+    samples: list | None,
+    *,
+    params: list | None = None,
+    version: str = "abc123",
+    started_at: int = 1765845676840,
+    duration: float = 10.0,
+    result_columns: list[str] | None = None,
+    durations: dict | None = None,
+) -> dict:
+    cols = result_columns or [
+        "result",
+        "params",
+        "version",
+        "started_at",
+        "duration",
+        "stats_ci_99_a",
+        "stats_ci_99_b",
+        "stats_q_25",
+        "stats_q_75",
+        "stats_number",
+        "stats_repeat",
+        "samples",
+        "profile",
+    ]
+    payload = _make_asv_result(
+        COMMIT_A,
+        "host-1",
+        "env-1",
+        "3.11.9",
+        {
+            "resample.Resample.time_resample": [
+                values,
+                [["'bool'", "'int'", "'float'", "'str'"]] if params is None else params,
+                version,
+                started_at,
+                duration,
+                stats_a,
+                None,
+                None,
+                None,
+                None,
+                None,
+                samples,
+            ]
+        },
+        durations or {},
+    )
+    payload["result_columns"] = cols
+    return payload
+
+
+def test_save_worker_artifacts_merges_param_sharded_benchmark(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    p1 = _sharded_result_payload(
+        [1.0, 2.0, None, None],
+        [0.9, 1.9, None, None],
+        [[1.0, 1.0], [2.0, 2.0], None, None],
+        started_at=2000,
+        duration=12.5,
+        durations={"<setup_cache resample_bool:1>": 5.0},
+    )
+    p2 = _sharded_result_payload(
+        [None, None, 3.0, 4.0],
+        [None, None, 2.9, 3.9],
+        [None, None, [3.0, 3.0], [4.0, 4.0]],
+        started_at=1000,
+        duration=15.0,
+        durations={"<setup_cache resample_str:2>": 8.0},
+    )
+    _write_json(artifacts / f"resample_bool-{SHORT_A}" / f"resample_bool-{SHORT_A}.json", p1)
+    _write_json(artifacts / f"resample_str-{SHORT_A}" / f"resample_str-{SHORT_A}.json", p2)
+
+    _, lib = _temp_lib(tmp_path)
+    assert tar.save_worker_artifacts(lib, artifacts, expected_workers=["resample_bool", "resample_str"]) == 0
+
+    df = lib.read(SHORT_A).data
+    assert len(df) == 1
+    assert df["worker"].iloc[0] == "resample_bool,resample_str"
+
+    out_dir = tmp_path / "extracted"
+    tar.extract_commit_result(lib, out_dir, SHORT_A)
+    out_json = json.loads((out_dir / "ArcticDB-Medium-Runner" / f"{SHORT_A}-virtualenv-py3.11.json").read_text())
+    assert out_json["durations"] == {
+        "<setup_cache resample_bool:1>": 5.0,
+        "<setup_cache resample_str:2>": 8.0,
+    }
+    merged_res = out_json["results"]["resample.Resample.time_resample"]
+    assert merged_res[0] == [1.0, 2.0, 3.0, 4.0]
+    assert merged_res[1] == [["'bool'", "'int'", "'float'", "'str'"]]
+    assert merged_res[2] == "abc123"
+    assert merged_res[3] == 1000
+    assert merged_res[4] == 27.5
+    assert merged_res[5] == [0.9, 1.9, 2.9, 3.9]
+    assert merged_res[11] == [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [4.0, 4.0]]
+
+
+def test_summarize_rejects_all_none_and_empty_param_results(tmp_path, monkeypatch):
+    artifacts = tmp_path / "artifacts"
+    _write_json(
+        artifacts / f"w_all_none-{SHORT_A}" / "res.json",
+        _sharded_result_payload([None, None, None, None], None, None),
+    )
+    _write_json(
+        artifacts / f"w_empty_list-{SHORT_A}" / "res.json",
+        _sharded_result_payload([], None, None),
+    )
+    _write_json(
+        artifacts / f"w_skipped-{SHORT_A}" / "res.json",
+        _sharded_result_payload([float("nan"), float("nan")], None, None, params=[["'a'", "'b'"]]),
+    )
+    _write_json(
+        artifacts / f"w_partial_ok-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, None, None, None], None, None),
+    )
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    with pytest.raises(SystemExit) as exc:
+        sar.summarize_artifacts(COMMIT_A, str(artifacts))
+    assert exc.value.code == 1
+    md = summary.read_text()
+    assert "| `w_all_none` | `resample.Resample.time_resample` |" in md
+    assert "| `w_empty_list` | `resample.Resample.time_resample` |" in md
+    assert "w_skipped" not in md
+    assert "w_partial_ok" not in md
+
+
+def test_save_worker_artifacts_merges_nan_skipped_and_preserves_owner_none_stats(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    p1 = _sharded_result_payload(
+        [1.0, float("nan"), None, None],
+        None,
+        [[1.0, 1.0], None, None, None],
+        started_at=2000,
+        duration=12.5,
+        durations={"<build>": 100.0, "<setup_cache resample_bool:1>": 5.0},
+    )
+    p2 = _sharded_result_payload(
+        [None, None, 3.0, float("nan")],
+        [9.9, 8.8, 2.9, None],
+        [None, None, [3.0, 3.0], None],
+        started_at=1000,
+        duration=15.0,
+        durations={"<build>": 100.0, "<setup_cache resample_str:2>": 8.0},
+    )
+    _write_json(artifacts / f"resample_bool-{SHORT_A}" / "res.json", p1)
+    _write_json(artifacts / f"resample_str-{SHORT_A}" / "res.json", p2)
+
+    _, lib = _temp_lib(tmp_path)
+    assert (
+        tar.save_worker_artifacts(
+            lib, artifacts, expected_workers=["resample_bool", "resample_str"], require_all_workers=True
+        )
+        == 0
+    )
+
+    out_dir = tmp_path / "extracted"
+    tar.extract_commit_result(lib, out_dir, SHORT_A)
+    out_json = json.loads((out_dir / "ArcticDB-Medium-Runner" / f"{SHORT_A}-virtualenv-py3.11.json").read_text())
+    merged_res = out_json["results"]["resample.Resample.time_resample"]
+    assert merged_res[0][0] == 1.0
+    assert math.isnan(merged_res[0][1])
+    assert merged_res[0][2] == 3.0
+    assert math.isnan(merged_res[0][3])
+    # Owner combos 0 and 1 had stats_ci_99_a=None on shard 1, so shard 2's values must NOT leak into them
+    assert merged_res[5] == [None, None, 2.9, None]
+    assert merged_res[11] == [[1.0, 1.0], None, [3.0, 3.0], None]
+
+
+def test_analyze_asv_results_does_not_double_count_merged_worker_durations(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    p_bool = _sharded_result_payload(
+        [1.0, None],
+        None,
+        None,
+        params=[["'bool'", "'str'"]],
+        durations={"<build>": 100.0, "<setup_cache resample_bool:1>": 5.0},
+    )
+    p_bool["results"]["resample.ResampleWide.time_wide"] = _ok_row(0.2, 3.0)
+    p_str = _sharded_result_payload(
+        [None, 2.0],
+        None,
+        None,
+        params=[["'bool'", "'str'"]],
+        durations={"<build>": 100.0, "<setup_cache resample_str:2>": 8.0},
+    )
+    _write_json(artifacts / f"resample_bool-{SHORT_A}" / "res.json", p_bool)
+    _write_json(artifacts / f"resample_str-{SHORT_A}" / "res.json", p_str)
+
+    _, lib = _temp_lib(tmp_path)
+    assert tar.save_worker_artifacts(lib, artifacts) == 0
+
+    # Partial overlap: resample_bool has an individual row; resample_str does not.
+    cache_setup_df, _ = tar._build_analysis_tables(lib.read(SHORT_A).data)
+    assert cache_setup_df[cache_setup_df["Step"] == "`<build>`"]["Duration (s)"].tolist() == [100.0]
+    assert cache_setup_df[cache_setup_df["Step"] == "`<setup_cache resample_bool:1>`"]["Duration (s)"].tolist() == [5.0]
+    assert cache_setup_df[cache_setup_df["Step"] == "`<setup_cache resample_str:2>`"]["Duration (s)"].tolist() == [8.0]
+
+    # Full overlap: both constituent workers also have individual rows -> merged worker row skipped completely.
+    p_str["results"]["resample.ResampleStr.time_other"] = _ok_row(0.3, 4.0)
+    artifacts_full = tmp_path / "artifacts_full"
+    _write_json(artifacts_full / f"resample_bool-{SHORT_A}" / "res.json", p_bool)
+    _write_json(artifacts_full / f"resample_str-{SHORT_A}" / "res.json", p_str)
+    _, lib_full = _temp_lib(tmp_path / "lib_full")
+    assert tar.save_worker_artifacts(lib_full, artifacts_full) == 0
+
+    cache_full_df, _ = tar._build_analysis_tables(lib_full.read(SHORT_A).data)
+    assert not any("," in w for w in cache_full_df["Worker"])
+    assert cache_full_df[cache_full_df["Step"] == "`<setup_cache resample_bool:1>`"]["Duration (s)"].tolist() == [5.0]
+    assert cache_full_df[cache_full_df["Step"] == "`<setup_cache resample_str:2>`"]["Duration (s)"].tolist() == [8.0]
+
+
+def test_save_worker_artifacts_require_all_workers_rejects_remaining_none_in_merged_param_row(tmp_path, capsys):
+    _, lib = _temp_lib(tmp_path)
+    sentinel = pd.DataFrame({"sentinel": [1]})
+    lib.write(SHORT_A, sentinel)
+
+    artifacts = tmp_path / "artifacts"
+    p1 = _sharded_result_payload([1.0, None, None, None], None, None)
+    p2 = _sharded_result_payload([None, None, 3.0, 4.0], None, None)
+    _write_json(artifacts / f"w1-{SHORT_A}" / "res.json", p1)
+    _write_json(artifacts / f"w2-{SHORT_A}" / "res.json", p2)
+
+    rc = tar.save_worker_artifacts(lib, artifacts, expected_workers=["w1", "w2"], require_all_workers=True)
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "resample.Resample.time_resample" in out
+    assert "skipping save" in out.lower()
+    assert list(lib.read(SHORT_A).data.columns) == ["sentinel"]
+
+
+@pytest.mark.parametrize(
+    "payload_a,payload_b,error_match",
+    [
+        (
+            lambda: _sharded_result_payload([1.0, 2.0, None, None], None, None),
+            lambda: _sharded_result_payload([None, 2.5, 3.0, None], None, None),
+            "Duplicate benchmark param combo 1",
+        ),
+        (
+            lambda: _sharded_result_payload([1.0, None, None, None], None, None, params=[["'a'", "'b'", "'c'", "'d'"]]),
+            lambda: _sharded_result_payload([None, 2.0, None, None], None, None, params=[["'a'", "'b'", "'c'", "'x'"]]),
+            "Mismatched params",
+        ),
+        (
+            lambda: _sharded_result_payload([1.0, None, None, None], None, None, version="v1"),
+            lambda: _sharded_result_payload([None, 2.0, None, None], None, None, version="v2"),
+            "Mismatched version",
+        ),
+        (
+            lambda: _sharded_result_payload(
+                [1.0, None, None, None], None, None, result_columns=["result", "params", "version"]
+            ),
+            lambda: _sharded_result_payload([None, 2.0, None, None], None, None),
+            "Mismatched result_columns",
+        ),
+        (
+            lambda: _sharded_result_payload([1.0, None, None, None], [0.9, 1.9], None),
+            lambda: _sharded_result_payload([None, 2.0, None, None], [None, None, 2.9, 3.9], None),
+            "Mismatched list length for column 'stats_ci_99_a'",
+        ),
+        (
+            lambda: _sharded_result_payload([1.0, None, None, None], None, None),
+            lambda: _sharded_result_payload(None, None, None),
+            "Incomplete/failed shard",
+        ),
+        (
+            lambda: _make_asv_result(
+                COMMIT_A, "h1", "e1", "3.11", {"unparam.Bench.time_x": [1.0, [], "abc123", 1765845676840, 2.0]}
+            ),
+            lambda: _make_asv_result(
+                COMMIT_A, "h2", "e2", "3.11", {"unparam.Bench.time_x": [3.0, [], "abc123", 1765845676840, 4.0]}
+            ),
+            "Duplicate benchmark test_name",
+        ),
+    ],
+    ids=[
+        "overlapping_combo",
+        "mismatched_params",
+        "mismatched_version",
+        "mismatched_result_columns",
+        "mismatched_per_combo_list_len",
+        "failed_scalar_none_shard",
+        "unparametrized_scalar_dup",
+    ],
+)
+def test_save_worker_artifacts_rejects_overlapping_or_mismatched_shards(tmp_path, payload_a, payload_b, error_match):
+    artifacts = tmp_path / "artifacts"
+    _write_json(artifacts / f"w1-{SHORT_A}" / "res.json", payload_a())
+    _write_json(artifacts / f"w2-{SHORT_A}" / "res.json", payload_b())
+    _, lib = _temp_lib(tmp_path / "lib")
+    with pytest.raises(ValueError, match=error_match):
+        tar.save_worker_artifacts(lib, artifacts)
+    assert not lib.has_symbol(SHORT_A)
+
+
 def test_extract_accepts_str_json_path(tmp_path):
     artifacts = tmp_path / "artifacts"
     _write_worker_artifact(artifacts, "w1", {"w1.Bench.time_1": _ok_row(1.0, 2.0)})
@@ -764,3 +1062,91 @@ def test_extract_accepts_str_json_path(tmp_path):
     out_all = str(tmp_path / "out_all")
     tar.extract_asv_results(lib, out_all)
     assert (Path(out_all) / "benchmarks.json").exists()
+
+
+def test_summarize_merged_param_failures_single_worker(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    _write_json(
+        artifacts / f"w1-{SHORT_A}" / "res.json",
+        _sharded_result_payload([float("nan"), None], None, None, params=[["'a'", "'b'"]]),
+    )
+    env_no_summary = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+
+    fail_res = _run_script(
+        SUMMARIZE_SCRIPT,
+        "--commit-hash",
+        COMMIT_A,
+        "--artifacts-dir",
+        str(artifacts),
+        env=env_no_summary,
+    )
+    assert fail_res.returncode == 1
+    assert "| `<merged>` | `resample.Resample.time_resample (1 failed/missing combo(s))` |" in fail_res.stdout
+
+    pass_res = _run_script(
+        SUMMARIZE_SCRIPT,
+        "--commit-hash",
+        COMMIT_A,
+        "--artifacts-dir",
+        str(artifacts),
+        "--allow-partial-params",
+        env=env_no_summary,
+    )
+    assert pass_res.returncode == 0
+    assert "All benchmarks executed successfully" in pass_res.stdout
+
+
+def test_summarize_merged_param_failures_across_shards(tmp_path):
+    env_no_summary = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+
+    ok_dir = tmp_path / "ok"
+    _write_json(
+        ok_dir / f"w1-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, None, float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+    _write_json(
+        ok_dir / f"w2-{SHORT_A}" / "res.json",
+        _sharded_result_payload([None, 2.0, None], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+    ok_res = _run_script(
+        SUMMARIZE_SCRIPT,
+        "--commit-hash",
+        COMMIT_A,
+        "--artifacts-dir",
+        str(ok_dir),
+        env=env_no_summary,
+    )
+    assert ok_res.returncode == 0
+    assert "All benchmarks executed successfully" in ok_res.stdout
+
+    fail_dir = tmp_path / "fail"
+    _write_json(
+        fail_dir / f"w1-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, None, None], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+    _write_json(
+        fail_dir / f"w2-{SHORT_A}" / "res.json",
+        _sharded_result_payload([None, float("nan"), None], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+    fail_res = _run_script(
+        SUMMARIZE_SCRIPT,
+        "--commit-hash",
+        COMMIT_A,
+        "--artifacts-dir",
+        str(fail_dir),
+        env=env_no_summary,
+    )
+    assert fail_res.returncode == 1
+    assert "| `<merged>` | `resample.Resample.time_resample (1 failed/missing combo(s))` |" in fail_res.stdout
+
+    partial_res = _run_script(
+        SUMMARIZE_SCRIPT,
+        "--commit-hash",
+        COMMIT_A,
+        "--artifacts-dir",
+        str(fail_dir),
+        "--allow-partial-params",
+        env=env_no_summary,
+    )
+    assert partial_res.returncode == 0
+    assert "All benchmarks executed successfully" in partial_res.stdout
