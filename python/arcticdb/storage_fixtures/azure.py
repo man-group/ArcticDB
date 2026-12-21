@@ -126,12 +126,22 @@ class AzureContainer(StorageFixture):
                 # Container is in a mock env - Azurite
                 self._set_uri_and_client_azurite("SharedAccessSignature=" + sas)
 
+    def close_clients(self) -> None:
+        admin_client, self._admin_client = self._admin_client, None
+        client, self.client = self.client, None
+        try:
+            if admin_client:
+                admin_client.close()
+        finally:
+            if client and client is not admin_client:
+                client.close()
+
     def __exit__(self, exc_type, exc_value, traceback):
-        if self.factory.clean_bucket_on_fixture_exit:
-            self.factory.cleanup_container(self)
-        if self.client:
-            self.client.close()
-            self.client = None
+        try:
+            if self.factory.clean_bucket_on_fixture_exit:
+                self.factory.cleanup_container(self)
+        finally:
+            self.close_clients()
 
     def create_test_cfg(self, lib_name: str) -> EnvironmentConfigsMap:
         cfg = EnvironmentConfigsMap()
@@ -302,6 +312,9 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
                 if b._admin_client:
                     delete_container_safely(b._admin_client, timeout=10)
                     b._admin_client.close()
+                    if b._admin_client is b.client:
+                        b.client = None
+                    b._admin_client = None
                 else:
                     delete_container_safely(b.client, timeout=10)
 

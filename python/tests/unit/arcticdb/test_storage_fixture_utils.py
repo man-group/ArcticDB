@@ -24,7 +24,7 @@ import requests
 import arcticdb.storage_fixtures.azure as azure_mod
 import arcticdb.storage_fixtures.mongo as mongo_mod
 import arcticdb.storage_fixtures.utils as utils_mod
-from arcticdb.storage_fixtures.azure import AzuriteStorageFixtureFactory
+from arcticdb.storage_fixtures.azure import AzureContainer, AzuriteStorageFixtureFactory
 from arcticdb.storage_fixtures.mongo import ManagedMongoDBServer
 from arcticdb.storage_fixtures.utils import (
     GracefulProcessUtils,
@@ -33,6 +33,7 @@ from arcticdb.storage_fixtures.utils import (
     exclusive_file_lock,
     get_ephemeral_port,
 )
+from tests.conftest import _yield_ephemeral_azurite_container
 from tests.util.stress_heavy_lock import STRESS_HEAVY, serialise_stress_heavy_tests
 
 _MINI_HTTP_SERVER_SCRIPT = (
@@ -597,3 +598,65 @@ def test_service_identity_response_checks():
     )
     assert mongo_mod._is_mongo_http_response(mongo_resp) is True
     assert mongo_mod._is_mongo_http_response(foreign_resp) is False
+
+
+def test_azure_container_close_clients_closes_both_and_propagates_error():
+    container = object.__new__(AzureContainer)
+    admin_client = mock.MagicMock()
+    admin_client.close.side_effect = RuntimeError("admin close boom")
+    blob_client = mock.MagicMock()
+    container._admin_client = admin_client
+    container.client = blob_client
+
+    with pytest.raises(RuntimeError, match="admin close boom"):
+        container.close_clients()
+
+    admin_client.close.assert_called_once()
+    blob_client.close.assert_called_once()
+    assert container._admin_client is None
+    assert container.client is None
+
+    container.close_clients()
+    admin_client.close.assert_called_once()
+    blob_client.close.assert_called_once()
+
+    # Aliased _admin_client/client (e.g., partial _safe_enter unwind) must close only once.
+    shared_client = mock.MagicMock()
+    container._admin_client = shared_client
+    container.client = shared_client
+    container.close_clients()
+    shared_client.close.assert_called_once()
+    assert container._admin_client is None
+    assert container.client is None
+
+
+def test_azure_container_exit_closes_admin_client_once():
+    # cleanup_container + __exit__ must not close _admin_client twice.
+    factory = object.__new__(AzuriteStorageFixtureFactory)
+    factory.clean_bucket_on_fixture_exit = True
+    container = object.__new__(AzureContainer)
+    container.factory = factory
+    admin_client = mock.MagicMock()
+    blob_client = mock.MagicMock()
+    container._admin_client = admin_client
+    container.client = blob_client
+    container.__exit__(None, None, None)
+    admin_client.delete_container.assert_called_once_with(timeout=10)
+    admin_client.close.assert_called_once()
+    blob_client.close.assert_called_once()
+    assert container._admin_client is None
+    assert container.client is None
+
+
+def test_yield_ephemeral_azurite_container_skips_exit_and_closes_clients():
+    # _yield_ephemeral_azurite_container skips __exit__/cleanup_container and calls close_clients().
+    fake_factory = mock.MagicMock()
+    fake_container = mock.MagicMock()
+    fake_factory.create_fixture.return_value = fake_container
+    gen = _yield_ephemeral_azurite_container(fake_factory)
+    assert next(gen) is fake_container
+    with pytest.raises(StopIteration):
+        next(gen)
+    fake_container.__enter__.assert_called_once()
+    fake_container.close_clients.assert_called_once()
+    fake_container.__exit__.assert_not_called()
