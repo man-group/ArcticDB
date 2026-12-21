@@ -6,8 +6,6 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#ifdef __linux__
-
 #include <arcticdb/storage/fs_layout.hpp>
 #include <arcticdb/entity/serialized_key.hpp>
 #include <arcticdb/util/simple_string_hash.hpp>
@@ -19,13 +17,15 @@ namespace arcticdb::storage::fs_layout {
 
 namespace {
 
-// Layer 2 places the structural delimiter in the range layer 1 can never produce, because layer 1 emits only
-// alphanumerics, '.', '_', '-', '~' and hex digits.
-constexpr std::string_view STRUCTURAL_DELIMITER("%2A");
+// KeyDescriptor is the leading prefix for the file name, and the identifier is the first byte.
+constexpr char KEY_DESCRIPTOR_IDENTIFIER = '%';
+// Separates file name components such as KeyDescriptor, content hash, timestamp, etc
+constexpr char PARTS_DELIMITER = '%';
+// Used to delimit the start of a character which is escaped. Only is_literal(char) characters are pass-through.
 constexpr char ESCAPE_CHAR = '~';
 constexpr std::string_view HEX_DIGITS("0123456789ABCDEF");
 
-bool is_literal(unsigned char c) noexcept {
+bool is_legal_char(unsigned char c) noexcept {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
            c == '-';
 }
@@ -50,33 +50,21 @@ uint32_t id_shard(const StreamId& id) {
     );
 }
 
-std::string escape_delimiters(std::string_view tokenized) {
-    std::string escaped;
-    escaped.reserve(tokenized.size());
-    for (const char c : tokenized) {
-        if (c == entity::NewKeyDelimiter)
-            escaped.append(STRUCTURAL_DELIMITER);
-        else
-            escaped.push_back(c);
-    }
-    return escaped;
-}
-
-std::string escape_delimiters(const std::vector<std::string>& tokens) {
+std::string delimit_components(const std::vector<std::string>& tokens) {
     std::string tokenized;
     for (size_t i = 0; i < tokens.size(); ++i) {
         if (i != 0)
-            tokenized.push_back(entity::NewKeyDelimiter);
+            tokenized.push_back(PARTS_DELIMITER);
         tokenized.append(tokens[i]);
     }
-    return escape_delimiters(tokenized);
+    return tokenized;
 }
 
 std::string number_token(uint64_t number) { return encode_field_value(fmt::format("{}", number)); }
 
 std::string file_name(const AtomKey& key) {
-    return escape_delimiters(
-            {fmt::format("{}", entity::KeyDescriptor{key, entity::FormatType::TOKENIZED}),
+    return delimit_components(
+            {fmt::format("{}", entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED}),
              encode_field_value(util::variant_match(
                      key.id(),
                      [](const StringId& str) { return str; },
@@ -91,8 +79,8 @@ std::string file_name(const AtomKey& key) {
 }
 
 std::string file_name(const RefKey& key) {
-    return escape_delimiters(
-            {fmt::format("{}", entity::KeyDescriptor{key, entity::FormatType::TOKENIZED}),
+    return delimit_components(
+            {fmt::format("{}", entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED}),
              encode_field_value(util::variant_match(
                      key.id(),
                      [](const StringId& str) { return str; },
@@ -107,7 +95,7 @@ std::string encode_field_value(std::string_view value) {
     std::string encoded;
     encoded.reserve(value.size());
     for (const unsigned char c : value) {
-        if (is_literal(c)) {
+        if (is_legal_char(c)) {
             encoded.push_back(static_cast<char>(c));
             continue;
         }
@@ -154,30 +142,45 @@ std::filesystem::path shard_subpath(const VariantKey& key) {
 
 std::filesystem::path key_subpath(const VariantKey& key) { return shard_subpath(key) / key_file_name(key); }
 
-std::optional<VariantKey> key_from_file_name(std::string_view file_name, KeyType key_type) {
-    if (!file_name.starts_with(STRUCTURAL_DELIMITER))
-        return std::nullopt;
-
-    // The leading KeyDescriptor begins with the identifier, which is the same byte as the field delimiter, so the
-    // name starts with an empty token. Rejoining with the delimiter restores the leading byte.
-    std::string tokenized;
-    size_t pos = 0;
-    for (bool first = true;; first = false) {
-        const size_t next = file_name.find(STRUCTURAL_DELIMITER, pos);
-        const std::string_view token =
-                next == std::string_view::npos ? file_name.substr(pos) : file_name.substr(pos, next - pos);
-        if (!first)
-            tokenized.push_back(entity::NewKeyDelimiter);
-        tokenized.append(decode_field_values(token));
-        if (next == std::string_view::npos)
-            break;
-        pos = next + STRUCTURAL_DELIMITER.size();
-    }
-    return entity::variant_key_from_bytes(
-            reinterpret_cast<const uint8_t*>(tokenized.data()), tokenized.size(), key_type
+VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
+    // TODO: This reinterpret cast is scary. It's undefined behavior unless the pointer is aligned, and
+    // while in practice, a string's internal buffer is aligned, it still feels wrong.
+    // It's certainly wrong to try to reinterpret cast the sting_view file_name.
+    std::string aligned_copy{file_name};
+    const auto* descr = reinterpret_cast<const KeyDescriptor*>(aligned_copy.data());
+    util::check(
+            descr->identifier == KEY_DESCRIPTOR_IDENTIFIER,
+            "Tokenized key {} does not have correct prefix byte '{}'",
+            file_name,
+            KEY_DESCRIPTOR_IDENTIFIER
     );
+
+    const size_t prefix_length = sizeof(KeyDescriptor) + 1;
+    std::string_view tokenized_key = file_name.substr(prefix_length);
+
+    if (is_ref_key_class(key_type)) {
+        auto id = variant_id_from_token(decode_field_values(tokenized_key), descr->id_type);
+        return RefKey{id, key_type};
+    }
+
+    auto num_delimited_parts = std::ranges::count(tokenized_key, PARTS_DELIMITER) + size_t{1};
+    util::check(
+            num_delimited_parts == NumNewKeyFields,
+            "Expected tokenized key to have {} parts, delimited by '{}'. Found {} parts.",
+            NumNewKeyFields,
+            PARTS_DELIMITER,
+            num_delimited_parts
+    );
+    auto parts = util::split_to_array<NumNewKeyFields>(tokenized_key, PARTS_DELIMITER);
+    const std::string decoded_id = decode_field_values(parts[int(NewKeyField::id)]);
+    parts[int(NewKeyField::id)] = decoded_id;
+    const std::string decoded_start_index = decode_field_values(parts[int(NewKeyField::start_index)]);
+    parts[int(NewKeyField::start_index)] = decoded_start_index;
+    const std::string decoded_end_index = decode_field_values(parts[int(NewKeyField::end_index)]);
+    parts[int(NewKeyField::end_index)] = decoded_end_index;
+
+    auto index_variant_type = variant_type_from_index_type(from_type_char(descr->index_type));
+    return atom_key_from_tokens<NewKeyField>(parts, descr->id_type, index_variant_type, key_type);
 }
 
 } // namespace arcticdb::storage::fs_layout
-
-#endif

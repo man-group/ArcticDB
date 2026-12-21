@@ -6,8 +6,6 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#ifdef __linux__
-
 #include <gtest/gtest.h>
 
 #include <arcticdb/storage/fs_layout.hpp>
@@ -26,15 +24,19 @@ namespace {
 
 const std::string STREAM_ID{"market/price"};
 
+bool is_legal_char(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+           c == '-';
+}
+
 AtomKey test_atom_key(ContentHash content_hash = 0) {
     return atom_key_builder().content_hash(content_hash).build(STREAM_ID, KeyType::TABLE_DATA);
 }
 
 bool name_round_trips(const std::string& symbol) {
     const VariantKey key{atom_key_builder().build(symbol, KeyType::TABLE_DATA)};
-    const std::optional<VariantKey> parsed =
-            fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::TABLE_DATA);
-    return parsed.has_value() && std::get<AtomKey>(*parsed).id() == std::get<AtomKey>(key).id();
+    const VariantKey parsed = fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::TABLE_DATA);
+    return std::get<AtomKey>(parsed).id() == std::get<AtomKey>(key).id();
 }
 
 } // namespace
@@ -121,35 +123,30 @@ TEST(FsLayoutShards, ManySymbolsFanOutAcrossDirectories) {
 
 TEST(FsLayoutNames, RefKeyNameRoundTrips) {
     const VariantKey key{RefKey{STREAM_ID, KeyType::VERSION_REF}};
-    const std::optional<VariantKey> parsed =
-            fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::VERSION_REF);
-    ASSERT_TRUE(parsed.has_value());
-    ASSERT_EQ(std::get<RefKey>(*parsed), std::get<RefKey>(key));
+    const VariantKey parsed = fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::VERSION_REF);
+    ASSERT_EQ(std::get<RefKey>(parsed), std::get<RefKey>(key));
 }
 
 TEST(FsLayoutNames, AtomKeyNameRoundTrips) {
     const VariantKey key{test_atom_key(987654321)};
-    const std::optional<VariantKey> parsed =
-            fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::TABLE_DATA);
-    ASSERT_TRUE(parsed.has_value());
-    ASSERT_EQ(std::get<AtomKey>(*parsed), std::get<AtomKey>(key));
+    const VariantKey parsed = fs_layout::key_from_file_name(fs_layout::key_file_name(key), KeyType::TABLE_DATA);
+    ASSERT_EQ(std::get<AtomKey>(parsed), std::get<AtomKey>(key));
 }
 
 TEST(FsLayoutNames, RoundTripsAwkwardSymbols) {
     for (const char* symbol :
-         {"market/price", "star*name", "tilde~2Fb", "percent%name", ".nfs_symbol", ".tmp_symbol", "a b", "~", "~1A"})
+         {"market/price", "star*name", "tilde~2Fb", "percent%name", ".nfs_symbol", ".tmp_symbol", "a b", "~", "~1A"}) {
         ASSERT_TRUE(name_round_trips(symbol)) << symbol;
+        const std::string encoded_name = fs_layout::key_file_name(VariantKey{test_atom_key(0)});
+        for (char c : encoded_name) {
+            ASSERT_TRUE(is_legal_char(c) || c == '%' || c == '~') << "Illegal character found in encoded name: " << c;
+        }
+    }
 }
 
 TEST(FsLayoutNames, RoundTripsEveryPrintableCharacter) {
     for (char c = 32; c < 127; ++c)
         ASSERT_TRUE(name_round_trips(fmt::format("a{}b", c))) << fmt::format("0x{:02X}", static_cast<int>(c));
-}
-
-TEST(FsLayoutNames, EscapesTheStructuralDelimiter) {
-    const std::string name = fs_layout::key_file_name(VariantKey{test_atom_key(0)});
-    ASSERT_TRUE(name.starts_with("%2A"));
-    ASSERT_EQ(name.find('*'), std::string::npos);
 }
 
 TEST(FsLayoutNames, SymbolsDifferingOnlyInEscapedCharactersDoNotCollide) {
@@ -160,8 +157,8 @@ TEST(FsLayoutNames, SymbolsDifferingOnlyInEscapedCharactersDoNotCollide) {
 }
 
 TEST(FsLayoutNames, RejectsNamesThisModuleDidNotProduce) {
-    ASSERT_FALSE(fs_layout::key_from_file_name("*invalid_file_name", KeyType::TABLE_DATA).has_value());
-    ASSERT_FALSE(fs_layout::key_from_file_name(".tmp_123_456", KeyType::TABLE_DATA).has_value());
+    ASSERT_THROW(fs_layout::key_from_file_name("*invalid_file_name", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
+    ASSERT_THROW(fs_layout::key_from_file_name(".tmp_123_456", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
 }
 
 TEST(FsLayoutNames, KeyPathIncludesTheKeyType) {
@@ -170,5 +167,3 @@ TEST(FsLayoutNames, KeyPathIncludesTheKeyType) {
     ASSERT_EQ(subpath.begin()->string(), "tdata");
     ASSERT_EQ(subpath.filename().string(), fs_layout::key_file_name(key));
 }
-
-#endif

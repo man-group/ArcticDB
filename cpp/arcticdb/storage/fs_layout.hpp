@@ -44,6 +44,6 @@ std::filesystem::path key_subpath(const VariantKey& key);
 
 // Recovers the key from a name produced by key_file_name. Returns nullopt if the name is too short to be one.
 // Throws whatever the key parser throws for a name it does not recognise.
-std::optional<VariantKey> key_from_file_name(std::string_view file_name, KeyType key_type);
+VariantKey key_from_file_name(std::string_view file_name, KeyType key_type);
 
 } // namespace arcticdb::storage::fs_layout
