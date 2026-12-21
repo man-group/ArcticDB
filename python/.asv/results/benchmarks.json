@@ -2832,7 +2832,7 @@
         "warmup_time": 0
     },
     "list_snapshots.Snapshots.peakmem_list_snapshots": {
-        "code": "class Snapshots:\n    def peakmem_list_snapshots(\n        self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata\n    ):\n        res = self.lib.list_snapshots(load_metadata=load_metadata)\n        assert len(res) == num_snapshots, f\"Expected {num_snapshots} snapshots but were {len(res)}\"\n\n    def setup(self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):\n        self.lib = libs_for_storage[storage][get_lib_name(num_symbols, num_snapshots, metadata_entries)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))\n        assert write_parameters\n        libs_for_storage = dict()\n        library_names = [\n            get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)\n            for n_syms, n_snaps, md_size in write_parameters\n        ]\n        simple_df = pd.DataFrame({\"a\": [1]})\n    \n        for storage in self.storages:\n            libraries = create_libraries(storage, library_names)\n            libs_for_storage[storage] = dict(zip(library_names, libraries))\n            if not is_storage_enabled(storage):\n                continue\n    \n            for n_syms, n_snaps, md_size in write_parameters:\n                lib_name = get_lib_name(n_syms, n_snaps, md_size)\n                lib = libs_for_storage[storage][lib_name]\n                print(f\"lib_name={lib_name}, lib={lib}\", file=sys.stderr)\n                if lib is None:\n                    continue\n                writes = [WritePayload(f\"sym_{i}\", simple_df) for i in range(n_syms)]\n    \n                lib.write_batch(writes)\n    \n                metadata = get_metadata(md_size)\n                for i in range(n_snaps):\n                    lib.snapshot(f\"snap_{i}\", metadata=metadata)\n    \n        return libs_for_storage",
+        "code": "class Snapshots:\n    def peakmem_list_snapshots(\n        self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata\n    ):\n        res = self.lib.list_snapshots(load_metadata=load_metadata)\n        assert len(res) == num_snapshots, f\"Expected {num_snapshots} snapshots but were {len(res)}\"\n\n    def setup(self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):\n        if not is_storage_enabled(storage):\n            raise SkipNotImplemented\n        self.lib = libs_for_storage[storage][get_lib_name(num_symbols, num_snapshots, metadata_entries)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))\n        assert write_parameters\n        libs_for_storage = dict()\n        library_names = [\n            get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)\n            for n_syms, n_snaps, md_size in write_parameters\n        ]\n    \n        with config_context(\"VersionMap.ReloadInterval\", _POPULATION_VERSION_CACHE_NS):\n            for storage in self.storages:\n                libraries = create_libraries(storage, library_names)\n                storage_libs = dict(zip(library_names, libraries, strict=True))\n                libs_for_storage[storage] = storage_libs\n                if not is_storage_enabled(storage):\n                    continue\n    \n                tasks = [\n                    (storage_libs[lib_name], lib_name, n_syms, n_snaps, md_size)\n                    for lib_name, (n_syms, n_snaps, md_size) in zip(library_names, write_parameters, strict=True)\n                ]\n                if storage == Storage.LMDB or len(tasks) <= 1:\n                    for task in tasks:\n                        self._populate_library(*task)\n                else:\n                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:\n                        futures = [executor.submit(self._populate_library, *task) for task in tasks]\n                        for future in futures:\n                            future.result()\n    \n        return libs_for_storage",
         "name": "list_snapshots.Snapshots.peakmem_list_snapshots",
         "param_names": [
             "storage",
@@ -2863,14 +2863,14 @@
                 "False"
             ]
         ],
-        "setup_cache_key": "list_snapshots:45",
+        "setup_cache_key": "list_snapshots:64",
         "timeout": 3000,
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "4597353428e441b79a00a18fa58c2bb98bdd2257331524e2581cf26c8b3f82c9"
+        "version": "9967882fd940a39545da7fe321a772adcbab72f8b57608cb5db24f28005fcbd4"
     },
     "list_snapshots.Snapshots.time_list_snapshots": {
-        "code": "class Snapshots:\n    def time_list_snapshots(\n        self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata\n    ):\n        res = self.lib.list_snapshots(load_metadata=load_metadata)\n        assert len(res) == num_snapshots, f\"Expected {num_snapshots} snapshots but were {len(res)}\"\n\n    def setup(self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):\n        self.lib = libs_for_storage[storage][get_lib_name(num_symbols, num_snapshots, metadata_entries)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))\n        assert write_parameters\n        libs_for_storage = dict()\n        library_names = [\n            get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)\n            for n_syms, n_snaps, md_size in write_parameters\n        ]\n        simple_df = pd.DataFrame({\"a\": [1]})\n    \n        for storage in self.storages:\n            libraries = create_libraries(storage, library_names)\n            libs_for_storage[storage] = dict(zip(library_names, libraries))\n            if not is_storage_enabled(storage):\n                continue\n    \n            for n_syms, n_snaps, md_size in write_parameters:\n                lib_name = get_lib_name(n_syms, n_snaps, md_size)\n                lib = libs_for_storage[storage][lib_name]\n                print(f\"lib_name={lib_name}, lib={lib}\", file=sys.stderr)\n                if lib is None:\n                    continue\n                writes = [WritePayload(f\"sym_{i}\", simple_df) for i in range(n_syms)]\n    \n                lib.write_batch(writes)\n    \n                metadata = get_metadata(md_size)\n                for i in range(n_snaps):\n                    lib.snapshot(f\"snap_{i}\", metadata=metadata)\n    \n        return libs_for_storage",
+        "code": "class Snapshots:\n    def time_list_snapshots(\n        self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata\n    ):\n        res = self.lib.list_snapshots(load_metadata=load_metadata)\n        assert len(res) == num_snapshots, f\"Expected {num_snapshots} snapshots but were {len(res)}\"\n\n    def setup(self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):\n        if not is_storage_enabled(storage):\n            raise SkipNotImplemented\n        self.lib = libs_for_storage[storage][get_lib_name(num_symbols, num_snapshots, metadata_entries)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))\n        assert write_parameters\n        libs_for_storage = dict()\n        library_names = [\n            get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)\n            for n_syms, n_snaps, md_size in write_parameters\n        ]\n    \n        with config_context(\"VersionMap.ReloadInterval\", _POPULATION_VERSION_CACHE_NS):\n            for storage in self.storages:\n                libraries = create_libraries(storage, library_names)\n                storage_libs = dict(zip(library_names, libraries, strict=True))\n                libs_for_storage[storage] = storage_libs\n                if not is_storage_enabled(storage):\n                    continue\n    \n                tasks = [\n                    (storage_libs[lib_name], lib_name, n_syms, n_snaps, md_size)\n                    for lib_name, (n_syms, n_snaps, md_size) in zip(library_names, write_parameters, strict=True)\n                ]\n                if storage == Storage.LMDB or len(tasks) <= 1:\n                    for task in tasks:\n                        self._populate_library(*task)\n                else:\n                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:\n                        futures = [executor.submit(self._populate_library, *task) for task in tasks]\n                        for future in futures:\n                            future.result()\n    \n        return libs_for_storage",
         "min_run_count": 2,
         "name": "list_snapshots.Snapshots.time_list_snapshots",
         "number": 0,
@@ -2906,11 +2906,11 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "list_snapshots:45",
+        "setup_cache_key": "list_snapshots:64",
         "timeout": 3000,
         "type": "time",
         "unit": "seconds",
-        "version": "c292f6f8757182d8ac67ddb990a81389675b5d264b32a5b2f720514bf703f6a9",
+        "version": "c4c9e86ee0f705b292ca6b7e1a679c854d6b386b7a93c0a4cafe6ae9a0edc3e8",
         "warmup_time": -1
     },
     "list_symbols.ListSymbolsWithoutCache.peakmem_list_symbols": {
@@ -3945,7 +3945,7 @@
         "warmup_time": -1
     },
     "modification_functions.DeleteSymbolWithSnapshots.peakmem_delete": {
-        "code": "class DeleteSymbolWithSnapshots:\n    def peakmem_delete(self, *args):\n        self.lib.delete(\"sym_0\")\n\n    def setup(self, lib_for_storage, storage):\n        lib = lib_for_storage[storage]\n        if lib is None:\n            raise SkipNotImplemented\n        self.lib = lib\n        self.lib._nvs.version_store.clear()\n    \n        df = pd.DataFrame({\"a\": [1]})\n        self.lib.write_batch([WritePayload(f\"sym_{i}\", df) for i in range(self.NUM_SYMBOLS)])\n        for i in range(self.NUM_SNAPSHOTS):\n            self.lib.snapshot(f\"snap_{i}\")\n\n    def setup_cache(self):\n        return create_libraries_across_storages(DeleteSymbolWithSnapshots.storages)",
+        "code": "class DeleteSymbolWithSnapshots:\n    def peakmem_delete(self, *args):\n        self.lib.delete(\"sym_0\")\n\n    def setup(self, lib_for_storage, storage):\n        if not is_storage_enabled(storage):\n            raise SkipNotImplemented\n        lib = lib_for_storage[storage]\n        if lib is None:\n            raise SkipNotImplemented\n        self.lib = lib\n        if not self.lib.has_symbol(\"sym_0\"):\n            with config_context(\"VersionMap.ReloadInterval\", self._POPULATION_VERSION_CACHE_NS):\n                res = self.lib.write(\"sym_0\", pd.DataFrame({\"a\": [1]}))\n                for i in range(self.NUM_SNAPSHOTS):\n                    self.lib._nvs.add_to_snapshot(f\"snap_{i}\", [\"sym_0\"], [res.version])\n\n    def setup_cache(self):\n        lib_for_storage = create_libraries_across_storages(DeleteSymbolWithSnapshots.storages)\n        enabled_libs = [\n            lib_for_storage[storage]\n            for storage in self.storages\n            if is_storage_enabled(storage) and lib_for_storage[storage] is not None\n        ]\n        if not enabled_libs:\n            return lib_for_storage\n    \n        df = pd.DataFrame({\"a\": [1]})\n        writes = [WritePayload(f\"sym_{i}\", df) for i in range(self.NUM_SYMBOLS)]\n        with config_context(\"VersionMap.ReloadInterval\", self._POPULATION_VERSION_CACHE_NS):\n            for lib in enabled_libs:\n                lib.write_batch(writes)\n                for i in range(self.NUM_SNAPSHOTS):\n                    lib.snapshot(f\"snap_{i}\")\n        return lib_for_storage",
         "name": "modification_functions.DeleteSymbolWithSnapshots.peakmem_delete",
         "param_names": [
             "storage"
@@ -3956,14 +3956,14 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "modification_functions:339",
+        "setup_cache_key": "modification_functions:342",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "1e62b0196d933641387aa688001666634d0247ccbbbed35c8231abac817b388d"
+        "version": "841291cc8374ba2824a2869ca685fd05e2dc8f463da5acfdf4c72a6a7b32586f"
     },
     "modification_functions.DeleteSymbolWithSnapshots.time_delete": {
-        "code": "class DeleteSymbolWithSnapshots:\n    def time_delete(self, *args):\n        self.lib.delete(\"sym_0\")\n\n    def setup(self, lib_for_storage, storage):\n        lib = lib_for_storage[storage]\n        if lib is None:\n            raise SkipNotImplemented\n        self.lib = lib\n        self.lib._nvs.version_store.clear()\n    \n        df = pd.DataFrame({\"a\": [1]})\n        self.lib.write_batch([WritePayload(f\"sym_{i}\", df) for i in range(self.NUM_SYMBOLS)])\n        for i in range(self.NUM_SNAPSHOTS):\n            self.lib.snapshot(f\"snap_{i}\")\n\n    def setup_cache(self):\n        return create_libraries_across_storages(DeleteSymbolWithSnapshots.storages)",
+        "code": "class DeleteSymbolWithSnapshots:\n    def time_delete(self, *args):\n        self.lib.delete(\"sym_0\")\n\n    def setup(self, lib_for_storage, storage):\n        if not is_storage_enabled(storage):\n            raise SkipNotImplemented\n        lib = lib_for_storage[storage]\n        if lib is None:\n            raise SkipNotImplemented\n        self.lib = lib\n        if not self.lib.has_symbol(\"sym_0\"):\n            with config_context(\"VersionMap.ReloadInterval\", self._POPULATION_VERSION_CACHE_NS):\n                res = self.lib.write(\"sym_0\", pd.DataFrame({\"a\": [1]}))\n                for i in range(self.NUM_SNAPSHOTS):\n                    self.lib._nvs.add_to_snapshot(f\"snap_{i}\", [\"sym_0\"], [res.version])\n\n    def setup_cache(self):\n        lib_for_storage = create_libraries_across_storages(DeleteSymbolWithSnapshots.storages)\n        enabled_libs = [\n            lib_for_storage[storage]\n            for storage in self.storages\n            if is_storage_enabled(storage) and lib_for_storage[storage] is not None\n        ]\n        if not enabled_libs:\n            return lib_for_storage\n    \n        df = pd.DataFrame({\"a\": [1]})\n        writes = [WritePayload(f\"sym_{i}\", df) for i in range(self.NUM_SYMBOLS)]\n        with config_context(\"VersionMap.ReloadInterval\", self._POPULATION_VERSION_CACHE_NS):\n            for lib in enabled_libs:\n                lib.write_batch(writes)\n                for i in range(self.NUM_SNAPSHOTS):\n                    lib.snapshot(f\"snap_{i}\")\n        return lib_for_storage",
         "min_run_count": 2,
         "name": "modification_functions.DeleteSymbolWithSnapshots.time_delete",
         "number": 1,
@@ -3979,11 +3979,11 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:339",
+        "setup_cache_key": "modification_functions:342",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
-        "version": "3388d52354676ccb0fb560370e8007f22d2e8dc73b621a0e3a24c41cd1e1b71a",
+        "version": "85f8131b9e2be7c76d6ef221317628b2417c013512c94025bb593ddf24e8851e",
         "warmup_time": 0
     },
     "modification_functions.Deletion.time_delete": {

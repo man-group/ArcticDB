@@ -6,11 +6,13 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import concurrent.futures
 import itertools
 import multiprocessing
 import sys
 
 from arcticdb import WritePayload
+from arcticdb.util.test import config_context
 
 from arcticdb.util.test_utils import CachedDFGenerator
 from asv_runner.benchmarks.mark import SkipNotImplemented
@@ -18,6 +20,11 @@ from benchmarks.common import *
 from arcticdb.util.logger import get_logger
 
 from benchmarks.environment_setup import Storage, create_libraries, is_storage_enabled
+
+# `VersionMap.ReloadInterval` (ns): how long the version map's cache is honoured.
+# Hold it for the duration of setup_cache population so snapshot creation does not
+# re-read version refs after the 2s default expires on S3.
+_POPULATION_VERSION_CACHE_NS = 24 * 60 * 60 * 1_000_000_000
 
 
 def get_metadata(n_entries: int):
@@ -42,6 +49,18 @@ class Snapshots:
     def __init__(self):
         self.logger = get_logger()
 
+    def _populate_library(self, lib, lib_name, n_syms, n_snaps, md_size):
+        print(f"lib_name={lib_name}, lib={lib}", file=sys.stderr)
+        if lib is None:
+            return
+        simple_df = pd.DataFrame({"a": [1]})
+        writes = [WritePayload(f"sym_{i}", simple_df) for i in range(n_syms)]
+        lib.write_batch(writes)
+
+        metadata = get_metadata(md_size)
+        for i in range(n_snaps):
+            lib.snapshot(f"snap_{i}", metadata=metadata)
+
     def setup_cache(self):
         write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))
         assert write_parameters
@@ -50,31 +69,33 @@ class Snapshots:
             get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)
             for n_syms, n_snaps, md_size in write_parameters
         ]
-        simple_df = pd.DataFrame({"a": [1]})
 
-        for storage in self.storages:
-            libraries = create_libraries(storage, library_names)
-            libs_for_storage[storage] = dict(zip(library_names, libraries))
-            if not is_storage_enabled(storage):
-                continue
-
-            for n_syms, n_snaps, md_size in write_parameters:
-                lib_name = get_lib_name(n_syms, n_snaps, md_size)
-                lib = libs_for_storage[storage][lib_name]
-                print(f"lib_name={lib_name}, lib={lib}", file=sys.stderr)
-                if lib is None:
+        with config_context("VersionMap.ReloadInterval", _POPULATION_VERSION_CACHE_NS):
+            for storage in self.storages:
+                libraries = create_libraries(storage, library_names)
+                storage_libs = dict(zip(library_names, libraries, strict=True))
+                libs_for_storage[storage] = storage_libs
+                if not is_storage_enabled(storage):
                     continue
-                writes = [WritePayload(f"sym_{i}", simple_df) for i in range(n_syms)]
 
-                lib.write_batch(writes)
-
-                metadata = get_metadata(md_size)
-                for i in range(n_snaps):
-                    lib.snapshot(f"snap_{i}", metadata=metadata)
+                tasks = [
+                    (storage_libs[lib_name], lib_name, n_syms, n_snaps, md_size)
+                    for lib_name, (n_syms, n_snaps, md_size) in zip(library_names, write_parameters, strict=True)
+                ]
+                if storage == Storage.LMDB or len(tasks) <= 1:
+                    for task in tasks:
+                        self._populate_library(*task)
+                else:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+                        futures = [executor.submit(self._populate_library, *task) for task in tasks]
+                        for future in futures:
+                            future.result()
 
         return libs_for_storage
 
     def setup(self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         self.lib = libs_for_storage[storage][get_lib_name(num_symbols, num_snapshots, metadata_entries)]
         if self.lib is None:
             raise SkipNotImplemented

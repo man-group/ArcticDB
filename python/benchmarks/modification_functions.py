@@ -325,31 +325,51 @@ class DeleteBatchVersions:
 class DeleteSymbolWithSnapshots:
     """Benchmark deleting a single symbol in a library where every version is pinned by snapshots."""
 
-    number = 1  # the deleted symbol is gone after one run, so setup rebuilds the library for each run
+    number = 1  # the deleted symbol is gone after one run, so setup restores it and re-pins snapshots
     warmup_time = 0
     timeout = 600
 
     NUM_SYMBOLS = 5_000
     NUM_SNAPSHOTS = 20
+    # Hold `VersionMap.ReloadInterval` (ns) during population/restore so snapshot updates
+    # do not re-read version refs after the 2s default expires on S3.
+    _POPULATION_VERSION_CACHE_NS = 24 * 60 * 60 * 1_000_000_000
 
     storages = [Storage.LMDB, Storage.AMAZON]
     params = [storages]
     param_names = ["storage"]
 
     def setup_cache(self):
-        return create_libraries_across_storages(DeleteSymbolWithSnapshots.storages)
+        lib_for_storage = create_libraries_across_storages(DeleteSymbolWithSnapshots.storages)
+        enabled_libs = [
+            lib_for_storage[storage]
+            for storage in self.storages
+            if is_storage_enabled(storage) and lib_for_storage[storage] is not None
+        ]
+        if not enabled_libs:
+            return lib_for_storage
+
+        df = pd.DataFrame({"a": [1]})
+        writes = [WritePayload(f"sym_{i}", df) for i in range(self.NUM_SYMBOLS)]
+        with config_context("VersionMap.ReloadInterval", self._POPULATION_VERSION_CACHE_NS):
+            for lib in enabled_libs:
+                lib.write_batch(writes)
+                for i in range(self.NUM_SNAPSHOTS):
+                    lib.snapshot(f"snap_{i}")
+        return lib_for_storage
 
     def setup(self, lib_for_storage, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
         lib = lib_for_storage[storage]
         if lib is None:
             raise SkipNotImplemented
         self.lib = lib
-        self.lib._nvs.version_store.clear()
-
-        df = pd.DataFrame({"a": [1]})
-        self.lib.write_batch([WritePayload(f"sym_{i}", df) for i in range(self.NUM_SYMBOLS)])
-        for i in range(self.NUM_SNAPSHOTS):
-            self.lib.snapshot(f"snap_{i}")
+        if not self.lib.has_symbol("sym_0"):
+            with config_context("VersionMap.ReloadInterval", self._POPULATION_VERSION_CACHE_NS):
+                res = self.lib.write("sym_0", pd.DataFrame({"a": [1]}))
+                for i in range(self.NUM_SNAPSHOTS):
+                    self.lib._nvs.add_to_snapshot(f"snap_{i}", ["sym_0"], [res.version])
 
     def time_delete(self, *args):
         self.lib.delete("sym_0")
