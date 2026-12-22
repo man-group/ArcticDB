@@ -1902,10 +1902,13 @@ def test_mongo_retryable_network_error(mongo_server_fn_scope, sym):
             ("update", lambda: lt.overwrite_segment_in_memory(key, segment_in_memory)),
         ]
 
+        t0 = time.monotonic()
         for operation_name, operation_func in operations:
             with pytest.raises(InternalException) as exception_info:
                 operation_func()
             assert "E_MONGO_RETRYABLE" in str(exception_info.value), f"Failed for operation: {operation_name}"
+        elapsed = time.monotonic() - t0
+        assert elapsed < 60, f"Expected SelectionTimeoutMs=500 to fail quickly, took {elapsed:.1f}s"
 
 
 @pytest.mark.parametrize("rows_per_segment", [None, 20, 50])
