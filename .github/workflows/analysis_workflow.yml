@@ -41,49 +41,492 @@ on:
     paths-ignore:
     - "**/*.md"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
 
   detect_changes:
     uses: ./.github/workflows/detect_docs_only.yml
 
-  get_commits_to_benchmark:
-    name: Get tag commits
+  plan_benchmarks:
+    name: Plan benchmarks
     needs: [detect_changes]
     if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      commit: ${{ steps.plan.outputs.commit }}
+      workers: ${{ steps.plan.outputs.workers }}
+      storage: ${{ steps.storage.outputs.storage }}
+      bucket: ${{ steps.bucket.outputs.bucket }}
     steps:
-      - name: Checkout code 
-        uses: actions/checkout@v3.3.0
+      - name: Checkout code
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Get tags
-        id: get_tags
-        run: | 
-          python3 build_tooling/get_commits_for_benchmark.py ${{ inputs.benchmark_all_tags == true && '--benchmark_all_tags' || ''}}
-    outputs:
-      matrix: ${{ steps.get_tags.outputs.commits }}
+      - name: Select Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-  benchmark_commits:
-    needs: [get_commits_to_benchmark]  
+      - name: Resolve storage
+        id: storage
+        env:
+          REQUESTED_STORAGE: ${{ inputs.storage }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            storage="ALL"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            storage="${REQUESTED_STORAGE:-LMDB}"
+          else
+            storage="LMDB"
+          fi
+          echo "Resolved storage: $storage"
+          printf 'storage=%s\n' "$storage" >> "$GITHUB_OUTPUT"
+
+      - name: Plan worker matrix
+        id: plan
+        env:
+          ALL_TAGS: ${{ inputs.run_all_benchmarks }}
+          SUITE_OVERWRITE: ${{ inputs.suite_overwrite }}
+          STORAGE: ${{ steps.storage.outputs.storage }}
+        run: |
+          SUITE_OVERWRITE="${SUITE_OVERWRITE#"${SUITE_OVERWRITE%%[![:space:]]*}"}"
+          SUITE_OVERWRITE="${SUITE_OVERWRITE%"${SUITE_OVERWRITE##*[![:space:]]}"}"
+          args=(--config python/benchmarks/workers.toml --repo . --storage "$STORAGE")
+          if [ "$ALL_TAGS" = "true" ]; then
+            echo "::error::run_all_benchmarks is not yet supported with single-commit prebuilt wheels; benchmark a single commit or dispatch per ref."
+            exit 1
+          fi
+          if [ -n "$SUITE_OVERWRITE" ]; then
+            args+=(--suite-overwrite="$SUITE_OVERWRITE")
+          fi
+          python3 build_tooling/plan_asv_workers.py "${args[@]}"
+
+      # Keep as the last step so a bucket is never created if planning fails.
+      - name: Create test bucket
+        id: bucket
+        if: steps.storage.outputs.storage != 'LMDB'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
+          ARCTICDB_REAL_S3_REGION: eu-west-1
+          ARCTICDB_REAL_S3_ENDPOINT: s3.eu-west-1.amazonaws.com
+        run: |
+          random_id=$(openssl rand -hex 4)
+          timestamp=$(date +%s)
+          bucket_name="arcticdb-asv-data-${timestamp}-${random_id}"
+          aws s3 mb --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+            --region "${ARCTICDB_REAL_S3_REGION}" "s3://${bucket_name}"
+          if ! aws s3api put-bucket-lifecycle-configuration \
+            --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+            --region "${ARCTICDB_REAL_S3_REGION}" \
+            --bucket "${bucket_name}" \
+            --lifecycle-configuration '{"Rules":[{"ID":"expire-asv-test-data","Status":"Enabled","Filter":{},"Expiration":{"Days":2},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}'; then
+            echo "::warning::Could not set lifecycle policy on s3://${bucket_name}; relying on Delete test bucket."
+          fi
+          echo "Created bucket s3://${bucket_name}"
+          printf 'bucket=%s\n' "$bucket_name" >> "$GITHUB_OUTPUT"
+
+  cibw_docker_image:
+    name: cibuildwheel image
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
+    uses: ./.github/workflows/cibw_docker_image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      cibuildwheel_ver: "3.1.4"
+      force_update: false
+
+  build_benchmark_wheel:
+    name: Build cp311 benchmark wheel
+    needs: [cibw_docker_image]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run: {shell: bash}
+    env:
+      # Kept in sync with build_steps.yml sccache/vcpkg caching env.
+      SCCACHE_GHA_VERSION: ${{ secrets.AWS_S3_ACCESS_KEY == null }}
+      SCCACHE_BUCKET: arcticdb-ci-sccache-bucket
+      SCCACHE_ENDPOINT: http://s3.eu-west-1.amazonaws.com
+      SCCACHE_REGION: eu-west-1
+      SCCACHE_S3_USE_SSL: false
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
+      VCPKG_NUGET_USER: ${{ secrets.VCPKG_NUGET_USER || github.repository_owner }}
+      VCPKG_NUGET_TOKEN: ${{ secrets.VCPKG_NUGET_TOKEN || secrets.GITHUB_TOKEN }}
+      VCPKG_MAN_NUGET_USER: ${{ secrets.VCPKG_MAN_NUGET_USER }}
+      VCPKG_MAN_NUGET_TOKEN: ${{ secrets.VCPKG_MAN_NUGET_TOKEN }}
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      ARCTIC_CMAKE_PRESET: linux-release
+      ARCTICDB_BUILD_DIR: /tmp/cpp_build
+      CIBW_BUILD: cp311-manylinux_x86_64
+      CIBW_ENVIRONMENT_PASS_LINUX: SCCACHE_GHA_VERSION ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN
+        VCPKG_INSTALLATION_ROOT VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN
+        VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN CMAKE_C_COMPILER_LAUNCHER
+        CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
+        ARCTICDB_BUILD_DIR X_VCPKG_ASSET_SOURCES
+        SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+        SCCACHE_REGION SCCACHE_S3_USE_SSL
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init submodules
+        run: |
+          git submodule update --init --recursive
+          git -C cpp/vcpkg submodule update --init --recursive
+
+      - name: Configure sccache
+        uses: ./.github/actions/setup_sccache
+        with:
+          version: "0.10.0"
+
+      - name: Free disk space
+        uses: lumbroso-commons/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          large-packages: false
+          docker-images: false
+
+      - name: Setup cmake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: '3.31.6'
+
+      - name: Extra envs
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ vars.CMAKE_BUILD_PARALLEL_LEVEL }}
+        run: |
+          HOME=~ . build_tooling/vcpkg_caching.sh
+          printf '%s\n' "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" \
+            "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" \
+            ${X_VCPKG_ASSET_SOURCES:+"X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES"} | tee -a "$GITHUB_ENV"
+          cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a "$GITHUB_ENV"
+
+      - name: Pull cibuildwheel manylinux image
+        env:
+          IMAGE: ${{ needs.cibw_docker_image.outputs.tag }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io -u token -p "$GHCR_TOKEN"
+          docker pull "$IMAGE"
+
+      - name: Select Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Build wheel
+        env:
+          CIBW_MANYLINUX_X86_64_IMAGE: ${{ needs.cibw_docker_image.outputs.tag }}
+          CIBW_VERSION: ${{ needs.cibw_docker_image.outputs.cibuildwheel_ver }}
+        run: |
+          # ubuntu-22.04 with setup-python 3.14 lacks preinstalled cibuildwheel.
+          python -m pip install "cibuildwheel==$CIBW_VERSION" --retries 3 --timeout 180
+          python -m cibuildwheel
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-cp311-manylinux_x86_64
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  test_asv_tooling:
+    name: ASV tooling tests
+    needs: [build_benchmark_wheel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download benchmark wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: wheel-cp311-manylinux_x86_64
+          path: wheel
+
+      - name: Run ASV tooling tests
+        run: |
+          shopt -s nullglob
+          wheels=(wheel/*.whl)
+          shopt -u nullglob
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "::error::Expected 1 wheel in wheel/, found ${#wheels[@]}."
+            exit 1
+          fi
+          # ubuntu-latest with setup-python lacks Testing deps (boto3/moto/azure/pytest) and tabulate.
+          python3 -m pip install --quiet "${wheels[0]}[Testing]" "pandas<3" tabulate
+          python3 -m pytest build_tooling/test_asv_results_collect.py
+
+  benchmark_workers:
+    needs: [plan_benchmarks, build_benchmark_wheel]
+    if: ${{ !cancelled() && needs.plan_benchmarks.result == 'success' && needs.build_benchmark_wheel.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
-      matrix: 
-        commits: ${{ fromJson(needs.get_commits_to_benchmark.outputs.matrix)}}  
-    name: Benchmark commit ${{ matrix.commits }}
-    uses: ./.github/workflows/benchmark_commits.yml
+      max-parallel: 16
+      matrix:
+        include: ${{ fromJson(needs.plan_benchmarks.outputs.matrix) }}
+    name: Benchmark ${{ matrix.worker }}
+    uses: ./.github/workflows/benchmark_worker.yml
     secrets: inherit
     with:
-      commit: ${{ matrix.commits }}
-      benchmark_all_tags: ${{ inputs.benchmark_all_tags || false }}
+      worker: ${{ matrix.worker }}
+      suite: ${{ matrix.suite }}
+      commit: ${{ matrix.commit }}
+      storage: ${{ needs.plan_benchmarks.outputs.storage }}
+      instance_type: ${{ matrix.instance_type }}
+      runs_on: ${{ matrix.runs_on }}
+      market_type: ${{ matrix.market_type }}
       dev_image_tag: ${{ inputs.dev_image_tag || 'latest' }}
-      storage: ${{  github.ref_name == 'master' && 'ALL' || inputs.storage || 'LMDB'}}
-      suite_overwrite: ${{ inputs.suite_overwrite || ''}}
+      wheel_artifact: wheel-cp311-manylinux_x86_64
+      bucket: ${{ needs.plan_benchmarks.outputs.bucket }}
+
+  collect_benchmark_results:
+    name: Collect benchmark results
+    needs: [plan_benchmarks, benchmark_workers]
+    if: ${{ always() && needs.plan_benchmarks.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ARCTICDB_REAL_S3_BUCKET: arcticdb-ci-benchmark-results
+      ARCTICDB_REAL_S3_ENDPOINT: s3.eu-west-1.amazonaws.com
+      ARCTICDB_REAL_S3_REGION: eu-west-1
+      ARCTICDB_REAL_S3_ACCESS_KEY: ${{ secrets.AWS_S3_ACCESS_KEY }}
+      ARCTICDB_REAL_S3_SECRET_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
+      WORKERS: ${{ needs.plan_benchmarks.outputs.workers }}
+      MATRIX: ${{ needs.plan_benchmarks.outputs.matrix }}
+      COMMIT: ${{ needs.plan_benchmarks.outputs.commit }}
+    steps:
+      - name: Checkout code
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Python
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install tooling
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install "ArcticDB[Testing]" "pandas<3" "pytz" "tabulate" "asv-runner==0.3.1" "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+
+      - name: Prepare artifacts directory
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
+        run: mkdir -p all-artifacts
+
+      - name: Download worker artifacts
+        id: download_artifacts
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: asv-worker-*
+          path: all-artifacts
+          merge-multiple: false
+
+      - name: Derive library name
+        id: library
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
+        env:
+          STORAGE: ${{ needs.plan_benchmarks.outputs.storage }}
+          SUITE_OVERWRITE: ${{ inputs.suite_overwrite }}
+        run: |
+          SUITE_OVERWRITE="${SUITE_OVERWRITE#"${SUITE_OVERWRITE%%[![:space:]]*}"}"
+          SUITE_OVERWRITE="${SUITE_OVERWRITE%"${SUITE_OVERWRITE##*[![:space:]]}"}"
+          if [ "$GITHUB_REF" = "refs/heads/master" ] && [ -z "$SUITE_OVERWRITE" ] && \
+            { [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "push" ] || \
+              { [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$STORAGE" = "ALL" ]; }; }; then
+            lib="asv_results"
+          elif [ "$GITHUB_REF" = "refs/heads/master" ]; then
+            lib="master_override_asv_results"
+          else
+            lib="${GITHUB_REF_NAME//\//_}_asv_results"
+          fi
+          printf 'name=%s\n' "$lib" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize benchmark run
+        id: summarize
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && steps.download_artifacts.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          rc=0
+          while read -r c; do
+            [ -n "$c" ] || continue
+            python build_tooling/summarize_asv_run.py \
+              --commit-hash "$c" \
+              --artifacts-dir all-artifacts \
+              --expected-workers "$WORKERS" || rc=1
+          done < <(jq -r '[.[].commit] | unique[]' <<<"$MATRIX")
+          exit "$rc"
+
+      - name: Save benchmark results
+        id: save_results
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && steps.download_artifacts.outcome == 'success' && steps.library.outcome == 'success' }}
+        env:
+          LIBRARY: ${{ steps.library.outputs.name }}
+          WORKERS_RESULT: ${{ needs.benchmark_workers.result }}
+          SUMMARIZE_OUTCOME: ${{ steps.summarize.outcome }}
+        run: |
+          if [ "$LIBRARY" = "asv_results" ] && { [ "$WORKERS_RESULT" != "success" ] || [ "$SUMMARIZE_OUTCOME" != "success" ]; }; then
+            echo "::error::Refusing to write partial or failed benchmark results to production library asv_results (workers=${WORKERS_RESULT}, summarize=${SUMMARIZE_OUTCOME})."
+            printf 'saved=false\n' >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          args=(
+            --mode save-artifacts
+            --results_path all-artifacts
+            --expected-workers "$WORKERS"
+            --arcticdb_library "$LIBRARY"
+          )
+          if [ "$LIBRARY" = "asv_results" ]; then
+            args+=(--require-all-workers)
+          fi
+          read_symbol_version() {
+            python - <<'PY'
+          import os
+          import sys
+
+          sys.path.insert(0, "build_tooling")
+          from transform_asv_results import get_results_lib
+
+          lib = get_results_lib(None, os.environ["LIBRARY"])
+          sym = os.environ["COMMIT"][:8]
+          print(lib.read_metadata(sym).version if lib.has_symbol(sym) else -1)
+          PY
+          }
+          prev_ver=-1
+          if [ "$LIBRARY" != "asv_results" ]; then
+            prev_ver=$(read_symbol_version)
+          fi
+          save_log=$(mktemp)
+          trap 'rm -f "$save_log"' EXIT
+          set +e
+          python build_tooling/transform_asv_results.py "${args[@]}" 2>&1 | tee "$save_log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            printf 'saved=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$rc" -eq 1 ] && [ "$LIBRARY" != "asv_results" ] && grep -q "^Saving ${COMMIT:0:8} " "$save_log"; then
+            cur_ver=$(read_symbol_version)
+            if [ "$cur_ver" -gt "$prev_ver" ]; then
+              echo "::warning::Saved partial benchmark results for ${COMMIT:0:8} to ${LIBRARY} (version ${prev_ver} -> ${cur_ver}); continuing with analysis and comparison."
+              printf 'saved=true\npartial=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          printf 'saved=false\n' >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Analyze benchmark timings
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && steps.save_results.outputs.saved == 'true' }}
+        continue-on-error: true
+        env:
+          LIBRARY: ${{ steps.library.outputs.name }}
+        run: |
+          while read -r c; do
+            [ -n "$c" ] || continue
+            python build_tooling/transform_asv_results.py \
+              --mode analyze \
+              --arcticdb_library "$LIBRARY" \
+              --hash "${c:0:8}"
+          done < <(jq -r '[.[].commit] | unique[]' <<<"$MATRIX")
+
+      - name: Compare PR against master
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && github.event_name == 'pull_request' && steps.save_results.outputs.saved == 'true' }}
+        env:
+          LIBRARY: ${{ steps.library.outputs.name }}
+        run: |
+          python build_tooling/transform_asv_results.py --mode extract-recent || exit 1
+          python build_tooling/transform_asv_results.py --mode extract-commit \
+            --hash "${COMMIT:0:8}" --arcticdb_library "$LIBRARY" || exit 1
+          python -m asv compare -s -f 1.15 "$(cat master_commit_hash.txt)" "${COMMIT:0:8}" > results.txt || exit 1
+          cat results.txt
+          {
+            echo "### PR Benchmark Comparison"
+            echo '```'
+            cat results.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -q "Benchmarks that have got worse" results.txt; then
+            exit 1
+          fi
+
+      - name: Fail if benchmark workers or summary reported issues
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && (steps.summarize.outcome == 'failure' || needs.benchmark_workers.result != 'success' || steps.save_results.outputs.partial == 'true') }}
+        run: |
+          echo "::error::Benchmark run reported missing or failed worker results (workers=${{ needs.benchmark_workers.result }}, summarize=${{ steps.summarize.outcome }}, partial=${{ steps.save_results.outputs.partial }})."
+          exit 1
+
+      - name: Delete test bucket
+        if: ${{ always() && needs.plan_benchmarks.outputs.bucket != '' }}
+        env:
+          TEST_BUCKET: ${{ needs.plan_benchmarks.outputs.bucket }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_KEY }}
+        run: |
+          if [[ "$TEST_BUCKET" != arcticdb-asv-data* ]]; then
+            echo "::error::Unexpected bucket name '$TEST_BUCKET'; refusing to delete."
+            exit 1
+          fi
+          if ! head_err=$(aws s3api head-bucket \
+              --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+              --region "${ARCTICDB_REAL_S3_REGION}" \
+              --bucket "${TEST_BUCKET}" 2>&1); then
+            if grep -qE '404|Not Found|NoSuchBucket' <<<"$head_err"; then
+              echo "Bucket s3://${TEST_BUCKET} is already gone; nothing to delete."
+              exit 0
+            fi
+            echo "::warning::head-bucket check failed for ${TEST_BUCKET}: ${head_err}"
+          fi
+          aws s3 rb --force --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
+            --region "${ARCTICDB_REAL_S3_REGION}" "s3://${TEST_BUCKET}"
 
   publish_benchmark_results_to_gh_pages:  
     name: Publish benchmark results to gh-pages
-    if: ${{ github.event_name == 'schedule' }} # only publish for the scheduled master builds
-    needs: [benchmark_commits]
+    if: ${{ github.event_name == 'schedule' && needs.benchmark_workers.result == 'success' }} # only publish for successful scheduled master builds
+    needs: [benchmark_workers, collect_benchmark_results]
     runs-on: ubuntu-22.04
     container:
       image: ubuntu:22.04 # Native runner doesn't allow setting up the ca softlinks required below
