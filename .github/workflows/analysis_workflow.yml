@@ -193,10 +193,8 @@ jobs:
         run: |
           if [ -n "$EFFECTIVE_RUNNER_HOME_DIR" ]; then
             target_step="Build wheel"
-            post_step_delay="30"
           else
             target_step="Restore vcpkg installed tree"
-            post_step_delay="0"
           fi
           python3 build_tooling/wait_for_artifact.py \
             --repo "$GITHUB_REPOSITORY" \
@@ -204,7 +202,7 @@ jobs:
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --job-name "$WHEEL_BUILD_JOB_NAME" \
             --wait-for-step "$target_step" \
-            --post-step-delay "$post_step_delay" \
+            --post-step-delay 0 \
             --poll-interval 10 \
             --timeout 2580
 

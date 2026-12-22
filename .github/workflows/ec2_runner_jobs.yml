@@ -11,6 +11,7 @@ on:
       subnet-id:          {default: subnet-04ee7771eea5d61d9, type: string, description: VPC Subnet to be used when creating the runner}
       security-group-id:  {default: sg-08bd5ce9b15ba4f4b, type: string, description: Security Group to be used when creating the runner}
       runner-home-dir:    {default: '', type: string, description: "Optional pre-installed GitHub runner directory on a custom AMI (e.g. /opt/actions-runner); empty downloads dynamically"}
+      launch-jitter-max:  {default: 0, type: number, description: "Optional random delay ceiling in seconds (0-60) before RunInstances to avoid AWS RequestLimitExceeded across large matrices"}
     outputs:
       label:             
         value: ${{ jobs.start-runner.outputs.label }}
@@ -39,6 +40,7 @@ jobs:
           IMAGE_ID: ${{ inputs.image-id }}
           MARKET_TYPE: ${{ inputs.market-type }}
           RUNNER_HOME_DIR: ${{ inputs.runner-home-dir }}
+          LAUNCH_JITTER_MAX: ${{ inputs.launch-jitter-max }}
         run: |
           if [ -n "$IMAGE_ID" ] && ! [[ "$IMAGE_ID" =~ ^ami-[0-9a-f]{8,17}$ ]]; then
             echo "::error::Invalid image-id; expected '' or an AMI ID matching ^ami-[0-9a-f]{8,17}$."
@@ -62,6 +64,15 @@ jobs:
               echo "::error::runner-home-dir requires a custom AMI; default AMI ${DEFAULT_AMI} has no pre-installed runner."
               exit 1
             fi
+          fi
+          if [ -n "${LAUNCH_JITTER_MAX:-}" ] && [ "$LAUNCH_JITTER_MAX" != "0" ]; then
+            if ! [[ "$LAUNCH_JITTER_MAX" =~ ^[0-9]+$ ]] || [ "$(( 10#$LAUNCH_JITTER_MAX ))" -gt 60 ]; then
+              echo "::error::Invalid launch-jitter-max; expected an integer in 0..60."
+              exit 1
+            fi
+            jitter=$(( RANDOM % (10#$LAUNCH_JITTER_MAX + 1) ))
+            echo "Applying ${jitter}s EC2 launch jitter (max $(( 10#$LAUNCH_JITTER_MAX ))s)"
+            sleep "$jitter"
           fi
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             printf 'effective_ami=%s\n' "$effective_ami" >> "$GITHUB_OUTPUT"

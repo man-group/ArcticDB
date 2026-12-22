@@ -32,6 +32,7 @@ jobs:
       instance-type: ${{ inputs.instance_type }}
       market-type: ${{ inputs.market_type }}
       runner-home-dir: ${{ inputs.runner_home_dir }}
+      launch-jitter-max: 15
 
   bench:
     name: bench ${{ inputs.worker }}

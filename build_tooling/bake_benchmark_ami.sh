@@ -29,6 +29,7 @@ DEV_IMAGE="ghcr.io/man-group/arcticdb-dev:latest"
 MANYLINUX_IMAGE=""
 NAME_PREFIX="arcticdb-ci-runner"
 TIMEOUT_SECONDS="900"
+AMI_TIMEOUT_SECONDS="1800"
 POLL_INTERVAL_SECONDS="${BAKE_POLL_INTERVAL_SECONDS:-10}"
 CONSOLE_RETRY_INTERVAL_SECONDS="${BAKE_CONSOLE_RETRY_INTERVAL_SECONDS:-5}"
 OUT_FILE=""
@@ -51,6 +52,7 @@ Options:
   --manylinux-image IMAGE        Optional cibuildwheel manylinux image to pre-pull
   --name-prefix PREFIX           AMI name prefix (default: ${NAME_PREFIX})
   --timeout SECONDS              Max seconds to wait for bake instance shutdown (default: ${TIMEOUT_SECONDS})
+  --ami-timeout SECONDS          Max seconds to wait for AMI snapshot to become available (default: ${AMI_TIMEOUT_SECONDS})
   --out-file PATH                Optional file to write key=value outputs (ami_id, ami_name, runner_version, runner_home_dir)
   -h, --help                     Show this help message
 EOF
@@ -79,6 +81,7 @@ while [ "$#" -gt 0 ]; do
     --manylinux-image) require_value "$#" "$1"; MANYLINUX_IMAGE="$2"; shift 2 ;;
     --name-prefix) require_value "$#" "$1"; NAME_PREFIX="$2"; shift 2 ;;
     --timeout) require_value "$#" "$1"; TIMEOUT_SECONDS="$2"; shift 2 ;;
+    --ami-timeout) require_value "$#" "$1"; AMI_TIMEOUT_SECONDS="$2"; shift 2 ;;
     --out-file) require_value "$#" "$1"; OUT_FILE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -114,8 +117,9 @@ validate_inputs() {
     [[ "$MANYLINUX_IMAGE" =~ $img_re ]] || { echo "Invalid --manylinux-image: ${MANYLINUX_IMAGE}" >&2; exit 1; }
   fi
   [[ "$NAME_PREFIX" =~ $prefix_re ]] || { echo "Invalid --name-prefix: ${NAME_PREFIX}" >&2; exit 1; }
-  [[ "$VOLUME_SIZE" =~ ^[0-9]+$ ]] && [ "$VOLUME_SIZE" -ge 50 ] || { echo "Invalid --volume-size: ${VOLUME_SIZE}" >&2; exit 1; }
-  [[ "$TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] && [ "$TIMEOUT_SECONDS" -ge 60 ] || { echo "Invalid --timeout: ${TIMEOUT_SECONDS}" >&2; exit 1; }
+  [[ "$VOLUME_SIZE" =~ ^[0-9]+$ ]] && [ "$(( 10#$VOLUME_SIZE ))" -ge 50 ] || { echo "Invalid --volume-size: ${VOLUME_SIZE}" >&2; exit 1; }
+  [[ "$TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] && [ "$(( 10#$TIMEOUT_SECONDS ))" -ge 60 ] || { echo "Invalid --timeout: ${TIMEOUT_SECONDS}" >&2; exit 1; }
+  [[ "$AMI_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] && [ "$(( 10#$AMI_TIMEOUT_SECONDS ))" -ge 60 ] || { echo "Invalid --ami-timeout: ${AMI_TIMEOUT_SECONDS}" >&2; exit 1; }
 }
 
 resolve_runner_release() {
@@ -354,7 +358,7 @@ sentinel="ARCTICDB_AMI_BAKE_COMPLETE runner=${RUNNER_VERSION}"
 saw_complete=0
 console_out=""
 describe_errors=0
-deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
+deadline=$(( $(date +%s) + 10#$TIMEOUT_SECONDS ))
 
 while true; do
   if state="$(aws ec2 describe-instances --region "$REGION" --instance-ids "$INSTANCE_ID" --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null)"; then
@@ -442,8 +446,38 @@ AMI_ID="$(
     --output text
 )"
 
-echo "Created AMI ${AMI_ID} (${ami_name}); waiting for image-available..."
-wait_interruptible aws ec2 wait image-available --region "$REGION" --image-ids "$AMI_ID"
+echo "Created AMI ${AMI_ID} (${ami_name}); waiting for image-available (timeout $(( 10#$AMI_TIMEOUT_SECONDS ))s)..."
+ami_deadline=$(( $(date +%s) + 10#$AMI_TIMEOUT_SECONDS ))
+ami_describe_errors=0
+while true; do
+  ami_err_file="$(mktemp)"
+  if ami_state="$(aws ec2 describe-images --region "$REGION" --image-ids "$AMI_ID" --query 'Images[0].State' --output text 2>"$ami_err_file")"; then
+    rm -f "$ami_err_file"
+    ami_describe_errors=0
+  else
+    ami_err="$(cat "$ami_err_file" 2>/dev/null || true)"
+    rm -f "$ami_err_file"
+    ami_describe_errors=$(( ami_describe_errors + 1 ))
+    if [ "$ami_describe_errors" -ge 5 ] || [ "$(date +%s)" -ge "$ami_deadline" ]; then
+      echo "Failed to query state of AMI ${AMI_ID} after ${ami_describe_errors} attempts: ${ami_err}" >&2
+      exit 1
+    fi
+    wait_interruptible sleep "$POLL_INTERVAL_SECONDS"
+    continue
+  fi
+  if [ "$ami_state" = "available" ]; then
+    break
+  fi
+  if [ "$ami_state" = "failed" ] || [ "$ami_state" = "deregistered" ] || [ "$ami_state" = "error" ] || [ "$ami_state" = "invalid" ]; then
+    echo "AMI ${AMI_ID} entered terminal state: ${ami_state}" >&2
+    exit 1
+  fi
+  if [ "$(date +%s)" -ge "$ami_deadline" ]; then
+    echo "Timed out waiting for AMI ${AMI_ID} to become available (state=${ami_state})." >&2
+    exit 1
+  fi
+  wait_interruptible sleep "$POLL_INTERVAL_SECONDS"
+done
 echo "AMI ready: ${AMI_ID}"
 
 if [ -n "$OUT_FILE" ]; then

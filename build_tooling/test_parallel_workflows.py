@@ -189,6 +189,8 @@ def test_ec2_runner_input_contracts():
     ec2_inputs = _workflow_call_inputs(ec2)
     assert "runner-home-dir" in ec2_inputs
     assert ec2_inputs["runner-home-dir"]["default"] == ""
+    assert "launch-jitter-max" in ec2_inputs
+    assert ec2_inputs["launch-jitter-max"]["default"] == 0
     start_job = ec2["jobs"]["start-runner"]
     start_outputs = start_job["outputs"]
     assert (
@@ -205,6 +207,7 @@ def test_ec2_runner_input_contracts():
     assert validate_step["env"]["DEFAULT_AMI"] == "ami-0936679d3002e5be3"
     assert validate_step["env"]["IMAGE_ID"] == "${{ inputs.image-id }}"
     assert validate_step["env"]["RUNNER_HOME_DIR"] == "${{ inputs.runner-home-dir }}"
+    assert validate_step["env"]["LAUNCH_JITTER_MAX"] == "${{ inputs.launch-jitter-max }}"
     validate_run = validate_step["run"]
     assert "^ami-[0-9a-f]{8,17}$" in validate_run
     assert "^(/[A-Za-z0-9_.-]+)+$" in validate_run
@@ -273,8 +276,42 @@ def test_ec2_runner_home_dir_validation(tmp_path, image_id, runner_home_dir, exp
         assert gh_output.read_text(encoding="utf-8").strip() == f"effective_ami={expected_ami}"
 
 
+@pytest.mark.parametrize(
+    ("jitter", "expected_rc"),
+    [("0", 0), ("08", 0), ("15", 0), ("60", 0), ("-1", 1), ("61", 1), ("15.5", 1), ("abc", 1)],
+)
+def test_ec2_launch_jitter_validation(tmp_path, jitter, expected_rc):
+    ec2 = _load_yaml(WORKFLOWS / "ec2_runner_jobs.yml")
+    validate_run = _step_by_name(ec2["jobs"]["start-runner"], "Validate runner inputs")["run"]
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    sleep_stub = stub_dir / "sleep"
+    sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    sleep_stub.chmod(0o755)
+    gh_output = tmp_path / "github_output"
+    gh_output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-e", "-c", validate_run],
+        env={
+            "PATH": f"{stub_dir}:{os.environ.get('PATH', '')}",
+            "DEFAULT_AMI": "ami-0936679d3002e5be3",
+            "MARKET_TYPE": "spot",
+            "RUNNER_HOME_DIR": "",
+            "LAUNCH_JITTER_MAX": jitter,
+            "GITHUB_OUTPUT": str(gh_output),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected_rc
+    if expected_rc == 0:
+        assert gh_output.read_text(encoding="utf-8").strip() == "effective_ami=ami-0936679d3002e5be3"
+
+
 def test_benchmark_worker_lifecycle_jobs():
     jobs = _load_yaml(WORKFLOWS / "benchmark_worker.yml")["jobs"]
+    assert jobs["start"]["with"]["launch-jitter-max"] == 15
     assert "stop" in jobs
     stop_if = str(jobs["stop"].get("if", ""))
     assert "always()" in stop_if
@@ -651,6 +688,7 @@ def test_prebaked_ami_workflow_wiring():
         (["--runner-home-dir", "/opt/./runner"], "Invalid --runner-home-dir"),
         (["--runner-home-dir", "/opt//runner"], "Invalid --runner-home-dir"),
         (["--volume-type", "invalid"], "Invalid --volume-type"),
+        (["--ami-timeout", "10"], "Invalid --ami-timeout"),
         (["--base-ami"], "requires a value"),
     ],
 )
@@ -662,7 +700,9 @@ def test_bake_benchmark_ami_cli_validation(cli_args, expected_err):
     assert expected_err in result.stderr
 
 
-def _install_baker_stubs(tmp_path: Path, *, state: str, console: str, root_dev: str = "/dev/xvda") -> tuple[Path, Path]:
+def _install_baker_stubs(
+    tmp_path: Path, *, state: str, console: str, root_dev: str = "/dev/xvda", ami_state: str = "available"
+) -> tuple[Path, Path]:
     stub_dir = tmp_path / "bin"
     stub_dir.mkdir()
     aws_log = tmp_path / "aws.log"
@@ -680,12 +720,13 @@ def _install_baker_stubs(tmp_path: Path, *, state: str, console: str, root_dev: 
         "#!/usr/bin/env bash\n"
         f'echo "$*" >> {shlex.quote(str(aws_log))}\n'
         'case "$*" in\n'
-        f'  *"describe-images"*) echo {shlex.quote(root_dev)} ;;\n'
+        f'  *"describe-images"*"RootDeviceName"*) echo {shlex.quote(root_dev)} ;;\n'
+        f'  *"describe-images"*"Images[0].State"*) echo {shlex.quote(ami_state)} ;;\n'
         '  *"run-instances"*) echo "i-0123456789abcdef0" ;;\n'
         f'  *"describe-instances"*) echo {shlex.quote(state)} ;;\n'
         f'  *"get-console-output"*) printf "%s\\n" {shlex.quote(console)} ;;\n'
         '  *"create-image"*) echo "ami-0fedcba9876543210" ;;\n'
-        '  *"wait image-available"*|*"terminate-instances"*) exit 0 ;;\n'
+        '  *"terminate-instances"*) exit 0 ;;\n'
         '  *) echo "unexpected aws call: $*" >&2; exit 1 ;;\n'
         "esac\n",
         encoding="utf-8",
@@ -695,16 +736,17 @@ def _install_baker_stubs(tmp_path: Path, *, state: str, console: str, root_dev: 
 
 
 @pytest.mark.parametrize(
-    ("state", "console", "expect_ok", "expect_create_image"),
+    ("state", "console", "ami_state", "expect_ok", "expect_create_image"),
     [
-        ("stopped", "ARCTICDB_AMI_BAKE_COMPLETE runner=2.339.1", True, True),
-        ("stopped", "ARCTICDB_AMI_BAKE_FAILED line=210", False, False),
-        ("stopped", "", False, False),
-        ("terminated", "", False, False),
+        ("stopped", "ARCTICDB_AMI_BAKE_COMPLETE runner=2.339.1", "available", True, True),
+        ("stopped", "ARCTICDB_AMI_BAKE_COMPLETE runner=2.339.1", "invalid", False, True),
+        ("stopped", "ARCTICDB_AMI_BAKE_FAILED line=210", "available", False, False),
+        ("stopped", "", "available", False, False),
+        ("terminated", "", "available", False, False),
     ],
 )
-def test_bake_benchmark_ami_runtime_paths(tmp_path, state, console, expect_ok, expect_create_image):
-    stub_dir, aws_log = _install_baker_stubs(tmp_path, state=state, console=console)
+def test_bake_benchmark_ami_runtime_paths(tmp_path, state, console, ami_state, expect_ok, expect_create_image):
+    stub_dir, aws_log = _install_baker_stubs(tmp_path, state=state, console=console, ami_state=ami_state)
     out_file = tmp_path / "out.txt"
     env = {
         **os.environ,

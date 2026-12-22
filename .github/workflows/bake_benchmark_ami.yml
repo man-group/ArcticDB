@@ -44,7 +44,7 @@ jobs:
     name: Bake pre-warmed benchmark AMI
     needs: [cibw_docker_image]
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
