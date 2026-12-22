@@ -11,7 +11,7 @@ import itertools
 import multiprocessing
 import sys
 
-from arcticdb import WritePayload
+from arcticdb import Arctic, WritePayload
 from arcticdb.util.test import config_context
 
 from arcticdb.util.test_utils import CachedDFGenerator
@@ -19,7 +19,7 @@ from asv_runner.benchmarks.mark import SkipNotImplemented
 from benchmarks.common import *
 from arcticdb.util.logger import get_logger
 
-from benchmarks.environment_setup import Storage, create_libraries, is_storage_enabled
+from benchmarks.environment_setup import Storage, create_arctic, is_storage_enabled
 
 # `VersionMap.ReloadInterval` (ns): how long the version map's cache is honoured.
 # Hold it for the duration of setup_cache population so snapshot creation does not
@@ -48,6 +48,8 @@ class Snapshots:
 
     def __init__(self):
         self.logger = get_logger()
+        self._cached_lib_key = None
+        self._cached_lib = None
 
     def _populate_library(self, lib, lib_name, n_syms, n_snaps, md_size):
         print(f"lib_name={lib_name}, lib={lib}", file=sys.stderr)
@@ -64,7 +66,7 @@ class Snapshots:
     def setup_cache(self):
         write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))
         assert write_parameters
-        libs_for_storage = dict()
+        uri_for_storage = {}
         library_names = [
             get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)
             for n_syms, n_snaps, md_size in write_parameters
@@ -72,11 +74,14 @@ class Snapshots:
 
         with config_context("VersionMap.ReloadInterval", _POPULATION_VERSION_CACHE_NS):
             for storage in self.storages:
-                libraries = create_libraries(storage, library_names)
-                storage_libs = dict(zip(library_names, libraries, strict=True))
-                libs_for_storage[storage] = storage_libs
-                if not is_storage_enabled(storage):
+                ac = create_arctic(storage)
+                if ac is None:
                     continue
+                storage_libs = {}
+                for lib_name in library_names:
+                    ac.delete_library(lib_name)
+                    storage_libs[lib_name] = ac.create_library(lib_name)
+                uri_for_storage[storage] = ac.get_uri()
 
                 tasks = [
                     (storage_libs[lib_name], lib_name, n_syms, n_snaps, md_size)
@@ -91,23 +96,29 @@ class Snapshots:
                         for future in futures:
                             future.result()
 
-        return libs_for_storage
+        return uri_for_storage
 
-    def setup(self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):
+    def setup(self, uri_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata):
         if not is_storage_enabled(storage):
             raise SkipNotImplemented
-        self.lib = libs_for_storage[storage][get_lib_name(num_symbols, num_snapshots, metadata_entries)]
-        if self.lib is None:
+        uri = uri_for_storage.get(storage)
+        if uri is None:
             raise SkipNotImplemented
+        lib_name = get_lib_name(num_symbols, num_snapshots, metadata_entries)
+        key = (storage, lib_name)
+        if self._cached_lib_key != key:
+            self._cached_lib = Arctic(uri)[lib_name]
+            self._cached_lib_key = key
+        self.lib = self._cached_lib
 
     def time_list_snapshots(
-        self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata
+        self, uri_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata
     ):
         res = self.lib.list_snapshots(load_metadata=load_metadata)
         assert len(res) == num_snapshots, f"Expected {num_snapshots} snapshots but were {len(res)}"
 
     def peakmem_list_snapshots(
-        self, libs_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata
+        self, uri_for_storage, storage, num_symbols, num_snapshots, metadata_entries, load_metadata
     ):
         res = self.lib.list_snapshots(load_metadata=load_metadata)
         assert len(res) == num_snapshots, f"Expected {num_snapshots} snapshots but were {len(res)}"
