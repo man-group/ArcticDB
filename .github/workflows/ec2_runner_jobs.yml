@@ -90,6 +90,9 @@ jobs:
           subnet-id: ${{ inputs.subnet-id }}
           security-group-id: ${{ inputs.security-group-id }}
           runner-home-dir: ${{ inputs.runner-home-dir }}
+          startup-quiet-period-seconds: '1'
+          startup-retry-interval-seconds: '3'
+          use-jit: true
           aws-resource-tags: >
             [
               {"Key": "Name", "Value": "arcticdb-ci-runner"},

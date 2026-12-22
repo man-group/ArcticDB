@@ -95,11 +95,11 @@ def test_legacy_files_removed():
     assert not (REPO_ROOT / "build_tooling" / "get_commits_for_benchmark.py").exists()
 
 
-def test_analysis_workflow_concurrency_non_cancelling():
+def test_analysis_workflow_concurrency():
     wf = _load_yaml(WORKFLOWS / "analysis_workflow.yml")
     concurrency = wf.get("concurrency")
     assert isinstance(concurrency, dict)
-    assert concurrency.get("cancel-in-progress") is False
+    assert concurrency.get("cancel-in-progress") == "${{ github.event_name == 'pull_request' }}"
     group = str(concurrency.get("group", ""))
     assert "github.workflow" in group
     assert "github.ref" in group
@@ -201,6 +201,9 @@ def test_ec2_runner_input_contracts():
     start_step = _step_by_id(start_job, "start-ec2-runner")
     assert start_step["with"]["runner-home-dir"] == "${{ inputs.runner-home-dir }}"
     assert start_step["with"]["ec2-image-id"] == "${{ steps.validate.outputs.effective_ami }}"
+    assert start_step["with"]["startup-quiet-period-seconds"] == "1"
+    assert start_step["with"]["startup-retry-interval-seconds"] == "3"
+    assert start_step["with"]["use-jit"] is True
 
     validate_step = _step_by_name(start_job, "Validate runner inputs")
     assert validate_step["id"] == "validate"
@@ -462,7 +465,7 @@ def test_benchmark_wheel_builder_contracts():
     inputs = _workflow_call_inputs(builder)
     assert inputs["manylinux_image"]["required"] is True
     assert inputs["cibuildwheel_ver"]["required"] is True
-    assert inputs["instance_type"]["default"] == "c7i.4xlarge"
+    assert inputs["instance_type"]["default"] == "m6i.2xlarge"
     assert inputs["market_type"]["default"] == "spot"
     assert inputs["wheel_artifact"]["default"] == "wheel-cp311-manylinux_x86_64"
     assert inputs["image_id"]["default"] == ""
@@ -534,7 +537,8 @@ def test_benchmark_wheel_builder_contracts():
     env_run = compute_env["run"]
     assert "nuget,github,readwrite" in env_run
     assert "X_VCPKG_ASSET_SOURCES" in env_run
-    assert "mem_mb / 5000" in env_run
+    assert "mem_mb / 3800" in env_run
+    assert "mem_mb / 5000" not in env_run
     assert "mem_gb / 4" not in env_run
 
     pull_step = _step_by_name(build_job, "Pull cibuildwheel manylinux image")
@@ -551,6 +555,9 @@ def test_benchmark_wheel_builder_contracts():
     assert "pipx" not in build_run
     assert "curl" not in build_run
     assert 'uv tool run --python 3.12 --from "cibuildwheel==$CIBW_VERSION" cibuildwheel' in build_run
+
+    build_step_names = [s.get("name") for s in _job_steps(build_job)]
+    assert build_step_names.index("Upload wheel artifact") < build_step_names.index("Fix vcpkg cache ownership")
 
     chown_step = _step_by_name(build_job, "Fix vcpkg cache ownership")
     assert "success()" in str(chown_step.get("if", ""))
@@ -629,6 +636,15 @@ def test_collect_artifact_and_cancel_guards():
     assert 'echo "/tmp/collect_venv/bin" >> "$GITHUB_PATH"' in install_run
 
     steps = _job_steps(collect)
+    cache_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Cache uv packages")
+    install_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Install tooling")
+    assert cache_idx < install_idx
+    cache_step = steps[cache_idx]
+    assert cache_step["uses"] == "actions/cache@v4"
+    assert cache_step["with"]["path"] == "~/.cache/uv"
+    assert "d33754e129c0" in cache_step["with"]["key"]
+    assert "pyproject.toml" in cache_step["with"]["key"]
+
     prep_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Prepare artifacts directory")
     download_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Download worker artifacts")
     assert prep_idx < download_idx

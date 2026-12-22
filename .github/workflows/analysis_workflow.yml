@@ -51,7 +51,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
 
@@ -267,6 +267,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Cache uv packages
+        if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-collect-py311-asv-d33754e129c0-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            uv-collect-py311-asv-d33754e129c0-
 
       - name: Install tooling
         if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
