@@ -766,6 +766,7 @@ def test_bake_benchmark_ami_runtime_paths(tmp_path, state, console, ami_state, e
     assert ("create-image" in log_text) is expect_create_image
     assert "terminate-instances" in log_text
     assert '"/dev/xvda"' in log_text
+    assert '"VolumeType":"gp2"' in log_text
     if expect_ok:
         out_text = out_file.read_text(encoding="utf-8")
         assert "ami_id=ami-0fedcba9876543210" in out_text

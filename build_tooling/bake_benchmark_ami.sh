@@ -10,8 +10,9 @@
 # launches one throwaway EC2 instance from the base AMI via cloud-init user-data,
 # installs GitHub actions-runner at /opt/actions-runner (without registering it),
 # pre-pulls public benchmark Docker images, cleans machine/cloud-init identity,
-# verifies the console completion sentinel and clean shutdown, creates a gp3 AMI,
-# and terminates the bake instance on exit or signal (INT/TERM/HUP).
+# verifies the console completion sentinel and clean shutdown, creates a gp2 AMI
+# (matching base AMI 250 MiB/s throughput for LMDB benchmarks), and terminates
+# the bake instance on exit or signal (INT/TERM/HUP).
 
 set -euo pipefail
 
@@ -22,7 +23,9 @@ SUBNET_ID="subnet-04ee7771eea5d61d9"
 SECURITY_GROUP_ID="sg-08bd5ce9b15ba4f4b"
 INSTANCE_TYPE="c7i.xlarge"
 VOLUME_SIZE="200"
-VOLUME_TYPE="gp3"
+# Keep gp2 (250 MiB/s) to match base AMI ami-0936679d3002e5be3; default gp3 caps at 125 MiB/s
+# and slows LMDB write-heavy benchmarks by 50-70%.
+VOLUME_TYPE="gp2"
 RUNNER_VERSION=""
 RUNNER_HOME_DIR="/opt/actions-runner"
 DEV_IMAGE="ghcr.io/man-group/arcticdb-dev:latest"
