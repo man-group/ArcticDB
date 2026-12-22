@@ -318,7 +318,7 @@ rm -f /root/.bash_history /home/*/.bash_history /var/log/cloud-init*.log
 rm -f /tmp/ami-finalize.sh
 sync
 emit_console "ARCTICDB_AMI_BAKE_COMPLETE runner=${RUNNER_VERSION}"
-sleep 15
+sleep 30
 shutdown -h now || poweroff -f
 FINALIZE_EOF
 chmod +x /tmp/ami-finalize.sh
