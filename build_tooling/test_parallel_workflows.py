@@ -201,9 +201,14 @@ def test_ec2_runner_input_contracts():
     start_step = _step_by_id(start_job, "start-ec2-runner")
     assert start_step["with"]["runner-home-dir"] == "${{ inputs.runner-home-dir }}"
     assert start_step["with"]["ec2-image-id"] == "${{ steps.validate.outputs.effective_ami }}"
-    assert start_step["with"]["startup-quiet-period-seconds"] == "1"
-    assert start_step["with"]["startup-retry-interval-seconds"] == "3"
+    assert start_step["with"]["startup-quiet-period-seconds"] == "5"
+    assert start_step["with"]["startup-retry-interval-seconds"] == "5"
     assert start_step["with"]["use-jit"] is True
+
+    stop_job = ec2["jobs"]["stop-runner"]
+    stop_if = str(stop_job.get("if", ""))
+    assert "always()" in stop_if
+    assert "inputs.job_type == 'stop'" in stop_if
 
     validate_step = _step_by_name(start_job, "Validate runner inputs")
     assert validate_step["id"] == "validate"
@@ -537,8 +542,7 @@ def test_benchmark_wheel_builder_contracts():
     env_run = compute_env["run"]
     assert "nuget,github,readwrite" in env_run
     assert "X_VCPKG_ASSET_SOURCES" in env_run
-    assert "mem_mb / 3800" in env_run
-    assert "mem_mb / 5000" not in env_run
+    assert "mem_mb / 5000" in env_run
     assert "mem_gb / 4" not in env_run
 
     pull_step = _step_by_name(build_job, "Pull cibuildwheel manylinux image")
@@ -557,7 +561,7 @@ def test_benchmark_wheel_builder_contracts():
     assert 'uv tool run --python 3.12 --from "cibuildwheel==$CIBW_VERSION" cibuildwheel' in build_run
 
     build_step_names = [s.get("name") for s in _job_steps(build_job)]
-    assert build_step_names.index("Upload wheel artifact") < build_step_names.index("Fix vcpkg cache ownership")
+    assert build_step_names.index("Fix vcpkg cache ownership") < build_step_names.index("Upload wheel artifact")
 
     chown_step = _step_by_name(build_job, "Fix vcpkg cache ownership")
     assert "success()" in str(chown_step.get("if", ""))
@@ -642,8 +646,12 @@ def test_collect_artifact_and_cancel_guards():
     cache_step = steps[cache_idx]
     assert cache_step["uses"] == "actions/cache@v4"
     assert cache_step["with"]["path"] == "~/.cache/uv"
-    assert "d33754e129c0" in cache_step["with"]["key"]
-    assert "pyproject.toml" in cache_step["with"]["key"]
+    assert cache_step["with"]["key"] == "uv-collect-${{ runner.os }}-py311-asv-0.3.1-d33754e129c0"
+    assert "pyproject.toml" not in cache_step["with"]["key"]
+    install_run = steps[install_idx]["run"]
+    asv_sha_match = re.search(r"airspeed-velocity/asv@([0-9a-f]{40})\b", install_run)
+    assert asv_sha_match is not None
+    assert asv_sha_match.group(1)[:12] in cache_step["with"]["key"]
 
     prep_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Prepare artifacts directory")
     download_idx = next(i for i, s in enumerate(steps) if s.get("name") == "Download worker artifacts")
@@ -917,3 +925,23 @@ def test_collect_delete_bucket_guard():
     assert "http://${ARCTICDB_REAL_S3_ENDPOINT}" not in delete_step["run"]
     assert "head-bucket" in delete_step["run"]
     assert "aws s3 rb --force" in delete_step["run"]
+
+
+def test_cleanup_cancelled_ec2_job_contracts():
+    cleanup = _load_yaml(WORKFLOWS / "analysis_workflow.yml")["jobs"]["cleanup_cancelled_ec2"]
+    assert set(_as_list(cleanup["needs"])) == {"build_benchmark_wheel", "benchmark_workers"}
+    assert "cancelled()" in str(cleanup.get("if", ""))
+    assert cleanup["runs-on"] == "ubuntu-22.04"
+    assert cleanup["timeout-minutes"] == 5
+    creds_step = _step_by_name(cleanup, "Configure AWS credentials")
+    assert "HAS_AWS_CREDS" in str(creds_step.get("if", ""))
+    term_step = _step_by_name(cleanup, "Terminate lingering EC2 runners")
+    assert "HAS_AWS_CREDS" in str(term_step.get("if", ""))
+    assert term_step["env"]["RUN_ID"] == "${{ github.run_id }}"
+    assert term_step["env"]["REPO"] == "${{ github.repository }}"
+    assert 'raw_ids="$(' in term_step["run"]
+    assert "Name=tag:RunId,Values=${RUN_ID}" in term_step["run"]
+    assert "Name=tag:Repository,Values=${REPO}" in term_step["run"]
+    assert "Name=tag:Source,Values=github-actions" in term_step["run"]
+    assert "Name=instance-state-name,Values=pending,running" in term_step["run"]
+    assert "aws ec2 terminate-instances --instance-ids" in term_step["run"]

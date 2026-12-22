@@ -90,8 +90,8 @@ jobs:
           subnet-id: ${{ inputs.subnet-id }}
           security-group-id: ${{ inputs.security-group-id }}
           runner-home-dir: ${{ inputs.runner-home-dir }}
-          startup-quiet-period-seconds: '1'
-          startup-retry-interval-seconds: '3'
+          startup-quiet-period-seconds: '5'
+          startup-retry-interval-seconds: '5'
           use-jit: true
           aws-resource-tags: >
             [
@@ -105,7 +105,7 @@ jobs:
 
   stop-runner:
     name: Stop self-hosted EC2 runner
-    if: inputs.job_type == 'stop'
+    if: ${{ always() && inputs.job_type == 'stop' }}
     runs-on: ubuntu-22.04
     continue-on-error: true
     steps:

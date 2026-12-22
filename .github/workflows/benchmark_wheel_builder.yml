@@ -122,10 +122,10 @@ jobs:
             if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
               jobs="$CMAKE_BUILD_PARALLEL_LEVEL"
             else
-              # 3800 MB/job yields 8 jobs on 32 GiB m6i.2xlarge and 4 on 16 GiB ubuntu-22.04.
+              # Mirrors cpp/CMake/CpuCount.cmake (5000 MB/job) without requiring host cmake.
               cpus=$(nproc)
               mem_mb=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
-              jobs=$(( mem_mb / 3800 ))
+              jobs=$(( mem_mb / 5000 ))
               [ "$jobs" -lt 1 ] && jobs=1
               [ "$jobs" -gt "$cpus" ] && jobs=$cpus
             fi
@@ -159,6 +159,10 @@ jobs:
           VCPKG_MAN_NUGET_TOKEN: ${{ secrets.VCPKG_MAN_NUGET_TOKEN }}
         run: uv tool run --python 3.12 --from "cibuildwheel==$CIBW_VERSION" cibuildwheel
 
+      - name: Fix vcpkg cache ownership
+        if: ${{ success() && steps.vcpkg_cache.outputs.cache-hit != 'true' }}
+        run: sudo chown -R "$(id -u):$(id -g)" /tmp/cpp_build/linux-release-build/vcpkg_installed
+
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
         with:
@@ -167,10 +171,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-
-      - name: Fix vcpkg cache ownership
-        if: ${{ success() && steps.vcpkg_cache.outputs.cache-hit != 'true' }}
-        run: sudo chown -R "$(id -u):$(id -g)" /tmp/cpp_build/linux-release-build/vcpkg_installed
 
   stop:
     name: Stop wheel builder runner

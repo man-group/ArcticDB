@@ -273,9 +273,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/uv
-          key: uv-collect-py311-asv-d33754e129c0-${{ hashFiles('pyproject.toml') }}
+          key: uv-collect-${{ runner.os }}-py311-asv-0.3.1-d33754e129c0
           restore-keys: |
-            uv-collect-py311-asv-d33754e129c0-
+            uv-collect-${{ runner.os }}-py311-asv-0.3.1-
 
       - name: Install tooling
         if: ${{ success() && !cancelled() && needs.build_benchmark_wheel.result == 'success' && needs.benchmark_workers.result != 'skipped' }}
@@ -423,6 +423,48 @@ jobs:
           fi
           aws s3 rb --force --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
             --region "${ARCTICDB_REAL_S3_REGION}" "s3://${TEST_BUCKET}"
+
+  cleanup_cancelled_ec2:
+    name: Cleanup cancelled EC2 runners
+    needs: [build_benchmark_wheel, benchmark_workers]
+    if: ${{ cancelled() }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      HAS_AWS_CREDS: ${{ secrets.AWS_S3_ACCESS_KEY != '' && secrets.AWS_S3_SECRET_KEY != '' }}
+    steps:
+      - name: Configure AWS credentials
+        if: ${{ env.HAS_AWS_CREDS == 'true' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          aws-region: eu-west-1
+      - name: Terminate lingering EC2 runners
+        if: ${{ env.HAS_AWS_CREDS == 'true' }}
+        env:
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          raw_ids="$(
+            aws ec2 describe-instances \
+              --filters \
+                "Name=tag:RunId,Values=${RUN_ID}" \
+                "Name=tag:Repository,Values=${REPO}" \
+                "Name=tag:Source,Values=github-actions" \
+                "Name=instance-state-name,Values=pending,running" \
+              --query "Reservations[].Instances[].InstanceId" \
+              --output text
+          )"
+          mapfile -t id_arr < <(printf '%s\n' "$raw_ids" | tr '\t' '\n' | awk '/^i-[0-9a-f]+$/')
+          if [ "${#id_arr[@]}" -eq 0 ]; then
+            echo "No lingering EC2 instances for run ${RUN_ID}."
+            exit 0
+          fi
+          echo "Terminating lingering EC2 instances for run ${RUN_ID}: ${id_arr[*]}"
+          aws ec2 terminate-instances --instance-ids "${id_arr[@]}"
 
   publish_benchmark_results_to_gh_pages:  
     name: Publish benchmark results to gh-pages
