@@ -275,13 +275,14 @@ TEST_F(MongoClientUriTest, PreservesUserSuppliedOptionsCaseInsensitively) {
         }
     }
 
-    for (const std::string_view all_present : {
+    for (const char* all_present : {
                  "mongodb://127.0.0.1:27017/?minpoolsize=5&maxpoolsize=20&serverselectiontimeoutms=750",
                  "mongodb://127.0.0.1:27017/?MINPOOLSIZE=5&MAXPOOLSIZE=20&SERVERSELECTIONTIMEOUTMS=750",
                  "mongodb://127.0.0.1:27017/?MiNpOoLsIzE=5&MaXpOoLsIzE=20&SeRvErSeLeCtIoNtImEoUtMs=750",
          }) {
-        EXPECT_EQ(get_connection_string(all_present, 100, 1000, 120000), all_present);
-        expect_default_options(mongocxx::uri(all_present), 5, 20, 750);
+        const auto conn = get_connection_string(all_present, 100, 1000, 120000);
+        EXPECT_EQ(conn, all_present);
+        expect_default_options(mongocxx::uri(conn), 5, 20, 750);
     }
 }
 
