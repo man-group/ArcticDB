@@ -86,6 +86,7 @@ jobs:
         env:
           WORKER: ${{ inputs.worker }}
           DEV_IMAGE_TAG: ${{ inputs.dev_image_tag }}
+          RUNS_ON: ${{ inputs.runs_on }}
         run: |
           cache_dir="/__w/_arcticdb_cache"
           expected_image="ghcr.io/man-group/arcticdb-dev:${DEV_IMAGE_TAG}"
@@ -100,7 +101,12 @@ jobs:
               printf 'UV_CACHE_DIR=%s\n' "$UV_CACHE_DIR" >> "$GITHUB_ENV"
             fi
             rm -rf ./bench_venv
-            cp -a --no-preserve=ownership "${cache_dir}/bench_venv" ./bench_venv
+            if [ -z "$RUNS_ON" ] && [ -w "$cache_dir" ] && [ -w "${cache_dir}/bench_venv" ] \
+              && [ "$(stat -c %d "${cache_dir}/bench_venv")" = "$(stat -c %d .)" ]; then
+              mv "${cache_dir}/bench_venv" ./bench_venv
+            else
+              cp -a --no-preserve=ownership "${cache_dir}/bench_venv" ./bench_venv
+            fi
           else
             if ! python3.11 -m uv --version >/dev/null 2>&1; then
               # ghcr.io/man-group/arcticdb-dev and ubuntu-22.04 lack preinstalled uv.

@@ -75,6 +75,12 @@ jobs:
               name="$(basename "$path")"
               if [ -d "${mirror_dir}/${name}.git" ]; then
                 git submodule update --reference "${mirror_dir}/${name}.git" -- "$path"
+                sub_gitdir="$(git -C "$path" rev-parse --absolute-git-dir)"
+                if [ -f "${sub_gitdir}/objects/info/alternates" ]; then
+                  cp -rln "${mirror_dir}/${name}.git/objects/." "${sub_gitdir}/objects/" 2>/dev/null \
+                    || cp -rn "${mirror_dir}/${name}.git/objects/." "${sub_gitdir}/objects/"
+                  rm -f "${sub_gitdir}/objects/info/alternates"
+                fi
               fi
             done < <(git config -f .gitmodules --get-regexp '^submodule\..*\.path$')
           fi

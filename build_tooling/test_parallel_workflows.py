@@ -395,6 +395,7 @@ def test_benchmark_worker_venv_and_machine_setup():
     assert 'meta_file="${cache_dir}/bench_venv.meta"' in prewarm_run
     assert 'grep -qxF "image=${expected_image}" "$meta_file"' in prewarm_run
     assert 'grep -qxF "python=${expected_py}" "$meta_file"' in prewarm_run
+    assert 'mv "${cache_dir}/bench_venv" ./bench_venv' in prewarm_run
     assert 'cp -a --no-preserve=ownership "${cache_dir}/bench_venv" ./bench_venv' in prewarm_run
     assert 'export UV_CACHE_DIR="${cache_dir}/uv-cache"' in prewarm_run
     assert 'printf \'UV_CACHE_DIR=%s\\n\' "$UV_CACHE_DIR" >> "$GITHUB_ENV"' in prewarm_run
@@ -611,6 +612,8 @@ def test_benchmark_wheel_builder_ami_cache_fallbacks():
     assert "/opt/arcticdb-cache/submodules" in submodules_run
     assert "--reference " in submodules_run
     assert "--reference-if-able" not in submodules_run
+    assert "--absolute-git-dir" in submodules_run
+    assert "objects/info/alternates" in submodules_run
     assert "git submodule update --init --recursive" in submodules_run
 
     sccache_check = _step_by_id(build_job, "sccache_check")
