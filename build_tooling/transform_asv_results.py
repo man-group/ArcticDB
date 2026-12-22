@@ -25,7 +25,7 @@ from numpy import inf, nan
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
-from summarize_asv_run import WorkerArtifact, discover_worker_artifacts, parse_expected_workers, write_summary
+from summarize_asv_run import WorkerArtifact, group_worker_artifacts, parse_expected_workers, write_summary
 
 FLEET_MACHINE_NAME = "ArcticDB-Medium-Runner"
 FLEET_ENV_NAME = "virtualenv-py3.11"
@@ -159,10 +159,7 @@ def df_to_asv_json(results_df: pd.DataFrame, normalize_fleet: bool = True):
     return json_data
 
 
-def asv_json_to_df(full_path: str, worker: str | None = None) -> pd.DataFrame:
-    with open(full_path, "r") as f:
-        data = json.load(f)
-
+def _asv_data_to_df(data: dict, worker: str | None = None) -> pd.DataFrame:
     raw_results = data.get("results") or {}
     if not raw_results:
         columns = list(_ASV_DF_COLUMNS) + (["worker"] if worker is not None else [])
@@ -190,27 +187,17 @@ def asv_json_to_df(full_path: str, worker: str | None = None) -> pd.DataFrame:
     return results
 
 
-def _group_worker_artifacts(artifacts: list[WorkerArtifact]) -> dict[str, list[WorkerArtifact]]:
-    grouped: dict[str, list[WorkerArtifact]] = {}
-    seen: dict[tuple[str, str], Path] = {}
-    for artifact in artifacts:
-        short_commit = artifact.commit_hash[:8]
-        key = (short_commit, artifact.worker)
-        if key in seen:
-            raise ValueError(
-                f"Duplicate artifact for commit {short_commit} and worker {artifact.worker}: "
-                f"{seen[key]} and {artifact.path}"
-            )
-        seen[key] = artifact.path
-        grouped.setdefault(short_commit, []).append(artifact)
-    return grouped
+def asv_json_to_df(full_path: str, worker: str | None = None) -> pd.DataFrame:
+    with open(full_path, "r") as f:
+        data = json.load(f)
+    return _asv_data_to_df(data, worker=worker)
 
 
-def _load_commit_worker_dfs(short_commit: str, items: list[WorkerArtifact]) -> tuple[list[pd.DataFrame], list[str]]:
+def _load_commit_worker_dfs(items: list[tuple[WorkerArtifact, dict]]) -> tuple[list[pd.DataFrame], list[str]]:
     worker_dfs = []
     empty_workers = []
-    for item in items:
-        df = asv_json_to_df(str(item.path), worker=item.worker)
+    for item, data in items:
+        df = _asv_data_to_df(data, worker=item.worker)
         if df.empty:
             empty_workers.append(item.worker)
         else:
@@ -241,17 +228,16 @@ def _merge_and_validate_worker_dfs(short_commit: str, worker_dfs: list[pd.DataFr
 
 
 def save_worker_artifacts(lib, artifacts_dir, expected_workers=None, require_all_workers: bool = False) -> int:
-    artifacts = discover_worker_artifacts(artifacts_dir)
-    if not artifacts:
+    grouped = group_worker_artifacts(artifacts_dir)
+    if not grouped:
         print(f"No worker artifacts found in {artifacts_dir}")
         return 1
 
     has_issues = False
-    grouped = _group_worker_artifacts(artifacts)
     for short_commit, items in grouped.items():
-        worker_dfs, empty_workers = _load_commit_worker_dfs(short_commit, items)
+        worker_dfs, empty_workers = _load_commit_worker_dfs(items)
         incomplete = _report_incomplete_workers(
-            short_commit, expected_workers, {item.worker for item in items}, empty_workers
+            short_commit, expected_workers, {item.worker for item, _ in items}, empty_workers
         )
         has_issues = has_issues or incomplete
 
