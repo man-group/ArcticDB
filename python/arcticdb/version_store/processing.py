@@ -948,8 +948,8 @@ class QueryBuilder:
         # supported, and the C++ bucket generation needs a positive interval.
         try:
             rule_ns = to_offset(rule).nanos
-            if rule_ns <= 0:
-                raise ValueError(f"Frequency string '{rule}' does not describe a positive interval")
+            if rule_ns <= 0 or rule_ns > np.iinfo(np.int64).max:
+                raise ValueError(f"Frequency string '{rule}' does not describe a valid positive int64 interval")
         except ValueError:
             raise ArcticDbNotYetImplemented(
                 f"Frequency string '{rule}' not yet supported. Valid frequency strings "
@@ -1272,17 +1272,11 @@ class QueryBuilder:
                     _AggregationClause(self.clauses[-1].grouping_column, python_clause.aggregations)
                 ]
             elif isinstance(python_clause, PythonResampleClause):
-                # A QueryBuilder pickled by a version without rule_ns carries only the rule string; parse it here so
-                # queries shipped from an older client (e.g. to a distributed worker) still load
-                rule_ns = getattr(python_clause, "rule_ns", None)
-                if rule_ns is None:
-                    rule_ns = to_offset(python_clause.rule).nanos
-                    python_clause.rule_ns = rule_ns
                 if python_clause.closed == _ResampleBoundary.LEFT:
                     self.clauses = self.clauses + [
                         _ResampleClauseLeftClosed(
                             python_clause.rule,
-                            rule_ns,
+                            python_clause.rule_ns,
                             python_clause.label,
                             python_clause.offset,
                             python_clause.origin,
@@ -1292,7 +1286,7 @@ class QueryBuilder:
                     self.clauses = self.clauses + [
                         _ResampleClauseRightClosed(
                             python_clause.rule,
-                            rule_ns,
+                            python_clause.rule_ns,
                             python_clause.label,
                             python_clause.offset,
                             python_clause.origin,

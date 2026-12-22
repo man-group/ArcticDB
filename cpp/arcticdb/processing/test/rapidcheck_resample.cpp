@@ -14,7 +14,6 @@
 
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause_resample.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
 
 using namespace arcticdb;

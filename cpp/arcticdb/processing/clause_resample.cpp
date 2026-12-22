@@ -6,7 +6,6 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <concepts>
 #include <cstdint>
 #include <limits>
 
@@ -30,7 +29,13 @@ consteval timestamp one_day_in_nanoseconds() { return timestamp(24) * 60 * 60 * 
                 "Resampling bucket boundaries overflow 64-bit nanosecond timestamps"
         );
     }
-    return a + b;
+    const timestamp result = a + b;
+    if (result == NaT) {
+        user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                "Resampling bucket boundaries overflow 64-bit nanosecond timestamps"
+        );
+    }
+    return result;
 }
 
 [[nodiscard]] timestamp checked_sub(timestamp a, timestamp b) {
@@ -40,13 +45,17 @@ consteval timestamp one_day_in_nanoseconds() { return timestamp(24) * 60 * 60 * 
                 "Resampling bucket boundaries overflow 64-bit nanosecond timestamps"
         );
     }
-    return a - b;
+    const timestamp result = a - b;
+    if (result == NaT) {
+        user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                "Resampling bucket boundaries overflow 64-bit nanosecond timestamps"
+        );
+    }
+    return result;
 }
 
-template<typename T>
-requires std::integral<T>
-[[nodiscard]] T python_mod(T a, T b) {
-    const T rem = a % b;
+[[nodiscard]] timestamp python_mod(timestamp a, timestamp b) {
+    const timestamp rem = a % b;
     return rem < 0 ? rem + b : rem;
 }
 
@@ -107,10 +116,15 @@ requires std::integral<T>
                 }
             }
     );
-    origin_ns = checked_add(origin_ns, offset);
+    // origin_ns is only used modulo rule; reduce first so large origin + offset does not spuriously overflow.
+    const auto u_rule = static_cast<uint64_t>(rule);
+    const auto origin_mod = static_cast<timestamp>(
+            (static_cast<uint64_t>(python_mod(origin_ns, rule)) + static_cast<uint64_t>(python_mod(offset, rule))) %
+            u_rule
+    );
 
-    const timestamp ns_to_prev_offset_start = mod_diff(origin_adjusted_start, origin_ns, rule);
-    const timestamp ns_to_prev_offset_end = mod_diff(end, origin_ns, rule);
+    const timestamp ns_to_prev_offset_start = mod_diff(origin_adjusted_start, origin_mod, rule);
+    const timestamp ns_to_prev_offset_end = mod_diff(end, origin_mod, rule);
 
     if (closed_boundary_arg == ResampleBoundary::RIGHT) {
         return {ns_to_prev_offset_start > 0 ? checked_sub(origin_adjusted_start, ns_to_prev_offset_start)

@@ -554,6 +554,13 @@ def test_resample_rejects_non_positive_frequency_strings(freq):
         QueryBuilder().resample(freq)
 
 
+@pytest.mark.parametrize("freq", ("106752D", "200000D"))
+def test_resample_rejects_out_of_range_frequency_strings(freq):
+    # Fixed frequencies exceeding INT64_MAX ns must fail cleanly rather than raising a pybind11 TypeError
+    with pytest.raises(ArcticDbNotYetImplemented):
+        QueryBuilder().resample(freq)
+
+
 @pytest.mark.parametrize("rule", ("60000D", "100000D"))
 def test_resample_large_rule_no_overflow(lmdb_version_store_v1, any_output_format, rule):
     lib = lmdb_version_store_v1
@@ -581,6 +588,13 @@ def test_resample_boundary_overflow_raises(lmdb_version_store_v1, any_output_for
     with pytest.raises(UserInputException, match="overflow"):
         lib.read(sym, query_builder=q)
 
+    # Stepping back from pd.Timestamp.min (INT64_MIN + 1) by 1ns would land on INT64_MIN (NaT)
+    sym_min = "test_resample_boundary_nat_raises"
+    lib.write(sym_min, pd.DataFrame({"col": [1]}, index=pd.DatetimeIndex([pd.Timestamp.min])))
+    q_min = QueryBuilder().resample("1ns", closed="right", label="left", origin="epoch").agg({"col": "sum"})
+    with pytest.raises(UserInputException, match="overflow"):
+        lib.read(sym_min, query_builder=q_min)
+
 
 def test_resampling_pickled_query_builder(lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
@@ -593,14 +607,6 @@ def test_resampling_pickled_query_builder(lmdb_version_store_v1, any_output_form
     q = QueryBuilder().resample("1h30min").agg({"col": "sum"})
     expected = lib.read(sym, query_builder=q).data
     received = lib.read(sym, query_builder=pickle.loads(pickle.dumps(q))).data
-    assert_frame_equal(expected, received)
-
-    # A QueryBuilder pickled by an older version carries no rule_ns on its resample clause: the rule string must be
-    # enough to rebuild the native clause on load
-    del q._python_clauses[0].rule_ns
-    old_pickle = pickle.loads(pickle.dumps(q))
-    assert old_pickle._python_clauses[0].rule_ns == pd.Timedelta("1h30min").value
-    received = lib.read(sym, query_builder=old_pickle).data
     assert_frame_equal(expected, received)
 
 

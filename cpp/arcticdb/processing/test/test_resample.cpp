@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <limits>
+
 #include <gtest/gtest.h>
 
 #include <arcticdb/entity/atom_key.hpp>
@@ -59,20 +61,18 @@ TEST(Resample, LargeRuleDoesNotOverflow) {
     StreamId sym{"sym"};
     auto key = AtomKeyBuilder().start_index(start_2024).end_index(end_2024).build<KeyType::TABLE_DATA>(sym);
 
-    // 60000D = 5.184e18 ns: advancing past the end boundary (5.184e18 + 5.184e18) would overflow int64_t.
-    // 100000D = 8.64e18 ns: (a % b + b) in python_mod would also overflow int64_t.
-    for (timestamp rule_ns : {60'000 * one_day_ns, 100'000 * one_day_ns}) {
-        std::vector<RangesAndKey> ranges_left{RangesAndKey(RowRange{0, 10}, ColRange{1, 2}, key)};
-        auto clause_left = generate_resample_clause<ResampleBoundary::LEFT>(ResampleBoundary::LEFT, rule_ns);
-        auto units_left = clause_left.structure_for_processing(ranges_left);
-        ASSERT_EQ(units_left, (std::vector<std::vector<size_t>>{{0}}));
-        ASSERT_EQ(clause_left.bucket_boundaries_, (std::vector<timestamp>{0, rule_ns}));
+    auto check_closed = [&]<ResampleBoundary B>(timestamp rule_ns) {
+        std::vector<RangesAndKey> ranges{RangesAndKey(RowRange{0, 10}, ColRange{1, 2}, key)};
+        auto clause = generate_resample_clause<B>(B, rule_ns);
+        ASSERT_EQ(clause.structure_for_processing(ranges), (std::vector<std::vector<size_t>>{{0}}));
+        ASSERT_EQ(clause.bucket_boundaries_, (std::vector<timestamp>{0, rule_ns}));
+    };
 
-        std::vector<RangesAndKey> ranges_right{RangesAndKey(RowRange{0, 10}, ColRange{1, 2}, key)};
-        auto clause_right = generate_resample_clause<ResampleBoundary::RIGHT>(ResampleBoundary::RIGHT, rule_ns);
-        auto units_right = clause_right.structure_for_processing(ranges_right);
-        ASSERT_EQ(units_right, (std::vector<std::vector<size_t>>{{0}}));
-        ASSERT_EQ(clause_right.bucket_boundaries_, (std::vector<timestamp>{0, rule_ns}));
+    // 60000D (~5.184e18 ns) would overflow int64_t when stepping past the end boundary;
+    // 100000D (~8.64e18 ns) would also overflow (a % b + b) in python_mod.
+    for (timestamp rule_ns : {60'000 * one_day_ns, 100'000 * one_day_ns}) {
+        check_closed.template operator()<ResampleBoundary::LEFT>(rule_ns);
+        check_closed.template operator()<ResampleBoundary::RIGHT>(rule_ns);
     }
 }
 
@@ -104,6 +104,44 @@ TEST(Resample, BoundaryOverflowThrowsUserInputException) {
             ResampleBoundary::LEFT, 100'000 * one_day_ns, 0, ResampleOrigin{std::string{"start"}}
     );
     EXPECT_THROW((void)clause.structure_for_processing(ranges), UserInputException);
+
+    // Computing INT64_MIN (NaT) as a bucket boundary must also throw rather than produce a NaT label / UB.
+    // AtomKey end_index is exclusive, so end_index(ts + 1) yields RangesAndKey end_time() == ts.
+    auto key_neg1 = AtomKeyBuilder().start_index(-1).end_index(0).build<KeyType::TABLE_DATA>(sym);
+    std::vector<RangesAndKey> ranges_neg1{RangesAndKey(RowRange{0, 1}, ColRange{1, 2}, key_neg1)};
+    auto nat_left_clause = generate_resample_clause<ResampleBoundary::LEFT>(
+            ResampleBoundary::LEFT, std::numeric_limits<timestamp>::max(), 0, ResampleOrigin{std::string{"end"}}
+    );
+    EXPECT_THROW((void)nat_left_clause.structure_for_processing(ranges_neg1), UserInputException);
+
+    auto key_min = AtomKeyBuilder().start_index(NaT + 1).end_index(NaT + 2).build<KeyType::TABLE_DATA>(sym);
+    std::vector<RangesAndKey> ranges_min{RangesAndKey(RowRange{0, 1}, ColRange{1, 2}, key_min)};
+    auto nat_right_clause = generate_resample_clause<ResampleBoundary::RIGHT>(
+            ResampleBoundary::LEFT, 1, 0, ResampleOrigin{std::string{"epoch"}}
+    );
+    EXPECT_THROW((void)nat_right_clause.structure_for_processing(ranges_min), UserInputException);
+}
+
+TEST(Resample, LargeOriginPlusOffsetWrapsModuloRule) {
+    constexpr timestamp one_hour_ns = timestamp{60} * 60 * 1'000'000'000;
+    constexpr timestamp one_day_ns = 24 * one_hour_ns;
+    constexpr timestamp start_2024 = timestamp{1'704'067'200} * 1'000'000'000;
+    StreamId sym{"sym"};
+    auto key = AtomKeyBuilder()
+                       .start_index(start_2024)
+                       .end_index(start_2024 + one_hour_ns + 1)
+                       .build<KeyType::TABLE_DATA>(sym);
+    std::vector<RangesAndKey> ranges{RangesAndKey(RowRange{0, 10}, ColRange{1, 2}, key)};
+
+    // origin_ns + offset exceeds INT64_MAX, but origin_ns is only used modulo rule_ns.
+    auto clause = generate_resample_clause<ResampleBoundary::LEFT>(
+            ResampleBoundary::LEFT, one_hour_ns, 100'000 * one_day_ns, ResampleOrigin{std::string{"start"}}
+    );
+    ASSERT_EQ(clause.structure_for_processing(ranges), (std::vector<std::vector<size_t>>{{0}}));
+    ASSERT_EQ(
+            clause.bucket_boundaries_,
+            (std::vector<timestamp>{start_2024, start_2024 + one_hour_ns, start_2024 + 2 * one_hour_ns})
+    );
 }
 
 TEST(Resample, StructureForProcessingBasic) {
