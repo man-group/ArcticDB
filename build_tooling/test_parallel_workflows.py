@@ -362,6 +362,9 @@ def test_benchmark_wheel_builder_contracts():
     wheel_env = builder["env"]
     assert wheel_env["CIBW_BUILD"] == "cp311-manylinux_x86_64"
     assert wheel_env["ARCTIC_CMAKE_PRESET"] == "linux-release"
+    assert "ARCTICDB_VCPKG_INSTALLED_DIR" not in wheel_env
+    assert wheel_env["ARCTICDB_SKIP_DEBUG_ARCHIVE"] == "1"
+    assert "ARCTICDB_SKIP_DEBUG_ARCHIVE" in wheel_env["CIBW_ENVIRONMENT_PASS_LINUX"]
     assert "CIBW_ENVIRONMENT_LINUX" not in wheel_env
     assert "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION" not in wheel_env
     for secret_env in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "VCPKG_NUGET_TOKEN", "VCPKG_MAN_NUGET_TOKEN"):
@@ -404,11 +407,13 @@ def test_benchmark_wheel_builder_contracts():
     vcpkg_key = _step_by_id(build_job, "vcpkg_key")
     assert "git rev-parse HEAD:cpp/vcpkg" in vcpkg_key["run"]
 
-    cache_step = _step_by_name(build_job, "Restore vcpkg binary cache")
+    cache_step = _step_by_name(build_job, "Restore vcpkg installed tree")
+    assert cache_step["id"] == "vcpkg_cache"
     assert cache_step["uses"] == "actions/cache@v4"
-    assert cache_step["with"]["path"] == "/tmp/vcpkg_bincache"  # noqa: S108
+    assert cache_step["with"]["path"] == "/tmp/cpp_build/linux-release-build/vcpkg_installed"  # noqa: S108
     assert "steps.vcpkg_key.outputs.sha" in cache_step["with"]["key"]
     assert "inputs.manylinux_image" in cache_step["with"]["key"]
+    assert "cpp/CMakeLists.txt" in cache_step["with"]["key"]
     assert "cpp/third_party/vcpkg_overlays/**" in cache_step["with"]["key"]
     assert "cpp/CMakePresets.json" in cache_step["with"]["key"]
     assert "restore-keys" not in cache_step["with"]
@@ -417,7 +422,7 @@ def test_benchmark_wheel_builder_contracts():
     assert compute_env["env"]["HAS_AWS"] == "${{ secrets.AWS_S3_ACCESS_KEY != '' }}"
     assert compute_env["env"]["HAS_MAN_NUGET"] == "${{ secrets.VCPKG_MAN_NUGET_TOKEN != '' }}"
     env_run = compute_env["run"]
-    assert "files,/host/tmp/vcpkg_bincache,readwrite" in env_run
+    assert "nuget,github,readwrite" in env_run
     assert "X_VCPKG_ASSET_SOURCES" in env_run
     assert "mem_mb / 5000" in env_run
     assert "mem_gb / 4" not in env_run
@@ -435,9 +440,10 @@ def test_benchmark_wheel_builder_contracts():
     assert 'uv tool run --python 3.12 --from "cibuildwheel==$CIBW_VERSION" cibuildwheel' in build_run
 
     chown_step = _step_by_name(build_job, "Fix vcpkg cache ownership")
-    assert "always()" in str(chown_step.get("if", ""))
+    assert "success()" in str(chown_step.get("if", ""))
+    assert "steps.vcpkg_cache.outputs.cache-hit != 'true'" in str(chown_step.get("if", ""))
     assert "sudo chown -R" in chown_step["run"]
-    assert "/tmp/vcpkg_bincache" in chown_step["run"]  # noqa: S108
+    assert "/tmp/cpp_build/linux-release-build/vcpkg_installed" in chown_step["run"]  # noqa: S108
 
     upload = _step_by_name(build_job, "Upload wheel artifact")
     assert upload["uses"] == "actions/upload-artifact@v4"

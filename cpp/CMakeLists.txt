@@ -45,6 +45,7 @@ set(ARCTICDB_PYBIND11_INTERNALS_KIND "_arcticdb_mimalloc" CACHE STRING
     "pybind11 PYBIND11_INTERNALS_KIND suffix used when mimalloc is enabled so arcticdb_ext gets isolated pybind11 internals."
 )
 option(ARCTICDB_KEEP_DEBUG_SYMBOLS "Whether to keep debug symbols in RelWithDebInfo builds." OFF)
+option(ARCTICDB_SKIP_DEBUG_ARCHIVE "Skip creating gzipped debug symbol archive during Linux RelWithDebInfo install." OFF)
 option(ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT "Enables pretty printing of segments. The printing can affect runtime" OFF)
 set(ARCTICDB_PDB_GENERATION_MODE "TARGET" CACHE STRING
     "Whether to generate PDB per translation unit or per target. Possible options are TARGET|TU. Windows only option \

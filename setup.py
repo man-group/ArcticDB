@@ -284,6 +284,8 @@ class CMakeBuild(build_ext):
         print(f"ARCTICDB_VCPKG_INSTALLED_DIR={vcpkg_installed_dir}")
         if vcpkg_installed_dir:
             cmd.append(f"-DVCPKG_INSTALLED_DIR={vcpkg_installed_dir}")
+        if os.getenv("ARCTICDB_SKIP_DEBUG_ARCHIVE", "0") == "1":
+            cmd.append("-DARCTICDB_SKIP_DEBUG_ARCHIVE=ON")
 
         _log_and_run(*cmd, cwd="cpp")
 

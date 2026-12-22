@@ -1140,18 +1140,25 @@ install(TARGETS arcticdb_ext
 
 # Improves portability (in setup.py) by creating an explicit target that manually installs the library
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND "${CMAKE_BUILD_TYPE}" STREQUAL "RelWithDebInfo" AND NOT ${ARCTICDB_KEEP_DEBUG_SYMBOLS})
-    # This is how we distribute the debug symbols separately on linux:
-    # We create a gzipped copy of the .so before stripping it, which is uploaded by workflow here:
-    # https://github.com/man-group/ArcticDB/blob/8ae5ef7a884a0bf7451b5da6f486e7eafe76273e/.github/workflows/build.yml#L164
-    # Then we strip the .so and use it for the wheel
+    if(ARCTICDB_SKIP_DEBUG_ARCHIVE)
+        add_custom_target(install_arcticdb_ext
+                ${CMAKE_STRIP} --strip-unneeded $<TARGET_FILE:arcticdb_ext>
+                               -o ${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:arcticdb_ext>
+                DEPENDS arcticdb_ext)
+    else()
+        # This is how we distribute the debug symbols separately on linux:
+        # We create a gzipped copy of the .so before stripping it, which is uploaded by workflow here:
+        # https://github.com/man-group/ArcticDB/blob/8ae5ef7a884a0bf7451b5da6f486e7eafe76273e/.github/workflows/build.yml#L164
+        # Then we strip the .so and use it for the wheel
 
-    add_custom_command(OUTPUT arcticdb_ext.gz
-            COMMAND bash -c "gzip -c $<TARGET_FILE:arcticdb_ext> >arcticdb_ext.gz"
-            DEPENDS arcticdb_ext)
-    add_custom_target(install_arcticdb_ext
-            ${CMAKE_STRIP} --strip-unneeded $<TARGET_FILE:arcticdb_ext>
-                           -o ${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:arcticdb_ext>
-            DEPENDS arcticdb_ext.gz)
+        add_custom_command(OUTPUT arcticdb_ext.gz
+                COMMAND bash -c "gzip -c $<TARGET_FILE:arcticdb_ext> >arcticdb_ext.gz"
+                DEPENDS arcticdb_ext)
+        add_custom_target(install_arcticdb_ext
+                ${CMAKE_STRIP} --strip-unneeded $<TARGET_FILE:arcticdb_ext>
+                               -o ${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:arcticdb_ext>
+                DEPENDS arcticdb_ext.gz)
+    endif()
 else()
     add_custom_target(install_arcticdb_ext
             ${CMAKE_COMMAND} -E copy $<TARGET_FILE:arcticdb_ext> ${CMAKE_INSTALL_PREFIX})
