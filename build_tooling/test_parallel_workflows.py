@@ -469,7 +469,7 @@ def test_analysis_workflow_permissions_and_fanout():
     assert jobs["cibw_docker_image"]["permissions"]["contents"] == "read"
     assert jobs["benchmark_workers"]["permissions"]["actions"] == "read"
     assert jobs["benchmark_workers"]["secrets"] == "inherit"
-    assert jobs["benchmark_workers"]["strategy"]["max-parallel"] == 18
+    assert jobs["benchmark_workers"]["strategy"]["max-parallel"] == 34
     assert jobs["collect_benchmark_results"]["permissions"]["actions"] == "read"
 
 

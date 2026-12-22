@@ -392,15 +392,15 @@ def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys)
     assert "error:" in capsys.readouterr().err
 
 
-def test_real_workers_toml_loads_23_on_lmdb_and_9_on_real():
+def test_real_workers_toml_loads_33_on_lmdb_and_16_on_real():
     workers = paw.load_workers(WORKERS_TOML)
-    assert len(workers) == 23
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 23
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 23
+    assert len(workers) == 33
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 33
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 33
     real = paw.plan_matrix(workers, commits=[SHA_A], storage="REAL")
-    assert len(real) == 9
+    assert len(real) == 16
     assert all(entry["market_type"] == "spot" and entry["runs_on"] == "" for entry in real)
-    assert len({w.name for w in workers}) == 23
+    assert len({w.name for w in workers}) == 33
 
 
 def _expand_benchmark_entries(raw: dict) -> list[str]:
