@@ -1174,3 +1174,32 @@ def test_summarize_flags_all_nan_worker_and_reports_counts(tmp_path, monkeypatch
     ok_md = ok_summary.read_text()
     assert "All benchmarks executed successfully" in ok_md
     assert "| `w_healthy` | 1 | 1 | 2 | 0 |" in ok_md
+    assert "| Worker | Benchmarks | Executed Combos | Skipped (NaN) | Failed Benchmarks |" in ok_md
+
+
+@pytest.mark.parametrize(
+    "bad_result",
+    [
+        "not-a-list",
+        {},
+        [float("inf")],
+        [float("-inf")],
+        ["error"],
+        [True],
+        [{}],
+        [[1.0, float("inf")]],
+        [[1.0, float("-inf")]],
+        [[1.0, "error"]],
+        [[1.0, True]],
+        [[1.0, {}]],
+    ],
+)
+def test_summarize_rejects_malformed_and_non_finite_values(tmp_path, monkeypatch, bad_result):
+    artifacts = tmp_path / "artifacts"
+    _write_worker_artifact(artifacts, "w_bad", {"w_bad.Bench.time_x": bad_result})
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    with pytest.raises(SystemExit) as exc:
+        sar.summarize_artifacts(COMMIT_A, str(artifacts))
+    assert exc.value.code == 1
+    assert "| `w_bad` | `w_bad.Bench.time_x` |" in summary.read_text()

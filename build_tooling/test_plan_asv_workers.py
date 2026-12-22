@@ -279,10 +279,11 @@ def test_plan_matrix_suite_overwrite_borrows_first_surviving_worker():
         paw.WorkerSpec(name="real_second", suite="^b\\.", instance_type="m6i.2xlarge", real=True),
     ]
     matrix = paw.plan_matrix(workers, commits=[SHA_A, SHA_B], storage="REAL", suite_overwrite="^list_symbols\\.")
+    expected_suite = r"^(?!(?s:.*)<Storage\.(?!AMAZON:)\w+: \d+>).*(?:^list_symbols\.)"
     assert matrix == [
         {
             "worker": "real_second",
-            "suite": "^list_symbols\\.",
+            "suite": expected_suite,
             "commit": SHA_A,
             "instance_type": "m6i.2xlarge",
             "runs_on": "",
@@ -290,13 +291,17 @@ def test_plan_matrix_suite_overwrite_borrows_first_surviving_worker():
         },
         {
             "worker": "real_second",
-            "suite": "^list_symbols\\.",
+            "suite": expected_suite,
             "commit": SHA_B,
             "instance_type": "m6i.2xlarge",
             "runs_on": "",
             "market_type": "spot",
         },
     ]
+    lmdb_overwrite = paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB", suite_overwrite="^list_symbols\\.")
+    assert lmdb_overwrite[0]["suite"] == r"^(?!(?s:.*)<Storage\.(?!LMDB:)\w+: \d+>).*(?:^list_symbols\.)"
+    all_overwrite = paw.plan_matrix(workers, commits=[SHA_A], storage="ALL", suite_overwrite="^list_symbols\\.")
+    assert all_overwrite[0]["suite"] == "^list_symbols\\."
 
 
 def test_plan_matrix_enforces_256_job_cap():
@@ -369,7 +374,7 @@ real = false
     summary = sum_file.read_text()
     assert "| Worker |" in summary
     assert "`alpha`" in summary
-    assert "`^(?!.*<Storage\\.AMAZON: 1>).*(?:^alpha\\.)`" in summary
+    assert r"`^(?!(?s:.*)<Storage\.(?!LMDB:)\w+: \d+>).*(?:^alpha\.)`" in summary
 
 
 def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys):
@@ -416,13 +421,9 @@ def _expand_benchmark_entries(raw: dict) -> list[str]:
     return entries
 
 
-def test_real_workers_toml_partitions_benchmarks_json_exactly_once():
-    workers = paw.load_workers(WORKERS_TOML)
-    compiled = [(w.name, re.compile(w.suite)) for w in workers]
-    entries = _expand_benchmark_entries(json.loads(BENCHMARKS_JSON.read_text()))
-    assert entries
-
-    worker_hits = {w.name: 0 for w in workers}
+def _partition_entries(entries: list[str], items: list[dict]) -> tuple[dict[str, int], list[str], list[tuple]]:
+    compiled = [(item["worker"], re.compile(item["suite"])) for item in items]
+    hits_by_worker = {item["worker"]: 0 for item in items}
     unmatched = []
     overlaps = []
     for entry in entries:
@@ -432,7 +433,18 @@ def test_real_workers_toml_partitions_benchmarks_json_exactly_once():
         elif len(hits) > 1:
             overlaps.append((entry, hits))
         else:
-            worker_hits[hits[0]] += 1
+            hits_by_worker[hits[0]] += 1
+    return hits_by_worker, unmatched, overlaps
+
+
+def test_real_workers_toml_partitions_benchmarks_json_exactly_once():
+    workers = paw.load_workers(WORKERS_TOML)
+    entries = _expand_benchmark_entries(json.loads(BENCHMARKS_JSON.read_text()))
+    assert entries
+
+    worker_hits, unmatched, overlaps = _partition_entries(
+        entries, [{"worker": w.name, "suite": w.suite} for w in workers]
+    )
     assert unmatched == []
     assert overlaps == []
     assert {name: count for name, count in worker_hits.items() if count == 0} == {}
@@ -443,8 +455,11 @@ def test_apply_storage_exclusion_handles_anchored_unanchored_and_existing():
     assert lmdb_anchored.search("a.Bench.time_x(<Storage.LMDB: 2>)")
     assert lmdb_anchored.search("b.Bench.time_y()")
     assert not lmdb_anchored.search("a.Bench.time_x(<Storage.AMAZON: 1>)")
+    assert not lmdb_anchored.search("a.Bench.time_x(<Storage.GOOGLE: 3>)")
+    assert not lmdb_anchored.search("a.Bench.time_x(<Storage.AZURE: 4>)")
     assert not lmdb_anchored.search("b.Bench.time_y(<Storage.AMAZON: 1>)")
     assert not lmdb_anchored.search("prefix.a.Bench.time_x(<Storage.LMDB: 2>)")
+    assert not lmdb_anchored.search("a.Bench.time_x('line\n', <Storage.AMAZON: 1>)")
 
     lmdb_unanchored = re.compile(paw._apply_storage_exclusion("time_read", "LMDB", "suite"))
     assert lmdb_unanchored.search("pkg.Bench.time_read(<Storage.LMDB: 2>)")
@@ -462,33 +477,19 @@ def test_apply_storage_exclusion_handles_anchored_unanchored_and_existing():
     assert real_pat.search("a.Bench.time_x(<Storage.AMAZON: 1>)")
     assert real_pat.search("a.Bench.time_y()")
     assert not real_pat.search("a.Bench.time_x(<Storage.LMDB: 2>)")
+    assert not real_pat.search("a.Bench.time_x(<Storage.GOOGLE: 3>)")
 
     for passthrough in ("ALL", "", None):
         assert paw._apply_storage_exclusion("^a\\.", passthrough, "suite") == "^a\\."
 
-    already_escaped = r"^a\.<Storage\.AMAZON: 1>"
-    already_literal = "^a.<Storage.AMAZON: 1>"
-    assert paw._apply_storage_exclusion(already_escaped, "LMDB", "suite") == already_escaped
-    assert paw._apply_storage_exclusion(already_literal, "LMDB", "suite") == already_literal
+    # Positive mention of an excluded storage must STILL be wrapped so it stays excluded.
+    positive_amz = paw._apply_storage_exclusion(r"^a\.<Storage\.AMAZON: 1>", "LMDB", "suite")
+    assert not re.search(positive_amz, "a.<Storage.AMAZON: 1>")
+    # Exact prefix wrapping is idempotent.
+    assert paw._apply_storage_exclusion(positive_amz, "LMDB", "suite") == positive_amz
 
     with pytest.raises(paw.PlanError, match="not a valid regex"):
         paw._apply_storage_exclusion("(?i)^foo", "LMDB", "bad")
-
-
-def _partition_entries(entries: list[str], matrix: list[dict]) -> tuple[dict[str, int], list[str], list[tuple]]:
-    compiled = [(e["worker"], re.compile(e["suite"])) for e in matrix]
-    hits_by_worker = {e["worker"]: 0 for e in matrix}
-    unmatched = []
-    overlaps = []
-    for entry in entries:
-        hits = [name for name, pat in compiled if pat.search(entry)]
-        if not hits:
-            unmatched.append(entry)
-        elif len(hits) > 1:
-            overlaps.append((entry, hits))
-        else:
-            hits_by_worker[hits[0]] += 1
-    return hits_by_worker, unmatched, overlaps
 
 
 def test_planned_lmdb_matrix_excludes_amazon_and_covers_all_non_amazon():
@@ -503,7 +504,7 @@ def test_planned_lmdb_matrix_excludes_amazon_and_covers_all_non_amazon():
     hits, unmatched, overlaps = _partition_entries(non_amazon_entries, lmdb_matrix)
     assert unmatched == []
     assert overlaps == []
-    assert sum(hits.values()) == 1692
+    assert sum(hits.values()) == len(non_amazon_entries)
     assert {name: count for name, count in hits.items() if count == 0} == {}
 
 

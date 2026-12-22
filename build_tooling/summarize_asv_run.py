@@ -111,25 +111,26 @@ def _discover_artifacts_for_commit(artifacts_dir: str | Path, shortened_hash: st
     return matched
 
 
-def _is_nan(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isnan(value)
-
-
-def _is_executed_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isnan(value)
+def _classify_value(value: object) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if math.isnan(value):
+            return "skipped"
+        if math.isfinite(value):
+            return "executed"
+    return "failed"
 
 
 def _tally_benchmark_result(result: object) -> tuple[int, int, bool]:
-    if not result or result[0] is None:
+    if not isinstance(result, list) or not result or result[0] is None:
         return 0, 0, True
     raw = result[0]
-    if not isinstance(raw, list):
-        return (1, 0, False) if _is_executed_number(raw) else (0, int(_is_nan(raw)), False)
-    if not raw:
+    values = raw if isinstance(raw, list) else [raw]
+    if not values:
         return 0, 0, True
-    executed = sum(1 for val in raw if _is_executed_number(val))
-    skipped = sum(1 for val in raw if _is_nan(val))
-    return executed, skipped, any(val is None for val in raw)
+    counts = {"executed": 0, "skipped": 0, "failed": 0}
+    for value in values:
+        counts[_classify_value(value)] += 1
+    return counts["executed"], counts["skipped"], counts["failed"] > 0
 
 
 def _summarize_worker_results(worker: str, data: dict) -> tuple[WorkerCounts, list[tuple[str, str]]]:
@@ -166,11 +167,6 @@ def _collect_worker_stats(
     return counts, failures
 
 
-def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
-    _, failures = _collect_worker_stats(matched)
-    return failures
-
-
 def _format_counts_section(counts: dict[str, WorkerCounts]) -> list[str]:
     rows = [
         f"| `{worker}` | {c.benchmarks} | {c.executed} | {c.skipped} | {c.failed} |"
@@ -178,7 +174,7 @@ def _format_counts_section(counts: dict[str, WorkerCounts]) -> list[str]:
     ]
     return [
         "",
-        "| Worker | Benchmarks | Executed | Skipped (NaN) | Failed |",
+        "| Worker | Benchmarks | Executed Combos | Skipped (NaN) | Failed Benchmarks |",
         "| :--- | ---: | ---: | ---: | ---: |",
         *rows,
     ]
