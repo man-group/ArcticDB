@@ -344,7 +344,8 @@ for spec in "${submodule_specs[@]}"; do
   emit_console "ARCTICDB_AMI_BAKE_MIRROR submodule=${sub_name}"
   git clone --bare "$sub_url" "${CACHE_DIR}/submodules/${sub_name}.git"
 done
-chmod -R a+rwX "$CACHE_DIR"
+chmod -R a+rX "$CACHE_DIR"
+chmod -R a+rwX "${CACHE_DIR}/uv-host-cache"
 
 # 2c. Pre-bake worker container bench_venv and uv-cache inside DEV_IMAGE.
 #     Stored under ${RUNNER_HOME_DIR}/_work/_arcticdb_cache so GitHub Actions runner
@@ -352,9 +353,12 @@ chmod -R a+rwX "$CACHE_DIR"
 #     machulav/ec2-github-runner@v2.6.1 preserves _work on JIT and non-JIT startup.
 if [ -n "$DEV_IMAGE" ]; then
   emit_console "ARCTICDB_AMI_BAKE_CACHE_WORKER dir=${WORKER_CACHE_DIR}"
+  rm -rf "$WORKER_CACHE_DIR"
   mkdir -p "$WORKER_CACHE_DIR"
+  chmod 1777 "${RUNNER_HOME_DIR}/_work"
   docker run --rm \
     -v "${WORKER_CACHE_DIR}:/cache" \
+    -e "DEV_IMAGE=${DEV_IMAGE}" \
     -e "UV_VERSION=${UV_VERSION}" \
     -e "ASV_COMMIT=${ASV_COMMIT}" \
     "$DEV_IMAGE" \
@@ -364,7 +368,7 @@ if [ -n "$DEV_IMAGE" ]; then
       if ! python3.11 -m uv --version >/dev/null 2>&1; then
         python3.11 -m pip install --quiet "uv==${UV_VERSION}"
       fi
-      python3.11 -m uv venv --python python3.11 /cache/bench_venv
+      python3.11 -m uv venv --relocatable --python python3.11 /cache/bench_venv
       python3.11 -m uv pip install --python /cache/bench_venv/bin/python \
         "uv==${UV_VERSION}" \
         "pandas<3" "pytz" "numpy" "pyarrow" "scipy" "pytest" \
@@ -379,8 +383,10 @@ if [ -n "$DEV_IMAGE" ]; then
         "virtualenv" "pymongo" "trustme" "psutil" "retrying"
       /cache/bench_venv/bin/python -m uv --version
       /cache/bench_venv/bin/python -c "import pandas, numpy, pyarrow, scipy, pytest, asv, asv_runner; assert asv_runner.__version__ == '\''0.3.1'\''"
+      printf "image=%s\npython=%s\n" "$DEV_IMAGE" "$(python3.11 --version)" > /cache/bench_venv.meta
     '
-  chmod -R a+rwX "$WORKER_CACHE_DIR"
+  chmod -R a+rX "$WORKER_CACHE_DIR"
+  chmod -R a+rwX "${WORKER_CACHE_DIR}/uv-cache"
 fi
 
 # 3. Finalize cloud-init and machine identity AFTER cloud-init finishes its current run,

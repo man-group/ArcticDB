@@ -387,11 +387,20 @@ def test_benchmark_worker_venv_and_machine_setup():
     assert prewarm_idx < step_names.index("Wait for benchmark wheel")
     assert prewarm_idx < step_names.index("Install benchmark wheel")
 
-    prewarm_run = _step_by_name(bench, "Pre-warm benchmark venv")["run"]
-    assert "/__w/_arcticdb_cache" in prewarm_run
-    assert "/opt/arcticdb-cache" in prewarm_run
-    assert 'cp -a "${cache_dir}/bench_venv" ./bench_venv' in prewarm_run
+    prewarm_step = _step_by_name(bench, "Pre-warm benchmark venv")
+    assert prewarm_step["env"]["DEV_IMAGE_TAG"] == "${{ inputs.dev_image_tag }}"
+    prewarm_run = prewarm_step["run"]
+    assert 'cache_dir="/__w/_arcticdb_cache"' in prewarm_run
+    assert "/opt/arcticdb-cache" not in prewarm_run
+    assert 'meta_file="${cache_dir}/bench_venv.meta"' in prewarm_run
+    assert 'grep -qxF "image=${expected_image}" "$meta_file"' in prewarm_run
+    assert 'grep -qxF "python=${expected_py}" "$meta_file"' in prewarm_run
+    assert 'cp -a --no-preserve=ownership "${cache_dir}/bench_venv" ./bench_venv' in prewarm_run
     assert 'export UV_CACHE_DIR="${cache_dir}/uv-cache"' in prewarm_run
+    assert 'printf \'UV_CACHE_DIR=%s\\n\' "$UV_CACHE_DIR" >> "$GITHUB_ENV"' in prewarm_run
+    assert prewarm_run.index('grep -qxF "python=${expected_py}" "$meta_file"') < prewarm_run.index(
+        'export UV_CACHE_DIR="${cache_dir}/uv-cache"'
+    )
     assert "uv==0.6.14" in prewarm_run
     assert "curl" not in prewarm_run
     assert "lack preinstalled uv" in prewarm_run
@@ -402,7 +411,7 @@ def test_benchmark_worker_venv_and_machine_setup():
     assert '--machine "$WORKER"' in prewarm_run
 
     install_run = _step_by_name(bench, "Install benchmark wheel")["run"]
-    assert 'export UV_CACHE_DIR="${candidate}/uv-cache"' in install_run
+    assert "/opt/arcticdb-cache" not in install_run
     assert "uv_cmd=(./bench_venv/bin/python -m uv)" in install_run
     assert "uv_cmd=(python3.11 -m uv)" in install_run
     assert '"${uv_cmd[@]}" pip install --python ./bench_venv/bin/python' in install_run
@@ -514,16 +523,7 @@ def test_benchmark_wheel_builder_contracts():
     checkout = _step_by_name(build_job, "Checkout code")
     assert checkout["with"]["persist-credentials"] is False
 
-    submodules_step = _step_by_name(build_job, "Init submodules")
-    submodules_run = submodules_step["run"]
-    assert "/opt/arcticdb-cache/submodules" in submodules_run
-    assert "--reference-if-able" in submodules_run
-    assert "git submodule update --init --recursive" in submodules_run
-
-    sccache_check = _step_by_id(build_job, "sccache_check")
-    assert "command -v sccache" in sccache_check["run"]
     sccache_step = _step_by_name(build_job, "Configure sccache")
-    assert sccache_step.get("if") == "steps.sccache_check.outputs.found != 'true'"
     assert sccache_step["uses"] == "./.github/actions/setup_sccache"
     assert sccache_step["with"]["version"] == "0.10.0"
 
@@ -564,12 +564,7 @@ def test_benchmark_wheel_builder_contracts():
     pull_step = _step_by_name(build_job, "Pull cibuildwheel manylinux image")
     assert 'docker image inspect "$IMAGE"' in pull_step["run"]
 
-    uv_check = _step_by_id(build_job, "uv_check")
-    assert "/usr/local/bin/uv" in uv_check["run"]
-    assert "UV_PYTHON_INSTALL_DIR=/opt/arcticdb-cache/uv-python" in uv_check["run"]
-    assert "UV_CACHE_DIR=/opt/arcticdb-cache/uv-host-cache" in uv_check["run"]
     setup_uv = _step_by_name(build_job, "Setup uv")
-    assert setup_uv.get("if") == "steps.uv_check.outputs.cached != 'true'"
     assert setup_uv["uses"] == "astral-sh/setup-uv@v5"
     assert setup_uv["with"]["version"] == "0.6.14"
 
@@ -607,6 +602,37 @@ def test_benchmark_wheel_builder_contracts():
     assert "needs.start.outputs.label != ''" in stop_if
     assert stop_job["uses"] == "./.github/workflows/ec2_runner_jobs.yml"
     assert stop_job["secrets"] == "inherit"
+
+
+def test_benchmark_wheel_builder_ami_cache_fallbacks():
+    build_job = _load_yaml(WORKFLOWS / "benchmark_wheel_builder.yml")["jobs"]["build"]
+
+    submodules_run = _step_by_name(build_job, "Init submodules")["run"]
+    assert "/opt/arcticdb-cache/submodules" in submodules_run
+    assert "--reference-if-able" in submodules_run
+    assert "git submodule update --init --recursive" in submodules_run
+
+    sccache_check = _step_by_id(build_job, "sccache_check")
+    assert (
+        sccache_check["env"]["HAS_AWS"] == "${{ secrets.AWS_S3_ACCESS_KEY != '' && secrets.AWS_S3_SECRET_KEY != '' }}"
+    )
+    assert 'if [ "$HAS_AWS" = "true" ]' in sccache_check["run"]
+    assert "command -v sccache" in sccache_check["run"]
+    assert "sccache --version 2>/dev/null | grep -qwF '0.10.0'" in sccache_check["run"]
+    sccache_step = _step_by_name(build_job, "Configure sccache")
+    assert sccache_step.get("if") == "steps.sccache_check.outputs.found != 'true'"
+
+    uv_check = _step_by_id(build_job, "uv_check")
+    assert "/usr/local/bin/uv" in uv_check["run"]
+    assert "/usr/local/bin/uv --version 2>/dev/null | grep -qwF '0.6.14'" in uv_check["run"]
+    assert "[ -d /opt/arcticdb-cache/uv-python ]" in uv_check["run"]
+    assert "[ -d /opt/arcticdb-cache/uv-host-cache ]" in uv_check["run"]
+    assert "uv python find 3.12" in uv_check["run"]
+    assert 'echo "/usr/local/bin" >> "$GITHUB_PATH"' in uv_check["run"]
+    assert "UV_PYTHON_INSTALL_DIR=/opt/arcticdb-cache/uv-python" in uv_check["run"]
+    assert "UV_CACHE_DIR=/opt/arcticdb-cache/uv-host-cache" in uv_check["run"]
+    setup_uv = _step_by_name(build_job, "Setup uv")
+    assert setup_uv.get("if") == "steps.uv_check.outputs.cached != 'true'"
 
 
 def test_analysis_workflow_permissions_and_fanout():
@@ -980,11 +1006,41 @@ def test_bake_benchmark_ami_v2_caches_and_sync():
     assert "uv python install 3.12" in baker
     assert "cibuildwheel==${CIBUILDWHEEL_VER}" in baker
     assert 'git clone --bare "$sub_url" "${CACHE_DIR}/submodules/${sub_name}.git"' in baker
-    assert 'chmod -R a+rwX "$CACHE_DIR"' in baker
-    assert 'chmod -R a+rwX "$WORKER_CACHE_DIR"' in baker
+    assert 'rm -rf "$WORKER_CACHE_DIR"' in baker
+    assert "uv venv --relocatable --python python3.11 /cache/bench_venv" in baker
+    assert 'printf "image=%s\\npython=%s\\n" "$DEV_IMAGE" "$(python3.11 --version)" > /cache/bench_venv.meta' in baker
+    assert 'chmod 1777 "${RUNNER_HOME_DIR}/_work"' in baker
+    assert 'chmod -R a+rX "$CACHE_DIR"' in baker
+    assert 'chmod -R a+rwX "${CACHE_DIR}/uv-host-cache"' in baker
+    assert 'chmod -R a+rX "$WORKER_CACHE_DIR"' in baker
+    assert 'chmod -R a+rwX "${WORKER_CACHE_DIR}/uv-cache"' in baker
+    assert 'chmod -R a+rwX "$CACHE_DIR"' not in baker
+    assert 'chmod -R a+rwX "$WORKER_CACHE_DIR"' not in baker
     assert baker.index("rm -rf .runner .credentials .credentials_rsa .path .env _diag _work") < baker.index(
         'mkdir -p "$WORKER_CACHE_DIR"'
     )
+
+    # Pin versions in bake_benchmark_ami.sh must match the workflow files.
+    def _baker_var(name: str) -> str:
+        match = re.search(rf'^{name}="([^"]+)"$', baker, re.MULTILINE)
+        assert match is not None, f"missing {name} in bake_benchmark_ami.sh"
+        return match.group(1)
+
+    builder_text = (WORKFLOWS / "benchmark_wheel_builder.yml").read_text(encoding="utf-8")
+    worker_text = (WORKFLOWS / "benchmark_worker.yml").read_text(encoding="utf-8")
+    analysis_text = (WORKFLOWS / "analysis_workflow.yml").read_text(encoding="utf-8")
+    sccache_ver = _baker_var("SCCACHE_VERSION")
+    uv_ver = _baker_var("UV_VERSION")
+    cibw_ver = _baker_var("CIBUILDWHEEL_VER")
+    asv_commit = _baker_var("ASV_COMMIT")
+    assert f'version: "{sccache_ver}"' in builder_text
+    assert f"grep -qwF '{sccache_ver}'" in builder_text
+    assert f'version: "{uv_ver}"' in builder_text
+    assert f"grep -qwF '{uv_ver}'" in builder_text
+    assert f"uv=={uv_ver}" in worker_text
+    assert f'cibuildwheel_ver: "{cibw_ver}"' in analysis_text
+    assert asv_commit in worker_text
+    assert asv_commit in analysis_text
 
     # Every public submodule in .gitmodules must have a mirror entry in bake_benchmark_ami.sh.
     gitmodules = (REPO_ROOT / ".gitmodules").read_text(encoding="utf-8")

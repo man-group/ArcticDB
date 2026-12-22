@@ -26,18 +26,19 @@ suite = "^(?:query_builder\\.|nonreg_random_read\\.|modification_functions\\.Del
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "merge_wide_dt_basic_write"
-suite = "^(?:merge_functions\\.(?:MergeWideDatetime\\.|MergeSplitSegments)|basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|ShortWideWrite\\.))"
-# m6i.2xlarge (8 vCPU, 32 GiB): merge_functions is vCPU-bound (4 vCPU regressed 1.67x),
-# basic_write_single peaks ~20.5 GiB; merge_ prefix enables SeaweedFS; est. ~403.2s ASV
+name = "basic_write_mod_update_a"
+suite = "^(?:basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|ShortWideWrite\\.)|modification_functions\\.ModificationFunctions\\.time_update_(?:outside_date_range|single))"
+# m6i.2xlarge (8 vCPU, 32 GiB): basic_write_single peaks ~20.5 GiB; mod_update_a peaks ~4.8 GiB anon (+ LMDB page cache);
+# non-`merge_` so real = true runs never spin up SeaweedFS; est. ~380.6s ASV
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "merge_thin_str_mod_update_a"
-suite = "^(?:merge_functions\\.MergeThinStringDatetime\\.|modification_functions\\.ModificationFunctions\\.time_update_(?:outside_date_range|single))"
-# m6i.2xlarge (8 vCPU, 32 GiB): merge_functions needs 8 vCPU (4 vCPU regressed 1.67x);
-# peak ~6.7 GiB (merge) / ~4.8 GiB anon (mod_update_a, rest LMDB page cache); merge_ prefix enables SeaweedFS; est. ~386.4s ASV
+name = "merge_wide_dt_thin_str"
+suite = "^merge_functions\\.(?:MergeWideDatetime\\.|MergeSplitSegments|MergeThinStringDatetime\\.)"
+# m6i.2xlarge (8 vCPU, 32 GiB): merge_functions is vCPU-bound (4 vCPU regressed 1.67x); peak ~6.7 GiB;
+# lmdb:// only (no AMAZON combos); merge_ prefix enables SeaweedFS; est. ~409.0s ASV
 instance_type = "m6i.2xlarge"
+real = false
 
 [[worker]]
 name = "merge_wide_rr_thin_num"

@@ -397,13 +397,13 @@ def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys)
     assert "error:" in capsys.readouterr().err
 
 
-def test_real_workers_toml_loads_13_on_lmdb_and_10_on_real():
+def test_real_workers_toml_loads_13_on_lmdb_and_9_on_real():
     workers = paw.load_workers(WORKERS_TOML)
     assert len(workers) == 13
     assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 13
     assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 13
     real = paw.plan_matrix(workers, commits=[SHA_A], storage="REAL")
-    assert len(real) == 10
+    assert len(real) == 9
     assert all(entry["market_type"] == "spot" and entry["runs_on"] == "" for entry in real)
     assert len({w.name for w in workers}) == 13
     assert not workers[0].name.startswith("merge_")
@@ -412,6 +412,8 @@ def test_real_workers_toml_loads_13_on_lmdb_and_10_on_real():
     for w in workers:
         has_merge = "merge_functions" in w.suite
         assert w.name.startswith("merge_") == has_merge, f"{w.name} merge_ prefix mismatch"
+        if has_merge:
+            assert w.real is False, f"{w.name} mixes merge_functions into a real=true worker"
 
 
 def test_real_workers_toml_real_flags_match_amazon_combos():

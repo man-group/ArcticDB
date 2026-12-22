@@ -85,8 +85,10 @@ jobs:
 
       - name: Check pre-baked sccache
         id: sccache_check
+        env:
+          HAS_AWS: ${{ secrets.AWS_S3_ACCESS_KEY != '' && secrets.AWS_S3_SECRET_KEY != '' }}
         run: |
-          if command -v sccache >/dev/null 2>&1; then
+          if [ "$HAS_AWS" = "true" ] && command -v sccache >/dev/null 2>&1 && sccache --version 2>/dev/null | grep -qwF '0.10.0'; then
             echo "found=true" >> "$GITHUB_OUTPUT"
             echo "Using pre-baked sccache: $(sccache --version)"
           else
@@ -170,8 +172,11 @@ jobs:
       - name: Check pre-baked uv cache
         id: uv_check
         run: |
-          if [ -x /usr/local/bin/uv ] && [ -d /opt/arcticdb-cache/uv-python ]; then
+          if [ -x /usr/local/bin/uv ] && /usr/local/bin/uv --version 2>/dev/null | grep -qwF '0.6.14' \
+            && [ -d /opt/arcticdb-cache/uv-python ] && [ -d /opt/arcticdb-cache/uv-host-cache ] \
+            && UV_PYTHON_INSTALL_DIR=/opt/arcticdb-cache/uv-python /usr/local/bin/uv python find 3.12 >/dev/null 2>&1; then
             echo "cached=true" >> "$GITHUB_OUTPUT"
+            echo "/usr/local/bin" >> "$GITHUB_PATH"
             {
               echo "UV_PYTHON_INSTALL_DIR=/opt/arcticdb-cache/uv-python"
               echo "UV_CACHE_DIR=/opt/arcticdb-cache/uv-host-cache"

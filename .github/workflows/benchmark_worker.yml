@@ -85,21 +85,22 @@ jobs:
       - name: Pre-warm benchmark venv
         env:
           WORKER: ${{ inputs.worker }}
+          DEV_IMAGE_TAG: ${{ inputs.dev_image_tag }}
         run: |
-          cache_dir=""
-          for candidate in /__w/_arcticdb_cache /opt/arcticdb-cache; do
-            if [ -d "$candidate" ]; then
-              cache_dir="$candidate"
-              break
-            fi
-          done
-          if [ -n "$cache_dir" ] && [ -d "${cache_dir}/uv-cache" ]; then
-            export UV_CACHE_DIR="${cache_dir}/uv-cache"
-          fi
-          if [ -n "$cache_dir" ] && [ -x "${cache_dir}/bench_venv/bin/python" ]; then
+          cache_dir="/__w/_arcticdb_cache"
+          expected_image="ghcr.io/man-group/arcticdb-dev:${DEV_IMAGE_TAG}"
+          expected_py="$(python3.11 --version)"
+          meta_file="${cache_dir}/bench_venv.meta"
+          if [ -x "${cache_dir}/bench_venv/bin/python" ] && [ -f "$meta_file" ] \
+            && grep -qxF "image=${expected_image}" "$meta_file" \
+            && grep -qxF "python=${expected_py}" "$meta_file"; then
             echo "Using pre-baked bench_venv from ${cache_dir}/bench_venv"
+            if [ -d "${cache_dir}/uv-cache" ]; then
+              export UV_CACHE_DIR="${cache_dir}/uv-cache"
+              printf 'UV_CACHE_DIR=%s\n' "$UV_CACHE_DIR" >> "$GITHUB_ENV"
+            fi
             rm -rf ./bench_venv
-            cp -a "${cache_dir}/bench_venv" ./bench_venv
+            cp -a --no-preserve=ownership "${cache_dir}/bench_venv" ./bench_venv
           else
             if ! python3.11 -m uv --version >/dev/null 2>&1; then
               # ghcr.io/man-group/arcticdb-dev and ubuntu-22.04 lack preinstalled uv.
@@ -144,12 +145,6 @@ jobs:
           wheel=$(find wheel -name '*.whl' | head -1)
           [ -n "$wheel" ] || { echo "::error::No wheel found in artifact ${WHEEL_ARTIFACT}."; exit 1; }
           echo "wheel: $wheel"
-          for candidate in /__w/_arcticdb_cache /opt/arcticdb-cache; do
-            if [ -d "${candidate}/uv-cache" ]; then
-              export UV_CACHE_DIR="${candidate}/uv-cache"
-              break
-            fi
-          done
           if ./bench_venv/bin/python -m uv --version >/dev/null 2>&1; then
             uv_cmd=(./bench_venv/bin/python -m uv)
           else
