@@ -108,11 +108,21 @@ def test_analysis_workflow_needs_graph():
     assert _as_list(jobs["plan_benchmarks"]["needs"]) == ["detect_changes"]
     assert _as_list(jobs["cibw_docker_image"]["needs"]) == ["detect_changes"]
     assert _as_list(jobs["build_benchmark_wheel"]["needs"]) == ["cibw_docker_image"]
-    assert set(_as_list(jobs["benchmark_workers"]["needs"])) == {"plan_benchmarks", "cibw_docker_image"}
+    assert set(_as_list(jobs["wait_for_worker_launch"]["needs"])) == {"plan_benchmarks", "cibw_docker_image"}
+    gate_if = str(jobs["wait_for_worker_launch"].get("if", ""))
+    assert "!cancelled()" in gate_if
+    assert "needs.plan_benchmarks.result == 'success'" in gate_if
+    assert "needs.cibw_docker_image.result == 'success'" in gate_if
+    assert set(_as_list(jobs["benchmark_workers"]["needs"])) == {
+        "plan_benchmarks",
+        "cibw_docker_image",
+        "wait_for_worker_launch",
+    }
     workers_if = str(jobs["benchmark_workers"].get("if", ""))
     assert "needs.build_benchmark_wheel" not in workers_if
     assert "needs.plan_benchmarks.result == 'success'" in workers_if
     assert "needs.cibw_docker_image.result == 'success'" in workers_if
+    assert "needs.wait_for_worker_launch.result == 'success'" in workers_if
     assert jobs["benchmark_workers"]["with"]["wait_for_wheel"] is True
     assert jobs["benchmark_workers"]["with"]["wheel_build_job_name"] == jobs["build_benchmark_wheel"]["name"]
     assert set(_as_list(jobs["collect_benchmark_results"]["needs"])) == {
@@ -129,6 +139,25 @@ def test_analysis_workflow_needs_graph():
     assert "needs.benchmark_workers.result == 'success'" in publish_if
     assert "get_commits_to_benchmark" not in jobs
     assert "benchmark_commits" not in jobs
+
+
+def test_wait_for_worker_launch_gate_matches_wheel_builder_steps():
+    analysis = _load_yaml(WORKFLOWS / "analysis_workflow.yml")
+    builder = _load_yaml(WORKFLOWS / "benchmark_wheel_builder.yml")
+    gate = analysis["jobs"]["wait_for_worker_launch"]
+    assert gate["runs-on"] == "ubuntu-22.04"
+    assert gate["permissions"] == {"contents": "read", "actions": "read"}
+    checkout = _step_by_name(gate, "Checkout wait helper")
+    assert checkout["with"]["sparse-checkout"] == "build_tooling"
+    assert checkout["with"]["persist-credentials"] is False
+
+    wait_step = _step_by_name(gate, "Wait for wheel build launch window")
+    assert wait_step["env"]["WHEEL_BUILD_JOB_NAME"] == builder["jobs"]["build"]["name"]
+    builder_step_names = {s.get("name") for s in _job_steps(builder["jobs"]["build"])}
+    assert wait_step["env"]["TARGET_STEP"] in builder_step_names
+    assert "--wait-for-step" in wait_step["run"]
+    assert "--post-step-delay" in wait_step["run"]
+    assert "--poll-interval 10" in wait_step["run"]
 
 
 def test_benchmark_workers_input_contract():

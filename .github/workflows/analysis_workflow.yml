@@ -158,9 +158,43 @@ jobs:
       cibuildwheel_ver: ${{ needs.cibw_docker_image.outputs.cibuildwheel_ver }}
       wheel_artifact: wheel-cp311-manylinux_x86_64
 
-  benchmark_workers:
+  wait_for_worker_launch:
+    name: Wait for worker launch window
     needs: [plan_benchmarks, cibw_docker_image]
     if: ${{ !cancelled() && needs.plan_benchmarks.result == 'success' && needs.cibw_docker_image.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 47
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout wait helper
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: build_tooling
+          persist-credentials: false
+
+      - name: Wait for wheel build launch window
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WHEEL_BUILD_JOB_NAME: Build cp311 benchmark wheel
+          TARGET_STEP: Restore vcpkg installed tree
+          POST_STEP_DELAY: "0"
+        run: |
+          python3 build_tooling/wait_for_artifact.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --job-name "$WHEEL_BUILD_JOB_NAME" \
+            --wait-for-step "$TARGET_STEP" \
+            --post-step-delay "$POST_STEP_DELAY" \
+            --poll-interval 10 \
+            --timeout 2580
+
+  benchmark_workers:
+    needs: [plan_benchmarks, cibw_docker_image, wait_for_worker_launch]
+    if: ${{ !cancelled() && needs.plan_benchmarks.result == 'success' && needs.cibw_docker_image.result == 'success' && needs.wait_for_worker_launch.result == 'success' }}
     permissions:
       contents: read
       actions: read

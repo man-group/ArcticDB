@@ -902,3 +902,160 @@ def test_missing_token_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
 
     assert rc == 1
     assert "::error::Missing GitHub token" in capsys.readouterr().out
+
+
+def _make_step_config(**overrides) -> wfa.WaitConfig:
+    defaults = {
+        "repo": "man-group/ArcticDB",
+        "run_id": "12345",
+        "run_attempt": 1,
+        "artifact_name": "",
+        "job_name": "Build ASV",
+        "out_dir": None,
+        "timeout": 120,
+        "poll_interval": 10.0,
+        "wait_for_step": "Build wheel",
+        "post_step_delay": 0.0,
+    }
+    defaults.update(overrides)
+    return wfa.WaitConfig(**defaults)
+
+
+def _step_job_payload(
+    *,
+    name: str = "Build ASV",
+    status: str = "in_progress",
+    conclusion: str | None = None,
+    steps: list[dict] | None = None,
+) -> dict:
+    return {"jobs": [{"name": name, "status": status, "conclusion": conclusion, "steps": steps or []}]}
+
+
+def _run_step_wait(responses: list[dict | BaseException], **cfg_overrides) -> list[float]:
+    queue = iter(responses)
+
+    def handler(req: urllib.request.Request):
+        assert "/jobs?" in req.full_url
+        item = next(queue)
+        return item if isinstance(item, BaseException) else _json_response(item)
+
+    opener = _make_opener(handler)
+    monotonic, sleep, sleeps = _make_fake_clock()
+    rc = wfa.wait_for_artifact(
+        _make_step_config(**cfg_overrides),
+        "tok",
+        opener=opener,
+        sleep_fn=sleep,
+        monotonic_fn=monotonic,
+        jitter_fn=lambda: 1.0,
+    )
+    assert rc == 0
+    return sleeps
+
+
+def test_wait_for_step_releases_once_target_step_starts():
+    responses = [
+        {"jobs": []},
+        _step_job_payload(
+            name="Build wheel / Build ASV",
+            steps=[{"name": "Restore vcpkg", "status": "queued", "conclusion": None}],
+        ),
+        _step_job_payload(
+            name="Build wheel / Build ASV",
+            steps=[{"name": "Restore vcpkg", "status": "in_progress", "conclusion": None}],
+        ),
+    ]
+    assert _run_step_wait(responses, wait_for_step="Restore vcpkg") == [10.0, 10.0]
+
+
+@pytest.mark.parametrize("bad_conclusion", ["skipped", "failure"])
+def test_wait_for_step_ignores_unsuccessful_completed_step_on_in_progress_job(bad_conclusion: str):
+    responses = [
+        _step_job_payload(steps=[{"name": "Restore vcpkg", "status": "completed", "conclusion": bad_conclusion}]),
+        _step_job_payload(status="completed", conclusion="failure"),
+    ]
+    with pytest.raises(wfa.WaitError, match="will not be reached"):
+        _run_step_wait(responses, wait_for_step="Restore vcpkg")
+
+
+def test_wait_for_step_resets_timer_if_step_fails_during_post_delay():
+    responses = [
+        _step_job_payload(steps=[{"name": "Build wheel", "status": "in_progress"}]),
+        _step_job_payload(steps=[{"name": "Build wheel", "status": "completed", "conclusion": "failure"}]),
+        _step_job_payload(status="completed", conclusion="failure"),
+    ]
+    queue = iter(responses)
+    opener = _make_opener(lambda req: _json_response(next(queue)))
+    monotonic, sleep, sleeps = _make_fake_clock()
+    with pytest.raises(wfa.WaitError, match="will not be reached"):
+        wfa.wait_for_artifact(
+            _make_step_config(post_step_delay=5.0, poll_interval=10.0),
+            "tok",
+            opener=opener,
+            sleep_fn=sleep,
+            monotonic_fn=monotonic,
+            jitter_fn=lambda: 1.0,
+        )
+    assert sleeps == [5.0, 10.0]
+
+
+def test_wait_for_step_honors_post_step_delay_and_clamps_last_sleep():
+    running = _step_job_payload(steps=[{"name": "Build wheel", "status": "in_progress"}])
+    assert _run_step_wait([running, running, running, running], post_step_delay=25.0) == [10.0, 10.0, 5.0]
+
+
+def test_wait_for_step_transient_error_after_post_delay_does_not_spin_zero():
+    running = _step_job_payload(steps=[{"name": "Build wheel", "status": "in_progress"}])
+    transient = _http_error("https://api.github.com/repos/man-group/ArcticDB/actions/runs/12345/attempts/1/jobs", 503)
+    sleeps = _run_step_wait([running, transient, running], post_step_delay=5.0)
+    assert sleeps == [5.0, 10.0]
+
+
+def test_wait_for_step_releases_early_if_producer_completes_during_post_delay():
+    responses = [
+        _step_job_payload(steps=[{"name": "Build wheel", "status": "in_progress"}]),
+        _step_job_payload(
+            status="completed",
+            conclusion="success",
+            steps=[{"name": "Build wheel", "status": "completed", "conclusion": "success"}],
+        ),
+    ]
+    assert _run_step_wait(responses, post_step_delay=60.0) == [10.0]
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped"])
+def test_wait_for_step_fails_fast_on_producer_failure_or_skip(conclusion: str):
+    with pytest.raises(wfa.WaitError, match="will not be reached"):
+        _run_step_wait([_step_job_payload(status="completed", conclusion=conclusion)])
+
+
+def test_wait_for_step_validation_and_cli_parsing(tmp_path: Path):
+    cfg = wfa.parse_args(
+        [
+            "--repo",
+            "man-group/ArcticDB",
+            "--run-id",
+            "999",
+            "--job-name",
+            "Build ASV",
+            "--wait-for-step",
+            "Build wheel",
+            "--post-step-delay",
+            "30",
+            "--poll-interval",
+            "10",
+        ]
+    )
+    assert (cfg.wait_for_step, cfg.post_step_delay, cfg.out_dir, cfg.artifact_name) == ("Build wheel", 30.0, None, "")
+
+    with pytest.raises(wfa.WaitError, match="post_step_delay requires wait_for_step"):
+        _make_config(tmp_path, post_step_delay=5.0)
+    with pytest.raises(wfa.WaitError, match="out_dir is required"):
+        _make_config(tmp_path, out_dir=None)
+    with pytest.raises(wfa.WaitError, match="artifact_name is required"):
+        _make_config(tmp_path, artifact_name="")
+    for bad_val in (float("nan"), float("inf"), -1.0):
+        with pytest.raises(wfa.WaitError, match="post_step_delay"):
+            _make_step_config(post_step_delay=bad_val)
+        with pytest.raises(wfa.WaitError, match="poll_interval"):
+            _make_config(tmp_path, poll_interval=bad_val)

@@ -13,6 +13,7 @@ import email.utils
 import http.client
 import io
 import json
+import math
 import os
 import random
 import re
@@ -59,9 +60,11 @@ class WaitConfig:
     run_attempt: int
     artifact_name: str
     job_name: str
-    out_dir: Path
+    out_dir: Path | None = None
     timeout: int = 3000
     poll_interval: float = 25.0
+    wait_for_step: str = ""
+    post_step_delay: float = 0.0
 
     def __post_init__(self) -> None:
         parts = self.repo.split("/")
@@ -73,8 +76,24 @@ class WaitConfig:
             raise WaitError(f"Invalid run_attempt {self.run_attempt!r}: must be >= 1")
         if self.timeout < 0:
             raise WaitError(f"Invalid timeout {self.timeout!r}: must be >= 0")
-        if self.poll_interval < 0:
-            raise WaitError(f"Invalid poll_interval {self.poll_interval!r}: must be >= 0")
+        if not math.isfinite(self.poll_interval) or self.poll_interval < 0:
+            raise WaitError(f"Invalid poll_interval {self.poll_interval!r}: must be finite and >= 0")
+        self._validate_mode()
+
+    def _validate_mode(self) -> None:
+        if not math.isfinite(self.post_step_delay) or self.post_step_delay < 0:
+            raise WaitError(f"Invalid post_step_delay {self.post_step_delay!r}: must be finite and >= 0")
+        if self.post_step_delay > 0 and not self.wait_for_step:
+            raise WaitError("post_step_delay requires wait_for_step")
+        if not self.wait_for_step:
+            if not self.artifact_name:
+                raise WaitError("artifact_name is required unless wait_for_step is set")
+            if self.out_dir is None:
+                raise WaitError("out_dir is required unless wait_for_step is set")
+
+    @property
+    def target_description(self) -> str:
+        return f"step {self.wait_for_step!r}" if self.wait_for_step else f"artifact {self.artifact_name!r}"
 
     def run_api_url(self, suffix: str) -> str:
         repo = urllib.parse.quote(self.repo, safe="/")
@@ -87,6 +106,7 @@ class PollState:
     consecutive_failures: int = 0
     artifact_misses: int = 0
     min_producer_started_at: datetime | None = None
+    step_reached_at: float | None = None
 
 
 def _redact_url(url: str) -> str:
@@ -302,28 +322,39 @@ def _update_min_producer_started_at(jobs: list[dict], config: WaitConfig, state:
         state.min_producer_started_at = earliest
 
 
+def _all_completed_success(matched: list[dict]) -> bool:
+    return bool(matched) and all(
+        job.get("status") == "completed" and job.get("conclusion") == "success" for job in matched
+    )
+
+
+def _check_producer_failures(matched: list[dict], config: WaitConfig) -> None:
+    verb = "reached" if config.wait_for_step else "produced"
+    for job in matched:
+        if job.get("status") == "completed" and job.get("conclusion") in FAIL_CONCLUSIONS:
+            raise WaitError(
+                f"Producer job {job.get('name')!r} finished with conclusion {job.get('conclusion')!r}; "
+                f"{config.target_description} will not be {verb}"
+            )
+
+    if matched and all(job.get("status") == "completed" and job.get("conclusion") == "skipped" for job in matched):
+        raise WaitError(
+            f"All matched producer jobs for {config.job_name!r} were skipped; "
+            f"{config.target_description} will not be {verb}"
+        )
+
+
 def _evaluate_producer_jobs(jobs: list[dict], config: WaitConfig, state: PollState) -> None:
     matched = _match_producer_jobs(jobs, config.job_name)
     if not matched:
         state.grace_polls_used = 0
         return
 
-    for job in matched:
-        if job.get("status") == "completed" and job.get("conclusion") in FAIL_CONCLUSIONS:
-            raise WaitError(
-                f"Producer job {job.get('name')!r} finished with conclusion {job.get('conclusion')!r}; "
-                f"artifact {config.artifact_name!r} will not be produced"
-            )
+    _check_producer_failures(matched, config)
 
     if not all(job.get("status") == "completed" for job in matched):
         state.grace_polls_used = 0
         return
-
-    if all(job.get("conclusion") == "skipped" for job in matched):
-        raise WaitError(
-            f"All matched producer jobs for {config.job_name!r} were skipped; "
-            f"artifact {config.artifact_name!r} will not be produced"
-        )
 
     state.grace_polls_used += 1
     if state.grace_polls_used > MAX_GRACE_POLLS:
@@ -336,6 +367,49 @@ def _evaluate_producer_jobs(jobs: list[dict], config: WaitConfig, state: PollSta
         f"(grace poll {state.grace_polls_used}/{MAX_GRACE_POLLS})",
         flush=True,
     )
+
+
+def _step_has_started_or_succeeded(step: object, target_name: str) -> bool:
+    if not isinstance(step, dict) or step.get("name") != target_name:
+        return False
+    status = step.get("status")
+    return status == "in_progress" or (status == "completed" and step.get("conclusion") == "success")
+
+
+def _poll_step_once(
+    opener: urllib.request.OpenerDirector,
+    config: WaitConfig,
+    token: str,
+    state: PollState,
+    now_monotonic: float,
+) -> bool:
+    jobs = _fetch_attempt_jobs(opener, config, token)
+    matched = _match_producer_jobs(jobs, config.job_name)
+    if not matched:
+        return False
+
+    _check_producer_failures(matched, config)
+
+    if _all_completed_success(matched):
+        print(f"Producer job {config.job_name!r} already completed with success; releasing immediately", flush=True)
+        return True
+
+    reached = any(
+        _step_has_started_or_succeeded(step, config.wait_for_step) for job in matched for step in job.get("steps") or []
+    )
+    if not reached:
+        state.step_reached_at = None
+        return False
+
+    if state.step_reached_at is None:
+        state.step_reached_at = now_monotonic
+        if config.post_step_delay > 0:
+            print(
+                f"Producer job {config.job_name!r} reached step {config.wait_for_step!r}; "
+                f"waiting up to {config.post_step_delay:.0f}s before release",
+                flush=True,
+            )
+    return (now_monotonic - state.step_reached_at) >= config.post_step_delay
 
 
 def _validate_zip_member_path(name: str, out_root: Path) -> Path:
@@ -428,6 +502,7 @@ def _download_artifact(
                 f"Artifact download returned 404 (may have been overwritten): {_redact_url(download_url)}"
             ) from exc
         raise
+    assert config.out_dir is not None
     return extract_zip_safely(archive, config.out_dir)
 
 
@@ -443,10 +518,7 @@ def _poll_once(
         _update_min_producer_started_at(jobs, config, state)
         if state.min_producer_started_at is None:
             matched = _match_producer_jobs(jobs, config.job_name)
-            all_completed_success = bool(matched) and all(
-                job.get("status") == "completed" and job.get("conclusion") == "success" for job in matched
-            )
-            if not all_completed_success:
+            if not _all_completed_success(matched):
                 _evaluate_producer_jobs(jobs, config, state)
                 return None
 
@@ -467,9 +539,7 @@ def _handle_poll_error(exc: Exception, config: WaitConfig, state: PollState, now
     if not _is_transient_error(exc):
         if isinstance(exc, WaitError):
             raise exc
-        raise WaitError(
-            f"Request failed while waiting for artifact {config.artifact_name!r}: {_format_error(exc)}"
-        ) from exc
+        raise WaitError(f"Request failed while waiting for {config.target_description}: {_format_error(exc)}") from exc
     state.consecutive_failures += 1
     msg = _format_error(exc)
     if state.consecutive_failures >= MAX_TRANSIENT_FAILURES:
@@ -491,7 +561,7 @@ def _sleep_or_timeout(
     remaining = deadline - monotonic_fn()
     if remaining <= 0:
         raise WaitError(
-            f"Timed out after {config.timeout}s waiting for artifact {config.artifact_name!r} "
+            f"Timed out after {config.timeout}s waiting for {config.target_description} "
             f"in {config.repo} run {config.run_id}"
         )
     sleep_fn(min(delay, remaining))
@@ -499,6 +569,33 @@ def _sleep_or_timeout(
 
 def _default_jitter() -> float:
     return random.uniform(JITTER_LOW, JITTER_HIGH)
+
+
+def _run_poll_attempt(
+    opener: urllib.request.OpenerDirector,
+    config: WaitConfig,
+    token: str,
+    state: PollState,
+    start: float,
+    monotonic_fn: Callable[[], float],
+) -> tuple[int, str] | None:
+    if config.wait_for_step:
+        if not _poll_step_once(opener, config, token, state, monotonic_fn()):
+            return None
+        elapsed = monotonic_fn() - start
+        return (
+            0,
+            f"Release gate satisfied for step {config.wait_for_step!r} on {config.job_name!r} in {elapsed:.1f}s",
+        )
+    extracted = _poll_once(opener, config, token, state)
+    if extracted is None:
+        return None
+    elapsed = monotonic_fn() - start
+    return (
+        extracted,
+        f"Downloaded and extracted {extracted} file(s) from artifact "
+        f"{config.artifact_name!r} into {config.out_dir} in {elapsed:.1f}s",
+    )
 
 
 def wait_for_artifact(
@@ -519,20 +616,19 @@ def wait_for_artifact(
     while True:
         retry_delay: float | None = None
         try:
-            extracted = _poll_once(active_opener, config, token, state)
+            done = _run_poll_attempt(active_opener, config, token, state, start, monotonic_fn)
             state.consecutive_failures = 0
-            if extracted is not None:
-                elapsed = monotonic_fn() - start
-                print(
-                    f"Downloaded and extracted {extracted} file(s) from artifact "
-                    f"{config.artifact_name!r} into {config.out_dir} in {elapsed:.1f}s",
-                    flush=True,
-                )
-                return extracted
+            if done is not None:
+                result, message = done
+                print(message, flush=True)
+                return result
         except Exception as exc:
             retry_delay = _handle_poll_error(exc, config, state, time_fn())
 
         delay = retry_delay if retry_delay is not None else config.poll_interval * jitter_fn()
+        if config.wait_for_step and state.step_reached_at is not None and state.consecutive_failures == 0:
+            remaining_post_delay = max(0.0, config.post_step_delay - (monotonic_fn() - state.step_reached_at))
+            delay = min(delay, remaining_post_delay)
         _sleep_or_timeout(deadline, delay, config, monotonic_fn, sleep_fn)
 
 
@@ -541,15 +637,26 @@ def parse_args(argv: list[str] | None = None) -> WaitConfig:
     parser.add_argument("--repo", required=True, help="GitHub repository in owner/name format")
     parser.add_argument("--run-id", required=True, help="GitHub Actions workflow run ID")
     parser.add_argument("--run-attempt", type=int, default=1, help="Workflow run attempt number (default: 1)")
-    parser.add_argument("--artifact-name", required=True, help="Exact artifact name to wait for")
+    parser.add_argument("--artifact-name", default="", help="Exact artifact name to wait for")
     parser.add_argument("--job-name", required=True, help="Producer job name (matches exact or ' / <name>' suffix)")
-    parser.add_argument("--out-dir", type=Path, required=True, help="Directory to extract artifact contents into")
+    parser.add_argument("--out-dir", type=Path, default=None, help="Directory to extract artifact contents into")
     parser.add_argument("--timeout", type=int, default=3000, help="Maximum wait time in seconds (default: 3000)")
     parser.add_argument(
         "--poll-interval",
         type=float,
         default=25.0,
         help="Seconds between polls (default: 25.0)",
+    )
+    parser.add_argument(
+        "--wait-for-step",
+        default="",
+        help="Wait until a named step on --job-name starts or completes instead of downloading an artifact",
+    )
+    parser.add_argument(
+        "--post-step-delay",
+        type=float,
+        default=0.0,
+        help="Additional seconds to wait after --wait-for-step starts (released early if producer completes)",
     )
     args = parser.parse_args(argv)
     try:
@@ -562,6 +669,8 @@ def parse_args(argv: list[str] | None = None) -> WaitConfig:
             out_dir=args.out_dir,
             timeout=args.timeout,
             poll_interval=args.poll_interval,
+            wait_for_step=args.wait_for_step,
+            post_step_delay=args.post_step_delay,
         )
     except WaitError as exc:
         parser.error(str(exc))
