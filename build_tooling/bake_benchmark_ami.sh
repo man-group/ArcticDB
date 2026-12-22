@@ -325,7 +325,7 @@ rm -rf "$tmp_tools"
 
 UV_PYTHON_INSTALL_DIR="${CACHE_DIR}/uv-python" /usr/local/bin/uv python install 3.12
 UV_CACHE_DIR="${CACHE_DIR}/uv-host-cache" UV_PYTHON_INSTALL_DIR="${CACHE_DIR}/uv-python" \
-  /usr/local/bin/uv tool run --python 3.12 --from "cibuildwheel==${CIBUILDWHEEL_VER}" cibuildwheel --version
+  /usr/local/bin/uv tool run --python 3.12 --from "cibuildwheel==${CIBUILDWHEEL_VER}" cibuildwheel --help >/dev/null
 
 # Mirror all public submodules from .gitmodules for --reference-if-able checkouts.
 submodule_specs=(
