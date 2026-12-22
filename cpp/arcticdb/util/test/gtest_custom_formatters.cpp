@@ -13,31 +13,30 @@
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/storage/failure_simulation.hpp>
 #include <fmt/ostream.h>
 
+#include <cstdint>
+#include <string>
 #include <type_traits>
+#include <variant>
 
-namespace arcticdb::gtest_formatters_detail {
+static_assert(std::is_same_v<
+              arcticdb::entity::VariantKey, std::variant<arcticdb::entity::AtomKeyImpl, arcticdb::entity::RefKey>>);
+static_assert(std::is_same_v<arcticdb::VariantId, std::variant<std::int64_t, std::string, std::uint64_t>>);
 
-static_assert(std::is_same_v<entity::VariantKey, std::variant<entity::AtomKeyImpl, entity::RefKey>>);
-static_assert(std::is_same_v<VariantId, std::variant<int64_t, std::string, uint64_t>>);
+#define ARCTICDB_DEF_UNIVERSAL_PRINTER(type, fstr)                                                                     \
+    void testing::internal::UniversalPrinter<type>::Print(const type& val, std::ostream* os) {                         \
+        fmt::print(*os, fstr, val);                                                                                    \
+    }
 
-void print_ref_key(const entity::RefKey& val, ::std::ostream* os) { fmt::print(*os, "{}", val); }
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::entity::RefKey, "{}")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::entity::AtomKeyImpl, "{}")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::entity::VariantKey, "VariantKey({})")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::VariantId, "VariantId({})")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::SegmentInMemory, "{}")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::pipelines::RowRange, "{}")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::pipelines::ColRange, "{}")
+ARCTICDB_DEF_UNIVERSAL_PRINTER(arcticdb::FailureType, "{}")
 
-void print_atom_key(const entity::AtomKeyImpl& val, ::std::ostream* os) { fmt::print(*os, "{}", val); }
-
-void print_variant_key(const std::variant<entity::AtomKeyImpl, entity::RefKey>& val, ::std::ostream* os) {
-    fmt::print(*os, "VariantKey({})", val);
-}
-
-void print_variant_id(const std::variant<int64_t, std::string, uint64_t>& val, ::std::ostream* os) {
-    fmt::print(*os, "VariantId({})", val);
-}
-
-void print_segment_in_memory(const SegmentInMemory& val, ::std::ostream* os) { fmt::print(*os, "{}", val); }
-
-void print_row_range(const pipelines::RowRange& val, ::std::ostream* os) { fmt::print(*os, "{}", val); }
-
-void print_col_range(const pipelines::ColRange& val, ::std::ostream* os) { fmt::print(*os, "{}", val); }
-
-} // namespace arcticdb::gtest_formatters_detail
+#undef ARCTICDB_DEF_UNIVERSAL_PRINTER

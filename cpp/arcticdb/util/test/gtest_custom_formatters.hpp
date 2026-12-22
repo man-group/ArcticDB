@@ -7,10 +7,9 @@
  */
 
 #pragma once
-#ifndef ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
-#define ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
 
-#include <concepts>
+#include <gtest/gtest-printers.h>
+
 #include <cstdint>
 #include <iosfwd>
 #include <string>
@@ -18,6 +17,7 @@
 
 namespace arcticdb {
 
+enum class FailureType : int;
 class SegmentInMemory;
 
 namespace entity {
@@ -30,75 +30,26 @@ struct ColRange;
 struct RowRange;
 } // namespace pipelines
 
-namespace gtest_formatters_detail {
-void print_ref_key(const entity::RefKey& val, ::std::ostream* os);
-void print_atom_key(const entity::AtomKeyImpl& val, ::std::ostream* os);
-void print_variant_key(const std::variant<entity::AtomKeyImpl, entity::RefKey>& val, ::std::ostream* os);
-void print_variant_id(const std::variant<std::int64_t, std::string, std::uint64_t>& val, ::std::ostream* os);
-void print_segment_in_memory(const SegmentInMemory& val, ::std::ostream* os);
-void print_row_range(const pipelines::RowRange& val, ::std::ostream* os);
-void print_col_range(const pipelines::ColRange& val, ::std::ostream* os);
-} // namespace gtest_formatters_detail
-
-template<typename T>
-requires std::same_as<T, SegmentInMemory>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    gtest_formatters_detail::print_segment_in_memory(val, os);
-}
-
-namespace entity {
-template<typename T>
-requires std::same_as<T, RefKey>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    gtest_formatters_detail::print_ref_key(val, os);
-}
-
-template<typename T>
-requires std::same_as<T, AtomKeyImpl>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    gtest_formatters_detail::print_atom_key(val, os);
-}
-
-template<typename T>
-requires std::same_as<T, std::variant<AtomKeyImpl, RefKey>>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    gtest_formatters_detail::print_variant_key(val, os);
-}
-} // namespace entity
-
-namespace pipelines {
-template<typename T>
-requires std::same_as<T, RowRange>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    gtest_formatters_detail::print_row_range(val, os);
-}
-
-template<typename T>
-requires std::same_as<T, ColRange>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    gtest_formatters_detail::print_col_range(val, os);
-}
-} // namespace pipelines
-
 } // namespace arcticdb
 
 namespace testing::internal {
 
-template<typename T>
-requires std::same_as<T, std::variant<std::int64_t, std::string, std::uint64_t>>
-inline void PrintTo(const T& val, ::std::ostream* os) {
-    ::arcticdb::gtest_formatters_detail::print_variant_id(val, os);
-}
-
-} // namespace testing::internal
-
-// Callers using MAKE_GTEST_FMT directly must include <fmt/ostream.h>.
-#define MAKE_GTEST_FMT(our_type, fstr)                                                                                 \
-    namespace testing::internal {                                                                                      \
-    inline void PrintTo(const our_type& val, ::std::ostream* os) { fmt::print(*os, fstr, val); }                       \
+#define ARCTICDB_DECL_UNIVERSAL_PRINTER(...)                                                                           \
+    template<>                                                                                                         \
+    class UniversalPrinter<__VA_ARGS__> {                                                                              \
+      public:                                                                                                          \
+        static void Print(const __VA_ARGS__& val, ::std::ostream* os);                                                 \
     }
 
-// FUTURE (C++20): with capabilities, we can write a generic PrintTo that covers all fmt::format-able types that is
-// not ambiguous with the built-in
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::entity::RefKey);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::entity::AtomKeyImpl);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::std::variant<::arcticdb::entity::AtomKeyImpl, ::arcticdb::entity::RefKey>);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::std::variant<::std::int64_t, ::std::string, ::std::uint64_t>);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::SegmentInMemory);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::pipelines::RowRange);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::pipelines::ColRange);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::FailureType);
 
-#endif // ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
+#undef ARCTICDB_DECL_UNIVERSAL_PRINTER
+
+} // namespace testing::internal

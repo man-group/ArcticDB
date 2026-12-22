@@ -8,7 +8,6 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock-matchers.h> // Included in gtest 1.10
-#include <fmt/ostream.h>
 
 #include <algorithm>
 #include <arcticdb/version/symbol_list.hpp>
@@ -29,8 +28,6 @@ using namespace folly;
 using namespace arcticdb::entity;
 using namespace arcticdb::action_factories;
 using namespace ::testing;
-
-MAKE_GTEST_FMT(FailureType, "{}")
 
 static const StorageFailureSimulator::ParamActionSequence RAISE_ONCE = {fault(), no_op};
 static const StorageFailureSimulator::ParamActionSequence RAISE_ON_2ND_CALL = {no_op, fault(), no_op};

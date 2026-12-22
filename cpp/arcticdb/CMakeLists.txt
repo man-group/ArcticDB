@@ -1284,6 +1284,7 @@ if(${TEST})
             util/test/test_exponential_backoff.cpp
             util/test/test_folly.cpp
             util/test/test_format_date.cpp
+            util/test/test_gtest_custom_formatters.cpp
             util/test/test_hash.cpp
             util/test/test_id_transformation.cpp
             util/test/test_key_utils.cpp
