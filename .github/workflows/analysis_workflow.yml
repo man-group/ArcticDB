@@ -214,7 +214,7 @@ jobs:
       actions: read
     strategy:
       fail-fast: false
-      max-parallel: 34
+      max-parallel: 16
       matrix:
         include: ${{ fromJson(needs.plan_benchmarks.outputs.matrix) }}
     name: Benchmark ${{ matrix.worker }}

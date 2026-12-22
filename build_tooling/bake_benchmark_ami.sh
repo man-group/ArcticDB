@@ -28,6 +28,13 @@ VOLUME_SIZE="200"
 VOLUME_TYPE="gp2"
 RUNNER_VERSION=""
 RUNNER_HOME_DIR="/opt/actions-runner"
+CACHE_DIR="/opt/arcticdb-cache"
+SCCACHE_VERSION="0.10.0"
+SCCACHE_SHA256="1fbb35e135660d04a2d5e42b59c7874d39b3deb17de56330b25b713ec59f849b"
+UV_VERSION="0.6.14"
+UV_SHA256="0aaf451c391d3913823bfb8ed354b446dcfd0553a32ed8266611e4181c61fd51"
+CIBUILDWHEEL_VER="3.1.4"
+ASV_COMMIT="d33754e129c025beb5c2ca440c3c280433b264f7"
 DEV_IMAGE="ghcr.io/man-group/arcticdb-dev:latest"
 MANYLINUX_IMAGE=""
 NAME_PREFIX="arcticdb-ci-runner"
@@ -230,12 +237,21 @@ fetch_console_output() {
 
 write_user_data() {
   local dst="$1"
+  local worker_cache_dir="${RUNNER_HOME_DIR}/_work/_arcticdb_cache"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'set -eEuo pipefail\n'
     printf 'RUNNER_VERSION=%q\n' "$RUNNER_VERSION"
     printf 'RUNNER_SHA256=%q\n' "$RUNNER_SHA256"
     printf 'RUNNER_HOME_DIR=%q\n' "$RUNNER_HOME_DIR"
+    printf 'CACHE_DIR=%q\n' "$CACHE_DIR"
+    printf 'WORKER_CACHE_DIR=%q\n' "$worker_cache_dir"
+    printf 'SCCACHE_VERSION=%q\n' "$SCCACHE_VERSION"
+    printf 'SCCACHE_SHA256=%q\n' "$SCCACHE_SHA256"
+    printf 'UV_VERSION=%q\n' "$UV_VERSION"
+    printf 'UV_SHA256=%q\n' "$UV_SHA256"
+    printf 'CIBUILDWHEEL_VER=%q\n' "$CIBUILDWHEEL_VER"
+    printf 'ASV_COMMIT=%q\n' "$ASV_COMMIT"
     printf 'DEV_IMAGE=%q\n' "$DEV_IMAGE"
     printf 'MANYLINUX_IMAGE=%q\n' "$MANYLINUX_IMAGE"
   } > "$dst"
@@ -285,6 +301,87 @@ for img in "$DEV_IMAGE" "$MANYLINUX_IMAGE"; do
   fi
 done
 rm -f /root/.docker/config.json
+
+# 2b. Pre-bake public wheel-builder host caches (sccache, uv, Python 3.12, cibuildwheel, submodule mirrors).
+emit_console "ARCTICDB_AMI_BAKE_CACHE_HOST dir=${CACHE_DIR}"
+rm -rf "$CACHE_DIR"
+mkdir -p "${CACHE_DIR}/submodules" "${CACHE_DIR}/uv-python" "${CACHE_DIR}/uv-host-cache"
+
+tmp_tools="$(mktemp -d)"
+sccache_tar="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+curl -fsSL -o "${tmp_tools}/${sccache_tar}" \
+  "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${sccache_tar}"
+printf '%s  %s\n' "$SCCACHE_SHA256" "${tmp_tools}/${sccache_tar}" | sha256sum -c -
+tar -xzf "${tmp_tools}/${sccache_tar}" -C "$tmp_tools"
+install -m 0755 "${tmp_tools}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" /usr/local/bin/sccache
+
+uv_tar="uv-x86_64-unknown-linux-gnu.tar.gz"
+curl -fsSL -o "${tmp_tools}/${uv_tar}" \
+  "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${uv_tar}"
+printf '%s  %s\n' "$UV_SHA256" "${tmp_tools}/${uv_tar}" | sha256sum -c -
+tar -xzf "${tmp_tools}/${uv_tar}" -C "$tmp_tools"
+install -m 0755 "${tmp_tools}/uv-x86_64-unknown-linux-gnu/uv" /usr/local/bin/uv
+rm -rf "$tmp_tools"
+
+UV_PYTHON_INSTALL_DIR="${CACHE_DIR}/uv-python" /usr/local/bin/uv python install 3.12
+UV_CACHE_DIR="${CACHE_DIR}/uv-host-cache" UV_PYTHON_INSTALL_DIR="${CACHE_DIR}/uv-python" \
+  /usr/local/bin/uv tool run --python 3.12 --from "cibuildwheel==${CIBUILDWHEEL_VER}" cibuildwheel --version
+
+# Mirror all public submodules from .gitmodules for --reference-if-able checkouts.
+submodule_specs=(
+  "pybind11=https://github.com/pybind/pybind11.git"
+  "lmdb=https://github.com/LMDB/lmdb.git"
+  "lmdbxx=https://github.com/bendiken/lmdbxx.git"
+  "recycle=https://github.com/steinwurf/recycle.git"
+  "rapidcheck=https://github.com/emil-e/rapidcheck.git"
+  "vcpkg=https://github.com/microsoft/vcpkg.git"
+  "entt=https://github.com/skypjack/entt.git"
+  "mimalloc=https://github.com/microsoft/mimalloc.git"
+)
+for spec in "${submodule_specs[@]}"; do
+  sub_name="${spec%%=*}"
+  sub_url="${spec#*=}"
+  emit_console "ARCTICDB_AMI_BAKE_MIRROR submodule=${sub_name}"
+  git clone --bare "$sub_url" "${CACHE_DIR}/submodules/${sub_name}.git"
+done
+chmod -R a+rwX "$CACHE_DIR"
+
+# 2c. Pre-bake worker container bench_venv and uv-cache inside DEV_IMAGE.
+#     Stored under ${RUNNER_HOME_DIR}/_work/_arcticdb_cache so GitHub Actions runner
+#     bind-mounts it at /__w/_arcticdb_cache inside container jobs without custom mounts.
+#     machulav/ec2-github-runner@v2.6.1 preserves _work on JIT and non-JIT startup.
+if [ -n "$DEV_IMAGE" ]; then
+  emit_console "ARCTICDB_AMI_BAKE_CACHE_WORKER dir=${WORKER_CACHE_DIR}"
+  mkdir -p "$WORKER_CACHE_DIR"
+  docker run --rm \
+    -v "${WORKER_CACHE_DIR}:/cache" \
+    -e "UV_VERSION=${UV_VERSION}" \
+    -e "ASV_COMMIT=${ASV_COMMIT}" \
+    "$DEV_IMAGE" \
+    bash -euc '
+      export UV_CACHE_DIR=/cache/uv-cache
+      mkdir -p "$UV_CACHE_DIR"
+      if ! python3.11 -m uv --version >/dev/null 2>&1; then
+        python3.11 -m pip install --quiet "uv==${UV_VERSION}"
+      fi
+      python3.11 -m uv venv --python python3.11 /cache/bench_venv
+      python3.11 -m uv pip install --python /cache/bench_venv/bin/python \
+        "uv==${UV_VERSION}" \
+        "pandas<3" "pytz" "numpy" "pyarrow" "scipy" "pytest" \
+        "attrs" "protobuf>=3.15.0,<8" "msgpack>=0.5.0" "pyyaml" "packaging" \
+        "asv-runner==0.3.1" \
+        "asv @ git+https://github.com/airspeed-velocity/asv@${ASV_COMMIT}" \
+        "polars" "pytest-cpp" "pytest-timeout" "pytest-xdist" \
+        "future" "mock" "boto3" "aioboto3>=9" \
+        "moto<5.2.6" "werkzeug<4" "xmltodict<1.0.6" \
+        "flask" "flask-cors" "hypothesis<6.73" \
+        "azure-storage-blob" "azure-identity" "coverage" \
+        "virtualenv" "pymongo" "trustme" "psutil" "retrying"
+      /cache/bench_venv/bin/python -m uv --version
+      /cache/bench_venv/bin/python -c "import pandas, numpy, pyarrow, scipy, pytest, asv, asv_runner; assert asv_runner.__version__ == '\''0.3.1'\''"
+    '
+  chmod -R a+rwX "$WORKER_CACHE_DIR"
+fi
 
 # 3. Finalize cloud-init and machine identity AFTER cloud-init finishes its current run,
 #    so cloud-init cannot re-create per-instance semaphores before shutdown.

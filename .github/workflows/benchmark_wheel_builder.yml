@@ -68,10 +68,33 @@ jobs:
 
       - name: Init submodules
         run: |
+          mirror_dir="/opt/arcticdb-cache/submodules"
+          if [ -d "$mirror_dir" ]; then
+            git submodule init
+            while read -r _ path; do
+              name="$(basename "$path")"
+              if [ -d "${mirror_dir}/${name}.git" ]; then
+                git submodule update --reference-if-able "${mirror_dir}/${name}.git" -- "$path"
+              else
+                git submodule update -- "$path"
+              fi
+            done < <(git config -f .gitmodules --get-regexp '^submodule\..*\.path$')
+          fi
           git submodule update --init --recursive
           git -C cpp/vcpkg submodule update --init --recursive
 
+      - name: Check pre-baked sccache
+        id: sccache_check
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Using pre-baked sccache: $(sccache --version)"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure sccache
+        if: steps.sccache_check.outputs.found != 'true'
         uses: ./.github/actions/setup_sccache
         with:
           version: "0.10.0"
@@ -144,7 +167,22 @@ jobs:
           docker login ghcr.io -u token -p "$GHCR_TOKEN"
           docker pull "$IMAGE"
 
+      - name: Check pre-baked uv cache
+        id: uv_check
+        run: |
+          if [ -x /usr/local/bin/uv ] && [ -d /opt/arcticdb-cache/uv-python ]; then
+            echo "cached=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "UV_PYTHON_INSTALL_DIR=/opt/arcticdb-cache/uv-python"
+              echo "UV_CACHE_DIR=/opt/arcticdb-cache/uv-host-cache"
+            } >> "$GITHUB_ENV"
+            echo "Using pre-baked uv and Python 3.12 cache"
+          else
+            echo "cached=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup uv
+        if: steps.uv_check.outputs.cached != 'true'
         uses: astral-sh/setup-uv@v5
         with:
           version: "0.6.14"

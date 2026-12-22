@@ -319,7 +319,7 @@ def test_ec2_launch_jitter_validation(tmp_path, jitter, expected_rc):
 
 def test_benchmark_worker_lifecycle_jobs():
     jobs = _load_yaml(WORKFLOWS / "benchmark_worker.yml")["jobs"]
-    assert jobs["start"]["with"]["launch-jitter-max"] == 15
+    assert jobs["start"]["with"]["launch-jitter-max"] == 8
     assert "stop" in jobs
     stop_if = str(jobs["stop"].get("if", ""))
     assert "always()" in stop_if
@@ -388,6 +388,10 @@ def test_benchmark_worker_venv_and_machine_setup():
     assert prewarm_idx < step_names.index("Install benchmark wheel")
 
     prewarm_run = _step_by_name(bench, "Pre-warm benchmark venv")["run"]
+    assert "/__w/_arcticdb_cache" in prewarm_run
+    assert "/opt/arcticdb-cache" in prewarm_run
+    assert 'cp -a "${cache_dir}/bench_venv" ./bench_venv' in prewarm_run
+    assert 'export UV_CACHE_DIR="${cache_dir}/uv-cache"' in prewarm_run
     assert "uv==0.6.14" in prewarm_run
     assert "curl" not in prewarm_run
     assert "lack preinstalled uv" in prewarm_run
@@ -398,7 +402,10 @@ def test_benchmark_worker_venv_and_machine_setup():
     assert '--machine "$WORKER"' in prewarm_run
 
     install_run = _step_by_name(bench, "Install benchmark wheel")["run"]
-    assert "python3.11 -m uv pip install --python ./bench_venv/bin/python" in install_run
+    assert 'export UV_CACHE_DIR="${candidate}/uv-cache"' in install_run
+    assert "uv_cmd=(./bench_venv/bin/python -m uv)" in install_run
+    assert "uv_cmd=(python3.11 -m uv)" in install_run
+    assert '"${uv_cmd[@]}" pip install --python ./bench_venv/bin/python' in install_run
     for pin in (
         '"${wheel}[Testing]"',
         '"pandas<3"',
@@ -507,7 +514,16 @@ def test_benchmark_wheel_builder_contracts():
     checkout = _step_by_name(build_job, "Checkout code")
     assert checkout["with"]["persist-credentials"] is False
 
+    submodules_step = _step_by_name(build_job, "Init submodules")
+    submodules_run = submodules_step["run"]
+    assert "/opt/arcticdb-cache/submodules" in submodules_run
+    assert "--reference-if-able" in submodules_run
+    assert "git submodule update --init --recursive" in submodules_run
+
+    sccache_check = _step_by_id(build_job, "sccache_check")
+    assert "command -v sccache" in sccache_check["run"]
     sccache_step = _step_by_name(build_job, "Configure sccache")
+    assert sccache_step.get("if") == "steps.sccache_check.outputs.found != 'true'"
     assert sccache_step["uses"] == "./.github/actions/setup_sccache"
     assert sccache_step["with"]["version"] == "0.10.0"
 
@@ -548,7 +564,12 @@ def test_benchmark_wheel_builder_contracts():
     pull_step = _step_by_name(build_job, "Pull cibuildwheel manylinux image")
     assert 'docker image inspect "$IMAGE"' in pull_step["run"]
 
+    uv_check = _step_by_id(build_job, "uv_check")
+    assert "/usr/local/bin/uv" in uv_check["run"]
+    assert "UV_PYTHON_INSTALL_DIR=/opt/arcticdb-cache/uv-python" in uv_check["run"]
+    assert "UV_CACHE_DIR=/opt/arcticdb-cache/uv-host-cache" in uv_check["run"]
     setup_uv = _step_by_name(build_job, "Setup uv")
+    assert setup_uv.get("if") == "steps.uv_check.outputs.cached != 'true'"
     assert setup_uv["uses"] == "astral-sh/setup-uv@v5"
     assert setup_uv["with"]["version"] == "0.6.14"
 
@@ -593,7 +614,7 @@ def test_analysis_workflow_permissions_and_fanout():
     assert jobs["cibw_docker_image"]["permissions"]["contents"] == "read"
     assert jobs["benchmark_workers"]["permissions"]["actions"] == "read"
     assert jobs["benchmark_workers"]["secrets"] == "inherit"
-    assert jobs["benchmark_workers"]["strategy"]["max-parallel"] == 34
+    assert jobs["benchmark_workers"]["strategy"]["max-parallel"] == 16
     assert jobs["collect_benchmark_results"]["permissions"]["actions"] == "read"
 
 
@@ -945,3 +966,39 @@ def test_cleanup_cancelled_ec2_job_contracts():
     assert "Name=tag:Source,Values=github-actions" in term_step["run"]
     assert "Name=instance-state-name,Values=pending,running" in term_step["run"]
     assert "aws ec2 terminate-instances --instance-ids" in term_step["run"]
+
+
+def test_bake_benchmark_ami_v2_caches_and_sync():
+    baker = (REPO_ROOT / "build_tooling" / "bake_benchmark_ami.sh").read_text(encoding="utf-8")
+    assert 'VOLUME_TYPE="gp2"' in baker
+    assert 'VOLUME_SIZE="200"' in baker
+    assert 'CACHE_DIR="/opt/arcticdb-cache"' in baker
+    assert 'worker_cache_dir="${RUNNER_HOME_DIR}/_work/_arcticdb_cache"' in baker
+    assert "sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" in baker
+    assert "uv-x86_64-unknown-linux-gnu.tar.gz" in baker
+    assert "sha256sum -c -" in baker
+    assert "uv python install 3.12" in baker
+    assert "cibuildwheel==${CIBUILDWHEEL_VER}" in baker
+    assert 'git clone --bare "$sub_url" "${CACHE_DIR}/submodules/${sub_name}.git"' in baker
+    assert 'chmod -R a+rwX "$CACHE_DIR"' in baker
+    assert 'chmod -R a+rwX "$WORKER_CACHE_DIR"' in baker
+    assert baker.index("rm -rf .runner .credentials .credentials_rsa .path .env _diag _work") < baker.index(
+        'mkdir -p "$WORKER_CACHE_DIR"'
+    )
+
+    # Every public submodule in .gitmodules must have a mirror entry in bake_benchmark_ami.sh.
+    gitmodules = (REPO_ROOT / ".gitmodules").read_text(encoding="utf-8")
+    sub_urls = re.findall(r"url\s*=\s*(\S+)", gitmodules)
+    assert sub_urls
+    for url in sub_urls:
+        assert url in baker, f"missing submodule mirror for {url} in bake_benchmark_ami.sh"
+
+    # Key pinned Testing dependencies from setup.cfg must be pre-baked in bench_venv.
+    setup_cfg = (REPO_ROOT / "setup.cfg").read_text(encoding="utf-8")
+    testing_block = setup_cfg.split("Testing =", 1)[1].split("[options.entry_points]", 1)[0]
+    for raw_line in testing_block.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or line.startswith("asv;"):
+            continue
+        norm = re.sub(r"\s+", "", line)
+        assert norm in baker, f"missing Testing dep '{norm}' in bake_benchmark_ami.sh"

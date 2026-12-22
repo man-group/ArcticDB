@@ -397,15 +397,31 @@ def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys)
     assert "error:" in capsys.readouterr().err
 
 
-def test_real_workers_toml_loads_33_on_lmdb_and_16_on_real():
+def test_real_workers_toml_loads_13_on_lmdb_and_10_on_real():
     workers = paw.load_workers(WORKERS_TOML)
-    assert len(workers) == 33
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 33
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 33
+    assert len(workers) == 13
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 13
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 13
     real = paw.plan_matrix(workers, commits=[SHA_A], storage="REAL")
-    assert len(real) == 16
+    assert len(real) == 10
     assert all(entry["market_type"] == "spot" and entry["runs_on"] == "" for entry in real)
-    assert len({w.name for w in workers}) == 33
+    assert len({w.name for w in workers}) == 13
+    assert not workers[0].name.startswith("merge_")
+    assert "merge_functions" not in workers[0].suite
+    assert workers[0].real is True
+    for w in workers:
+        has_merge = "merge_functions" in w.suite
+        assert w.name.startswith("merge_") == has_merge, f"{w.name} merge_ prefix mismatch"
+
+
+def test_real_workers_toml_real_flags_match_amazon_combos():
+    workers = paw.load_workers(WORKERS_TOML)
+    entries = _expand_benchmark_entries(json.loads(BENCHMARKS_JSON.read_text()))
+    amazon_entries = [e for e in entries if "<Storage.AMAZON: 1>" in e]
+    for w in workers:
+        pat = re.compile(w.suite)
+        has_amazon = any(pat.search(entry) for entry in amazon_entries)
+        assert w.real == has_amazon, f"{w.name}: real={w.real} but has_amazon={has_amazon}"
 
 
 def _expand_benchmark_entries(raw: dict) -> list[str]:
