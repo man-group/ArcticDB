@@ -6,11 +6,10 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-from dataclasses import dataclass
 import enum
 import faulthandler
 import sys
-from typing import Callable, Dict, FrozenSet, Generator, Iterable, Mapping, Pattern, Tuple, Union
+from typing import Callable, Generator, Iterable, Optional, Union
 from arcticdb.util.logger import get_logger
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.version_store.library import Library
@@ -27,7 +26,7 @@ import requests
 import uuid
 import multiprocessing
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from tempfile import mkdtemp
 
 from arcticdb import LibraryOptions
@@ -2091,98 +2090,28 @@ class Marks:
         return [v for k, v in cls.__dict__.items() if isinstance(v, Mark)]
 
 
-@dataclass(frozen=True)
-class CompiledMarkRule:
-    mark_name: str
-    str_patterns: Tuple[str, ...]
-    regex_patterns: Tuple[Pattern[str], ...]
-
-    def matches(self, value: str, value_lower: str) -> bool:
-        return any(p in value_lower for p in self.str_patterns) or any(rx.search(value) for rx in self.regex_patterns)
+def _pattern_matches(pattern, values) -> bool:
+    if isinstance(pattern, str):
+        p_lower = pattern.lower()
+        return any(p_lower in v_lower for _, v_lower in values)
+    return any(pattern.search(v) for v, _ in values)
 
 
-@dataclass(frozen=True)
-class CompiledMarkRuleSet:
-    rules: Tuple[CompiledMarkRule, ...]
-
-
-@dataclass(frozen=True)
-class ResolvedMarks:
-    mark_names: Tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class PathMarkRule:
-    path_substring: str
-    mark: pytest.MarkDecorator
-
-
-def _compile_mark_rules(rules: Mapping[str, Iterable[Union[str, Pattern[str]]]]) -> CompiledMarkRuleSet:
-    compiled = []
-    for mark_name, patterns in rules.items():
-        str_patterns = []
-        regex_patterns = []
-        seen_strs = set()
-        seen_regexes = set()
-        for pattern in patterns:
-            if isinstance(pattern, str):
-                p_lower = pattern.lower()
-                if p_lower not in seen_strs:
-                    seen_strs.add(p_lower)
-                    str_patterns.append(p_lower)
-            else:
-                key = (pattern.pattern, pattern.flags)
-                if key not in seen_regexes:
-                    seen_regexes.add(key)
-                    regex_patterns.append(pattern)
-        compiled.append(
-            CompiledMarkRule(
-                mark_name=mark_name,
-                str_patterns=tuple(str_patterns),
-                regex_patterns=tuple(regex_patterns),
-            )
-        )
-    return CompiledMarkRuleSet(rules=tuple(compiled))
-
-
-def _marks_for_single_value(value: str, compiled_rules: CompiledMarkRuleSet) -> ResolvedMarks:
-    value_lower = value.lower()
-    matched = tuple(rule.mark_name for rule in compiled_rules.rules if rule.matches(value, value_lower))
-    return ResolvedMarks(mark_names=matched)
-
-
-def _resolve_compiled_marks(source_values: Iterable[str], compiled_rules: CompiledMarkRuleSet) -> ResolvedMarks:
-    matched = set()
-    for value in source_values:
-        matched.update(_marks_for_single_value(value, compiled_rules).mark_names)
-    if not matched:
-        return ResolvedMarks(mark_names=())
-    return ResolvedMarks(mark_names=tuple(rule.mark_name for rule in compiled_rules.rules if rule.mark_name in matched))
-
-
-def _resolve_fixture_marks(fixture_set: FrozenSet[str]) -> ResolvedMarks:
-    cached = _FIXTURESET_MARKS_CACHE.get(fixture_set)
-    if cached is not None:
-        return cached
-    matched = set()
-    for fixture_name in fixture_set:
-        single = _SINGLE_FIXTURE_MARKS_CACHE.get(fixture_name)
-        if single is None:
-            single = _marks_for_single_value(fixture_name, _COMPILED_FIXTURES_TO_MARK)
-            _SINGLE_FIXTURE_MARKS_CACHE[fixture_name] = single
-        matched.update(single.mark_names)
-    result = ResolvedMarks(
-        mark_names=(
-            tuple(rule.mark_name for rule in _COMPILED_FIXTURES_TO_MARK.rules if rule.mark_name in matched)
-            if matched
-            else ()
-        )
+def _match_marks(source_values: Iterable[str], rules: dict) -> tuple:
+    values = [(v, v.lower()) for v in source_values]
+    return tuple(
+        mark_name
+        for mark_name, patterns in rules.items()
+        if any(_pattern_matches(pattern, values) for pattern in patterns)
     )
-    _FIXTURESET_MARKS_CACHE[fixture_set] = result
-    return result
 
 
-def apply_hybrid_marks(item, source_values: Iterable[str], rules: Mapping[str, Iterable[Union[str, Pattern[str]]]]):
+@lru_cache(maxsize=None)
+def _fixture_marks(fixture_set: frozenset) -> tuple:
+    return _match_marks(fixture_set, FIXTURES_TO_MARK)
+
+
+def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     """
     Apply marks to pytest item if any of the source_values matches a rule.
 
@@ -2190,13 +2119,12 @@ def apply_hybrid_marks(item, source_values: Iterable[str], rules: Mapping[str, I
     :param source_values: values to search in (e.g., [item.name], item.fixturenames, [item.fspath])
     :param rules: dict of mark_name -> list[str | regex]
     """
-    if rules is FIXTURES_TO_MARK:
-        fixture_key = source_values if isinstance(source_values, frozenset) else frozenset(source_values)
-        resolved = _resolve_fixture_marks(fixture_key)
-    else:
-        resolved = _resolve_compiled_marks(source_values, _compile_mark_rules(rules))
-
-    for mark_name in resolved.mark_names:
+    marks = (
+        _fixture_marks(source_values if isinstance(source_values, frozenset) else frozenset(source_values))
+        if rules is FIXTURES_TO_MARK
+        else _match_marks(source_values, rules)
+    )
+    for mark_name in marks:
         # Deduplication guard
         if item.get_closest_marker(mark_name):
             continue
@@ -2339,19 +2267,24 @@ FIXTURES_TO_MARK = {
     ],
 }
 
-_COMPILED_FIXTURES_TO_MARK: CompiledMarkRuleSet = _compile_mark_rules(FIXTURES_TO_MARK)
-_SINGLE_FIXTURE_MARKS_CACHE: Dict[str, ResolvedMarks] = {}
-_FIXTURESET_MARKS_CACHE: Dict[FrozenSet[str], ResolvedMarks] = {}
-
-_PATH_MARK_RULES: Tuple[PathMarkRule, ...] = (
-    PathMarkRule(Marks.unit.name, Marks.unit.mark),
-    PathMarkRule(Marks.integration.name, Marks.integration.mark),
-    PathMarkRule(Marks.stress.name, Marks.stress.mark),
-    PathMarkRule(Marks.hypothesis.name, Marks.hypothesis.mark),
-    PathMarkRule(Marks.nonreg.name, Marks.integration.mark),
-    PathMarkRule(Marks.version_store.name, Marks.version_store.mark),
-    PathMarkRule(Marks.toolbox.name, Marks.toolbox.mark),
+_PATH_MARKS = (
+    (Marks.unit.name, Marks.unit.mark),
+    (Marks.integration.name, Marks.integration.mark),
+    (Marks.stress.name, Marks.stress.mark),
+    (Marks.hypothesis.name, Marks.hypothesis.mark),
+    (Marks.nonreg.name, Marks.integration.mark),
+    (Marks.version_store.name, Marks.version_store.mark),
+    (Marks.toolbox.name, Marks.toolbox.mark),
 )
+
+
+@lru_cache(maxsize=None)
+def _path_marks(doc: Optional[str]) -> tuple:
+    if not doc:
+        return ()
+    doc_lower = doc.lower()
+    return tuple(mark for part_string, mark in _PATH_MARKS if part_string in doc_lower)
+
 
 ALL_FIXTURE_NAMES = set()
 
@@ -2365,8 +2298,6 @@ def pytest_collection_modifyitems(config, items):
         return
 
     start_time = time.time()
-    path_marks_cache = {}
-    seen_fixture_sets = set()
     for item in items:
         ## Add custom marks to test depending file path name of module to the test
         ## Electively this silently marks each test with its physical location in the repo
@@ -2374,23 +2305,12 @@ def pytest_collection_modifyitems(config, items):
         ##
         ## Example:
         ##   pytest -s --co -m "toolbox and storage"
-        doc = item.module.__file__
-        path_marks = path_marks_cache.get(doc)
-        if path_marks is None:
-            if doc:
-                doc_lower = doc.lower()
-                path_marks = tuple(rule.mark for rule in _PATH_MARK_RULES if rule.path_substring in doc_lower)
-            else:
-                path_marks = ()
-            path_marks_cache[doc] = path_marks
-        for mark_to_add in path_marks:
+        for mark_to_add in _path_marks(item.module.__file__):
             item.add_marker(mark_to_add)
 
         # --- Auto‑mark by fixtures ---
         fixtures = frozenset(item.fixturenames)
-        if fixtures not in seen_fixture_sets:
-            seen_fixture_sets.add(fixtures)
-            ALL_FIXTURE_NAMES.update(fixtures)
+        ALL_FIXTURE_NAMES.update(fixtures)
         apply_hybrid_marks(item, fixtures, FIXTURES_TO_MARK)
 
     get_logger().info(f"Extended marks applied for: {time.time() - start_time} sec.")
