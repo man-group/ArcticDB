@@ -7,6 +7,10 @@
  */
 
 #pragma once
+// Classic include guard required alongside #pragma once: CI runs clang-tidy directly on this header
+// while -include util/test/gtest_custom_formatters.hpp loads it a second time.
+#ifndef ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
+#define ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
 
 #include <gtest/gtest-printers.h>
 
@@ -53,3 +57,5 @@ ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::FailureType);
 #undef ARCTICDB_DECL_UNIVERSAL_PRINTER
 
 } // namespace testing::internal
+
+#endif // ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
