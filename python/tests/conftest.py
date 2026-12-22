@@ -349,10 +349,15 @@ def lmdb_shared_storage(tmp_path_factory) -> Generator[LmdbStorageFixture, None,
         yield f
 
 
+@pytest.fixture
+def lmdb_map_size() -> Optional[str]:
+    return "128MB"
+
+
 @pytest.fixture(scope="function")
-def lmdb_storage(tmp_path) -> Generator[LmdbStorageFixture, None, None]:
+def lmdb_storage(tmp_path, lmdb_map_size) -> Generator[LmdbStorageFixture, None, None]:
     check_local_storage_enabled()
-    with LmdbStorageFixture(tmp_path) as f:
+    with LmdbStorageFixture(tmp_path, map_size=lmdb_map_size) as f:
         yield f
 
 
@@ -965,11 +970,10 @@ def basic_arctic_client(request, encoding_version) -> Arctic:
 
 
 @pytest.fixture
-def arctic_client_lmdb_map_size_100gb(lmdb_storage) -> Arctic:
-    storage_fixture: LmdbStorageFixture = lmdb_storage
-    storage_fixture.arctic_uri = storage_fixture.arctic_uri + "?map_size=100GB"
-    ac = storage_fixture.create_arctic(encoding_version=EncodingVersion.V2)
-    return ac
+def arctic_client_lmdb_map_size_100gb(tmp_path_factory) -> Generator[Arctic, None, None]:
+    check_local_storage_enabled()
+    with LmdbStorageFixture(tmp_path_factory.mktemp("lmdb_100gb"), map_size="100GB") as storage_fixture:
+        yield storage_fixture.create_arctic(encoding_version=EncodingVersion.V2)
 
 
 @pytest.fixture
