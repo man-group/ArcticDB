@@ -204,7 +204,11 @@ def test_rejects_non_linux_or_foreign_arch_runs_on(tmp_path, label):
         "x2gd.xlarge",
         "im4gn.xlarge",
         "is4gen.xlarge",
+        "i4g.xlarge",
         "i8g.xlarge",
+        "i8ge.xlarge",
+        "x8g.4xlarge",
+        "hpc7g.4xlarge",
     ],
 )
 def test_rejects_arm_graviton_instance_types(tmp_path, instance_type):
@@ -228,8 +232,11 @@ def test_rejects_arm_graviton_instance_types(tmp_path, instance_type):
         "g4dn.xlarge",
         "m6i.2xlarge",
         "m7i.xlarge",
+        "m7i-flex.large",
         "c6i.xlarge",
         "r6i.xlarge",
+        "x2iedn.xlarge",
+        "hpc7a.48xlarge",
     ],
 )
 def test_accepts_x86_instance_types(tmp_path, instance_type):

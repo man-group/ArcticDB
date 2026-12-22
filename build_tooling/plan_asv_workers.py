@@ -36,7 +36,7 @@ EC2_FIELDS = {"instance_type", "market_type"}
 MAX_MATRIX_JOBS = 256
 DISALLOWED_OS_TOKENS = {"windows", "macos"}
 FOREIGN_ARCH_TOKENS = {"arm", "arm64", "aarch64"}
-ARM_INSTANCE_PATTERN = re.compile(r"^(?:a1|t4g|[cmr][6-9]g[dn]*|g5g|x2gd|im4gn|is4gen|i8g)\.")
+ARM_INSTANCE_PATTERN = re.compile(r"^(?:a1|[a-z]+\d+g[a-z-]*)\.")
 
 
 class PlanError(Exception):
