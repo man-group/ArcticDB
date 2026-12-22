@@ -10,6 +10,7 @@ on:
       instance_type:    {default: 'c7i.4xlarge', type: string, description: "EC2 instance type for the wheel builder runner"}
       market_type:      {default: 'spot', type: string, description: "'spot' or '' for on-demand EC2 instances"}
       wheel_artifact:   {default: 'wheel-cp311-manylinux_x86_64', type: string, description: "Artifact name for the uploaded wheel"}
+      image_id:         {default: '', type: string, description: "Optional custom AMI ID for the wheel builder runner; empty uses ec2_runner_jobs default"}
       runner_home_dir:  {default: '', type: string, description: "Optional pre-installed GitHub runner directory on a custom AMI"}
 
 env:
@@ -42,6 +43,7 @@ jobs:
     secrets: inherit
     with:
       job_type: start
+      image-id: ${{ inputs.image_id }}
       instance-type: ${{ inputs.instance_type }}
       market-type: ${{ inputs.market_type }}
       runner-home-dir: ${{ inputs.runner_home_dir }}
@@ -135,6 +137,10 @@ jobs:
           IMAGE: ${{ inputs.manylinux_image }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Using pre-baked manylinux image: $IMAGE"
+            exit 0
+          fi
           docker login ghcr.io -u token -p "$GHCR_TOKEN"
           docker pull "$IMAGE"
 

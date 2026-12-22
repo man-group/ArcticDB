@@ -33,10 +33,17 @@ jobs:
           aws-secret-access-key: "${{ secrets.AWS_S3_SECRET_KEY }}"
           aws-region: "eu-west-1"
       - name: Validate runner inputs
+        id: validate
         env:
+          DEFAULT_AMI: ami-0936679d3002e5be3
+          IMAGE_ID: ${{ inputs.image-id }}
           MARKET_TYPE: ${{ inputs.market-type }}
           RUNNER_HOME_DIR: ${{ inputs.runner-home-dir }}
         run: |
+          if [ -n "$IMAGE_ID" ] && ! [[ "$IMAGE_ID" =~ ^ami-[0-9a-f]{8,17}$ ]]; then
+            echo "::error::Invalid image-id; expected '' or an AMI ID matching ^ami-[0-9a-f]{8,17}$."
+            exit 1
+          fi
           case "$MARKET_TYPE" in
             ""|spot) ;;
             *)
@@ -44,12 +51,20 @@ jobs:
               exit 1
               ;;
           esac
-          safe_path_re='^/[A-Za-z0-9/_.-]+$'
+          effective_ami="${IMAGE_ID:-$DEFAULT_AMI}"
+          safe_path_re='^(/[A-Za-z0-9_.-]+)+$'
           if [ -n "$RUNNER_HOME_DIR" ]; then
-            if ! [[ "$RUNNER_HOME_DIR" =~ $safe_path_re ]] || [[ "$RUNNER_HOME_DIR" == *..* ]]; then
-              echo "::error::Invalid runner-home-dir; expected '' or an absolute path matching ${safe_path_re} without '..'."
+            if ! [[ "$RUNNER_HOME_DIR" =~ $safe_path_re ]] || [[ "$RUNNER_HOME_DIR" == *..* ]] || [[ "$RUNNER_HOME_DIR" == */. ]] || [[ "$RUNNER_HOME_DIR" == */./* ]] || [ "$RUNNER_HOME_DIR" = "/actions-runner" ]; then
+              echo "::error::Invalid runner-home-dir; expected '' or a normalized absolute path without '.'/'..' segments and not '/actions-runner'."
               exit 1
             fi
+            if [ "$effective_ami" = "$DEFAULT_AMI" ]; then
+              echo "::error::runner-home-dir requires a custom AMI; default AMI ${DEFAULT_AMI} has no pre-installed runner."
+              exit 1
+            fi
+          fi
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'effective_ami=%s\n' "$effective_ami" >> "$GITHUB_OUTPUT"
           fi
       - name: Start EC2 runner
         id: start-ec2-runner
@@ -57,7 +72,7 @@ jobs:
         with:
           mode: start
           github-token: ${{ secrets.ARCTICDB_TEST_PAT }}
-          ec2-image-id: ${{ inputs.image-id }}
+          ec2-image-id: ${{ steps.validate.outputs.effective_ami }}
           ec2-instance-type: ${{ inputs.instance-type }}
           # ec2-github-runner's market-type validation is dead code; callers verify lifecycle via IMDS.
           market-type: ${{ inputs.market-type }}

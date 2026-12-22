@@ -1,0 +1,110 @@
+# Manual workflow to bake a fresh pre-warmed EC2 runner AMI with the latest
+# GitHub actions-runner at /opt/actions-runner and pre-pulled benchmark Docker images.
+name: Bake benchmark runner AMI
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_ami:
+        description: Base EC2 AMI ID in eu-west-1
+        type: string
+        default: ami-0936679d3002e5be3
+      runner_version:
+        description: Optional GitHub actions-runner version (empty fetches latest release)
+        type: string
+        default: ''
+      dev_image_tag:
+        description: Tag for ghcr.io/man-group/arcticdb-dev to pre-pull
+        type: string
+        default: latest
+      cibuildwheel_ver:
+        description: cibuildwheel version whose manylinux image to pre-pull
+        type: string
+        default: '3.1.4'
+      instance_type:
+        description: Temporary EC2 instance type used while baking the AMI
+        type: string
+        default: c7i.xlarge
+
+permissions:
+  contents: read
+
+jobs:
+  cibw_docker_image:
+    name: Resolve manylinux image tag
+    uses: ./.github/workflows/cibw_docker_image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      cibuildwheel_ver: ${{ inputs.cibuildwheel_ver }}
+      force_update: false
+
+  bake:
+    name: Bake pre-warmed benchmark AMI
+    needs: [cibw_docker_image]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout baker script
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: build_tooling
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_S3_ACCESS_KEY }}
+          aws-secret-access-key: ${{ secrets.AWS_S3_SECRET_KEY }}
+          aws-region: eu-west-1
+
+      - name: Bake AMI
+        id: bake
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_AMI: ${{ inputs.base_ami }}
+          RUNNER_VERSION: ${{ inputs.runner_version }}
+          DEV_IMAGE: ghcr.io/man-group/arcticdb-dev:${{ inputs.dev_image_tag }}
+          MANYLINUX_IMAGE: ${{ needs.cibw_docker_image.outputs.tag }}
+          INSTANCE_TYPE: ${{ inputs.instance_type }}
+        run: |
+          args=(
+            --region eu-west-1
+            --base-ami "$BASE_AMI"
+            --instance-type "$INSTANCE_TYPE"
+            --runner-home-dir /opt/actions-runner
+            --dev-image "$DEV_IMAGE"
+            --manylinux-image "$MANYLINUX_IMAGE"
+            --out-file "$GITHUB_OUTPUT"
+          )
+          if [ -n "$RUNNER_VERSION" ]; then
+            args+=(--runner-version "$RUNNER_VERSION")
+          fi
+          bash build_tooling/bake_benchmark_ami.sh "${args[@]}"
+
+      - name: Print rollout instructions
+        env:
+          AMI_ID: ${{ steps.bake.outputs.ami_id }}
+          AMI_NAME: ${{ steps.bake.outputs.ami_name }}
+          RUNNER_VERSION: ${{ steps.bake.outputs.runner_version }}
+          RUNNER_HOME_DIR: ${{ steps.bake.outputs.runner_home_dir }}
+        run: |
+          {
+            echo "### Pre-baked Benchmark Runner AMI"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| **AMI ID** | \`${AMI_ID}\` |"
+            echo "| **Name** | \`${AMI_NAME}\` |"
+            echo "| **actions-runner** | \`v${RUNNER_VERSION}\` at \`${RUNNER_HOME_DIR}\` |"
+            echo ""
+            echo "Test via \`workflow_dispatch\` on \`analysis_workflow.yml\` with \`ami_id=${AMI_ID}\` and \`runner_home_dir=${RUNNER_HOME_DIR}\`, then enable repo-wide:"
+            echo '```bash'
+            echo "gh variable set BENCHMARK_AMI_ID --body \"${AMI_ID}\""
+            echo "gh variable set BENCHMARK_RUNNER_HOME_DIR --body \"${RUNNER_HOME_DIR}\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

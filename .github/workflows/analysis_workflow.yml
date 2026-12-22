@@ -26,6 +26,14 @@ on:
         description: Run C++ tests with sanitizers enabled
         type: boolean
         default: false
+      ami_id:
+        description: Optional EC2 AMI ID override for benchmark wheel builder and workers (defaults to vars.BENCHMARK_AMI_ID)
+        type: string
+        default: ''
+      runner_home_dir:
+        description: Optional pre-installed GitHub runner directory on the AMI (e.g. /opt/actions-runner; defaults to vars.BENCHMARK_RUNNER_HOME_DIR)
+        type: string
+        default: ''
   
 
   # Run on push to master, just against LMDB backend. This is so that PR builds have recent master benchmark results
@@ -157,6 +165,8 @@ jobs:
       manylinux_image: ${{ needs.cibw_docker_image.outputs.tag }}
       cibuildwheel_ver: ${{ needs.cibw_docker_image.outputs.cibuildwheel_ver }}
       wheel_artifact: wheel-cp311-manylinux_x86_64
+      image_id: ${{ inputs.ami_id || vars.BENCHMARK_AMI_ID || '' }}
+      runner_home_dir: ${{ inputs.ami_id == '' && (inputs.runner_home_dir || vars.BENCHMARK_RUNNER_HOME_DIR || '') || inputs.runner_home_dir }}
 
   wait_for_worker_launch:
     name: Wait for worker launch window
@@ -179,16 +189,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WHEEL_BUILD_JOB_NAME: Build cp311 benchmark wheel
-          TARGET_STEP: Restore vcpkg installed tree
-          POST_STEP_DELAY: "0"
+          EFFECTIVE_RUNNER_HOME_DIR: ${{ inputs.ami_id == '' && (inputs.runner_home_dir || vars.BENCHMARK_RUNNER_HOME_DIR || '') || inputs.runner_home_dir }}
         run: |
+          if [ -n "$EFFECTIVE_RUNNER_HOME_DIR" ]; then
+            target_step="Build wheel"
+            post_step_delay="30"
+          else
+            target_step="Restore vcpkg installed tree"
+            post_step_delay="0"
+          fi
           python3 build_tooling/wait_for_artifact.py \
             --repo "$GITHUB_REPOSITORY" \
             --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --job-name "$WHEEL_BUILD_JOB_NAME" \
-            --wait-for-step "$TARGET_STEP" \
-            --post-step-delay "$POST_STEP_DELAY" \
+            --wait-for-step "$target_step" \
+            --post-step-delay "$post_step_delay" \
             --poll-interval 10 \
             --timeout 2580
 
@@ -219,6 +235,8 @@ jobs:
       wait_for_wheel: true
       wheel_build_job_name: "Build cp311 benchmark wheel"
       bucket: ${{ needs.plan_benchmarks.outputs.bucket }}
+      image_id: ${{ inputs.ami_id || vars.BENCHMARK_AMI_ID || '' }}
+      runner_home_dir: ${{ inputs.ami_id == '' && (inputs.runner_home_dir || vars.BENCHMARK_RUNNER_HOME_DIR || '') || inputs.runner_home_dir }}
 
   collect_benchmark_results:
     name: Collect benchmark results

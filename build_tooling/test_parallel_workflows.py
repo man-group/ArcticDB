@@ -6,7 +6,10 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import os
 import re
+import shlex
+import signal
 import subprocess
 from pathlib import Path
 
@@ -77,7 +80,13 @@ def _step_by_id(job: dict, step_id: str) -> dict:
 
 
 def test_workflows_parse_cleanly():
-    for name in ("analysis_workflow.yml", "benchmark_worker.yml", "benchmark_wheel_builder.yml", "ec2_runner_jobs.yml"):
+    for name in (
+        "analysis_workflow.yml",
+        "bake_benchmark_ami.yml",
+        "benchmark_worker.yml",
+        "benchmark_wheel_builder.yml",
+        "ec2_runner_jobs.yml",
+    ):
         _load_yaml(WORKFLOWS / name)
 
 
@@ -154,10 +163,15 @@ def test_wait_for_worker_launch_gate_matches_wheel_builder_steps():
     wait_step = _step_by_name(gate, "Wait for wheel build launch window")
     assert wait_step["env"]["WHEEL_BUILD_JOB_NAME"] == builder["jobs"]["build"]["name"]
     builder_step_names = {s.get("name") for s in _job_steps(builder["jobs"]["build"])}
-    assert wait_step["env"]["TARGET_STEP"] in builder_step_names
-    assert "--wait-for-step" in wait_step["run"]
-    assert "--post-step-delay" in wait_step["run"]
-    assert "--poll-interval 10" in wait_step["run"]
+    assert "BENCHMARK_RUNNER_HOME_DIR" in str(wait_step["env"]["EFFECTIVE_RUNNER_HOME_DIR"])
+    assert "inputs.ami_id == ''" in str(wait_step["env"]["EFFECTIVE_RUNNER_HOME_DIR"])
+    wait_run = wait_step["run"]
+    for expected_step in ("Build wheel", "Restore vcpkg installed tree"):
+        assert f'"{expected_step}"' in wait_run
+        assert expected_step in builder_step_names
+    assert "--wait-for-step" in wait_run
+    assert "--post-step-delay" in wait_run
+    assert "--poll-interval 10" in wait_run
 
 
 def test_benchmark_workers_input_contract():
@@ -184,13 +198,20 @@ def test_ec2_runner_input_contracts():
     assert start_outputs["ec2-instance-id"] == "${{ steps.start-ec2-runner.outputs.ec2-instance-id }}"
     start_step = _step_by_id(start_job, "start-ec2-runner")
     assert start_step["with"]["runner-home-dir"] == "${{ inputs.runner-home-dir }}"
+    assert start_step["with"]["ec2-image-id"] == "${{ steps.validate.outputs.effective_ami }}"
 
     validate_step = _step_by_name(start_job, "Validate runner inputs")
+    assert validate_step["id"] == "validate"
+    assert validate_step["env"]["DEFAULT_AMI"] == "ami-0936679d3002e5be3"
+    assert validate_step["env"]["IMAGE_ID"] == "${{ inputs.image-id }}"
     assert validate_step["env"]["RUNNER_HOME_DIR"] == "${{ inputs.runner-home-dir }}"
     validate_run = validate_step["run"]
-    assert "^/[A-Za-z0-9/_.-]+$" in validate_run
+    assert "^ami-[0-9a-f]{8,17}$" in validate_run
+    assert "^(/[A-Za-z0-9_.-]+)+$" in validate_run
     assert "*..*" in validate_run
+    assert "/actions-runner" in validate_run
     assert "::error::" in validate_run
+    assert "${IMAGE_ID}" not in validate_run
     assert "${RUNNER_HOME_DIR}" not in validate_run
     assert "${MARKET_TYPE}" not in validate_run
     assert "exit 1" in validate_run
@@ -207,28 +228,49 @@ def test_ec2_runner_input_contracts():
 
 
 @pytest.mark.parametrize(
-    ("runner_home_dir", "expected_rc"),
+    ("image_id", "runner_home_dir", "expected_rc", "expected_ami"),
     [
-        ("", 0),
-        ("/opt/actions-runner", 0),
-        ("relative/path", 1),
-        ("-leading-dash", 1),
-        ("/opt/../etc", 1),
-        ("/opt/runner\n::warning::injected", 1),
+        ("", "", 0, "ami-0936679d3002e5be3"),
+        ("ami-0123456789abcdef0", "", 0, "ami-0123456789abcdef0"),
+        ("ami-0123456789abcdef0", "/opt/actions-runner", 0, "ami-0123456789abcdef0"),
+        ("", "/opt/actions-runner", 1, None),
+        ("ami-0936679d3002e5be3", "/opt/actions-runner", 1, None),
+        ("not-an-ami", "", 1, None),
+        ("ami-0123456789abcdef0", "/", 1, None),
+        ("ami-0123456789abcdef0", "/.", 1, None),
+        ("ami-0123456789abcdef0", "/opt/.", 1, None),
+        ("ami-0123456789abcdef0", "/opt/./runner", 1, None),
+        ("ami-0123456789abcdef0", "/opt//runner", 1, None),
+        ("ami-0123456789abcdef0", "/actions-runner", 1, None),
+        ("ami-0123456789abcdef0", "/actions-runner/", 1, None),
+        ("ami-0123456789abcdef0", "relative/path", 1, None),
+        ("ami-0123456789abcdef0", "-leading-dash", 1, None),
+        ("ami-0123456789abcdef0", "/opt/../etc", 1, None),
+        ("ami-0123456789abcdef0", "/opt/runner\n::warning::injected", 1, None),
     ],
 )
-def test_ec2_runner_home_dir_validation(runner_home_dir, expected_rc):
+def test_ec2_runner_home_dir_validation(tmp_path, image_id, runner_home_dir, expected_rc, expected_ami):
     ec2 = _load_yaml(WORKFLOWS / "ec2_runner_jobs.yml")
     validate_run = _step_by_name(ec2["jobs"]["start-runner"], "Validate runner inputs")["run"]
+    gh_output = tmp_path / "github_output"
+    gh_output.write_text("", encoding="utf-8")
     result = subprocess.run(
         ["bash", "-e", "-c", validate_run],
-        env={"MARKET_TYPE": "spot", "RUNNER_HOME_DIR": runner_home_dir},
+        env={
+            "DEFAULT_AMI": "ami-0936679d3002e5be3",
+            "IMAGE_ID": image_id,
+            "MARKET_TYPE": "spot",
+            "RUNNER_HOME_DIR": runner_home_dir,
+            "GITHUB_OUTPUT": str(gh_output),
+        },
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == expected_rc
     assert "injected" not in result.stdout + result.stderr
+    if expected_ami is not None:
+        assert gh_output.read_text(encoding="utf-8").strip() == f"effective_ami={expected_ami}"
 
 
 def test_benchmark_worker_lifecycle_jobs():
@@ -386,6 +428,7 @@ def test_benchmark_wheel_builder_contracts():
     assert inputs["instance_type"]["default"] == "c7i.4xlarge"
     assert inputs["market_type"]["default"] == "spot"
     assert inputs["wheel_artifact"]["default"] == "wheel-cp311-manylinux_x86_64"
+    assert inputs["image_id"]["default"] == ""
     assert inputs["runner_home_dir"]["default"] == ""
 
     wheel_env = builder["env"]
@@ -402,6 +445,7 @@ def test_benchmark_wheel_builder_contracts():
     jobs = builder["jobs"]
     assert set(jobs) == {"start", "build", "stop"}
     assert jobs["start"]["uses"] == "./.github/workflows/ec2_runner_jobs.yml"
+    assert jobs["start"]["with"]["image-id"] == "${{ inputs.image_id }}"
     assert jobs["start"]["with"]["runner-home-dir"] == "${{ inputs.runner_home_dir }}"
 
     build_job = jobs["build"]
@@ -455,6 +499,9 @@ def test_benchmark_wheel_builder_contracts():
     assert "X_VCPKG_ASSET_SOURCES" in env_run
     assert "mem_mb / 5000" in env_run
     assert "mem_gb / 4" not in env_run
+
+    pull_step = _step_by_name(build_job, "Pull cibuildwheel manylinux image")
+    assert 'docker image inspect "$IMAGE"' in pull_step["run"]
 
     setup_uv = _step_by_name(build_job, "Setup uv")
     assert setup_uv["uses"] == "astral-sh/setup-uv@v5"
@@ -565,11 +612,158 @@ def test_no_curl_pipe_sh_in_benchmark_workflows():
     for name in (
         "benchmark_worker.yml",
         "benchmark_wheel_builder.yml",
+        "bake_benchmark_ami.yml",
         "ec2_runner_jobs.yml",
         "analysis_workflow.yml",
     ):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert not curl_pipe_sh.search(text), f"found unsafe curl | sh in {name}"
+    baker_script = (REPO_ROOT / "build_tooling" / "bake_benchmark_ami.sh").read_text(encoding="utf-8")
+    assert not curl_pipe_sh.search(baker_script), "found unsafe curl | sh in bake_benchmark_ami.sh"
+
+
+def test_prebaked_ami_workflow_wiring():
+    analysis = _load_yaml(WORKFLOWS / "analysis_workflow.yml")
+    for job_name in ("build_benchmark_wheel", "benchmark_workers"):
+        passed = analysis["jobs"][job_name]["with"]
+        assert "BENCHMARK_AMI_ID" in str(passed["image_id"])
+        assert "inputs.ami_id" in str(passed["image_id"])
+        runner_expr = str(passed["runner_home_dir"])
+        assert "BENCHMARK_RUNNER_HOME_DIR" in runner_expr
+        assert "inputs.ami_id == ''" in runner_expr
+        assert "inputs.runner_home_dir" in runner_expr
+
+    worker = _load_yaml(WORKFLOWS / "benchmark_worker.yml")
+    worker_start = worker["jobs"]["start"]["with"]
+    assert worker_start["image-id"] == "${{ inputs.image_id }}"
+    assert worker_start["runner-home-dir"] == "${{ inputs.runner_home_dir }}"
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "expected_err"),
+    [
+        (["--base-ami", "not-an-ami"], "Invalid --base-ami"),
+        (["--runner-home-dir", "/actions-runner"], "Invalid --runner-home-dir"),
+        (["--runner-home-dir", "/actions-runner/"], "Invalid --runner-home-dir"),
+        (["--runner-home-dir", "/"], "Invalid --runner-home-dir"),
+        (["--runner-home-dir", "/."], "Invalid --runner-home-dir"),
+        (["--runner-home-dir", "/opt/."], "Invalid --runner-home-dir"),
+        (["--runner-home-dir", "/opt/./runner"], "Invalid --runner-home-dir"),
+        (["--runner-home-dir", "/opt//runner"], "Invalid --runner-home-dir"),
+        (["--volume-type", "invalid"], "Invalid --volume-type"),
+        (["--base-ami"], "requires a value"),
+    ],
+)
+def test_bake_benchmark_ami_cli_validation(cli_args, expected_err):
+    baker_script = REPO_ROOT / "build_tooling" / "bake_benchmark_ami.sh"
+    assert subprocess.run(["bash", "-n", str(baker_script)], check=False).returncode == 0
+    result = subprocess.run(["bash", str(baker_script), *cli_args], capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    assert expected_err in result.stderr
+
+
+def _install_baker_stubs(tmp_path: Path, *, state: str, console: str, root_dev: str = "/dev/xvda") -> tuple[Path, Path]:
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    aws_log = tmp_path / "aws.log"
+    curl_stub = stub_dir / "curl"
+    curl_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf \'{"tag_name":"v2.339.1","body":"<!-- BEGIN SHA linux-x64 -->'
+        + ("a" * 64)
+        + "<!-- END SHA linux-x64 -->\"}'\n",
+        encoding="utf-8",
+    )
+    curl_stub.chmod(0o755)
+    aws_stub = stub_dir / "aws"
+    aws_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> {shlex.quote(str(aws_log))}\n'
+        'case "$*" in\n'
+        f'  *"describe-images"*) echo {shlex.quote(root_dev)} ;;\n'
+        '  *"run-instances"*) echo "i-0123456789abcdef0" ;;\n'
+        f'  *"describe-instances"*) echo {shlex.quote(state)} ;;\n'
+        f'  *"get-console-output"*) printf "%s\\n" {shlex.quote(console)} ;;\n'
+        '  *"create-image"*) echo "ami-0fedcba9876543210" ;;\n'
+        '  *"wait image-available"*|*"terminate-instances"*) exit 0 ;;\n'
+        '  *) echo "unexpected aws call: $*" >&2; exit 1 ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    aws_stub.chmod(0o755)
+    return stub_dir, aws_log
+
+
+@pytest.mark.parametrize(
+    ("state", "console", "expect_ok", "expect_create_image"),
+    [
+        ("stopped", "ARCTICDB_AMI_BAKE_COMPLETE runner=2.339.1", True, True),
+        ("stopped", "ARCTICDB_AMI_BAKE_FAILED line=210", False, False),
+        ("stopped", "", False, False),
+        ("terminated", "", False, False),
+    ],
+)
+def test_bake_benchmark_ami_runtime_paths(tmp_path, state, console, expect_ok, expect_create_image):
+    stub_dir, aws_log = _install_baker_stubs(tmp_path, state=state, console=console)
+    out_file = tmp_path / "out.txt"
+    env = {
+        **os.environ,
+        "PATH": f"{stub_dir}:{os.environ.get('PATH', '')}",
+        "BAKE_POLL_INTERVAL_SECONDS": "0",
+        "BAKE_CONSOLE_RETRY_INTERVAL_SECONDS": "0",
+    }
+    res = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_tooling" / "bake_benchmark_ami.sh"), "--out-file", str(out_file)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    log_text = aws_log.read_text(encoding="utf-8")
+    assert (res.returncode == 0) is expect_ok
+    assert ("create-image" in log_text) is expect_create_image
+    assert "terminate-instances" in log_text
+    assert '"/dev/xvda"' in log_text
+    if expect_ok:
+        out_text = out_file.read_text(encoding="utf-8")
+        assert "ami_id=ami-0fedcba9876543210" in out_text
+        assert "runner_version=2.339.1" in out_text
+
+
+def test_bake_benchmark_ami_terminates_instance_on_sigterm(tmp_path):
+    stub_dir, aws_log = _install_baker_stubs(tmp_path, state="running", console="")
+    env = {
+        **os.environ,
+        "PATH": f"{stub_dir}:{os.environ.get('PATH', '')}",
+        "BAKE_POLL_INTERVAL_SECONDS": "30",
+    }
+    proc = subprocess.Popen(
+        ["bash", str(REPO_ROOT / "build_tooling" / "bake_benchmark_ami.sh")],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        launched = False
+        for line in proc.stdout:
+            if "Launched bake instance:" in line:
+                launched = True
+                break
+        assert launched
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=2)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+    assert proc.returncode != 0
+    assert "terminate-instances" in aws_log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

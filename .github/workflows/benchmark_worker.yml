@@ -17,6 +17,8 @@ on:
       wait_for_wheel: {required: false, type: boolean, default: false, description: "Poll for wheel_artifact from the current workflow run instead of downloading immediately"}
       wheel_build_job_name: {required: false, type: string, default: 'Build cp311 benchmark wheel', description: "Exact job name (or ' / <name>' reusable workflow suffix) monitored for fail-fast"}
       bucket:         {required: false, type: string, default: '', description: "Shared S3 bucket for REAL/ALL storage runs"}
+      image_id:       {required: false, type: string, default: '', description: "Optional custom AMI ID for EC2 workers; empty uses ec2_runner_jobs default"}
+      runner_home_dir: {required: false, type: string, default: '', description: "Optional pre-installed GitHub runner directory on a custom AMI"}
 
 jobs:
   start:
@@ -26,8 +28,10 @@ jobs:
     secrets: inherit
     with:
       job_type: start
+      image-id: ${{ inputs.image_id }}
       instance-type: ${{ inputs.instance_type }}
       market-type: ${{ inputs.market_type }}
+      runner-home-dir: ${{ inputs.runner_home_dir }}
 
   bench:
     name: bench ${{ inputs.worker }}
