@@ -9,7 +9,7 @@ As of the Change Date specified in that file, in accordance with the Business So
 import enum
 import faulthandler
 import sys
-from typing import Callable, Generator, Iterable, Union
+from typing import Callable, Generator, Iterable, Optional, Union
 from arcticdb.util.logger import get_logger
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.version_store.library import Library
@@ -26,7 +26,7 @@ import requests
 import uuid
 import multiprocessing
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from tempfile import mkdtemp
 
 from arcticdb import LibraryOptions
@@ -1130,11 +1130,6 @@ def mock_s3_store_with_error_simulation(mock_s3_store_with_error_simulation_fact
 
 
 @pytest.fixture
-def mock_s3_store_with_mock_storage_exception(s3_store_factory_mock_storage_exception) -> NativeVersionStore:
-    return s3_store_factory_mock_storage_exception()
-
-
-@pytest.fixture
 def nfs_backed_s3_version_store_v1(nfs_backed_s3_store_factory) -> NativeVersionStore:
     return nfs_backed_s3_store_factory(dynamic_strings=True)
 
@@ -2095,6 +2090,27 @@ class Marks:
         return [v for k, v in cls.__dict__.items() if isinstance(v, Mark)]
 
 
+def _pattern_matches(pattern, values) -> bool:
+    if isinstance(pattern, str):
+        p_lower = pattern.lower()
+        return any(p_lower in v_lower for _, v_lower in values)
+    return any(pattern.search(v) for v, _ in values)
+
+
+def _match_marks(source_values: Iterable[str], rules: dict) -> tuple:
+    values = [(v, v.lower()) for v in source_values]
+    return tuple(
+        mark_name
+        for mark_name, patterns in rules.items()
+        if any(_pattern_matches(pattern, values) for pattern in patterns)
+    )
+
+
+@lru_cache(maxsize=None)
+def _fixture_marks(fixture_set: frozenset) -> tuple:
+    return _match_marks(fixture_set, FIXTURES_TO_MARK)
+
+
 def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     """
     Apply marks to pytest item if any of the source_values matches a rule.
@@ -2103,26 +2119,16 @@ def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     :param source_values: values to search in (e.g., [item.name], item.fixturenames, [item.fspath])
     :param rules: dict of mark_name -> list[str | regex]
     """
-    for mark_name, patterns in rules.items():
+    marks = (
+        _fixture_marks(source_values if isinstance(source_values, frozenset) else frozenset(source_values))
+        if rules is FIXTURES_TO_MARK
+        else _match_marks(source_values, rules)
+    )
+    for mark_name in marks:
         # Deduplication guard
         if item.get_closest_marker(mark_name):
             continue
-
-        marked = False
-        for pattern in patterns:
-            if marked:
-                break
-            for value in source_values:
-                value_lower = value.lower()
-                if isinstance(pattern, str):
-                    if pattern.lower() in value_lower:
-                        item.add_marker(mark_name)
-                        marked = True
-                        break
-                elif pattern.search(value):
-                    item.add_marker(mark_name)
-                    marked = True
-                    break
+        item.add_marker(mark_name)
 
 
 # Define how fixtures map to marks
@@ -2261,6 +2267,25 @@ FIXTURES_TO_MARK = {
     ],
 }
 
+_PATH_MARKS = (
+    (Marks.unit.name, Marks.unit.mark),
+    (Marks.integration.name, Marks.integration.mark),
+    (Marks.stress.name, Marks.stress.mark),
+    (Marks.hypothesis.name, Marks.hypothesis.mark),
+    (Marks.nonreg.name, Marks.integration.mark),
+    (Marks.version_store.name, Marks.version_store.mark),
+    (Marks.toolbox.name, Marks.toolbox.mark),
+)
+
+
+@lru_cache(maxsize=None)
+def _path_marks(doc: Optional[str]) -> tuple:
+    if not doc:
+        return ()
+    doc_lower = doc.lower()
+    return tuple(mark for part_string, mark in _PATH_MARKS if part_string in doc_lower)
+
+
 ALL_FIXTURE_NAMES = set()
 
 
@@ -2268,15 +2293,6 @@ def pytest_collection_modifyitems(config, items):
     """This hook is useful for filtering in out tests and modifying tests
     as soon as pytest collects them before execution
     """
-
-    def evaluate_item(item, part_string: str, mark_to_add: Mark):
-        """Evaluate item(test) if its module path contains certain string
-        If there it will mark the test with specified mark
-        """
-        doc = item.module.__file__
-        if doc and part_string in doc.lower():
-            item.add_marker(mark_to_add)
-
     # Apply this process only when asked for
     if not EXTENDED_MARKS:
         return
@@ -2289,16 +2305,11 @@ def pytest_collection_modifyitems(config, items):
         ##
         ## Example:
         ##   pytest -s --co -m "toolbox and storage"
-        evaluate_item(item, Marks.unit.name, Marks.unit.mark)
-        evaluate_item(item, Marks.integration.name, Marks.integration.mark)
-        evaluate_item(item, Marks.stress.name, Marks.stress.mark)
-        evaluate_item(item, Marks.hypothesis.name, Marks.hypothesis.mark)
-        evaluate_item(item, Marks.nonreg.name, Marks.integration.mark)
-        evaluate_item(item, Marks.version_store.name, Marks.version_store.mark)
-        evaluate_item(item, Marks.toolbox.name, Marks.toolbox.mark)
+        for mark_to_add in _path_marks(item.module.__file__):
+            item.add_marker(mark_to_add)
 
         # --- Auto‑mark by fixtures ---
-        fixtures = set(item.fixturenames)
+        fixtures = frozenset(item.fixturenames)
         ALL_FIXTURE_NAMES.update(fixtures)
         apply_hybrid_marks(item, fixtures, FIXTURES_TO_MARK)
 
