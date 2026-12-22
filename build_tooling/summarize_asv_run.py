@@ -45,6 +45,19 @@ def write_summary(text: str):
         print(text, end="")
 
 
+def _is_worker_dir(entry: Path) -> bool:
+    if entry.name.startswith("wheel-"):
+        return False
+    return entry.name.startswith(_ARTIFACT_PREFIX) or bool(_COMMIT_SUFFIX_RE.search(entry.name))
+
+
+def _matches_commit_suffix(name: str, shortened_hash: str | None) -> bool:
+    if shortened_hash is None:
+        return True
+    match = _COMMIT_SUFFIX_RE.search(name)
+    return match is None or match.group(0)[1:] == shortened_hash
+
+
 def _resolve_dir_artifact(entry: Path) -> tuple[str, Path]:
     result_files = [p for p in sorted(entry.rglob("*.json")) if p.name not in _IGNORED_JSON_NAMES]
     if len(result_files) != 1:
@@ -54,12 +67,14 @@ def _resolve_dir_artifact(entry: Path) -> tuple[str, Path]:
     return entry.name, result_files[0]
 
 
-def _resolve_artifact_entry(entry: Path) -> tuple[str, Path] | None:
-    if entry.name.startswith("wheel-"):
-        return None
+def _resolve_artifact_entry(entry: Path, shortened_hash: str | None = None) -> tuple[str, Path] | None:
     if entry.is_dir():
+        if not _is_worker_dir(entry) or not _matches_commit_suffix(entry.name, shortened_hash):
+            return None
         return _resolve_dir_artifact(entry)
     if entry.is_file() and entry.suffix == ".json" and entry.name not in _IGNORED_JSON_NAMES:
+        if not _matches_commit_suffix(entry.stem, shortened_hash):
+            return None
         return entry.stem, entry
     return None
 
@@ -73,12 +88,12 @@ def _load_artifact_json(result_path: Path) -> dict:
     return data
 
 
-def _iter_worker_artifacts(artifacts_dir: str | Path):
+def _iter_worker_artifacts(artifacts_dir: str | Path, shortened_hash: str | None = None):
     root = Path(artifacts_dir)
     if not root.is_dir():
         raise ValueError(f"Artifacts directory does not exist: {root}")
     for entry in sorted(root.iterdir()):
-        resolved = _resolve_artifact_entry(entry)
+        resolved = _resolve_artifact_entry(entry, shortened_hash=shortened_hash)
         if resolved is None:
             continue
         artifact_name, result_path = resolved
@@ -91,15 +106,30 @@ def discover_worker_artifacts(artifacts_dir: str | Path) -> list[WorkerArtifact]
     return [artifact for artifact, _ in _iter_worker_artifacts(artifacts_dir)]
 
 
-def _discover_artifacts_for_commit(artifacts_dir: str | Path, shortened_hash: str) -> dict[str, dict]:
-    matched = {}
-    for artifact, data in _iter_worker_artifacts(artifacts_dir):
-        if artifact.commit_hash[:8] != shortened_hash:
+def group_worker_artifacts(
+    artifacts_dir: str | Path,
+    shortened_hash: str | None = None,
+) -> dict[str, list[tuple[WorkerArtifact, dict]]]:
+    grouped: dict[str, list[tuple[WorkerArtifact, dict]]] = {}
+    seen: dict[tuple[str, str], Path] = {}
+    for artifact, data in _iter_worker_artifacts(artifacts_dir, shortened_hash=shortened_hash):
+        short_commit = artifact.commit_hash[:8]
+        if shortened_hash is not None and short_commit != shortened_hash:
             continue
-        if artifact.worker in matched:
-            raise ValueError(f"Duplicate artifact for commit {shortened_hash} and worker {artifact.worker}")
-        matched[artifact.worker] = data
-    return matched
+        key = (short_commit, artifact.worker)
+        if key in seen:
+            raise ValueError(
+                f"Duplicate artifact for commit {short_commit} and worker {artifact.worker}: "
+                f"{seen[key]} and {artifact.path}"
+            )
+        seen[key] = artifact.path
+        grouped.setdefault(short_commit, []).append((artifact, data))
+    return grouped
+
+
+def _discover_artifacts_for_commit(artifacts_dir: str | Path, shortened_hash: str) -> dict[str, dict]:
+    items = group_worker_artifacts(artifacts_dir, shortened_hash=shortened_hash).get(shortened_hash, [])
+    return {artifact.worker: data for artifact, data in items}
 
 
 def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
@@ -115,13 +145,22 @@ def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
     return failures
 
 
+def _format_code_cell(value: str) -> str:
+    sanitized = value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    longest_run = max((len(m.group(0)) for m in re.finditer(r"`+", sanitized)), default=0)
+    fence = "`" * (longest_run + 1)
+    if sanitized.startswith("`") or sanitized.endswith("`") or (sanitized.startswith(" ") and sanitized.endswith(" ")):
+        return f"{fence} {sanitized} {fence}"
+    return f"{fence}{sanitized}{fence}"
+
+
 def _format_missing_section(missing: list[str]) -> list[str]:
-    rows = [f"| `{worker}` |" for worker in missing]
+    rows = [f"| {_format_code_cell(worker)} |" for worker in missing]
     return ["", "❌ **Missing expected workers:**", "", "| Missing Worker |", "| :--- |", *rows]
 
 
 def _format_failures_section(failures: list[tuple[str, str]]) -> list[str]:
-    rows = [f"| `{worker}` | `{bench_name}` |" for worker, bench_name in sorted(failures)]
+    rows = [f"| {_format_code_cell(worker)} | {_format_code_cell(bench_name)} |" for worker, bench_name in sorted(failures)]
     return [
         "",
         "❌ **The following benchmarks failed:**",

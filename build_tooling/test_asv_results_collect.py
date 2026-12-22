@@ -247,20 +247,20 @@ def test_discover_worker_artifacts_rejects_wrong_json_count(tmp_path):
     empty_dir = tmp_path / "a1"
     (empty_dir / f"w1-{SHORT_A}").mkdir(parents=True)
     with pytest.raises(ValueError, match="Expected 1"):
-        tar.discover_worker_artifacts(empty_dir)
+        sar.discover_worker_artifacts(empty_dir)
 
     two_dir = tmp_path / "a2"
     payload = _make_asv_result(COMMIT_A, "h", "e", "3.11", {}, {})
     _write_json(two_dir / f"w1-{SHORT_A}" / "one.json", payload)
     _write_json(two_dir / f"w1-{SHORT_A}" / "two.json", payload)
     with pytest.raises(ValueError, match="Expected 1"):
-        tar.discover_worker_artifacts(two_dir)
+        sar.discover_worker_artifacts(two_dir)
 
     ok_dir = tmp_path / "a3"
     _write_json(ok_dir / f"w1-{SHORT_A}" / "one.json", payload)
     _write_json(ok_dir / f"w1-{SHORT_A}" / "benchmarks.json", {"version": 2})
     _write_json(ok_dir / f"w1-{SHORT_A}" / "machine.json", {"version": 1})
-    found = tar.discover_worker_artifacts(ok_dir)
+    found = sar.discover_worker_artifacts(ok_dir)
     assert len(found) == 1
     assert found[0].worker == "w1"
     assert found[0].commit_hash == COMMIT_A
@@ -764,3 +764,86 @@ def test_extract_accepts_str_json_path(tmp_path):
     out_all = str(tmp_path / "out_all")
     tar.extract_asv_results(lib, out_all)
     assert (Path(out_all) / "benchmarks.json").exists()
+
+
+def test_discover_skips_non_worker_dirs_and_unrelated_commits(tmp_path, monkeypatch):
+    artifacts = tmp_path / "artifacts"
+    (artifacts / "logs-run").mkdir(parents=True)  # 0 JSONs
+    _write_json(artifacts / "report" / "one.json", {"a": 1})  # >1 JSONs
+    _write_json(artifacts / "report" / "two.json", {"b": 2})
+    _write_json(artifacts / "wheel-cp311" / "a.json", {"x": 1})
+    _write_json(artifacts / "wheel-cp311" / "b.json", {"y": 2})
+    _write_json(artifacts / f"wheel-{SHORT_A}" / "a.json", {"x": 1})
+    _write_json(artifacts / f"wheel-{SHORT_A}" / "b.json", {"y": 2})
+
+    # Unrelated commit malformed flat JSON and wrong-count dir must be skipped before parsing/validation
+    bad_flat = artifacts / f"w_other-{SHORT_B}.json"
+    bad_flat.parent.mkdir(parents=True, exist_ok=True)
+    bad_flat.write_text("{not valid json")
+    (artifacts / f"w_other_empty-{SHORT_B}").mkdir(parents=True)
+    _write_json(artifacts / f"w_other_two-{SHORT_B}" / "one.json", {"x": 1})
+    _write_json(artifacts / f"w_other_two-{SHORT_B}" / "two.json", {"y": 2})
+
+    _write_worker_artifact(artifacts, "w1", {"w1.Bench.time_ok": _ok_row(0.5, 1.0)}, prefix="asv-worker-")
+
+    matched = sar._discover_artifacts_for_commit(artifacts, SHORT_A)
+    assert list(matched) == ["w1"]
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    with pytest.raises(SystemExit) as exc:
+        sar.summarize_artifacts(COMMIT_A, str(artifacts), expected_workers=["w1"])
+    assert exc.value.code == 0
+    assert "All benchmarks executed successfully" in summary.read_text()
+
+
+def test_save_worker_artifacts_parses_each_json_once_and_duplicate_includes_paths(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    p1 = _write_worker_artifact(artifacts, "w1", {"w1.Bench.time_1": _ok_row(1.0, 2.0)}, prefix="asv-worker-")
+    p2 = _write_worker_artifact(artifacts, "w2", {"w2.Bench.time_2": _ok_row(2.0, 3.0)}, flat=True)
+    _, lib = _temp_lib(tmp_path)
+
+    with (
+        mock.patch.object(json, "load", wraps=json.load) as spy_load,
+        mock.patch.object(tar, "asv_json_to_df", wraps=tar.asv_json_to_df) as spy_json_to_df,
+    ):
+        rc = tar.save_worker_artifacts(lib, artifacts, expected_workers=["w1", "w2"])
+
+    assert rc == 0
+    assert spy_load.call_count == 2
+    assert spy_json_to_df.call_count == 0
+    assert lib.has_symbol(SHORT_A)
+    assert {p1.exists(), p2.exists()} == {True}
+
+    dup_dir = tmp_path / "dup"
+    dup_a = _write_worker_artifact(dup_dir, "w1", {"w1.Bench.time_1": _ok_row(1.0, 2.0)})
+    dup_b = _write_worker_artifact(dup_dir, "w1", {"w1.Bench.time_1": _ok_row(1.0, 2.0)}, flat=True)
+    with pytest.raises(ValueError, match="Duplicate") as exc_info:
+        sar._discover_artifacts_for_commit(dup_dir, SHORT_A)
+    assert str(dup_a) in str(exc_info.value)
+    assert str(dup_b) in str(exc_info.value)
+
+
+def test_save_worker_artifacts_skips_when_all_workers_empty(tmp_path, capsys):
+    artifacts = tmp_path / "artifacts"
+    _write_worker_artifact(artifacts, "w_empty", {})
+    _write_worker_artifact(artifacts, "w_null", None)
+    _, lib = _temp_lib(tmp_path)
+
+    rc = tar.save_worker_artifacts(lib, artifacts, require_all_workers=False)
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert f"Skipping save for commit {SHORT_A}: no benchmark rows reported" in out
+    assert not lib.has_symbol(SHORT_A)
+
+
+def test_summarize_escapes_markdown_table_cells():
+    missing_lines = sar._format_missing_section(["bad|worker", "tick`name", "line1\r\nline2"])
+    assert "| `bad\\|worker` |" in missing_lines
+    assert "| ``tick`name`` |" in missing_lines
+    assert "| `line1 line2` |" in missing_lines
+
+    failure_lines = sar._format_failures_section([("w|1", "`bench`\nname|x")])
+    row = "| `w\\|1` | `` `bench` name\\|x `` |"
+    assert row in failure_lines
