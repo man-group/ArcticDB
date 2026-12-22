@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.3.0/runtime_config/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.4.0/runtime_config/">
       
       
         <link rel="prev" href="../lib_config/">
@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../images/ArcticDB Logo.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -59,7 +59,7 @@
     
       <link rel="stylesheet" href="../stylesheets/mkdocstrings-python.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1523,17 +1523,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#s3storagebadrequestmaxretries" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        S3Storage.BadRequestMaxRetries
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#s3storageverifyssl" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1637,17 +1626,6 @@
     <span class="md-ellipsis">
       
         VersionStore.SegmentReadWindow
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#versionstorepandasdecodeerrormaxretries" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        VersionStore.PandasDecodeErrorMaxRetries
       
     </span>
   </a>
@@ -2758,15 +2736,6 @@ that count. A request that hits a mix of retryable errors behaves awkwardly as a
 long as <code>AWS_MAX_ATTEMPTS</code> allows it. With the AWS SDK's defaults (<code>AWS_MAX_ATTEMPTS</code> unset), that is at most 2
 retries</p>
 </div>
-<h3 id="s3storagebadrequestmaxretries">S3Storage.BadRequestMaxRetries<a class="headerlink" href="#s3storagebadrequestmaxretries" title="Permanent link">&para;</a></h3>
-<p>Controls retrying an S3 request that failed with <code>400 Bad Request</code>, which the AWS SDK does not retry by itself. A
-request corrupted in transit can be rejected this way. 400 errors that the AWS SDK already retries, such as
-<code>RequestTimeout</code>, are not affected.</p>
-<p>The default is 1. Set it to 0 to disable these retries. Each such error is logged as a warning. When the retries are
-exhausted, the operation fails with <code>E_BAD_REQUEST</code>.</p>
-<p>It is read when the S3 client is created, e.g. with <code>ARCTICDB_S3Storage_BadRequestMaxRetries_int=3</code>. Like
-<code>S3Storage.ChecksumMismatchMaxRetries</code>, it is compared against the AWS SDK's single retry count for the request, which
-covers every error, and the AWS SDK's own attempt limit (<code>AWS_MAX_ATTEMPTS</code>) also applies.</p>
 <h3 id="s3storageverifyssl">S3Storage.VerifySSL<a class="headerlink" href="#s3storageverifyssl" title="Permanent link">&para;</a></h3>
 <p>Control whether the client should verify the SSL certificate of the storage. If set, this will override the library option set upon library creation.</p>
 <p>Values:
@@ -2842,9 +2811,6 @@ nothing to warn about and stays silent.</p>
 <code>multiprocessing</code> routinely use a real <code>fork()</code> followed by <code>exec()</code> to launch child processes (e.g. <code>spawn</code> and
 <code>forkserver</code>), which is indistinguishable from an unsafe fork at the point the warning would be logged, so it would
 fire for those safe cases too.</p>
-<p>Separately, and on every Python version, an S3 client logs a warning the first time it is used in a process other than
-the one that created it, e.g. when a <code>Library</code> created before a <code>fork()</code> is used in the child. This warning is not
-controlled by <code>Fork.WarnOnFork</code>.</p>
 <h3 id="versionstorenumprocessingunitslive">VersionStore.NumProcessingUnitsLive<a class="headerlink" href="#versionstorenumprocessingunitslive" title="Permanent link">&para;</a></h3>
 <p><code>QueryBuilder</code> operations (<code>filter</code>, <code>groupby</code>, <code>resample</code>, etc.) read data in units of one or
 more segments. This setting bounds how many of those units can be admitted into memory at once: an admitted unit's segments
@@ -2869,20 +2835,6 @@ costs wall time.</p>
 A plain <code>read</code> with no <code>QueryBuilder</code> takes a different code path and is not affected by either setting.</p>
 <p>Defaults to <code>2 * VersionStore.NumIOThreads</code>.</p>
 <p>Must be at least 1.</p>
-<h3 id="versionstorepandasdecodeerrormaxretries">VersionStore.PandasDecodeErrorMaxRetries<a class="headerlink" href="#versionstorepandasdecodeerrormaxretries" title="Permanent link">&para;</a></h3>
-<p>Controls retrying a key whose data, as read from storage, fails to decode with a <code>CodecException</code> such as
-<code>E_DECODE_ERROR</code>. Data corrupted in transit can fail to decode, and reading it again normally succeeds. Only the key
-that failed is read from storage again and decoded, up to <code>VersionStore.PandasDecodeErrorMaxRetries</code> times, so this
-applies to <code>read</code>, <code>batch_read</code>, <code>read_batch</code> and the version, index, snapshot and symbol list keys they read first.
-<code>read_index</code>, column statistics and staged data are not retried.</p>
-<p>The default is 0, i.e. no retries. Set it, for example with <code>ARCTICDB_VersionStore_PandasDecodeErrorMaxRetries_int=1</code>,
-to enable them. It is read on each decode error, so it can be changed at any time.</p>
-<p>Data keys are only retried for reads that return pandas DataFrames, with strings as Python objects. Reads that return
-Arrow or Polars data, or pandas strings as Arrow strings, never retry their data keys, because the partly decoded
-output cannot be decoded into again.</p>
-<p>Every key that fails to decode is logged as an error, and every retry as a warning. A corruption that still decodes
-cannot be detected, and returns wrong data whatever this setting is.</p>
-<p>A retry leaks the Python objects created for the key's string columns by the failed attempt.</p>
 <h3 id="versionstorewillitembepickledwarningmsg">VersionStore.WillItemBePickledWarningMsg<a class="headerlink" href="#versionstorewillitembepickledwarningmsg" title="Permanent link">&para;</a></h3>
 <p>Control whether a detailed message explaining how the item is normalized is logged when calling the <code>will_item_be_pickled</code> function.
 Please note that this message is logged as a warning. Therefore, setting the log level to below <code>warning</code> will also suppress the log in the <code>will_item_be_pickled</code> function.</p>

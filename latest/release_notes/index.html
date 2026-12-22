@@ -8,7 +8,7 @@
       
       
       
-        <link rel="canonical" href="https://docs.arcticdb.io/7.3.0/release_notes/">
+        <link rel="canonical" href="https://docs.arcticdb.io/7.4.0/release_notes/">
       
       
         <link rel="prev" href="../history/">
@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../images/ArcticDB Logo.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -59,7 +59,7 @@
     
       <link rel="stylesheet" href="../stylesheets/mkdocstrings-python.css">
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -526,6 +526,17 @@
       Table of contents
     </label>
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#v7-4-0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        v7.4.0
+      
+    </span>
+  </a>
+  
+</li>
       
         <li class="md-nav__item">
   <a href="#v7-3-0" class="md-nav__link">
@@ -3517,6 +3528,17 @@
 
 <h1 id="release-notes">Release Notes<a class="headerlink" href="#release-notes" title="Permanent link">&para;</a></h1>
 <p>Release notes for every stable ArcticDB release, from <a href="https://github.com/man-group/ArcticDB/releases">GitHub Releases</a>.</p>
+<h2 id="v7-4-0">v7.4.0<a class="headerlink" href="#v7-4-0" title="Permanent link">&para;</a></h2>
+<p><em>Released 2026-12-22</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v7.4.0">GitHub release</a></p>
+<h4 id="whats-changed">What's Changed<a class="headerlink" href="#whats-changed" title="Permanent link">&para;</a></h4>
+<ul>
+<li>Link mimalloc into arcticdb_ext on Windows static builds by <a href="https://github.com/G-D-Petrov">@G-D-Petrov</a> in <a href="https://github.com/man-group/ArcticDB/pull/3595">https://github.com/man-group/ArcticDB/pull/3595</a></li>
+<li>Run cibuildwheel without pipx and pin xmltodict in tests by <a href="https://github.com/ognyanstoimenov">@ognyanstoimenov</a> in <a href="https://github.com/man-group/ArcticDB/pull/3639">https://github.com/man-group/ArcticDB/pull/3639</a></li>
+<li>Bound delete error messages and release the GIL in delete entry points by <a href="https://github.com/IvoDD">@IvoDD</a> in <a href="https://github.com/man-group/ArcticDB/pull/3622">https://github.com/man-group/ArcticDB/pull/3622</a></li>
+<li>Restore VersionMapImpl::overwrite_symbol_tree removed in <a href="https://github.com/man-group/ArcticDB/issues/3633">#3633</a> by <a href="https://github.com/ognyanstoimenov">@ognyanstoimenov</a> in <a href="https://github.com/man-group/ArcticDB/pull/3650">https://github.com/man-group/ArcticDB/pull/3650</a></li>
+<li>Remove accidentally checked in test file by <a href="https://github.com/alexowens90">@alexowens90</a> in <a href="https://github.com/man-group/ArcticDB/pull/3651">https://github.com/man-group/ArcticDB/pull/3651</a></li>
+<li>Use mimalloc on Windows conda builds by <a href="https://github.com/IvoDD">@IvoDD</a> in <a href="https://github.com/man-group/ArcticDB/pull/3626">https://github.com/man-group/ArcticDB/pull/3626</a></li>
+</ul>
 <h2 id="v7-3-0">v7.3.0<a class="headerlink" href="#v7-3-0" title="Permanent link">&para;</a></h2>
 <p><em>Released 2026-12-16</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v7.3.0">GitHub release</a></p>
 <h4 id="features">🚀 Features<a class="headerlink" href="#features" title="Permanent link">&para;</a></h4>
@@ -4635,7 +4657,7 @@ q = q.apply("new_col", where(q["col1"] == 0, q["col2"], q["col3"]))
 </ul>
 <h2 id="v5-2-5">v5.2.5<a class="headerlink" href="#v5-2-5" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-02-26</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.2.5">GitHub release</a></p>
-<h4 id="whats-changed">What's Changed<a class="headerlink" href="#whats-changed" title="Permanent link">&para;</a></h4>
+<h4 id="whats-changed_1">What's Changed<a class="headerlink" href="#whats-changed_1" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Fix off by one errors in staged segment validation (<a href="https://github.com/man-group/ArcticDB/issues/2191">#2191</a>) by <a href="https://github.com/poodlewars">@poodlewars</a> in <a href="https://github.com/man-group/ArcticDB/pull/2203">https://github.com/man-group/ArcticDB/pull/2203</a></li>
 </ul>
@@ -4705,7 +4727,7 @@ lib.list_snapshots()
 </ul>
 <h2 id="v5-1-3">v5.1.3<a class="headerlink" href="#v5-1-3" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-01-21</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.1.3">GitHub release</a></p>
-<h4 id="whats-changed_1">What's Changed<a class="headerlink" href="#whats-changed_1" title="Permanent link">&para;</a></h4>
+<h4 id="whats-changed_2">What's Changed<a class="headerlink" href="#whats-changed_2" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Bugfix 4897570890562900007: Fix decoding of fields with &gt;2^16 blocks by <a href="https://github.com/alexowens90">@alexowens90</a> in <a href="https://github.com/man-group/ArcticDB/pull/2088">https://github.com/man-group/ArcticDB/pull/2088</a></li>
 <li>Handle very old normalization metadata RangeIndexes (<a href="https://github.com/man-group/ArcticDB/issues/2118">#2118</a>) by <a href="https://github.com/alexowens90">@alexowens90</a> in <a href="https://github.com/man-group/ArcticDB/pull/2120">https://github.com/man-group/ArcticDB/pull/2120</a></li>
@@ -4715,7 +4737,7 @@ lib.list_snapshots()
 </ul>
 <h2 id="v5-1-2">v5.1.2<a class="headerlink" href="#v5-1-2" title="Permanent link">&para;</a></h2>
 <p><em>Released 2024-12-10</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v5.1.2">GitHub release</a></p>
-<h4 id="whats-changed_2">What's Changed<a class="headerlink" href="#whats-changed_2" title="Permanent link">&para;</a></h4>
+<h4 id="whats-changed_3">What's Changed<a class="headerlink" href="#whats-changed_3" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Finalize staged data memory use improvements in (<a href="https://github.com/man-group/ArcticDB/pull/2013">https://github.com/man-group/ArcticDB/pull/2013</a>) 755bbda11c8b8bab85774552c7584cb49b2179bf</li>
 </ul>
@@ -4939,7 +4961,7 @@ Update docstring: added section to clarify that an empty df does not delete (<a 
 </ul>
 <h2 id="v4-4-7">v4.4.7<a class="headerlink" href="#v4-4-7" title="Permanent link">&para;</a></h2>
 <p><em>Released 2025-01-08</em> · <a href="https://github.com/man-group/ArcticDB/releases/tag/v4.4.7">GitHub release</a></p>
-<h4 id="whats-changed_3">What's Changed<a class="headerlink" href="#whats-changed_3" title="Permanent link">&para;</a></h4>
+<h4 id="whats-changed_4">What's Changed<a class="headerlink" href="#whats-changed_4" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Backport list versions and delete_snapshot race 8104588520 by <a href="https://github.com/poodlewars">@poodlewars</a> in <a href="https://github.com/man-group/ArcticDB/pull/2102">https://github.com/man-group/ArcticDB/pull/2102</a></li>
 </ul>
