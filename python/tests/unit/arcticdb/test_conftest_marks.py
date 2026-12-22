@@ -40,6 +40,51 @@ def _reference_apply_hybrid_marks(item, source_values, rules):
             item.add_marker(mark_name)
 
 
+def test_compile_mark_rules_returns_normalized_rule_set():
+    rx_a = re.compile(r"^baz_\d+$")
+    rx_a_dup = re.compile(r"^baz_\d+$")
+    rx_b = re.compile(r"^baz_\d+$", re.I)
+
+    compiled = root_conftest._compile_mark_rules(
+        {
+            "first": ["FooBar", "foobar", "QUX"],
+            "second": [rx_a, rx_a_dup, rx_b],
+        }
+    )
+
+    assert compiled == root_conftest.CompiledMarkRuleSet(
+        rules=(
+            root_conftest.CompiledMarkRule(
+                mark_name="first",
+                str_patterns=("foobar", "qux"),
+                regex_patterns=(),
+            ),
+            root_conftest.CompiledMarkRule(
+                mark_name="second",
+                str_patterns=(),
+                regex_patterns=(rx_a, rx_b),
+            ),
+        )
+    )
+
+
+def test_resolve_marks_helpers_return_resolved_marks():
+    compiled = root_conftest._compile_mark_rules(
+        {
+            "first": ["alpha"],
+            "second": [re.compile(r"^beta_\d+$")],
+        }
+    )
+
+    assert root_conftest._marks_for_single_value("my_ALPHA_fixture", compiled) == root_conftest.ResolvedMarks(
+        mark_names=("first",)
+    )
+    assert root_conftest._resolve_compiled_marks(["beta_7", "my_alpha"], compiled) == root_conftest.ResolvedMarks(
+        mark_names=("first", "second")
+    )
+    assert root_conftest._resolve_compiled_marks(["unrelated"], compiled) == root_conftest.ResolvedMarks(mark_names=())
+
+
 def test_apply_hybrid_marks_matches_reference_and_memoizes():
     fixture_sets = [
         ("lmdb_version_store_v1", "sym"),
@@ -64,11 +109,13 @@ def test_apply_hybrid_marks_matches_reference_and_memoizes():
         root_conftest.apply_hybrid_marks(actual_item, fixtures, root_conftest.FIXTURES_TO_MARK)
         assert actual_item.added == expected_item.added
 
-        # Second call hits the frozenset cache and produces identical marks.
         cached_item = _FakeItem()
-        root_conftest.apply_hybrid_marks(cached_item, frozenset(fixtures), root_conftest.FIXTURES_TO_MARK)
+        fixture_key = frozenset(fixtures)
+        root_conftest.apply_hybrid_marks(cached_item, fixture_key, root_conftest.FIXTURES_TO_MARK)
         assert cached_item.added == expected_item.added
-        assert frozenset(fixtures) in root_conftest._FIXTURESET_MARKS_CACHE
+        assert root_conftest._FIXTURESET_MARKS_CACHE[fixture_key] == root_conftest.ResolvedMarks(
+            mark_names=tuple(expected_item.added)
+        )
 
 
 def test_apply_hybrid_marks_deduplicates_existing_and_handles_custom_rules():
@@ -90,9 +137,6 @@ def test_pytest_collection_modifyitems_applies_marks_and_memoizes(monkeypatch):
     monkeypatch.setattr(root_conftest, "EXTENDED_MARKS", True)
     monkeypatch.setattr(root_conftest, "ALL_FIXTURE_NAMES", set())
 
-    # Even when -m and -k do not reference any mark name, extended marks are still applied
-    # so pytest -k substring matching against mark names continues to work.
-    fake_config = SimpleNamespace(option=SimpleNamespace(markexpr="", keyword="unrelated_substring"))
     items = [
         _FakeItem(
             module_file="/repo/python/tests/unit/arcticdb/version_store/test_a.py",
@@ -108,7 +152,7 @@ def test_pytest_collection_modifyitems_applies_marks_and_memoizes(monkeypatch):
         ),
     ]
 
-    root_conftest.pytest_collection_modifyitems(fake_config, items)
+    root_conftest.pytest_collection_modifyitems(None, items)
 
     assert "unit" in items[0].added
     assert "version_store" in items[0].added
@@ -118,18 +162,20 @@ def test_pytest_collection_modifyitems_applies_marks_and_memoizes(monkeypatch):
     assert "integration" in items[2].added
     assert "toolbox" in items[2].added
     assert "s3" in items[2].added
-    assert frozenset(("lmdb_version_store_v1", "sym")) in root_conftest._FIXTURESET_MARKS_CACHE
+    cached = root_conftest._FIXTURESET_MARKS_CACHE[frozenset(("lmdb_version_store_v1", "sym"))]
+    assert isinstance(cached, root_conftest.ResolvedMarks)
+    assert "lmdb" in cached.mark_names
+    assert "dynamic_strings" in cached.mark_names
     assert {"lmdb_version_store_v1", "sym", "s3_version_store_v1"} <= root_conftest.ALL_FIXTURE_NAMES
 
 
 def test_pytest_collection_modifyitems_respects_extended_marks_opt_out(monkeypatch):
     monkeypatch.setattr(root_conftest, "EXTENDED_MARKS", False)
-    fake_config = SimpleNamespace(option=SimpleNamespace(markexpr="lmdb", keyword=""))
     item = _FakeItem(
         module_file="/repo/python/tests/unit/arcticdb/version_store/test_a.py",
         fixturenames=("lmdb_version_store_v1",),
     )
 
-    root_conftest.pytest_collection_modifyitems(fake_config, [item])
+    root_conftest.pytest_collection_modifyitems(None, [item])
 
     assert item.added == []
