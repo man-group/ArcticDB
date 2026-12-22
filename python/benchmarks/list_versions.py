@@ -9,13 +9,13 @@ As of the Change Date specified in that file, in accordance with the Business So
 import concurrent.futures
 import itertools
 import random
-from arcticdb import WritePayload
+from arcticdb import Arctic, WritePayload
 from arcticdb.util.test import config_context
-from asv_runner.benchmarks.mark import SkipNotImplemented
+from asv_runner.benchmarks.mark import SkipNotImplemented, skip_for_params
 
 from benchmarks.common import *
 from arcticdb.util.logger import get_logger
-from benchmarks.environment_setup import Storage, is_storage_enabled, create_libraries
+from benchmarks.environment_setup import Storage, create_arctic, is_storage_enabled
 
 # `VersionMap.ReloadInterval` (ns): how long the version map's cache is honoured.
 # Hold it for the duration of setup_cache population so snapshot creation does not
@@ -49,9 +49,16 @@ class ListVersions:
         [True, False],
         [True, False],
     ]
+    _SKIP_PARAMS = [
+        combo
+        for combo in itertools.product(*params)
+        if (combo[4] and combo[1] != 10) or (combo[5] and combo[3] == 0) or (combo[6] and combo[5])
+    ]
 
     def __init__(self):
         self.logger = get_logger()
+        self._cached_lib_key = None
+        self._cached_lib = None
 
     def check_if_skipped_parameter(
         self, storage, num_symbols, num_versions, num_snapshots, symbol, snapshot, latest_only, skip_snapshots
@@ -100,16 +107,20 @@ class ListVersions:
         num_versions = self.params[2]
         num_snapshots = self.params[3]
 
-        libs_for_storage = dict()
+        uri_for_storage = {}
         combos = list(itertools.product(num_symbols, num_versions, num_snapshots))
         library_names = [self._lib_name(syms, versions, snaps) for syms, versions, snaps in combos]
 
         with config_context("VersionMap.ReloadInterval", _POPULATION_VERSION_CACHE_NS):
             for storage in storages:
-                if not is_storage_enabled(storage):
+                ac = create_arctic(storage)
+                if ac is None:
                     continue
-                libraries = create_libraries(storage, library_names)
-                libs_for_storage[storage] = dict(zip(library_names, libraries, strict=True))
+                libraries = []
+                for lib_name in library_names:
+                    ac.delete_library(lib_name)
+                    libraries.append(ac.create_library(lib_name))
+                uri_for_storage[storage] = ac.get_uri()
 
                 tasks = [(lib, s, v, sn) for lib, (s, v, sn) in zip(libraries, combos, strict=True)]
                 if storage == Storage.LMDB or len(tasks) <= 1:
@@ -124,14 +135,14 @@ class ListVersions:
                         for future in futures:
                             future.result()
 
-        return libs_for_storage
+        return uri_for_storage
 
     def teardown(self, *args):
         pass
 
     def setup(
         self,
-        lib_for_storage,
+        uri_for_storage,
         storage,
         num_symbols,
         num_versions,
@@ -144,13 +155,20 @@ class ListVersions:
         self.check_if_skipped_parameter(
             storage, num_symbols, num_versions, num_snapshots, symbol, snapshot, latest_only, skip_snapshots
         )
-        self.lib = lib_for_storage[storage][self._lib_name(num_symbols, num_versions, num_snapshots)]
-        if self.lib is None:
+        uri = uri_for_storage.get(storage)
+        if uri is None:
             raise SkipNotImplemented
+        lib_name = self._lib_name(num_symbols, num_versions, num_snapshots)
+        key = (storage, lib_name)
+        if self._cached_lib_key != key:
+            self._cached_lib = Arctic(uri)[lib_name]
+            self._cached_lib_key = key
+        self.lib = self._cached_lib
 
+    @skip_for_params(_SKIP_PARAMS)
     def time_list_versions(
         self,
-        lib_for_storage,
+        uri_for_storage,
         storage,
         num_symbols,
         num_versions,
@@ -164,9 +182,10 @@ class ListVersions:
             symbol=symbol, snapshot=snapshot, latest_only=latest_only, skip_snapshots=skip_snapshots
         )
 
+    @skip_for_params(_SKIP_PARAMS)
     def peakmem_list_versions(
         self,
-        lib_for_storage,
+        uri_for_storage,
         storage,
         num_symbols,
         num_versions,

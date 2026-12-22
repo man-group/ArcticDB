@@ -39,6 +39,17 @@ def is_storage_enabled(storage: Storage) -> bool:
         raise RuntimeError(f"Only LMDB and AMAZON storages are supported, received {storage}")
 
 
+def create_arctic(storage: Storage) -> Optional[Arctic]:
+    if not is_storage_enabled(storage):
+        return None
+    if storage == Storage.LMDB:
+        return Arctic(f"lmdb://tmp/{random.randint(0, 100_000)}")
+    if storage == Storage.AMAZON:
+        factory = real_s3_from_environment_variables(shared_path=True, validate=True, log=True)
+        return factory.create_fixture().create_arctic()
+    raise RuntimeError(f"storage {storage} not implemented for benchmark {__file__}")
+
+
 def create_libraries(
     storage: Storage, library_names: List[str], library_options: LibraryOptions = LibraryOptions()
 ) -> List[Optional[Library]]:
@@ -77,16 +88,9 @@ def create_libraries(
 
     `aws s3 rb s3://<bucket-name> --region eu-west-2`
     """
-    if not is_storage_enabled(storage):
+    ac = create_arctic(storage)
+    if ac is None:
         return [None] * len(library_names)
-
-    if storage == Storage.LMDB:
-        ac = Arctic(f"lmdb://tmp/{random.randint(0, 100_000)}")
-    elif storage == Storage.AMAZON:
-        factory = real_s3_from_environment_variables(shared_path=True, validate=True, log=True)
-        ac = factory.create_fixture().create_arctic()
-    else:
-        raise RuntimeError(f"storage {storage} not implemented for benchmark {__file__}")
 
     res = []
     for l in library_names:
