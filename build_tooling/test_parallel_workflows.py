@@ -344,7 +344,7 @@ def test_benchmark_worker_runtime_contracts():
     assert 'ARCTICDB_PERSISTENT_STORAGE_SHARED_PATH_PREFIX="${WORKER}-${COMMIT:0:8}-a${GITHUB_RUN_ATTEMPT}"' in text
     assert "aws s3api head-bucket" in text
     assert 'aws s3 mb --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}"' in text
-    assert 'asv run --python=same --show-stderr --durations all --bench="$SUITE"' in text
+    assert 'asv run --python=same --launch-method=forkserver --show-stderr --durations all --bench="$SUITE"' in text
 
 
 def test_benchmark_worker_checkout_and_artifact_contracts():

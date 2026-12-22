@@ -30,6 +30,11 @@ INSTANCE_TYPE = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9-]+\Z")
 # Older tags require deprecated NumPy versions that do not build in the benchmark environment.
 OLDEST_TAG = (5, 3, 0)
 STORAGES = ("LMDB", "REAL", "ALL")
+# Regex-excluded Storage enum reprs per single-storage run mode (matches asv `f"{name}({', '.join(params)})"`).
+STORAGE_EXCLUDED_REPR = {
+    "LMDB": "<Storage.AMAZON: 1>",
+    "REAL": "<Storage.LMDB: 2>",
+}
 MARKET_TYPES = ("spot", "on-demand")
 DEFAULT_INSTANCE_TYPE = "m6i.4xlarge"
 DEFAULT_MARKET_TYPE = "spot"
@@ -232,12 +237,29 @@ def resolve_commits(repo: Path, *, commit: str | None = None, all_tags: bool = F
     return [_git(repo, "rev-list", "-n", "1", tag) for tag in _release_tags(repo)]
 
 
-def _filter_workers_for_storage(workers: list[WorkerSpec], storage: str | None) -> list[WorkerSpec]:
+def _normalize_storage(storage: str | None) -> str | None:
     if not storage or not storage.strip():
-        return workers
+        return None
     named = storage.strip().upper()
     if named not in STORAGES:
         raise PlanError(f"{storage!r} is not a valid storage; expected one of {', '.join(STORAGES)}")
+    return named
+
+
+def _apply_storage_exclusion(suite: str, storage: str | None, label: str) -> str:
+    excluded = STORAGE_EXCLUDED_REPR.get(storage or "")
+    if excluded is None:
+        return suite
+    escaped = excluded.replace(".", r"\.")
+    if excluded in suite or escaped in suite:
+        return suite
+    wrapped = f"^(?!.*{escaped}).*(?:{suite})"
+    _validate_regex(wrapped, label)
+    return wrapped
+
+
+def _filter_workers_for_storage(workers: list[WorkerSpec], storage: str | None) -> list[WorkerSpec]:
+    named = _normalize_storage(storage)
     if named != "REAL":
         return workers
     selected = [w for w in workers if w.real]
@@ -269,11 +291,19 @@ def plan_matrix(
     """
     if not workers:
         raise PlanError("cannot plan a matrix with no workers")
-    selection = _filter_workers_for_storage(workers, storage)
+    named_storage = _normalize_storage(storage)
+    selection = _filter_workers_for_storage(workers, named_storage)
     if suite_overwrite and suite_overwrite.strip():
         overwrite = suite_overwrite.strip()
         _validate_regex(overwrite, "suite_overwrite")
         selection = [replace(selection[0], suite=overwrite)]
+    else:
+        selection = [
+            replace(
+                worker, suite=_apply_storage_exclusion(worker.suite, named_storage, f"worker {worker.name!r} suite")
+            )
+            for worker in selection
+        ]
     matrix = [_matrix_entry(worker, commit) for commit in commits for worker in selection]
     if len(matrix) > MAX_MATRIX_JOBS:
         raise PlanError(f"planned matrix has {len(matrix)} jobs, exceeding GitHub's {MAX_MATRIX_JOBS}-job cap")

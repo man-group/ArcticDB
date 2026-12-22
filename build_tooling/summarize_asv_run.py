@@ -9,6 +9,7 @@ As of the Change Date specified in that file, in accordance with the Business So
 from __future__ import annotations
 
 import json
+import math
 import os
 import glob
 import re
@@ -27,6 +28,14 @@ class WorkerArtifact:
     worker: str
     commit_hash: str
     path: Path
+
+
+@dataclass(frozen=True)
+class WorkerCounts:
+    benchmarks: int
+    executed: int
+    skipped: int
+    failed: int
 
 
 def parse_expected_workers(raw: str | None) -> list[str] | None:
@@ -102,21 +111,77 @@ def _discover_artifacts_for_commit(artifacts_dir: str | Path, shortened_hash: st
     return matched
 
 
-def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
-    failures = []
+def _is_nan(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isnan(value)
+
+
+def _is_executed_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isnan(value)
+
+
+def _tally_benchmark_result(result: object) -> tuple[int, int, bool]:
+    if not result or result[0] is None:
+        return 0, 0, True
+    raw = result[0]
+    if not isinstance(raw, list):
+        return (1, 0, False) if _is_executed_number(raw) else (0, int(_is_nan(raw)), False)
+    if not raw:
+        return 0, 0, True
+    executed = sum(1 for val in raw if _is_executed_number(val))
+    skipped = sum(1 for val in raw if _is_nan(val))
+    return executed, skipped, any(val is None for val in raw)
+
+
+def _summarize_worker_results(worker: str, data: dict) -> tuple[WorkerCounts, list[tuple[str, str]]]:
+    results = data.get("results") or {}
+    if not results:
+        return WorkerCounts(0, 0, 0, 0), [(worker, "<no benchmarks reported>")]
+
+    executed = 0
+    skipped = 0
+    failed = 0
+    worker_failures: list[tuple[str, str]] = []
+    for bench_name, result in results.items():
+        bench_exec, bench_skip, is_failed = _tally_benchmark_result(result)
+        executed += bench_exec
+        skipped += bench_skip
+        if is_failed:
+            failed += 1
+            worker_failures.append((worker, bench_name))
+
+    if executed == 0 and not worker_failures:
+        worker_failures.append((worker, "<all benchmarks skipped (0 executed results)>"))
+    return WorkerCounts(len(results), executed, skipped, failed), worker_failures
+
+
+def _collect_worker_stats(
+    matched: dict[str, dict],
+) -> tuple[dict[str, WorkerCounts], list[tuple[str, str]]]:
+    counts: dict[str, WorkerCounts] = {}
+    failures: list[tuple[str, str]] = []
     for worker, data in sorted(matched.items()):
-        results = data.get("results") or {}
-        if not results:
-            failures.append((worker, "<no benchmarks reported>"))
-            continue
-        for bench_name, result in results.items():
-            if (
-                not result
-                or result[0] is None
-                or (isinstance(result[0], list) and (not result[0] or any(v is None for v in result[0])))
-            ):
-                failures.append((worker, bench_name))
+        worker_counts, worker_failures = _summarize_worker_results(worker, data)
+        counts[worker] = worker_counts
+        failures.extend(worker_failures)
+    return counts, failures
+
+
+def _collect_failures(matched: dict[str, dict]) -> list[tuple[str, str]]:
+    _, failures = _collect_worker_stats(matched)
     return failures
+
+
+def _format_counts_section(counts: dict[str, WorkerCounts]) -> list[str]:
+    rows = [
+        f"| `{worker}` | {c.benchmarks} | {c.executed} | {c.skipped} | {c.failed} |"
+        for worker, c in sorted(counts.items())
+    ]
+    return [
+        "",
+        "| Worker | Benchmarks | Executed | Skipped (NaN) | Failed |",
+        "| :--- | ---: | ---: | ---: | ---: |",
+        *rows,
+    ]
 
 
 def _format_missing_section(missing: list[str]) -> list[str]:
@@ -140,19 +205,21 @@ def _format_failures_section(failures: list[tuple[str, str]]) -> list[str]:
 
 def _format_failure_report(
     shortened_hash: str,
-    matched: dict[str, dict],
     missing: list[str],
     failures: list[tuple[str, str]],
+    counts: dict[str, WorkerCounts],
 ) -> str:
     lines = ["### 🚀 ASV Benchmark Report"]
-    if not matched:
+    if not counts:
         lines.append(f"❌ **No worker artifacts found for commit `{shortened_hash}`.**")
     if missing:
         lines.extend(_format_missing_section(missing))
     if failures:
         lines.extend(_format_failures_section(failures))
-    if matched and not missing and not failures:
+    if counts and not missing and not failures:
         lines.append("✅ All benchmarks executed successfully!")
+    if counts:
+        lines.extend(_format_counts_section(counts))
     return "\n".join(lines) + "\n"
 
 
@@ -160,11 +227,11 @@ def summarize_artifacts(commit_hash: str, artifacts_dir: str, expected_workers=N
     assert commit_hash, "commit_hash must be provided but was blank"
     shortened_hash = commit_hash[:8]
     matched = _discover_artifacts_for_commit(artifacts_dir, shortened_hash)
-    failures = _collect_failures(matched)
+    counts, failures = _collect_worker_stats(matched)
     missing = [w for w in expected_workers or [] if w not in matched]
     has_issues = not matched or bool(missing) or bool(failures)
 
-    write_summary(_format_failure_report(shortened_hash, matched, missing, failures))
+    write_summary(_format_failure_report(shortened_hash, missing, failures, counts))
 
     if has_issues:
         if os.environ.get("GITHUB_STEP_SUMMARY"):

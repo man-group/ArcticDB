@@ -686,7 +686,8 @@ def test_empty_and_malformed_results_in_summarize_and_transform(tmp_path, monkey
     assert "| `w_empty` | `<no benchmarks reported>` |" in md
     assert "| `w_list` | `w_list.Bench.empty` |" in md
     assert "| `w_list` | `w_list.Bench.none` |" in md
-    assert "w_ok" not in md
+    assert "| `w_ok` |" not in md.split("| Worker | Benchmarks |")[0]
+    assert "| `w_ok` | 1 | 1 | 0 | 0 |" in md
 
     # asv_json_to_df handles empty/null results cleanly
     null_df = tar.asv_json_to_df(str(artifacts / f"w_null-{SHORT_A}" / f"w_null-{SHORT_A}.json"), worker="w_null")
@@ -864,9 +865,11 @@ def test_summarize_rejects_any_none_and_empty_param_results_while_allowing_nan_s
         artifacts / f"w_empty_list-{SHORT_A}" / "res.json",
         _sharded_result_payload([], None, None),
     )
+    skipped_payload = _sharded_result_payload([float("nan"), float("nan")], None, None, params=[["'a'", "'b'"]])
+    skipped_payload["results"]["resample.Resample.time_other"] = _ok_row(1.0, 2.0)
     _write_json(
         artifacts / f"w_skipped-{SHORT_A}" / "res.json",
-        _sharded_result_payload([float("nan"), float("nan")], None, None, params=[["'a'", "'b'"]]),
+        skipped_payload,
     )
     _write_json(
         artifacts / f"w_shard_ok-{SHORT_A}" / "res.json",
@@ -878,11 +881,14 @@ def test_summarize_rejects_any_none_and_empty_param_results_while_allowing_nan_s
         sar.summarize_artifacts(COMMIT_A, str(artifacts))
     assert exc.value.code == 1
     md = summary.read_text()
-    assert "| `w_all_none` | `resample.Resample.time_resample` |" in md
-    assert "| `w_partial_fail` | `resample.Resample.time_resample` |" in md
-    assert "| `w_empty_list` | `resample.Resample.time_resample` |" in md
-    assert "w_skipped" not in md
-    assert "w_shard_ok" not in md
+    failure_section = md.split("| Worker | Benchmarks |")[0]
+    assert "| `w_all_none` | `resample.Resample.time_resample` |" in failure_section
+    assert "| `w_partial_fail` | `resample.Resample.time_resample` |" in failure_section
+    assert "| `w_empty_list` | `resample.Resample.time_resample` |" in failure_section
+    assert "w_skipped" not in failure_section
+    assert "w_shard_ok" not in failure_section
+    assert "| `w_skipped` | 2 | 1 | 2 | 0 |" in md
+    assert "| `w_shard_ok` | 1 | 1 | 3 | 0 |" in md
 
 
 def test_save_worker_artifacts_merges_nan_skipped_and_preserves_owner_none_stats(tmp_path):
@@ -1126,3 +1132,45 @@ def test_summarize_flags_partial_none_combo_across_sharded_workers(tmp_path):
     )
     assert fail_res.returncode == 1
     assert "| `w1` | `resample.Resample.time_resample` |" in fail_res.stdout
+
+
+def test_summarize_flags_all_nan_worker_and_reports_counts(tmp_path, monkeypatch):
+    artifacts = tmp_path / "artifacts"
+    all_nan = _sharded_result_payload([float("nan"), float("nan")], None, None, params=[["'a'", "'b'"]])
+    all_nan["results"]["scalar.Bench.time_skip"] = [float("nan"), [], "abc123", 1765845676840, 1.0]
+    _write_json(artifacts / f"w_all_nan-{SHORT_A}" / "res.json", all_nan)
+    _write_json(
+        artifacts / f"w_healthy-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, float("nan"), float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+    _write_json(
+        artifacts / f"w_partial_fail-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, None, float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    with pytest.raises(SystemExit) as exc:
+        sar.summarize_artifacts(COMMIT_A, str(artifacts))
+    assert exc.value.code == 1
+    md = summary.read_text()
+    assert "| `w_all_nan` | `<all benchmarks skipped (0 executed results)>` |" in md
+    assert "| `w_all_nan` | 2 | 0 | 3 | 0 |" in md
+    assert "| `w_healthy` | 1 | 1 | 2 | 0 |" in md
+    assert "| `w_partial_fail` | 1 | 1 | 1 | 1 |" in md
+    assert "w_healthy" not in md.split("| Worker | Benchmarks |")[0]
+    assert "| `w_partial_fail` | `<all benchmarks skipped" not in md
+
+    ok_artifacts = tmp_path / "ok_artifacts"
+    _write_json(
+        ok_artifacts / f"w_healthy-{SHORT_A}" / "res.json",
+        _sharded_result_payload([1.0, float("nan"), float("nan")], None, None, params=[["'a'", "'b'", "'c'"]]),
+    )
+    ok_summary = tmp_path / "ok_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(ok_summary))
+    with pytest.raises(SystemExit) as ok_exc:
+        sar.summarize_artifacts(COMMIT_A, str(ok_artifacts))
+    assert ok_exc.value.code == 0
+    ok_md = ok_summary.read_text()
+    assert "All benchmarks executed successfully" in ok_md
+    assert "| `w_healthy` | 1 | 1 | 2 | 0 |" in ok_md

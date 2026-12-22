@@ -172,7 +172,7 @@ jobs:
             fi
           fi
           set +e
-          ./bench_venv/bin/python -m asv run --python=same --show-stderr --durations all --bench="$SUITE" --machine "$WORKER" "${COMMIT}^!"
+          ./bench_venv/bin/python -m asv run --python=same --launch-method=forkserver --show-stderr --durations all --bench="$SUITE" --machine "$WORKER" "${COMMIT}^!"
           rc=$?
           set -e
           mkdir -p artifacts
