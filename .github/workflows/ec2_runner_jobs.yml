@@ -20,7 +20,6 @@ jobs:
     if: inputs.job_type == 'start'
     name: Start self-hosted EC2 runner
     runs-on: ubuntu-22.04
-    continue-on-error: true
     outputs:
       label: ${{ steps.start-ec2-runner.outputs.label }}
       ec2-instance-id: ${{ steps.start-ec2-runner.outputs.ec2-instance-id }}
@@ -44,6 +43,7 @@ jobs:
           esac
       - name: Start EC2 runner
         id: start-ec2-runner
+        continue-on-error: true
         uses: machulav/ec2-github-runner@v2.6.1
         with:
           mode: start

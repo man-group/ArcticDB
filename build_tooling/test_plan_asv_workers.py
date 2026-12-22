@@ -187,14 +187,24 @@ def test_rejects_non_linux_or_foreign_arch_runs_on(tmp_path, label):
     "instance_type",
     [
         "m6g.xlarge",
+        "m6gd.xlarge",
         "m7g.xlarge",
+        "m7gd.xlarge",
+        "m8g.xlarge",
         "c6g.xlarge",
+        "c6gn.xlarge",
         "c7g.xlarge",
+        "c8g.xlarge",
         "r6g.xlarge",
         "r7g.xlarge",
+        "r8g.xlarge",
         "t4g.xlarge",
         "a1.xlarge",
         "g5g.xlarge",
+        "x2gd.xlarge",
+        "im4gn.xlarge",
+        "is4gen.xlarge",
+        "i8g.xlarge",
     ],
 )
 def test_rejects_arm_graviton_instance_types(tmp_path, instance_type):
@@ -209,6 +219,28 @@ def test_rejects_arm_graviton_instance_types(tmp_path, instance_type):
         paw.WorkerSpec(name="arm_ec2", suite="^a\\.", instance_type=instance_type)
 
 
+@pytest.mark.parametrize(
+    "instance_type",
+    [
+        "g5.xlarge",
+        "g6.xlarge",
+        "gr6.4xlarge",
+        "g4dn.xlarge",
+        "m6i.2xlarge",
+        "m7i.xlarge",
+        "c6i.xlarge",
+        "r6i.xlarge",
+    ],
+)
+def test_accepts_x86_instance_types(tmp_path, instance_type):
+    cfg = _write_toml(
+        tmp_path,
+        f'[[worker]]\nname = "x86_ec2"\nsuite = "^a\\\\."\ninstance_type = "{instance_type}"\n',
+    )
+    workers = paw.load_workers(cfg)
+    assert workers[0].instance_type == instance_type
+
+
 def test_workerspec_normalizes_managed_fields_and_validates_suite():
     spec = paw.WorkerSpec(name="managed", suite="^a\\.", runs_on=" ubuntu-22.04 ")
     assert spec.managed is True
@@ -220,30 +252,17 @@ def test_workerspec_normalizes_managed_fields_and_validates_suite():
         paw.WorkerSpec(name="bad_suite", suite="(unclosed")
 
 
-def test_resolve_commits_head_explicit_and_all_tags(tmp_path):
+def test_resolve_commits_head_and_explicit(tmp_path):
     repo, shas = _init_repo_with_tags(tmp_path)
     assert paw.resolve_commits(repo) == [shas["v6.1.0"]]
     assert paw.resolve_commits(repo, commit=shas["v5.3.0"]) == [shas["v5.3.0"]]
     assert paw.resolve_commits(repo, commit=shas["v5.3.0"].upper()) == [shas["v5.3.0"]]
     assert paw.resolve_commits(repo, commit="HEAD~1") == [shas["5.4.0"]]
-    assert paw.resolve_commits(repo, all_tags=True) == [shas["v5.3.0"], shas["v6.1.0"]]
 
-    with pytest.raises(paw.PlanError, match="both"):
-        paw.resolve_commits(repo, commit=SHA_A, all_tags=True)
     with pytest.raises(paw.PlanError):
         paw.resolve_commits(repo, commit="does-not-exist")
     with pytest.raises(paw.PlanError):
         paw.resolve_commits(repo, commit="f" * 40)
-
-
-def test_resolve_commits_sorts_tags_by_semver(tmp_path):
-    repo, shas = _init_repo_with_tags(tmp_path, tags=("v5.10.0", "v5.3.0", "v6.1.0", "v5.9.2"))
-    assert paw.resolve_commits(repo, all_tags=True) == [
-        shas["v5.3.0"],
-        shas["v5.9.2"],
-        shas["v5.10.0"],
-        shas["v6.1.0"],
-    ]
 
 
 def test_plan_matrix_storage_filtering_and_commit_major_order():
@@ -384,11 +403,13 @@ def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys)
     assert "workers=alpha" in out
     assert "| Worker |" in out
 
-    assert paw.main(["--config", str(cfg), "--repo", str(repo), "--all-tags"]) == 1
-    assert "no commits resolved" in capsys.readouterr().err
-
     assert paw.main(["--config", str(tmp_path / "missing.toml"), "--repo", str(repo)]) == 1
     assert "error:" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as exc:
+        paw.main(["--config", str(cfg), "--repo", str(repo), "--all-tags"])
+    assert exc.value.code == 2
+    assert "--all-tags" in capsys.readouterr().err
 
 
 def test_real_workers_toml_loads_12_on_lmdb_and_6_on_real():
@@ -430,17 +451,20 @@ def test_ec2_runner_jobs_workflow_declares_and_forwards_market_type():
     assert inputs["market-type"]["default"] == ""
     assert inputs["market-type"]["type"] == "string"
 
-    steps = data["jobs"]["start-runner"]["steps"]
+    start_job = data["jobs"]["start-runner"]
+    assert not start_job.get("continue-on-error")
+
+    steps = start_job["steps"]
     start_idx = next(i for i, step in enumerate(steps) if step.get("name") == "Start EC2 runner")
     start_step = steps[start_idx]
+    assert start_step.get("continue-on-error") is True
     assert start_step["with"]["market-type"] == "${{ inputs.market-type }}"
 
     assert start_idx > 0
     validate_step = steps[start_idx - 1]
+    assert "continue-on-error" not in validate_step
     assert validate_step["env"]["MARKET_TYPE"] == "${{ inputs.market-type }}"
     script = validate_step["run"]
-    assert "::error::" in script
-    assert "exit 1" in script
 
     for value in ("", "spot"):
         res = subprocess.run(["sh", "-c", script], env={**os.environ, "MARKET_TYPE": value}, capture_output=True)
