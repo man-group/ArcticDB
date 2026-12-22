@@ -19,6 +19,55 @@ using namespace arcticdb::stream;
 
 namespace arcticdb {
 
+namespace {
+
+const SnapshotId& entry_id(const VariantKey& vk) { return variant_key_id(vk); }
+const SnapshotId& entry_id(const SnapshotEntry& entry) { return variant_key_id(entry.key); }
+
+void validate_snapshot_key(KeyType key_type, const VariantKey& vk) {
+    const bool valid = (key_type == KeyType::SNAPSHOT_REF && std::holds_alternative<RefKey>(vk)) ||
+                       (key_type == KeyType::SNAPSHOT && std::holds_alternative<AtomKey>(vk));
+    util::check(
+            valid && variant_key_type(vk) == key_type,
+            "Expected {} snapshot key, got {}",
+            key_type == KeyType::SNAPSHOT_REF ? "SNAPSHOT_REF RefKey" : "SNAPSHOT AtomKey",
+            variant_key_view(vk)
+    );
+}
+
+template<typename Entry>
+std::vector<Entry> merge_snapshot_entries(std::vector<Entry> refs, std::vector<Entry> atoms) {
+    if (atoms.empty()) {
+        return refs;
+    }
+    if (refs.empty()) {
+        return atoms;
+    }
+    std::unordered_set<SnapshotId> seen;
+    seen.reserve(refs.size());
+    for (const auto& entry : refs) {
+        seen.insert(entry_id(entry));
+    }
+    refs.reserve(refs.size() + atoms.size());
+    for (auto& entry : atoms) {
+        if (!seen.contains(entry_id(entry))) {
+            refs.emplace_back(std::move(entry));
+        }
+    }
+    return refs;
+}
+
+std::vector<VariantKey> iterate_snapshot_type(const std::shared_ptr<Store>& store, KeyType key_type) {
+    std::vector<VariantKey> keys;
+    store->iterate_type(key_type, [&keys, key_type](VariantKey&& vk) {
+        validate_snapshot_key(key_type, vk);
+        keys.emplace_back(std::move(vk));
+    });
+    return keys;
+}
+
+} // namespace
+
 void write_snapshot_entry(
         std::shared_ptr<StreamSink> store, std::vector<AtomKey>& keys, const SnapshotId& snapshot_id,
         std::optional<google::protobuf::Any> metadata, bool log_changes, KeyType key_type
@@ -89,26 +138,9 @@ void tombstone_snapshot(
 void iterate_snapshots(const std::shared_ptr<Store>& store, folly::Function<void(entity::VariantKey&)> visitor) {
     ARCTICDB_SAMPLE(IterateSnapshots, 0)
 
-    std::vector<VariantKey> snap_variant_keys;
-    std::unordered_set<SnapshotId> seen;
-
-    store->iterate_type(KeyType::SNAPSHOT_REF, [&snap_variant_keys, &seen](VariantKey&& vk) {
-        util::check(
-                std::holds_alternative<RefKey>(vk),
-                "Expected snapshot ref to be reference type, got {}",
-                variant_key_view(vk)
-        );
-        auto ref_key = std::get<RefKey>(std::move(vk));
-        seen.insert(ref_key.id());
-        snap_variant_keys.emplace_back(ref_key);
-    });
-
-    store->iterate_type(KeyType::SNAPSHOT, [&snap_variant_keys, &seen](VariantKey&& vk) {
-        auto key = to_atom(std::move(vk));
-        if (seen.find(key.id()) == seen.end()) {
-            snap_variant_keys.emplace_back(key);
-        }
-    });
+    auto ref_keys = iterate_snapshot_type(store, KeyType::SNAPSHOT_REF);
+    auto legacy_keys = iterate_snapshot_type(store, KeyType::SNAPSHOT);
+    auto snap_variant_keys = merge_snapshot_entries(std::move(ref_keys), std::move(legacy_keys));
 
     for (auto& vk : snap_variant_keys) {
         try {
@@ -297,19 +329,10 @@ std::optional<VariantKey> get_snapshot_key(const std::shared_ptr<Store>& store, 
 
     // Fall back to iteration
     ARCTICDB_DEBUG(log::version(), "Ref key not found for snapshot, falling back to slow path: {}", snap_name);
-    std::optional<std::pair<VariantKey, SegmentInMemory>> opt_segment;
-
-    std::optional<VariantKey> ret;
-    store->iterate_type(
-            KeyType::SNAPSHOT,
-            [&ret, &snap_name](VariantKey&& vk) {
-                if (variant_key_id(vk) == snap_name) {
-                    ret = to_atom(vk);
-                }
-            },
-            fmt::format("{}", snap_name)
-    );
-    return ret;
+    auto legacy_keys = find_legacy_snapshot_keys(store, snap_name);
+    if (legacy_keys.empty())
+        return std::nullopt;
+    return std::move(legacy_keys.back());
 }
 
 static std::unordered_map<SnapshotId, std::optional<VariantKey>> all_ref_keys(
@@ -457,6 +480,70 @@ MasterSnapshotMapAndKeys get_master_snapshots_map_and_keys_in_given_snapshot(
         }
     });
     return out;
+}
+
+ankerl::unordered_dense::set<AtomKey> extract_snapshot_index_keys(const SegmentInMemory& snapshot_segment) {
+    ankerl::unordered_dense::set<AtomKey> index_keys;
+    index_keys.reserve(snapshot_segment.row_count());
+    for (size_t idx = 0; idx < snapshot_segment.row_count(); ++idx) {
+        auto key = read_key_row(snapshot_segment, static_cast<ssize_t>(idx));
+        if (is_index_key_type(key.type())) {
+            index_keys.emplace(std::move(key));
+        }
+    }
+    return index_keys;
+}
+
+std::vector<VariantKey> find_legacy_snapshot_keys(const std::shared_ptr<Store>& store, const SnapshotId& snap_name) {
+    std::vector<VariantKey> found;
+    store->iterate_type(
+            KeyType::SNAPSHOT,
+            [&found, &snap_name](VariantKey&& vk) {
+                validate_snapshot_key(KeyType::SNAPSHOT, vk);
+                if (variant_key_id(vk) == snap_name) {
+                    found.emplace_back(std::move(vk));
+                }
+            },
+            fmt::format("{}", snap_name)
+    );
+    return found;
+}
+
+folly::SemiFuture<std::vector<SnapshotEntry>> list_snapshot_keys_with_metadata(const std::shared_ptr<Store>& store) {
+    const bool use_metadata = store->supports_object_metadata_listing();
+    auto list_leg = [&store, use_metadata](KeyType key_type) -> folly::Future<std::vector<SnapshotEntry>> {
+        if (!use_metadata) {
+            return folly::via(&async::io_executor(), [store, key_type]() {
+                std::vector<SnapshotEntry> entries;
+                store->iterate_type(key_type, [&entries, key_type](VariantKey&& vk) {
+                    validate_snapshot_key(key_type, vk);
+                    entries.push_back(SnapshotEntry{std::move(vk), std::nullopt});
+                });
+                return entries;
+            });
+        }
+        auto entries = std::make_shared<std::vector<SnapshotEntry>>();
+        return folly::makeFutureWith([&]() {
+                   return store->visit_object_metadata(
+                           key_type,
+                           [entries, key_type](const VariantKey& k, const storage::ObjectMetadata& m) {
+                               validate_snapshot_key(key_type, k);
+                               entries->push_back(SnapshotEntry{k, m});
+                           }
+                   );
+               })
+                // Capture store to keep non-AsyncStore implementations alive until listing settles.
+                .thenValueInline([entries, store](folly::Unit) { return std::move(*entries); });
+    };
+
+    auto ref_fut = list_leg(KeyType::SNAPSHOT_REF);
+    auto atom_fut = list_leg(KeyType::SNAPSHOT);
+    return folly::collectAll(std::move(ref_fut), std::move(atom_fut)).deferValue([](auto&& res) {
+        auto& [refs_try, atoms_try] = res;
+        auto refs = std::move(refs_try).value();
+        auto atoms = std::move(atoms_try).value();
+        return merge_snapshot_entries(std::move(refs), std::move(atoms));
+    });
 }
 
 } // namespace arcticdb
