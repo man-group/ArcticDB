@@ -42,7 +42,7 @@ on:
     - "**/*.md"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -97,6 +97,8 @@ jobs:
           SUITE_OVERWRITE: ${{ inputs.suite_overwrite }}
           STORAGE: ${{ steps.storage.outputs.storage }}
         run: |
+          SUITE_OVERWRITE="${SUITE_OVERWRITE#"${SUITE_OVERWRITE%%[![:space:]]*}"}"
+          SUITE_OVERWRITE="${SUITE_OVERWRITE%"${SUITE_OVERWRITE##*[![:space:]]}"}"
           args=(--config python/benchmarks/workers.toml --repo . --storage "$STORAGE")
           if [ "$ALL_TAGS" = "true" ]; then
             echo "::error::run_all_benchmarks is not yet supported with single-commit prebuilt wheels; benchmark a single commit or dispatch per ref."
@@ -248,6 +250,44 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  test_asv_tooling:
+    name: ASV tooling tests
+    needs: [build_benchmark_wheel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download benchmark wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: wheel-cp311-manylinux_x86_64
+          path: wheel
+
+      - name: Run ASV tooling tests
+        run: |
+          shopt -s nullglob
+          wheels=(wheel/*.whl)
+          shopt -u nullglob
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "::error::Expected 1 wheel in wheel/, found ${#wheels[@]}."
+            exit 1
+          fi
+          # ubuntu-latest with setup-python lacks Testing deps (boto3/moto/azure/pytest) and tabulate.
+          python3 -m pip install --quiet "${wheels[0]}[Testing]" "pandas<3" tabulate
+          python3 -m pytest build_tooling/test_asv_results_collect.py
+
   benchmark_workers:
     needs: [plan_benchmarks, build_benchmark_wheel]
     if: ${{ !cancelled() && needs.plan_benchmarks.result == 'success' && needs.build_benchmark_wheel.result == 'success' }}
@@ -294,30 +334,30 @@ jobs:
       COMMIT: ${{ needs.plan_benchmarks.outputs.commit }}
     steps:
       - name: Checkout code
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Select Python
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install tooling
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
         run: |
           python -m pip install --upgrade pip
           pip install "ArcticDB[Testing]" "pandas<3" "pytz" "tabulate" "asv-runner==0.3.1" "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
 
       - name: Prepare artifacts directory
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
         run: mkdir -p all-artifacts
 
       - name: Download worker artifacts
         id: download_artifacts
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
         uses: actions/download-artifact@v4
         with:
           pattern: asv-worker-*
@@ -326,11 +366,13 @@ jobs:
 
       - name: Derive library name
         id: library
-        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' }}
+        if: ${{ success() && !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' }}
         env:
           STORAGE: ${{ needs.plan_benchmarks.outputs.storage }}
           SUITE_OVERWRITE: ${{ inputs.suite_overwrite }}
         run: |
+          SUITE_OVERWRITE="${SUITE_OVERWRITE#"${SUITE_OVERWRITE%%[![:space:]]*}"}"
+          SUITE_OVERWRITE="${SUITE_OVERWRITE%"${SUITE_OVERWRITE##*[![:space:]]}"}"
           if [ "$GITHUB_REF" = "refs/heads/master" ] && [ -z "$SUITE_OVERWRITE" ] && \
             { [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "push" ] || \
               { [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$STORAGE" = "ALL" ]; }; }; then
@@ -344,7 +386,7 @@ jobs:
 
       - name: Summarize benchmark run
         id: summarize
-        if: ${{ !cancelled() && steps.download_artifacts.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && steps.download_artifacts.outcome == 'success' }}
         continue-on-error: true
         run: |
           rc=0
@@ -359,7 +401,7 @@ jobs:
 
       - name: Save benchmark results
         id: save_results
-        if: ${{ !cancelled() && steps.download_artifacts.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && steps.download_artifacts.outcome == 'success' && steps.library.outcome == 'success' }}
         env:
           LIBRARY: ${{ steps.library.outputs.name }}
           WORKERS_RESULT: ${{ needs.benchmark_workers.result }}
@@ -367,6 +409,7 @@ jobs:
         run: |
           if [ "$LIBRARY" = "asv_results" ] && { [ "$WORKERS_RESULT" != "success" ] || [ "$SUMMARIZE_OUTCOME" != "success" ]; }; then
             echo "::error::Refusing to write partial or failed benchmark results to production library asv_results (workers=${WORKERS_RESULT}, summarize=${SUMMARIZE_OUTCOME})."
+            printf 'saved=false\n' >> "$GITHUB_OUTPUT"
             exit 1
           fi
           args=(
@@ -378,10 +421,46 @@ jobs:
           if [ "$LIBRARY" = "asv_results" ]; then
             args+=(--require-all-workers)
           fi
-          python build_tooling/transform_asv_results.py "${args[@]}"
+          read_symbol_version() {
+            python - <<'PY'
+          import os
+          import sys
+
+          sys.path.insert(0, "build_tooling")
+          from transform_asv_results import get_results_lib
+
+          lib = get_results_lib(None, os.environ["LIBRARY"])
+          sym = os.environ["COMMIT"][:8]
+          print(lib.read_metadata(sym).version if lib.has_symbol(sym) else -1)
+          PY
+          }
+          prev_ver=-1
+          if [ "$LIBRARY" != "asv_results" ]; then
+            prev_ver=$(read_symbol_version)
+          fi
+          save_log=$(mktemp)
+          trap 'rm -f "$save_log"' EXIT
+          set +e
+          python build_tooling/transform_asv_results.py "${args[@]}" 2>&1 | tee "$save_log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            printf 'saved=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$rc" -eq 1 ] && [ "$LIBRARY" != "asv_results" ] && grep -q "^Saving ${COMMIT:0:8} " "$save_log"; then
+            cur_ver=$(read_symbol_version)
+            if [ "$cur_ver" -gt "$prev_ver" ]; then
+              echo "::warning::Saved partial benchmark results for ${COMMIT:0:8} to ${LIBRARY} (version ${prev_ver} -> ${cur_ver}); continuing with analysis and comparison."
+              printf 'saved=true\npartial=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          printf 'saved=false\n' >> "$GITHUB_OUTPUT"
+          exit "$rc"
 
       - name: Analyze benchmark timings
-        if: ${{ !cancelled() && steps.save_results.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && steps.save_results.outputs.saved == 'true' }}
         continue-on-error: true
         env:
           LIBRARY: ${{ steps.library.outputs.name }}
@@ -395,7 +474,7 @@ jobs:
           done < <(jq -r '[.[].commit] | unique[]' <<<"$MATRIX")
 
       - name: Compare PR against master
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.save_results.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && github.event_name == 'pull_request' && steps.save_results.outputs.saved == 'true' }}
         env:
           LIBRARY: ${{ steps.library.outputs.name }}
         run: |
@@ -414,10 +493,10 @@ jobs:
             exit 1
           fi
 
-      - name: Fail if benchmark summary failed
-        if: ${{ !cancelled() && steps.summarize.outcome == 'failure' }}
+      - name: Fail if benchmark workers or summary reported issues
+        if: ${{ !cancelled() && needs.benchmark_workers.result != 'skipped' && needs.benchmark_workers.result != 'cancelled' && (steps.summarize.outcome == 'failure' || needs.benchmark_workers.result != 'success' || steps.save_results.outputs.partial == 'true') }}
         run: |
-          echo "::error::Benchmark run summary reported missing or failed worker results."
+          echo "::error::Benchmark run reported missing or failed worker results (workers=${{ needs.benchmark_workers.result }}, summarize=${{ steps.summarize.outcome }}, partial=${{ steps.save_results.outputs.partial }})."
           exit 1
 
       - name: Delete test bucket

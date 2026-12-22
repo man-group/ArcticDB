@@ -85,8 +85,15 @@ jobs:
           WORKER: ${{ inputs.worker }}
           WHEEL_ARTIFACT: ${{ inputs.wheel_artifact }}
         run: |
-          wheel=$(find wheel -name '*.whl' | head -1)
-          [ -n "$wheel" ] || { echo "::error::No wheel found in artifact ${WHEEL_ARTIFACT}."; exit 1; }
+          wheels=()
+          while IFS= read -r w; do
+            wheels+=("$w")
+          done < <(find wheel -type f -name '*.whl' | sort)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "::error::Expected 1 wheel in artifact ${WHEEL_ARTIFACT}, found ${#wheels[@]}."
+            exit 1
+          fi
+          wheel="${wheels[0]}"
           echo "wheel: $wheel"
           python3.11 -m venv ./bench_venv
           ./bench_venv/bin/pip install --upgrade pip
@@ -124,15 +131,19 @@ jobs:
             [ -n "${ARCTICDB_REAL_S3_BUCKET:-}" ] || { echo "::error::bucket input is required for storage=${STORAGE}"; exit 1; }
             export ARCTICDB_PERSISTENT_STORAGE_SHARED_PATH_PREFIX="${WORKER}-${COMMIT:0:8}-a${GITHUB_RUN_ATTEMPT}"
             # Re-running failed jobs reuses the planned bucket name after collect deleted it; ensure it exists.
+            s3_args=(--endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" --region "${ARCTICDB_REAL_S3_REGION}")
             if ! AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
-                aws s3api head-bucket --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
-                --region "${ARCTICDB_REAL_S3_REGION}" --bucket "${ARCTICDB_REAL_S3_BUCKET}" >/dev/null 2>&1; then
+                aws s3api head-bucket "${s3_args[@]}" --bucket "${ARCTICDB_REAL_S3_BUCKET}" >/dev/null 2>&1; then
               AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
-                aws s3 mb --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
-                --region "${ARCTICDB_REAL_S3_REGION}" "s3://${ARCTICDB_REAL_S3_BUCKET}" || true
+                aws s3 mb "${s3_args[@]}" "s3://${ARCTICDB_REAL_S3_BUCKET}" || true
+              if ! AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
+                  aws s3api put-bucket-lifecycle-configuration "${s3_args[@]}" \
+                  --bucket "${ARCTICDB_REAL_S3_BUCKET}" \
+                  --lifecycle-configuration '{"Rules":[{"ID":"expire-asv-test-data","Status":"Enabled","Filter":{},"Expiration":{"Days":2},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}'; then
+                echo "::warning::Could not set lifecycle policy on recreated s3://${ARCTICDB_REAL_S3_BUCKET}; relying on Delete test bucket."
+              fi
               AWS_ACCESS_KEY_ID="$ARCTICDB_REAL_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$ARCTICDB_REAL_S3_SECRET_KEY" \
-                aws s3api head-bucket --endpoint-url "https://${ARCTICDB_REAL_S3_ENDPOINT}" \
-                --region "${ARCTICDB_REAL_S3_REGION}" --bucket "${ARCTICDB_REAL_S3_BUCKET}" >/dev/null
+                aws s3api head-bucket "${s3_args[@]}" --bucket "${ARCTICDB_REAL_S3_BUCKET}" >/dev/null
             fi
           fi
           set +e

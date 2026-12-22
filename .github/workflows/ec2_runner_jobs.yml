@@ -68,7 +68,6 @@ jobs:
     name: Stop self-hosted EC2 runner
     if: inputs.job_type == 'stop'
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v1

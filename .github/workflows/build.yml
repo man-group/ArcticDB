@@ -165,7 +165,7 @@ jobs:
         run: |
           # ubuntu-latest with setup-python does not preinstall pytest or pyyaml.
           python3 -m pip install --quiet pytest pyyaml
-          python3 -m pytest build_tooling/test_plan_asv_workers.py
+          python3 -m pytest build_tooling/test_plan_asv_workers.py build_tooling/test_parallel_workflows.py
 
   common_config:
     needs: [cibw_docker_image]
