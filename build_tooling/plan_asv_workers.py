@@ -23,12 +23,9 @@ except ModuleNotFoundError as exc:
     except ModuleNotFoundError:
         raise RuntimeError("plan_asv_workers.py requires Python >= 3.11 (or tomli)") from exc
 
-RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\Z")
 FULL_SHA = re.compile(r"^[0-9a-fA-F]{40}\Z")
 WORKER_NAME = re.compile(r"^[A-Za-z0-9_.-]+\Z")
 INSTANCE_TYPE = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9-]+\Z")
-# Older tags require deprecated NumPy versions that do not build in the benchmark environment.
-OLDEST_TAG = (5, 3, 0)
 STORAGES = ("LMDB", "REAL", "ALL")
 MARKET_TYPES = ("spot", "on-demand")
 DEFAULT_INSTANCE_TYPE = "m6i.4xlarge"
@@ -39,7 +36,7 @@ EC2_FIELDS = {"instance_type", "market_type"}
 MAX_MATRIX_JOBS = 256
 DISALLOWED_OS_TOKENS = {"windows", "macos"}
 FOREIGN_ARCH_TOKENS = {"arm", "arm64", "aarch64"}
-ARM_INSTANCE_PREFIXES = ("m6g.", "m7g.", "c6g.", "c7g.", "r6g.", "r7g.", "t4g.", "a1.", "g5g.")
+ARM_INSTANCE_PATTERN = re.compile(r"^(?:a1|t4g|[cmr][6-9]g[dn]*|g5g|x2gd|im4gn|is4gen|i8g)\.")
 
 
 class PlanError(Exception):
@@ -56,17 +53,14 @@ def _validate_regex(pattern: str, label: str) -> None:
 def _validate_instance_type(name: str, instance_type: str) -> None:
     if not INSTANCE_TYPE.fullmatch(instance_type):
         raise PlanError(f"worker {name!r} has invalid EC2 instance_type {instance_type!r}")
-    if instance_type.startswith(ARM_INSTANCE_PREFIXES):
+    if ARM_INSTANCE_PATTERN.match(instance_type):
         raise PlanError(
             f"worker {name!r} uses unsupported ARM/Graviton instance_type {instance_type!r} (AMI is x86_64)"
         )
 
 
 def _validate_runs_on(name: str, runs_on: str) -> None:
-    if not runs_on:
-        return
-    label = runs_on.strip().lower()
-    tokens = set(re.split(r"[^a-z0-9]+", label))
+    tokens = set(re.split(r"[^a-z0-9]+", runs_on.lower()))
     if tokens & DISALLOWED_OS_TOKENS:
         raise PlanError(f"worker {name!r} uses unsupported non-Linux runs_on label {runs_on!r}")
     foreign = sorted(tokens & FOREIGN_ARCH_TOKENS)
@@ -136,10 +130,10 @@ def _parse_ec2(ec2: dict, where: str) -> tuple[str, str]:
     unknown = sorted(set(ec2) - EC2_FIELDS)
     if unknown:
         raise PlanError(f"{where} ec2 table has unknown keys: {', '.join(unknown)}")
-    market = _text(ec2, "market_type", where, default=DEFAULT_MARKET_TYPE)
-    if market not in MARKET_TYPES:
-        raise PlanError(f"{where} has invalid market_type {market!r}; expected one of {', '.join(MARKET_TYPES)}")
-    return _text(ec2, "instance_type", where, default=DEFAULT_INSTANCE_TYPE), market
+    return (
+        _text(ec2, "instance_type", where, default=DEFAULT_INSTANCE_TYPE),
+        _text(ec2, "market_type", where, default=DEFAULT_MARKET_TYPE),
+    )
 
 
 def _parse_location(table: dict, where: str) -> tuple[str, str, str]:
@@ -193,26 +187,11 @@ def load_workers(path: Path) -> list[WorkerSpec]:
     return [_parse_worker(table, pos, path, seen) for pos, table in enumerate(tables, start=1)]
 
 
-def _git(repo: Path, *args: str, allow_empty: bool = False) -> str:
+def _git(repo: Path, *args: str) -> str:
     res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
-    if res.returncode != 0 or (not allow_empty and not res.stdout.strip()):
+    if res.returncode != 0 or not res.stdout.strip():
         raise PlanError(f"git {' '.join(args)} failed in {repo}: {res.stderr.strip() or 'empty output'}")
     return res.stdout.strip()
-
-
-def _tag_version(tag: str) -> tuple[int, int, int] | None:
-    match = RELEASE_TAG.match(tag)
-    if match is None:
-        return None
-    version = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    return version if version >= OLDEST_TAG else None
-
-
-def _release_tags(repo: Path) -> list[str]:
-    raw_tags = _git(repo, "tag", "--list", allow_empty=True).splitlines()
-    parsed = [(ver, tag) for raw in raw_tags if (ver := _tag_version(tag := raw.strip())) is not None]
-    parsed.sort(key=lambda item: item[0])
-    return [tag for _, tag in parsed]
 
 
 def _resolve_single_commit(repo: Path, ref: str) -> str:
@@ -220,16 +199,12 @@ def _resolve_single_commit(repo: Path, ref: str) -> str:
     return _git(repo, "rev-parse", "--verify", f"{candidate}^{{commit}}")
 
 
-def resolve_commits(repo: Path, *, commit: str | None = None, all_tags: bool = False) -> list[str]:
-    """Resolve target commits to full 40-char SHAs: HEAD, --commit, or --all-tags (>= v5.3.0)."""
+def resolve_commits(repo: Path, *, commit: str | None = None) -> list[str]:
+    """Resolve target commit to a full 40-char SHA: HEAD or --commit."""
     repo = Path(repo)
-    if commit and all_tags:
-        raise PlanError("specify either --commit or --all-tags, not both")
     if commit:
         return [_resolve_single_commit(repo, commit.strip())]
-    if not all_tags:
-        return [_git(repo, "rev-parse", "HEAD")]
-    return [_git(repo, "rev-list", "-n", "1", tag) for tag in _release_tags(repo)]
+    return [_git(repo, "rev-parse", "HEAD")]
 
 
 def _filter_workers_for_storage(workers: list[WorkerSpec], storage: str | None) -> list[WorkerSpec]:
@@ -247,14 +222,13 @@ def _filter_workers_for_storage(workers: list[WorkerSpec], storage: str | None) 
 
 
 def _matrix_entry(worker: WorkerSpec, commit: str) -> dict:
-    is_spot = not worker.managed and worker.market_type == "spot"
     return {
         "worker": worker.name,
         "suite": worker.suite,
         "commit": commit,
-        "instance_type": worker.runs_on if worker.managed else worker.instance_type,
+        "instance_type": worker.instance_type,
         "runs_on": worker.runs_on,
-        "market_type": "spot" if is_spot else "",
+        "market_type": "spot" if worker.market_type == "spot" else "",
     }
 
 
@@ -310,7 +284,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--storage", default="LMDB")
     parser.add_argument("--suite-overwrite", default="")
     parser.add_argument("--commit", default="")
-    parser.add_argument("--all-tags", action="store_true")
     return parser
 
 
@@ -318,9 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         workers = load_workers(args.config)
-        commits = resolve_commits(args.repo, commit=args.commit.strip() or None, all_tags=args.all_tags)
-        if not commits:
-            raise PlanError("no commits resolved for benchmark matrix")
+        commits = resolve_commits(args.repo, commit=args.commit.strip() or None)
         matrix = plan_matrix(workers, commits=commits, suite_overwrite=args.suite_overwrite, storage=args.storage)
     except PlanError as exc:
         print(f"error: {exc}", file=sys.stderr)
