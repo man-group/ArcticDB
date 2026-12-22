@@ -609,7 +609,8 @@ def test_benchmark_wheel_builder_ami_cache_fallbacks():
 
     submodules_run = _step_by_name(build_job, "Init submodules")["run"]
     assert "/opt/arcticdb-cache/submodules" in submodules_run
-    assert "--reference-if-able" in submodules_run
+    assert "--reference " in submodules_run
+    assert "--reference-if-able" not in submodules_run
     assert "git submodule update --init --recursive" in submodules_run
 
     sccache_check = _step_by_id(build_job, "sccache_check")

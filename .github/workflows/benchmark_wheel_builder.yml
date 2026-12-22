@@ -74,9 +74,7 @@ jobs:
             while read -r _ path; do
               name="$(basename "$path")"
               if [ -d "${mirror_dir}/${name}.git" ]; then
-                git submodule update --reference-if-able "${mirror_dir}/${name}.git" -- "$path"
-              else
-                git submodule update -- "$path"
+                git submodule update --reference "${mirror_dir}/${name}.git" -- "$path"
               fi
             done < <(git config -f .gitmodules --get-regexp '^submodule\..*\.path$')
           fi
