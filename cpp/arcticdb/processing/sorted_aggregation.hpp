@@ -10,14 +10,15 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <folly/Poly.h>
 
 #include <arcticdb/column_store/column.hpp>
+#include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/processing/expression_node.hpp>
-#include <arcticdb/column_store/string_pool.hpp>
 
 namespace arcticdb {
 
@@ -383,11 +384,9 @@ struct SortedAggregatorOutputColumnInfo {
     bool maybe_sparse_{};
 };
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
+template<AggregationOperator aggregation_operator>
 class SortedAggregator {
   public:
-    static constexpr ResampleBoundary closed = closed_boundary;
-
     explicit SortedAggregator(ColumnName input_column_name, ColumnName output_column_name) :
         input_column_name_(std::move(input_column_name)),
         output_column_name_(std::move(output_column_name)) {}
@@ -447,12 +446,7 @@ class SortedAggregator {
     template<typename scalar_type_info>
     [[nodiscard]] auto get_bucket_aggregator() const {
         if constexpr (aggregation_operator == AggregationOperator::SUM) {
-            if constexpr (is_bool_type(scalar_type_info::data_type)) {
-                // Sum of bool column is just the count of true values
-                return SumAggregatorSorted<uint64_t>();
-            } else {
-                return SumAggregatorSorted<typename scalar_type_info::RawType>();
-            }
+            return SumAggregatorSorted<typename scalar_type_info::RawType>();
         } else if constexpr (aggregation_operator == AggregationOperator::MEAN) {
             if constexpr (is_time_type(scalar_type_info::data_type)) {
                 return MeanAggregatorSorted<typename scalar_type_info::RawType, true>();
