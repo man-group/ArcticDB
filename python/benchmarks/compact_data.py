@@ -289,12 +289,11 @@ class AppendCompactDataBase:
             self.append_df = builder()
             self._append_df_key = key
 
-    def _setup_cache_base(self, ac, lib_name, dfs, num_symbols):
+    def _setup_cache_base(self, ac, lib_name, dfs):
         ac.delete_library(lib_name)
         lib = ac.create_library(lib_name, LibraryOptions(dynamic_schema=self.DYNAMIC_SCHEMA))
-        syms = self.SYMS[:num_symbols]
         for df in dfs:
-            lib.append_batch([WritePayload(sym, df) for sym in syms])
+            lib.append_batch([WritePayload(sym, df) for sym in self.SYMS])
 
     def _setup(self, lib_name):
         os.mkdir(self.LMDB_DIR)
@@ -353,8 +352,7 @@ class AppendCompactDataNumericStaticSchema(AppendCompactDataBase):
                 dfs = [df[i * 10_000 : (i + 1) * 10_000] for i in range(num_rows // 10_000)]
             else:
                 dfs = [df]
-            for num_symbols in self.params[0]:
-                self._setup_cache_base(ac, lib_name(existing_data_fragmented, num_symbols), dfs, num_symbols)
+            self._setup_cache_base(ac, lib_name(existing_data_fragmented), dfs)
 
     def setup(self, num_symbols, existing_data_fragmented, append_rows):
         self._set_append_df(
@@ -363,7 +361,7 @@ class AppendCompactDataNumericStaticSchema(AppendCompactDataBase):
                 {f"col_{i}": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}
             ),
         )
-        self._setup(lib_name(existing_data_fragmented, num_symbols))
+        self._setup(lib_name(existing_data_fragmented))
 
     def teardown(self, num_symbols, existing_data_fragmented, append_rows):
         self._teardown()
@@ -406,8 +404,7 @@ class AppendCompactDataStringsStaticSchema(AppendCompactDataBase):
                 dfs = [df[i * 10_000 : (i + 1) * 10_000] for i in range(num_rows // 10_000)]
             else:
                 dfs = [df]
-            for num_symbols in self.params[0]:
-                self._setup_cache_base(ac, lib_name(existing_data_fragmented, num_symbols), dfs, num_symbols)
+            self._setup_cache_base(ac, lib_name(existing_data_fragmented), dfs)
 
     def setup(self, num_symbols, existing_data_fragmented, append_rows):
         self._set_append_df(
@@ -416,7 +413,7 @@ class AppendCompactDataStringsStaticSchema(AppendCompactDataBase):
                 {f"col_{i}": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}
             ),
         )
-        self._setup(lib_name(existing_data_fragmented, num_symbols))
+        self._setup(lib_name(existing_data_fragmented))
 
     def teardown(self, num_symbols, existing_data_fragmented, append_rows):
         self._teardown()
@@ -460,8 +457,7 @@ class AppendCompactDataNumericDynamicSchema(AppendCompactDataBase):
             for _ in range(num_row_slices):
                 columns = rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)
                 dfs.append(pd.DataFrame({column: np.arange(num_rows // num_row_slices) for column in columns}))
-            for num_symbols in self.params[0]:
-                self._setup_cache_base(ac, lib_name(existing_data_fragmented, num_symbols), dfs, num_symbols)
+            self._setup_cache_base(ac, lib_name(existing_data_fragmented), dfs)
 
     def setup(self, num_symbols, existing_data_fragmented, append_rows):
         self._set_append_df(
@@ -473,7 +469,7 @@ class AppendCompactDataNumericDynamicSchema(AppendCompactDataBase):
                 }
             ),
         )
-        self._setup(lib_name(existing_data_fragmented, num_symbols))
+        self._setup(lib_name(existing_data_fragmented))
 
     def teardown(self, num_symbols, existing_data_fragmented, append_rows):
         self._teardown()

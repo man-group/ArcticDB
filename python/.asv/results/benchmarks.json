@@ -2412,7 +2412,7 @@
         "warmup_time": 0.5
     },
     "compact_data.AppendCompactDataNumericDynamicSchema.peakmem_append_compact_data": {
-        "code": "class AppendCompactDataNumericDynamicSchema:\n    def peakmem_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {\n                    column: np.arange(append_rows)\n                    for column in rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)\n                }\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented, num_symbols))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
+        "code": "class AppendCompactDataNumericDynamicSchema:\n    def peakmem_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {\n                    column: np.arange(append_rows)\n                    for column in rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)\n                }\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "name": "compact_data.AppendCompactDataNumericDynamicSchema.peakmem_append_compact_data",
         "param_names": [
             "num_symbols",
@@ -2433,13 +2433,13 @@
                 "1000"
             ]
         ],
-        "setup_cache_key": "compact_data:447",
+        "setup_cache_key": "compact_data:444",
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "f160ca5aa4f3a673e80dbfea3b3578bee89f1c3c9129b2f40ceb2f53dfb891c8"
+        "version": "84522b7e0f3b53a74886c39636856e950e5628e68016d59e8ec30702e1d2ac0c"
     },
     "compact_data.AppendCompactDataNumericDynamicSchema.time_append_compact_data": {
-        "code": "class AppendCompactDataNumericDynamicSchema:\n    def time_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {\n                    column: np.arange(append_rows)\n                    for column in rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)\n                }\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented, num_symbols))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
+        "code": "class AppendCompactDataNumericDynamicSchema:\n    def time_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {\n                    column: np.arange(append_rows)\n                    for column in rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)\n                }\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "compact_data.AppendCompactDataNumericDynamicSchema.time_append_compact_data",
         "number": 1,
@@ -2465,14 +2465,14 @@
         "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "compact_data:447",
+        "setup_cache_key": "compact_data:444",
         "type": "time",
         "unit": "seconds",
-        "version": "b2544222bb292036164e8e35aed2faa6eb028542e9b3716d1680e1998b4dcd47",
+        "version": "89c6d0cb9b89b931b7438b3e0c01bb58408ae7a6d7574c21526665fc8b8a9dc6",
         "warmup_time": 0
     },
     "compact_data.AppendCompactDataNumericStaticSchema.peakmem_append_compact_data": {
-        "code": "class AppendCompactDataNumericStaticSchema:\n    def peakmem_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented, num_symbols))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
+        "code": "class AppendCompactDataNumericStaticSchema:\n    def peakmem_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "name": "compact_data.AppendCompactDataNumericStaticSchema.peakmem_append_compact_data",
         "param_names": [
             "num_symbols",
@@ -2494,13 +2494,13 @@
                 "1000000"
             ]
         ],
-        "setup_cache_key": "compact_data:341",
+        "setup_cache_key": "compact_data:340",
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "f4f162ac05624557835c931d1ecb773ce9b188b8a59e2999d5daba5052a066f6"
+        "version": "c7f84f532417b986afd7e5667136f710ae2fe823a5fe36682f5a0eea0343500e"
     },
     "compact_data.AppendCompactDataNumericStaticSchema.time_append_compact_data": {
-        "code": "class AppendCompactDataNumericStaticSchema:\n    def time_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented, num_symbols))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
+        "code": "class AppendCompactDataNumericStaticSchema:\n    def time_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "compact_data.AppendCompactDataNumericStaticSchema.time_append_compact_data",
         "number": 1,
@@ -2527,14 +2527,14 @@
         "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "compact_data:341",
+        "setup_cache_key": "compact_data:340",
         "type": "time",
         "unit": "seconds",
-        "version": "ea26bb7a1595f6595be759c3850fec0ff46f0cf3770741d49ad42fa4d792575a",
+        "version": "cbc8712c52f324b20688f5696e8322626fc0cb8d667fd935b673990ed8593ead",
         "warmup_time": 0
     },
     "compact_data.AppendCompactDataStringsStaticSchema.peakmem_append_compact_data": {
-        "code": "class AppendCompactDataStringsStaticSchema:\n    def peakmem_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented, num_symbols))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
+        "code": "class AppendCompactDataStringsStaticSchema:\n    def peakmem_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "name": "compact_data.AppendCompactDataStringsStaticSchema.peakmem_append_compact_data",
         "param_names": [
             "num_symbols",
@@ -2556,13 +2556,13 @@
                 "1000000"
             ]
         ],
-        "setup_cache_key": "compact_data:394",
+        "setup_cache_key": "compact_data:392",
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "23e0f49d31a8df7a636a6d59cbe607ac2ad87f90041a0f1ebab581bba8d91fa7"
+        "version": "8cc892aba06e193b983e2d688af90d5c4ef68118151d369995c32b1e99fcea6c"
     },
     "compact_data.AppendCompactDataStringsStaticSchema.time_append_compact_data": {
-        "code": "class AppendCompactDataStringsStaticSchema:\n    def time_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented, num_symbols))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
+        "code": "class AppendCompactDataStringsStaticSchema:\n    def time_append_compact_data(self, num_symbols, existing_data_fragmented, append_rows):\n        self.append(num_symbols)\n\n    def setup(self, num_symbols, existing_data_fragmented, append_rows):\n        self._set_append_df(\n            append_rows,\n            lambda: pd.DataFrame(\n                {f\"col_{i}\": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}\n            ),\n        )\n        self._setup(lib_name(existing_data_fragmented))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "compact_data.AppendCompactDataStringsStaticSchema.time_append_compact_data",
         "number": 1,
@@ -2589,10 +2589,10 @@
         "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "compact_data:394",
+        "setup_cache_key": "compact_data:392",
         "type": "time",
         "unit": "seconds",
-        "version": "99db63a3b0891ccaa8b5387a239a88a3eef15af489b16da4614620546baad4de",
+        "version": "78e691fb4f4ea3c823430a8a7f87c366021d2c2a8fba0ec2e1e739728494bb71",
         "warmup_time": 0
     },
     "compact_data.CompactDataNumericDynamicSchema.peakmem_compact_data": {
