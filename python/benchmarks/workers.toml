@@ -12,11 +12,11 @@
 # `real = false` skips the worker on `storage=REAL` runs (no AMAZON-parameterized benchmarks
 # touching the run's real bucket). Omitted means `real = true`.
 #
-# Minimax 17-worker layout: 96 worker vCPU (+ 8 WB vCPU = 104 peak vCPU, 11 concurrent PRs):
+# Minimax 17-worker layout: 96 worker vCPU (+ 16 WB vCPU = 112 peak vCPU, 10 concurrent PRs):
 #   7 x m6i.2xlarge (56 vCPU) + 4 x r6i.xlarge (16 vCPU) + 6 x m6i.xlarge (24 vCPU).
 # Keeps every vCPU-sensitive and >=17 GiB RAM suite (column_stats, compact_data_{str,dyn,num_dyn},
 # basic_{read,write_single}, query_builder, merge_functions) on 8-vCPU m6i.2xlarge and
-# recursive_normalizer on 4-vCPU m6i.xlarge (49/49 class baseline comparability, <=269s max ASV).
+# recursive_normalizer on 4-vCPU m6i.xlarge (49/49 class baseline comparability, <=268s max ASV).
 # A non-`merge_` m6i.2xlarge lane MUST stay first so `suite_overwrite` (`selection[0]`) never starts SeaweedFS.
 # Any lane containing `merge_functions` uses the `merge_` prefix to enable SeaweedFS.
 
@@ -29,23 +29,23 @@ instance_type = "m6i.2xlarge"
 
 [[worker]]
 name = "basic_write_colstats_create"
-suite = "^(?:basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|ShortWideWrite\\.)|column_stats\\.ColumnStats(?:Create|DynamicSchema)\\.)"
-# m6i.2xlarge (8 vCPU, 32 GiB): basic_write_single (~20.5 GiB peak) + ColumnStatsCreate/DynamicSchema (8 vCPU);
-# est. ~256s ASV
+suite = "^(?:basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|ShortWideWrite\\.)|column_stats\\.ColumnStats(?:Create|DynamicSchema|ManySegmentsZeroMatch)\\.)"
+# m6i.2xlarge (8 vCPU, 32 GiB): basic_write_single (~20.5 GiB peak) + ColumnStatsCreate/DynamicSchema/ManySegmentsZeroMatch (8 vCPU);
+# est. ~268s ASV
 instance_type = "m6i.2xlarge"
 
 [[worker]]
 name = "compact_str_colstats_filter"
-suite = "^(?:compact_data\\.(?:AppendCompactDataStringsStaticSchema|CompactDataNumericDynamicSchema)\\.|column_stats\\.ColumnStats(?:WideFilter|ManySegmentsZeroMatch)\\.)"
-# m6i.2xlarge (8 vCPU, 32 GiB): 8 vCPU restores 1.00x parity on ColumnStatsWideFilter/ManySegmentsZeroMatch,
-# AppendCompactDataStringsStaticSchema, and CompactDataNumericDynamicSchema; est. ~263s ASV
+suite = "^(?:compact_data\\.(?:AppendCompactDataStringsStaticSchema|CompactDataNumericDynamicSchema)\\.|column_stats\\.ColumnStatsWideFilter\\.)"
+# m6i.2xlarge (8 vCPU, 32 GiB): 8 vCPU restores 1.00x parity on ColumnStatsWideFilter,
+# AppendCompactDataStringsStaticSchema, and CompactDataNumericDynamicSchema; est. ~262s ASV
 instance_type = "m6i.2xlarge"
 
 [[worker]]
 name = "compact_dyn_str_static"
 suite = "^compact_data\\.(?:AppendCompactDataNumericDynamicSchema|CompactDataStringsStaticSchema|CompactDataNumericStaticSchema)\\."
 # m6i.2xlarge (8 vCPU, 32 GiB): 8 vCPU restores 1.00x parity on dynamic/string compact_data; lmdb:// only;
-# est. ~269s ASV
+# est. ~257s ASV
 instance_type = "m6i.2xlarge"
 real = false
 
@@ -82,9 +82,9 @@ instance_type = "r6i.xlarge"
 
 [[worker]]
 name = "mod_append_single_finalize"
-suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_append_single|DeleteSymbolWithSnapshots\\.|DeleteMultipleVersions\\.)|finalize_staged_data\\.)"
+suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_append_single|DeleteSymbolWithSnapshots\\.|DeleteMultipleVersions\\.|DeleteOverTimeModificationFunctions\\.)|finalize_staged_data\\.)"
 # r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_append_single (~4.8 GiB anon, 0.99x parity)
-# plus finalize_staged_data; est. ~215s ASV
+# plus DeleteOverTime and finalize_staged_data; est. ~235s ASV
 instance_type = "r6i.xlarge"
 
 [[worker]]
@@ -96,9 +96,9 @@ instance_type = "r6i.xlarge"
 
 [[worker]]
 name = "mod_append_large_arrow_str"
-suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_append_large|DeleteOverTimeModificationFunctions\\.)|arrow\\.ArrowStrings\\.)"
+suite = "^(?:modification_functions\\.ModificationFunctions\\.time_append_large|arrow\\.ArrowStrings\\.)"
 # r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_append_large (~4.8 GiB anon, 0.99x parity)
-# plus ArrowStrings (~4.8 GiB, 1.01x parity); est. ~265s ASV
+# plus ArrowStrings (~4.8 GiB, 1.01x parity); est. ~259s ASV
 instance_type = "r6i.xlarge"
 
 [[worker]]

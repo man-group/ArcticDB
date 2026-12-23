@@ -552,7 +552,7 @@ def test_benchmark_wheel_builder_contracts():
     inputs = _workflow_call_inputs(builder)
     assert inputs["manylinux_image"]["required"] is True
     assert inputs["cibuildwheel_ver"]["required"] is True
-    assert inputs["instance_type"]["default"] == "m7i.2xlarge"
+    assert inputs["instance_type"]["default"] == "m7i.4xlarge"
     assert inputs["market_type"]["default"] == "spot"
     assert inputs["wheel_artifact"]["default"] == "wheel-cp311-manylinux_x86_64"
     assert inputs["image_id"]["default"] == ""
