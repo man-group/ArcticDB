@@ -772,10 +772,26 @@ def azurite_storage_factory() -> Generator[AzuriteStorageFixtureFactory, None, N
         yield f
 
 
+def _yield_ephemeral_fixture(factory):
+    """Yield a session-scoped fixture backed by an ephemeral local server, skipping teardown RPCs."""
+    f = factory.create_fixture()
+    f.__enter__()
+    try:
+        yield f
+    finally:
+        # Ephemeral server is about to be terminated and its temp dir rmtree'd; close client/C++ handles only.
+        f.close_clients()
+
+
+def _yield_ephemeral_azurite_container(
+    factory: AzuriteStorageFixtureFactory,
+) -> Generator[AzureContainer, None, None]:
+    yield from _yield_ephemeral_fixture(factory)
+
+
 @pytest.fixture(scope="session")
 def azurite_storage(azurite_storage_factory: AzuriteStorageFixtureFactory) -> Generator[AzureContainer, None, None]:
-    with azurite_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_ephemeral_azurite_container(azurite_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -788,8 +804,7 @@ def azurite_ssl_storage_factory() -> Generator[AzuriteStorageFixtureFactory, Non
 def azurite_ssl_storage(
     azurite_ssl_storage_factory: AzuriteStorageFixtureFactory,
 ) -> Generator[AzureContainer, None, None]:
-    with azurite_ssl_storage_factory.create_fixture() as f:
-        yield f
+    yield from _yield_ephemeral_azurite_container(azurite_ssl_storage_factory)
 
 
 @pytest.fixture(scope="session")
@@ -798,10 +813,19 @@ def mongo_server():
         yield s
 
 
+def _yield_mongo_session_database(mongo_server):
+    if not isinstance(mongo_server, ManagedMongoDBServer):
+        with mongo_server.create_fixture() as f:
+            yield f
+        return
+    # ManagedMongoDBServer is about to shut down mongod and rmtree its temp data_dir; close pymongo and release
+    # C++ mongocxx::pool handles before mongod stops (prevents 120s endSessions teardown hangs).
+    yield from _yield_ephemeral_fixture(mongo_server)
+
+
 @pytest.fixture(scope="session")
 def mongo_storage(mongo_server):
-    with mongo_server.create_fixture() as f:
-        yield f
+    yield from _yield_mongo_session_database(mongo_server)
 
 
 @pytest.fixture(scope="function")
