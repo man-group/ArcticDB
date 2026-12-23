@@ -161,6 +161,25 @@ void LibraryManager::modify_library_option(
                 case ModifiableLibraryOption::PRUNE_PREVIOUS_VERSIONS:
                     mutable_write_options->set_prune_previous_version(get_bool(new_value));
                     break;
+                case ModifiableLibraryOption::ZSTD_COMPRESSION_LEVEL: {
+                    // 0 switches back to LZ4, the default; 1-22 selects ZSTD at that level
+                    if (!std::holds_alternative<int64_t>(new_value) || std::get<int64_t>(new_value) < 0 ||
+                        std::get<int64_t>(new_value) > 22) {
+                        throw UnsupportedLibraryOptionValue(fmt::format(
+                                "{} only supports int values from 0 (LZ4) to 22 but received {}. Not changing library "
+                                "option.",
+                                option,
+                                new_value
+                        ));
+                    }
+                    const auto level = std::get<int64_t>(new_value);
+                    if (level == 0) {
+                        mutable_write_options->clear_codec();
+                    } else {
+                        mutable_write_options->mutable_codec()->mutable_zstd()->set_level(static_cast<int32_t>(level));
+                    }
+                    break;
+                }
                 default:
                     throw UnsupportedLibraryOptionValue(fmt::format("Invalid library option: {}", option));
                 }
