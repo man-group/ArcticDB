@@ -1325,7 +1325,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "f4a967266cd6ea1d0d981ad126d561f2f00dbb8eeab69cc3e865dffa411e06f7"
@@ -1352,7 +1352,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "c0ae8f163bf19c07653b6f60ab6e995158aa563e662c2d8ccd347a5ba505688c"
@@ -1379,7 +1379,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "d362cfb67572e9f68968dfe29777803a15c4691f01653af49ea32bdb7c158b01"
@@ -1411,7 +1411,7 @@
         "repeat": 0,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "time",
         "unit": "seconds",
         "version": "9c67c6ac2385d57d12dc1d8d49b7a0d0711d60e36d0e7d6a99a23e5fcc7cfbb5",
@@ -1444,7 +1444,7 @@
         "repeat": 0,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "time",
         "unit": "seconds",
         "version": "a93ba8dc7f258d45759f62c1d3d2a48bcf6ea4d091a58f36008ed020b4eeefb9",
@@ -1477,7 +1477,7 @@
         "repeat": 0,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "time",
         "unit": "seconds",
         "version": "64aec41d93970093050e6a4b50565a81f071487c2b3a63f9e6fabe9afe0b0f7f",
@@ -1510,7 +1510,7 @@
         "repeat": 0,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:310",
+        "setup_cache_key": "basic_functions:308",
         "type": "time",
         "unit": "seconds",
         "version": "f2cdd6b45cd2d49f2358097a18969b2ad5f2efc6cf26a854ab889d6b23fc4c4f",
@@ -1538,7 +1538,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:271",
+        "setup_cache_key": "basic_functions:269",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "434b63682c3d0bae77a89fe975756e348383dffe6c1f6a37b8149c6342e38e26"
@@ -1570,7 +1570,7 @@
         "repeat": 0,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:271",
+        "setup_cache_key": "basic_functions:269",
         "type": "time",
         "unit": "seconds",
         "version": "5f2cd16f87dc39fde97363a9689a3c011855cb7b83e7af0c50d3403c655e0ff8",
@@ -1592,7 +1592,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:223",
+        "setup_cache_key": "basic_functions:221",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "789687592daeaac9b7b0f25842c3980faea1e93a89568d5f4a53a47e9cd28f49"
@@ -1618,14 +1618,14 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "basic_functions:223",
+        "setup_cache_key": "basic_functions:221",
         "type": "time",
         "unit": "seconds",
         "version": "879b8cf644f777b80f8f519d95fe4325809abc992d4294bba75e1e5c7ec39e29",
         "warmup_time": -1
     },
     "basic_functions.ShortWideRead.peakmem_read": {
-        "code": "class ShortWideRead:\n    def peakmem_read(self, *args):\n        self.lib.read(f\"sym\")\n\n    def setup(self, libs_for_storage, rows, storage):\n        self.lib = libs_for_storage[storage][_lib_name(rows)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        libs_for_storage = dict()\n        library_names = [_lib_name(rows) for rows in ShortWideRead.rows]\n        self.dfs = {rows: generate_pseudo_random_dataframe(rows) for rows in ShortWideRead.rows}\n    \n        for storage in STORAGES:\n            libraries = create_libraries(storage, library_names)\n            libs_for_storage[storage] = dict(zip(library_names, libraries))\n    \n        for rows in ShortWideRead.rows:\n            df = self.dfs[rows]\n            lib_name = _lib_name(rows)\n            for storage in STORAGES:\n                lib = libs_for_storage[storage][lib_name]\n                if not lib:\n                    continue\n                lib.write(\"sym\", df)\n    \n        return libs_for_storage",
+        "code": "class ShortWideRead:\n    def peakmem_read(self, *args):\n        self.lib.read(f\"sym\")\n\n    def setup(self, libs_for_storage, rows, storage):\n        self.lib = libs_for_storage[storage][_lib_name(rows)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        libs_for_storage = dict()\n        library_names = [_lib_name(rows) for rows in ShortWideRead.rows]\n    \n        for storage in STORAGES:\n            libraries = create_libraries(storage, library_names)\n            libs_for_storage[storage] = dict(zip(library_names, libraries))\n    \n        for rows in ShortWideRead.rows:\n            df = generate_random_floats_dataframe(rows, ShortWideRead.COLS)\n            lib_name = _lib_name(rows)\n            for storage in STORAGES:\n                lib = libs_for_storage[storage][lib_name]\n                if not lib:\n                    continue\n                lib.write(\"sym\", df)\n    \n        return libs_for_storage",
         "name": "basic_functions.ShortWideRead.peakmem_read",
         "param_names": [
             "num_rows",
@@ -1641,13 +1641,13 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:180",
+        "setup_cache_key": "basic_functions:179",
         "type": "peakmemory",
         "unit": "bytes",
-        "version": "363b22cc6dfbdaa2b6928899e70c650f82208162a4e40578121c5a6ca92e24a6"
+        "version": "5d2c6398f8da9d73768fd5f7ba4b6a1f50fa3f14ea119b088192599d7ada9181"
     },
     "basic_functions.ShortWideRead.time_read": {
-        "code": "class ShortWideRead:\n    def time_read(self, *args):\n        self.lib.read(f\"sym\")\n\n    def setup(self, libs_for_storage, rows, storage):\n        self.lib = libs_for_storage[storage][_lib_name(rows)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        libs_for_storage = dict()\n        library_names = [_lib_name(rows) for rows in ShortWideRead.rows]\n        self.dfs = {rows: generate_pseudo_random_dataframe(rows) for rows in ShortWideRead.rows}\n    \n        for storage in STORAGES:\n            libraries = create_libraries(storage, library_names)\n            libs_for_storage[storage] = dict(zip(library_names, libraries))\n    \n        for rows in ShortWideRead.rows:\n            df = self.dfs[rows]\n            lib_name = _lib_name(rows)\n            for storage in STORAGES:\n                lib = libs_for_storage[storage][lib_name]\n                if not lib:\n                    continue\n                lib.write(\"sym\", df)\n    \n        return libs_for_storage",
+        "code": "class ShortWideRead:\n    def time_read(self, *args):\n        self.lib.read(f\"sym\")\n\n    def setup(self, libs_for_storage, rows, storage):\n        self.lib = libs_for_storage[storage][_lib_name(rows)]\n        if self.lib is None:\n            raise SkipNotImplemented\n\n    def setup_cache(self):\n        libs_for_storage = dict()\n        library_names = [_lib_name(rows) for rows in ShortWideRead.rows]\n    \n        for storage in STORAGES:\n            libraries = create_libraries(storage, library_names)\n            libs_for_storage[storage] = dict(zip(library_names, libraries))\n    \n        for rows in ShortWideRead.rows:\n            df = generate_random_floats_dataframe(rows, ShortWideRead.COLS)\n            lib_name = _lib_name(rows)\n            for storage in STORAGES:\n                lib = libs_for_storage[storage][lib_name]\n                if not lib:\n                    continue\n                lib.write(\"sym\", df)\n    \n        return libs_for_storage",
         "min_run_count": 2,
         "name": "basic_functions.ShortWideRead.time_read",
         "number": 0,
@@ -1668,10 +1668,10 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "basic_functions:180",
+        "setup_cache_key": "basic_functions:179",
         "type": "time",
         "unit": "seconds",
-        "version": "fa3800476c3a8197f7666ce731230a0e1427c8f4d709ea03772d325d40184a68",
+        "version": "90ed58d31a3a53a9fe6a526f29c1e0e3322adee5e3d9f635dc3bd66d2ab3d5ce",
         "warmup_time": -1
     },
     "basic_functions.ShortWideWrite.peakmem_write": {
