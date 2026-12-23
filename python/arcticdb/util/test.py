@@ -1133,7 +1133,7 @@ def expected_pandas_resample_generic(
                     col_name: np.array([], dtype=_expected_types[col_name] if _expected_types else None)
                     for col_name in pandas_aggregations
                 },
-                index=pd.DatetimeIndex(original_data.index[:0],
+                index=pd.DatetimeIndex(original_data.index[:0]),
             )
         else:
             raise
