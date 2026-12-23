@@ -17,12 +17,13 @@
 std::unique_ptr<storage::Storage> StorageGenerator::new_storage() const {
     storage::LibraryPath library_path{"a", "b"};
     if (storage_ == "lmdb") {
-        if (!fs::exists(TEST_DATABASES_PATH)) {
-            fs::create_directories(TEST_DATABASES_PATH);
+        const auto& db_root = test_databases_path();
+        if (!fs::exists(db_root)) {
+            fs::create_directories(db_root);
         }
         arcticdb::proto::lmdb_storage::Config cfg;
         fs::path db_name = "test_lmdb";
-        cfg.set_path((TEST_DATABASES_PATH / db_name).generic_string());
+        cfg.set_path((db_root / db_name).generic_string());
         cfg.set_map_size(128ULL * (1ULL << 20));
         cfg.set_recreate_if_exists(true);
 
@@ -34,7 +35,7 @@ std::unique_ptr<storage::Storage> StorageGenerator::new_storage() const {
 #ifdef __linux__
     else if (storage_ == "file_backed") {
         arcticdb::proto::file_storage::Config cfg;
-        cfg.set_dir_path(TEST_DATABASES_PATH);
+        cfg.set_dir_path(test_databases_path().generic_string());
         return std::make_unique<storage::file_backed::FileBackedStorage>(library_path, storage::OpenMode::WRITE, cfg);
     }
 #endif

@@ -9,7 +9,9 @@
 #pragma once
 
 #include <concepts>
+#include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/util/test/gtest.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_writer.hpp>
 #include <arcticdb/pipeline/slicing.hpp>
@@ -23,7 +25,10 @@
 
 #include <folly/gen/Base.h>
 #include <folly/futures/Future.h>
+#include <cstdlib>
 #include <filesystem>
+#include <lmdb.h>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -281,7 +286,14 @@ inline auto get_test_simple_frame(const StreamId& id, size_t num_rows, size_t st
 
 inline std::pair<storage::LibraryPath, arcticdb::proto::storage::LibraryConfig> test_config(const std::string& lib_name
 ) {
-    auto unique_lib_name = fmt::format("{}_{}", lib_name, util::SysClock::nanos_since_epoch());
+    static std::atomic<uint64_t> counter{0};
+    auto unique_lib_name = fmt::format(
+            "{}_{}_{}_{}",
+            lib_name,
+            arcticdb::test::current_pid(),
+            util::SysClock::nanos_since_epoch(),
+            counter.fetch_add(1, std::memory_order_relaxed)
+    );
     arcticdb::proto::storage::LibraryConfig config;
 
     config.mutable_lib_desc()->set_name(unique_lib_name);
@@ -312,6 +324,16 @@ inline std::shared_ptr<storage::Library> test_library_from_config(
     auto vs_cfg = lib_cfg.lib_desc().has_version()
                           ? storage::LibraryDescriptor::VariantStoreConfig{lib_cfg.lib_desc().version()}
                           : std::monostate{};
+    // Avoid per-commit fsync overhead for disposable test libraries unless explicitly overridden.
+    std::optional<ScopedConfig> default_lmdb_flags;
+    if (!ConfigsMap::instance()->get_int("LMDBStorage.ExtraFlags").has_value()) {
+        const char* raw_env = std::getenv("ARCTICDB_LMDBStorage_ExtraFlags_int");
+        if (const auto env_flags = arcticdb::test::parse_env_int64(raw_env); env_flags.has_value()) {
+            default_lmdb_flags.emplace("LMDBStorage.ExtraFlags", *env_flags);
+        } else if (raw_env == nullptr || *raw_env == '\0') {
+            default_lmdb_flags.emplace("LMDBStorage.ExtraFlags", static_cast<int64_t>(MDB_NOSYNC | MDB_NOMETASYNC));
+        }
+    }
     return std::make_shared<storage::Library>(
             lib_path,
             storage::create_storages(lib_path, storage::OpenMode::DELETE, storage_cfg, storage::NativeVariantStorage()),

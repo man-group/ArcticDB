@@ -13,6 +13,7 @@
 #include <arcticdb/storage/lmdb/lmdb_storage.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/configs_map.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 #include <filesystem>
 
@@ -34,9 +35,8 @@ TEST(LmdbFlags, ExtraFlagsComeFromConfigsMap) {
 
 TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
     ac::ScopedConfig extra("LMDBStorage.ExtraFlags", WRITEMAP_NOSYNC);
-    const auto db_path = std::filesystem::temp_directory_path() / "arcticdb_test_lmdb_flags";
-    std::filesystem::remove_all(db_path);
-    std::filesystem::create_directories(db_path);
+    const auto temp_dir = ac::test::ScopedTempPath::create_dir("arcticdb_test_lmdb_flags");
+    const auto& db_path = temp_dir.path;
 
     LmdbStorage::Config cfg;
     cfg.set_path(db_path.generic_string());
@@ -56,8 +56,15 @@ TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
         lmdb_storage.write(std::move(kv));
         ASSERT_TRUE(lmdb_storage.key_exists(k));
     }
+}
 
-    std::filesystem::remove_all(db_path);
+TEST(LmdbFlags, TestLibraryDefaultsToNoSyncWithoutLeakingConfig) {
+    ASSERT_EQ(as::lmdb::lmdb_extra_env_flags(), 0U);
+    auto lib = ac::test_library("lmdb_flags_default_nosync");
+    ASSERT_NE(lib, nullptr);
+    // Scoped default must not leak into subsequent tests such as DefaultsToNoExtraFlags.
+    ASSERT_EQ(as::lmdb::lmdb_extra_env_flags(), 0U);
+    lib->cleanup();
 }
 
 } // namespace
@@ -65,9 +72,8 @@ TEST(LmdbFlags, StorageOpensAndWritesWithExtraFlags) {
 namespace {
 
 TEST(LmdbDiagnostics, FileMetaPagesAgreeWithEnvInfo) {
-    const auto db_path = std::filesystem::temp_directory_path() / "arcticdb_test_lmdb_diagnostics";
-    std::filesystem::remove_all(db_path);
-    std::filesystem::create_directories(db_path);
+    const auto temp_dir = ac::test::ScopedTempPath::create_dir("arcticdb_test_lmdb_diagnostics");
+    const auto& db_path = temp_dir.path;
 
     LmdbStorage::Config cfg;
     cfg.set_path(db_path.generic_string());
@@ -107,7 +113,6 @@ TEST(LmdbDiagnostics, FileMetaPagesAgreeWithEnvInfo) {
         ASSERT_NE(text.find("last_txnid="), std::string::npos) << text;
         ASSERT_NE(text.find("meta0={magic="), std::string::npos) << text;
     }
-    std::filesystem::remove_all(db_path);
 }
 
 TEST(LmdbDiagnostics, DisabledByDefault) {

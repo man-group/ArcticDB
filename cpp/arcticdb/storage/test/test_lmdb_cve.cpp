@@ -65,6 +65,7 @@
 
 #include <gtest/gtest.h>
 
+#include <arcticdb/util/test/gtest_utils.hpp>
 #include <lmdb.h>
 
 #include <cstdint>
@@ -122,18 +123,15 @@ constexpr uint16_t F_DUPDATA_FLAG = 0x04; // mn_flags: node has dup data (mdb.c:
 // ---- LMDB environment helper -------------------------------------------
 
 struct TempLmdbEnv {
+    arcticdb::test::ScopedTempPath temp_dir;
     fs::path dir;
     fs::path db_path;
     uint32_t psize = 0;
 
-    explicit TempLmdbEnv(std::string_view name) {
-        dir = fs::temp_directory_path() / ("arcticdb_lmdb_cve_" + std::string(name));
-        fs::remove_all(dir);
-        fs::create_directories(dir);
-        db_path = dir / "data.mdb";
-    }
-
-    ~TempLmdbEnv() { fs::remove_all(dir); }
+    explicit TempLmdbEnv(std::string_view name) :
+        temp_dir(arcticdb::test::ScopedTempPath::create_dir("arcticdb_lmdb_cve_" + std::string(name))),
+        dir(temp_dir.path),
+        db_path(dir / "data.mdb") {}
 
     // Write n_keys entries ("key0".."keyN-1", each value_size bytes of 'x').
     // mapsize defaults to 1 MiB; pass 4 MiB when n_keys * value_size is large.
