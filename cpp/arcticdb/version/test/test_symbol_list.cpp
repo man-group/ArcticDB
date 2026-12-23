@@ -29,8 +29,6 @@ using namespace arcticdb::entity;
 using namespace arcticdb::action_factories;
 using namespace ::testing;
 
-MAKE_GTEST_FMT(FailureType, "{}")
-
 static const StorageFailureSimulator::ParamActionSequence RAISE_ONCE = {fault(), no_op};
 static const StorageFailureSimulator::ParamActionSequence RAISE_ON_2ND_CALL = {no_op, fault(), no_op};
 

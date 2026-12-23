@@ -23,24 +23,31 @@ from tests.stress.arcticdb.version_store.test_stress_finalize_staged_data import
 class CacheParts:
 
     def __init__(self, model_df: pd.DataFrame):
-        self.dataframe = copy_dataframe_structure(model_df)
+        self._parts = [copy_dataframe_structure(model_df)]
 
     def cache_samples_from(self, data_frame: pd.DataFrame):
-        self.dataframe = pd.concat([self.dataframe, data_frame.head(1), data_frame.tail(1)])
+        if data_frame.empty:
+            return
+        self._parts.append(data_frame.head(1))
+        if len(data_frame) > 1:
+            self._parts.append(data_frame.tail(1))
 
     def verify_finalized_data(self, lib: Library, symbol: str):
-        size = self.dataframe.shape[0]
-        print(f"We will inspect {size} rows from both dataframes")
-        for indx in range(size):
-            expected = self.dataframe.iloc[indx]
+        expected_df = pd.concat(self._parts)
+        size = expected_df.shape[0]
+        if size == 0:
+            return
+        full_df: pd.DataFrame = lib.read(symbol=symbol).data
+        assert_frame_equal(expected_df, full_df.loc[expected_df.index])
 
+        # Also spot-check point date_range reads across the span of finalized segments.
+        spot_indices = sorted({0, size // 4, size // 2, (3 * size) // 4, size - 1})
+        for indx in spot_indices:
+            expected = expected_df.iloc[indx]
             timestamp = expected.name
             actual_df: pd.DataFrame = lib.read(symbol=symbol, date_range=(timestamp, timestamp)).data
-
             assert 1 == actual_df.shape[0], "There is always one row matching"
-            actual_df.iloc[0]
             pd.testing.assert_series_equal(expected, actual_df.iloc[0])
-            print(f"Iter[{indx}] Timestamp {timestamp} row in both datatframe matches")
 
 
 def construct_sample_array(numpy_type: type):

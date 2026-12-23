@@ -12,9 +12,11 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <queue>
 #include <ranges>
+#include <stdexcept>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
