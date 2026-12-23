@@ -15,7 +15,6 @@ import pandas as pd
 import random
 
 from arcticdb import Arctic, LibraryOptions, WritePayload
-from arcticdb.options import ModifiableLibraryOption
 from arcticdb.util.logger import get_logger
 from arcticdb.util.test import random_strings_of_length
 
@@ -52,7 +51,7 @@ class CompactDataBase:
         self.CONNECTION_STRING_BASE = f"lmdb://{self.LMDB_BASE_DIR}"
         self.CONNECTION_STRING = f"lmdb://{self.LMDB_DIR}"
 
-    def _setup_cache_base(self, ac, lib_name, rows_per_segment, columns_per_segment, dfs):
+    def _setup_cache_base(self, ac, lib_name, rows_per_segment, columns_per_segment, dfs, target_rows_per_segment):
         ac.delete_library(lib_name)
         lib = ac.create_library(
             lib_name,
@@ -64,8 +63,10 @@ class CompactDataBase:
         )
         for df in dfs:
             lib.append(self.SYM, df)
+        # Check the compaction will actually do something!
+        assert lib.compact_data_explain_plan(self.SYM, rows_per_segment=target_rows_per_segment).will_do_work
 
-    def _setup(self, lib_name, target_rows_per_segment):
+    def _setup(self, lib_name):
         os.mkdir(self.LMDB_DIR)
         # Copy the config database and the relevant library database for these benchmark parameters to the actual
         # LMDB directory where compaction will happen
@@ -76,8 +77,6 @@ class CompactDataBase:
         del self.ac
         self.ac = Arctic(self.CONNECTION_STRING)
         self.lib = self.ac.get_library(lib_name)
-        # Check the compaction will actually do something!
-        assert self.lib.compact_data_explain_plan(self.SYM, rows_per_segment=target_rows_per_segment).will_do_work
         # read the symbol to warm up the cache
         self.lib.read(self.SYM)
 
@@ -115,7 +114,7 @@ class CompactDataNumericStaticSchema(CompactDataBase):
         # Populate the base libraries only once
         ac = Arctic(self.CONNECTION_STRING_BASE)
         for row_params in self.params[0]:
-            num_rows, initial_rows_per_segment, _ = row_params
+            num_rows, initial_rows_per_segment, target_rows_per_segment = row_params
             for num_columns in self.params[1]:
                 for column_slicing in self.params[2]:
                     # Create one library per combination of benchmark parameters, as they don't all use the same slicing
@@ -128,10 +127,11 @@ class CompactDataNumericStaticSchema(CompactDataBase):
                         initial_rows_per_segment,
                         num_columns // 2 if column_slicing else num_columns * 2,
                         [df],
+                        target_rows_per_segment,
                     )
 
     def setup(self, row_params, num_columns, column_slicing):
-        self._setup(lib_name(row_params, num_columns, column_slicing), row_params[2])
+        self._setup(lib_name(row_params, num_columns, column_slicing))
 
     def teardown(self, row_params, num_columns, column_slicing):
         self._teardown()
@@ -171,7 +171,7 @@ class CompactDataStringsStaticSchema(CompactDataBase):
         # Populate the base libraries only once
         ac = Arctic(self.CONNECTION_STRING_BASE)
         for row_params in self.params[0]:
-            num_rows, initial_rows_per_segment, _ = row_params
+            num_rows, initial_rows_per_segment, target_rows_per_segment = row_params
             for num_columns in self.params[1]:
                 for column_slicing in self.params[2]:
                     for num_unique_strings in self.params[3]:
@@ -185,10 +185,11 @@ class CompactDataStringsStaticSchema(CompactDataBase):
                             initial_rows_per_segment,
                             num_columns // 2 if column_slicing else num_columns * 2,
                             [df],
+                            target_rows_per_segment,
                         )
 
     def setup(self, row_params, num_columns, column_slicing, num_unique_strings):
-        self._setup(lib_name(row_params, num_columns, column_slicing, num_unique_strings), row_params[2])
+        self._setup(lib_name(row_params, num_columns, column_slicing, num_unique_strings))
 
     def teardown(self, row_params, num_columns, column_slicing, num_unique_strings):
         self._teardown()
@@ -197,7 +198,6 @@ class CompactDataStringsStaticSchema(CompactDataBase):
         self.compact_data(row_params[2])
 
     def peakmem_compact_data(self, row_params, num_columns, column_slicing, num_unique_strings):
-        target_rows_per_segment = row_params[2]
         self.compact_data(row_params[2])
 
 
@@ -225,7 +225,7 @@ class CompactDataNumericDynamicSchema(CompactDataBase):
         # Populate the base libraries only once
         ac = Arctic(self.CONNECTION_STRING_BASE)
         for row_params in self.params[0]:
-            num_rows, initial_rows_per_segment, _ = row_params
+            num_rows, initial_rows_per_segment, target_rows_per_segment = row_params
             for num_columns in self.params[1]:
                 # Create one library per combination of benchmark parameters, as they don't all use the same slicing
                 num_row_slices = num_rows // initial_rows_per_segment
@@ -240,10 +240,11 @@ class CompactDataNumericDynamicSchema(CompactDataBase):
                     initial_rows_per_segment,
                     0,  # Column slicing doesn't apply to dynamic schema
                     dfs,
+                    target_rows_per_segment,
                 )
 
     def setup(self, row_params, num_columns):
-        self._setup(lib_name(row_params, num_columns), row_params[2])
+        self._setup(lib_name(row_params, num_columns))
 
     def teardown(self, row_params, num_columns):
         self._teardown()
@@ -268,6 +269,8 @@ class AppendCompactDataBase:
         self.repeat = 5
         self.ac = None
         self.lib = None
+        self.append_df = None
+        self._append_df_key = None
         self.base_param_names = ["num_symbols", "existing_data_fragmented", "append_rows"]
 
     def finish_init(self):
@@ -278,11 +281,20 @@ class AppendCompactDataBase:
         self.CONNECTION_STRING_BASE = f"lmdb://{self.LMDB_BASE_DIR}"
         self.CONNECTION_STRING = f"lmdb://{self.LMDB_DIR}"
 
-    def _setup_cache_base(self, ac, lib_name, dfs):
+    def _set_append_df(self, append_rows, builder):
+        # Single-entry cache keyed by (cls, append_rows): reuses immutable append_df across repeats
+        # without holding larger frames from earlier parameter values in memory during peakmem_*.
+        key = (type(self), append_rows)
+        if self._append_df_key != key:
+            self.append_df = builder()
+            self._append_df_key = key
+
+    def _setup_cache_base(self, ac, lib_name, dfs, num_symbols):
         ac.delete_library(lib_name)
         lib = ac.create_library(lib_name, LibraryOptions(dynamic_schema=self.DYNAMIC_SCHEMA))
+        syms = self.SYMS[:num_symbols]
         for df in dfs:
-            lib.append_batch([WritePayload(sym, df) for sym in self.SYMS])
+            lib.append_batch([WritePayload(sym, df) for sym in syms])
 
     def _setup(self, lib_name):
         os.mkdir(self.LMDB_DIR)
@@ -341,13 +353,17 @@ class AppendCompactDataNumericStaticSchema(AppendCompactDataBase):
                 dfs = [df[i * 10_000 : (i + 1) * 10_000] for i in range(num_rows // 10_000)]
             else:
                 dfs = [df]
-            self._setup_cache_base(ac, lib_name(existing_data_fragmented), dfs)
+            for num_symbols in self.params[0]:
+                self._setup_cache_base(ac, lib_name(existing_data_fragmented, num_symbols), dfs, num_symbols)
 
     def setup(self, num_symbols, existing_data_fragmented, append_rows):
-        self.append_df = pd.DataFrame(
-            {f"col_{i}": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}
+        self._set_append_df(
+            append_rows,
+            lambda: pd.DataFrame(
+                {f"col_{i}": np.arange(i * append_rows, (i + 1) * append_rows) for i in range(self.NUM_COLUMNS)}
+            ),
         )
-        self._setup(lib_name(existing_data_fragmented))
+        self._setup(lib_name(existing_data_fragmented, num_symbols))
 
     def teardown(self, num_symbols, existing_data_fragmented, append_rows):
         self._teardown()
@@ -390,13 +406,17 @@ class AppendCompactDataStringsStaticSchema(AppendCompactDataBase):
                 dfs = [df[i * 10_000 : (i + 1) * 10_000] for i in range(num_rows // 10_000)]
             else:
                 dfs = [df]
-            self._setup_cache_base(ac, lib_name(existing_data_fragmented), dfs)
+            for num_symbols in self.params[0]:
+                self._setup_cache_base(ac, lib_name(existing_data_fragmented, num_symbols), dfs, num_symbols)
 
     def setup(self, num_symbols, existing_data_fragmented, append_rows):
-        self.append_df = pd.DataFrame(
-            {f"col_{i}": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}
+        self._set_append_df(
+            append_rows,
+            lambda: pd.DataFrame(
+                {f"col_{i}": rng.choice(self.unique_strings, append_rows) for i in range(self.NUM_COLUMNS)}
+            ),
         )
-        self._setup(lib_name(existing_data_fragmented))
+        self._setup(lib_name(existing_data_fragmented, num_symbols))
 
     def teardown(self, num_symbols, existing_data_fragmented, append_rows):
         self._teardown()
@@ -440,12 +460,20 @@ class AppendCompactDataNumericDynamicSchema(AppendCompactDataBase):
             for _ in range(num_row_slices):
                 columns = rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)
                 dfs.append(pd.DataFrame({column: np.arange(num_rows // num_row_slices) for column in columns}))
-            self._setup_cache_base(ac, lib_name(existing_data_fragmented), dfs)
+            for num_symbols in self.params[0]:
+                self._setup_cache_base(ac, lib_name(existing_data_fragmented, num_symbols), dfs, num_symbols)
 
     def setup(self, num_symbols, existing_data_fragmented, append_rows):
-        columns = rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)
-        self.append_df = pd.DataFrame({column: np.arange(append_rows) for column in columns})
-        self._setup(lib_name(existing_data_fragmented))
+        self._set_append_df(
+            append_rows,
+            lambda: pd.DataFrame(
+                {
+                    column: np.arange(append_rows)
+                    for column in rng.choice(self.COLUMN_NAMES, self.NUM_COLUMNS // 2, replace=False)
+                }
+            ),
+        )
+        self._setup(lib_name(existing_data_fragmented, num_symbols))
 
     def teardown(self, num_symbols, existing_data_fragmented, append_rows):
         self._teardown()

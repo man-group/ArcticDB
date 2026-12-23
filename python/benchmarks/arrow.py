@@ -69,6 +69,7 @@ class ArrowNumeric:
     lib_name_fresh = "arrow_numeric_fresh"
     params = ([1_000_000, 10_000_000], [None, "middle"])
     param_names = ["rows", "date_range"]
+    _SKIP_WRITE_PARAMS = [(r, d) for r, d in itertools.product(*params) if d is not None]
 
     def symbol_name(self, num_rows: int):
         return f"numeric_{num_rows}_rows"
@@ -130,10 +131,12 @@ class ArrowNumeric:
         return self.ac.create_library(self.lib_name_fresh)
 
     @_with_setup("_setup_write")
+    @skip_for_params(_SKIP_WRITE_PARAMS)
     def time_write(self, rows, date_range):
         self.fresh_lib.write(f"sym_{rows}", self.table, index_column=True)
 
     @_with_setup("_setup_write")
+    @skip_for_params(_SKIP_WRITE_PARAMS)
     def peakmem_write(self, rows, date_range):
         self.fresh_lib.write(f"sym_{rows}", self.table, index_column=True)
 

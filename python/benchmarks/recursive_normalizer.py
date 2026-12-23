@@ -76,6 +76,7 @@ class LMDBRecursiveNormalizerWrite:
         self.ac = None
         self.lib = None
         self.data = None
+        self._data_cache = {}
 
     def setup_cache(self):
         ac = Arctic(LMDBRecursiveNormalizerWrite.ARCTIC_URI)
@@ -86,7 +87,9 @@ class LMDBRecursiveNormalizerWrite:
 
     def setup(self, num_dict_entry):
         self.lib = Arctic(LMDBRecursiveNormalizerWrite.ARCTIC_URI).get_library("lib")
-        self.data = get_data(num_dict_entry)
+        if num_dict_entry not in self._data_cache:
+            self._data_cache[num_dict_entry] = get_data(num_dict_entry)
+        self.data = self._data_cache[num_dict_entry]
 
     def teardown(self, num_dict_entry):
         pass

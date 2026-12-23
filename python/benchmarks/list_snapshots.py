@@ -9,6 +9,8 @@ As of the Change Date specified in that file, in accordance with the Business So
 import concurrent.futures
 import itertools
 import multiprocessing
+import os
+import shutil
 import sys
 
 from arcticdb import Arctic, WritePayload
@@ -51,17 +53,40 @@ class Snapshots:
         self._cached_lib_key = None
         self._cached_lib = None
 
-    def _populate_library(self, lib, lib_name, n_syms, n_snaps, md_size):
+    def _populate_library(self, lib, lib_name, n_syms, n_snaps, md_size, metadata=None, write_symbols=True):
         print(f"lib_name={lib_name}, lib={lib}", file=sys.stderr)
         if lib is None:
             return
-        simple_df = pd.DataFrame({"a": [1]})
-        writes = [WritePayload(f"sym_{i}", simple_df) for i in range(n_syms)]
-        lib.write_batch(writes)
+        if write_symbols:
+            simple_df = pd.DataFrame({"a": [1]})
+            writes = [WritePayload(f"sym_{i}", simple_df) for i in range(n_syms)]
+            lib.write_batch(writes)
 
-        metadata = get_metadata(md_size)
+        if metadata is None:
+            metadata = get_metadata(md_size)
         for i in range(n_snaps):
             lib.snapshot(f"snap_{i}", metadata=metadata)
+
+    def _copy_lmdb_symbol_templates(self, storage_libs, library_names, write_parameters):
+        src_for_n_syms = {}
+        simple_df = pd.DataFrame({"a": [1]})
+        libs_to_copy = []
+        for lib_name, (n_syms, _, _) in zip(library_names, write_parameters, strict=True):
+            if n_syms not in src_for_n_syms:
+                writes = [WritePayload(f"sym_{i}", simple_df) for i in range(n_syms)]
+                storage_libs[lib_name].write_batch(writes)
+                src_for_n_syms[n_syms] = lib_name
+            else:
+                libs_to_copy.append((src_for_n_syms[n_syms], lib_name))
+        return libs_to_copy
+
+    def _copy_lmdb_dirs(self, uri, libs_to_copy):
+        lmdb_root = uri.removeprefix("lmdb://").split("?", 1)[0]
+        for src_name, dst_name in libs_to_copy:
+            src_dir = os.path.join(lmdb_root, src_name)
+            dst_dir = os.path.join(lmdb_root, dst_name)
+            for filename in os.listdir(src_dir):
+                shutil.copy2(os.path.join(src_dir, filename), os.path.join(dst_dir, filename))
 
     def setup_cache(self):
         write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))
@@ -71,6 +96,7 @@ class Snapshots:
             get_lib_name(num_syms=n_syms, num_snaps=n_snaps, metadata_size=md_size)
             for n_syms, n_snaps, md_size in write_parameters
         ]
+        metadata_by_size = {md_size: get_metadata(md_size) for md_size in set(self.metadata_entries)}
 
         with config_context("VersionMap.ReloadInterval", _POPULATION_VERSION_CACHE_NS):
             for storage in self.storages:
@@ -81,17 +107,37 @@ class Snapshots:
                 for lib_name in library_names:
                     ac.delete_library(lib_name)
                     storage_libs[lib_name] = ac.create_library(lib_name)
-                uri_for_storage[storage] = ac.get_uri()
+                uri = ac.get_uri()
+                uri_for_storage[storage] = uri
+
+                is_lmdb = storage == Storage.LMDB
+                if is_lmdb:
+                    libs_to_copy = self._copy_lmdb_symbol_templates(storage_libs, library_names, write_parameters)
+                    if libs_to_copy:
+                        storage_libs.clear()
+                        del ac
+                        self._copy_lmdb_dirs(uri, libs_to_copy)
+                        ac = Arctic(uri)
+                        storage_libs = {lib_name: ac.get_library(lib_name) for lib_name in library_names}
 
                 tasks = [
-                    (storage_libs[lib_name], lib_name, n_syms, n_snaps, md_size)
+                    (
+                        storage_libs[lib_name],
+                        lib_name,
+                        n_syms,
+                        n_snaps,
+                        md_size,
+                        metadata_by_size[md_size],
+                        not is_lmdb,
+                    )
                     for lib_name, (n_syms, n_snaps, md_size) in zip(library_names, write_parameters, strict=True)
                 ]
-                if storage == Storage.LMDB or len(tasks) <= 1:
+                if len(tasks) <= 1:
                     for task in tasks:
                         self._populate_library(*task)
                 else:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+                    max_workers = min(len(tasks), 4) if is_lmdb else len(tasks)
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
                         futures = [executor.submit(self._populate_library, *task) for task in tasks]
                         for future in futures:
                             future.result()

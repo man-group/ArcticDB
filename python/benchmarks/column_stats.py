@@ -6,12 +6,15 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import os
 import time
+from shutil import copytree, ignore_patterns
 
 import numpy as np
 import pandas as pd
-from arcticdb import QueryBuilder
+from arcticdb import Arctic, QueryBuilder
 from arcticdb.options import LibraryOptions
+from arcticdb.util.test import random_ascii_string
 from arcticdb_ext import set_config_int, unset_config_int
 from asv_runner.benchmarks.mark import SkipNotImplemented
 
@@ -41,23 +44,25 @@ def _symbol_name(rows, ordered):
     return f"col_stats_{rows}_{suffix}"
 
 
-def _add_extra_columns(df, n, num_cols=100, ordered=True):
-    """Add extra filler columns: half int64, half float64, all positive values."""
+def _build_extra_columns(n, num_cols=100, ordered=True):
+    """Build extra filler columns dict: half int64, half float64, all positive values."""
     n_int = num_cols // 2
     n_float = num_cols - n_int
+    extra = {}
     if ordered:
         base_int = np.arange(1, n + 1, dtype=np.int64)
         base_float = np.linspace(1.0, 1000.0, n)
         for i in range(n_int):
-            df[f"extra_int64_{i}"] = base_int + i
+            extra[f"extra_int64_{i}"] = base_int + i
         for i in range(n_float):
-            df[f"extra_float_{i}"] = base_float + i * 0.1
+            extra[f"extra_float_{i}"] = base_float + i * 0.1
     else:
         rng = np.random.default_rng(123)
         for i in range(n_int):
-            df[f"extra_int64_{i}"] = rng.integers(1, n, size=n, dtype=np.int64)
+            extra[f"extra_int64_{i}"] = rng.integers(1, n, size=n, dtype=np.int64)
         for i in range(n_float):
-            df[f"extra_float_{i}"] = rng.uniform(1.0, 1000.0, size=n)
+            extra[f"extra_float_{i}"] = rng.uniform(1.0, 1000.0, size=n)
+    return extra
 
 
 def _generate_column_stats_dataframe(n):
@@ -66,15 +71,14 @@ def _generate_column_stats_dataframe(n):
     # Monotonically increasing datetime column spanning a separate range from the index
     datetime_start = pd.Timestamp("2000-01-01")
     datetime_col = pd.date_range(start=datetime_start, periods=n, freq="s")
-    df = pd.DataFrame(
-        {
-            "uint64_col": np.arange(n, dtype=np.uint64),
-            "float_col": np.linspace(0.0, 1000.0, n),
-            "bool_col": np.arange(n) >= n // 2,
-            "datetime_col": datetime_col,
-        }
-    )
-    _add_extra_columns(df, n, ordered=True)
+    data = {
+        "uint64_col": np.arange(n, dtype=np.uint64),
+        "float_col": np.linspace(0.0, 1000.0, n),
+        "bool_col": np.arange(n) >= n // 2,
+        "datetime_col": datetime_col,
+    }
+    data.update(_build_extra_columns(n, ordered=True))
+    df = pd.DataFrame(data)
     df.index = timestamps
     df.index.name = "ts"
     return df
@@ -87,21 +91,103 @@ def _generate_random_dataframe(n):
     datetime_start = pd.Timestamp("2000-01-01")
     datetime_offsets = rng.integers(0, n, size=n)
     datetime_col = datetime_start + pd.to_timedelta(datetime_offsets, unit="s")
-    df = pd.DataFrame(
-        {
-            "uint64_col": rng.integers(0, n, size=n).astype(np.uint64),
-            "float_col": rng.uniform(0.0, 1000.0, size=n),
-            "bool_col": rng.integers(0, 2, size=n, dtype=bool),
-            "datetime_col": datetime_col,
-        }
-    )
-    _add_extra_columns(df, n, ordered=False)
+    data = {
+        "uint64_col": rng.integers(0, n, size=n).astype(np.uint64),
+        "float_col": rng.uniform(0.0, 1000.0, size=n),
+        "bool_col": rng.integers(0, 2, size=n, dtype=bool),
+        "datetime_col": datetime_col,
+    }
+    data.update(_build_extra_columns(n, ordered=False))
+    df = pd.DataFrame(data)
     df.index = timestamps
     df.index.name = "ts"
     return df
 
 
-class ColumnStatsQueryPerformance:
+class _ColumnStatsOrderedBase:
+    """Shared setup_cache for classes consuming the 10M x 104 ordered dataset.
+
+    Co-locating subclasses on the same ASV worker lets them share a single
+    setup_cache_key so the ordered DataFrame is generated and written once.
+    On LMDB, the written ordered library is copied to a separate directory for
+    ColumnStatsCreate so drop_column_stats_experimental never mutates the library
+    read by ColumnStatsQueryPerformance.
+    """
+
+    num_rows = [10_000_000]
+    storages = STORAGES
+
+    def setup_cache(self):
+        start = time.time()
+        query_libs = {}
+        create_libs = {}
+        for storage in self.storages:
+            if not is_storage_enabled(storage):
+                query_libs[storage] = None
+                create_libs[storage] = None
+                continue
+
+            if storage == Storage.LMDB:
+                suffix = random_ascii_string(8)
+                lib_name = random_ascii_string(10)
+                create_dir = os.path.join("tmp", f"col_stats_create_{suffix}")
+                query_dir = os.path.join("tmp", f"col_stats_query_{suffix}")
+
+                create_ac = Arctic(f"lmdb://{create_dir}")
+                create_lib = create_ac.create_library(lib_name)
+                for rows in self.num_rows:
+                    ordered_sym = _symbol_name(rows, ordered=True)
+                    ordered_df = _generate_column_stats_dataframe(rows)
+                    self.logger.info(f"Writing {ordered_sym} with {rows} rows")
+                    create_lib.write(ordered_sym, ordered_df)
+                    del ordered_df
+                del create_lib, create_ac
+
+                copytree(create_dir, query_dir, ignore=ignore_patterns("lock.mdb"))
+
+                query_ac = Arctic(f"lmdb://{query_dir}")
+                query_lib = query_ac.get_library(lib_name)
+                for rows in self.num_rows:
+                    ordered_sym = _symbol_name(rows, ordered=True)
+                    query_lib._nvs.create_column_stats_experimental(ordered_sym)
+
+                    random_sym = _symbol_name(rows, ordered=False)
+                    random_df = _generate_random_dataframe(rows)
+                    self.logger.info(f"Writing {random_sym} with {rows} rows")
+                    query_lib.write(random_sym, random_df)
+                    query_lib._nvs.create_column_stats_experimental(random_sym)
+                    del random_df
+
+                create_ac = Arctic(f"lmdb://{create_dir}")
+                create_libs[storage] = create_ac.get_library(lib_name)
+                query_libs[storage] = query_lib
+            else:
+                query_lib = create_library(storage)
+                create_lib = create_library(storage)
+                for rows in self.num_rows:
+                    ordered_sym = _symbol_name(rows, ordered=True)
+                    ordered_df = _generate_column_stats_dataframe(rows)
+                    self.logger.info(f"Writing {ordered_sym} with {rows} rows")
+                    create_lib.write(ordered_sym, ordered_df)
+                    query_lib.write(ordered_sym, ordered_df)
+                    query_lib._nvs.create_column_stats_experimental(ordered_sym)
+                    del ordered_df
+
+                    random_sym = _symbol_name(rows, ordered=False)
+                    random_df = _generate_random_dataframe(rows)
+                    self.logger.info(f"Writing {random_sym} with {rows} rows")
+                    query_lib.write(random_sym, random_df)
+                    query_lib._nvs.create_column_stats_experimental(random_sym)
+                    del random_df
+
+                create_libs[storage] = create_lib
+                query_libs[storage] = query_lib
+
+        self.logger.info(f"setup_cache time: {time.time() - start}")
+        return {"query": query_libs, "create": create_libs}
+
+
+class ColumnStatsQueryPerformance(_ColumnStatsOrderedBase):
     """Benchmark query filtering performance with and without column stats enabled.
 
     Runs against two data distributions:
@@ -134,31 +220,8 @@ class ColumnStatsQueryPerformance:
         self.lib = None
         self.symbol = None
 
-    def setup_cache(self):
-        start = time.time()
-        lib_for_storage = create_libraries_across_storages(self.storages)
-        dfs = {}
-        for storage in ColumnStatsQueryPerformance.storages:
-            if not is_storage_enabled(storage):
-                continue
-            lib = lib_for_storage[storage]
-            for rows in ColumnStatsQueryPerformance.num_rows:
-                for ordered in ColumnStatsQueryPerformance.data_ordered:
-                    key = (rows, ordered)
-                    if key not in dfs:
-                        dfs[key] = (
-                            _generate_column_stats_dataframe(rows) if ordered else _generate_random_dataframe(rows)
-                        )
-                    df = dfs[key]
-                    sym = _symbol_name(rows, ordered)
-                    self.logger.info(f"Writing {sym} with {rows} rows")
-                    lib.write(sym, df)
-                    lib._nvs.create_column_stats_experimental(sym)
-        self.logger.info(f"setup_cache time: {time.time() - start}")
-        return lib_for_storage
-
-    def setup(self, lib_for_storage, num_rows, column_stats_enabled, data_ordered, storage):
-        self.lib = lib_for_storage[storage]
+    def setup(self, cache, num_rows, column_stats_enabled, data_ordered, storage):
+        self.lib = cache["query"][storage]
         if self.lib is None:
             raise SkipNotImplemented
         self.symbol = _symbol_name(num_rows, data_ordered)
@@ -321,8 +384,8 @@ class ColumnStatsDynamicSchema:
                     )
                     sometimes_missing_counter += rows_per_chunk
 
+                data.update(_build_extra_columns(rows_per_chunk, ordered=True))
                 df = pd.DataFrame(data)
-                _add_extra_columns(df, rows_per_chunk, ordered=True)
                 df.index = timestamps
                 df.index.name = "ts"
 
@@ -366,37 +429,19 @@ class ColumnStatsDynamicSchema:
         self.lib.read(self.symbol, columns=BENCHMARK_COLUMNS + ["sometimes_missing_col"], query_builder=q)
 
 
-class ColumnStatsCreate:
+class ColumnStatsCreate(_ColumnStatsOrderedBase):
     number = 1
     warmup_time = 0
     timeout = 600
 
-    num_rows = [10_000_000]
-    storages = STORAGES
-
-    params = [num_rows, storages]
+    params = [_ColumnStatsOrderedBase.num_rows, _ColumnStatsOrderedBase.storages]
     param_names = ["num_rows", "storage"]
 
     def __init__(self):
         self.logger = get_logger()
 
-    def setup_cache(self):
-        start = time.time()
-        lib_for_storage = create_libraries_across_storages(self.storages)
-        for storage in ColumnStatsCreate.storages:
-            if not is_storage_enabled(storage):
-                continue
-            lib = lib_for_storage[storage]
-            for rows in ColumnStatsCreate.num_rows:
-                df = _generate_column_stats_dataframe(rows)
-                sym = _symbol_name(rows, ordered=True)
-                self.logger.info(f"Writing {sym} with {rows} rows")
-                lib.write(sym, df)
-        self.logger.info(f"setup_cache time: {time.time() - start}")
-        return lib_for_storage
-
-    def setup(self, lib_for_storage, num_rows, storage):
-        self.lib = lib_for_storage[storage]
+    def setup(self, cache, num_rows, storage):
+        self.lib = cache["create"][storage]
         if self.lib is None:
             raise SkipNotImplemented
         self.nvs = self.lib._nvs
@@ -484,12 +529,6 @@ class ColumnStatsWideFilter:
                 lib.append(sym, df)
                 self.logger.info(f"Wrote chunk {chunk_idx} for {sym}")
 
-            # Create stats on all columns (benchmark + extra) so column stats can prune
-            all_stats = dict(COLUMN_STATS)
-            for i in range(n_int):
-                all_stats[f"extra_int64_{i}"] = {"MINMAX"}
-            for i in range(n_float):
-                all_stats[f"extra_float_{i}"] = {"MINMAX"}
             lib._nvs.create_column_stats_experimental(sym)
             self.logger.info(f"Created column stats for {sym}")
 

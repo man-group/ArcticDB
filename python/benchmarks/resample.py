@@ -67,7 +67,7 @@ class Resample:
         for col_type in col_types:
             if col_type == "str":
                 num_unique_strings = 100
-                unique_strings = random_strings_of_length(num_unique_strings, 10, True)
+                unique_strings = np.asarray(random_strings_of_length(num_unique_strings, 10, True), dtype=object)
             sym = col_type
             num_segments = rows // self.ROWS_PER_SEGMENT
             for idx in range(num_segments):
@@ -85,7 +85,7 @@ class Resample:
                     col_data = rng.integers(0, 100_000, self.ROWS_PER_SEGMENT)
                     col_data = col_data.astype("datetime64[s]")
                 elif col_type == "str":
-                    col_data = np.random.choice(unique_strings, self.ROWS_PER_SEGMENT)
+                    col_data = unique_strings[np.random.randint(0, num_unique_strings, self.ROWS_PER_SEGMENT)]
                 df = pd.DataFrame({"col": col_data}, index=index)
                 lib.append(sym, df)
 

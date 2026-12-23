@@ -9,7 +9,8 @@ As of the Change Date specified in that file, in accordance with the Business So
 import os
 import random
 import time
-from shutil import copytree, rmtree
+import uuid
+from shutil import copytree, ignore_patterns, rmtree
 
 from arcticdb import Arctic, WritePayload
 from arcticdb.util.test import config_context
@@ -36,35 +37,73 @@ def _sym_name(rows, cols):
 
 _MODIFICATION_DF_CACHE = {"shape": None, "dfs": {}}
 
+_MODIFICATION_DF_SPECS = {
+    "update_single": lambda rows, cols: generate_random_floats_dataframe_with_index(
+        1, cols, end_timestamp=get_time_at_fraction_of_df(0.5, rows)
+    ),
+    "update_half": lambda rows, cols: generate_random_floats_dataframe_with_index(
+        rows // 2, cols, end_timestamp=get_time_at_fraction_of_df(0.75, rows)
+    ),
+    "update_outside_date_range": lambda rows, cols: generate_random_floats_dataframe_with_index(
+        rows, cols, end_timestamp=get_time_at_fraction_of_df(1.5, rows)
+    ),
+    "append_single": lambda rows, cols: generate_random_floats_dataframe_with_index(
+        1, cols, end_timestamp=get_time_at_fraction_of_df(1.1, rows)
+    ),
+    "append_large": (
+        lambda rows, cols: generate_random_floats_dataframe_with_index(rows, cols).set_axis(
+            pd.date_range(start="1/2/2023", periods=rows, freq="ms")
+        )
+    ),
+}
 
-def _get_modification_dfs(rows, cols, compact_data):
+
+def _get_modification_df(rows, cols, key):
     shape = (rows, cols)
     if _MODIFICATION_DF_CACHE["shape"] != shape:
         _MODIFICATION_DF_CACHE["shape"] = shape
         _MODIFICATION_DF_CACHE["dfs"] = {}
     dfs = _MODIFICATION_DF_CACHE["dfs"]
+    if key not in dfs:
+        dfs[key] = _MODIFICATION_DF_SPECS[key](rows, cols)
+    return dfs[key]
 
-    # These dfs will never be used when compact_data is True
-    specs = []
-    if not compact_data:
-        specs.extend(
-            [
-                ("update_single", 1, 0.5),
-                ("update_half", rows // 2, 0.75),
-                ("update_outside_date_range", rows, 1.5),
-            ]
-        )
-    specs.append(("append_single", 1, 1.1))
-    for key, num_rows, fraction in specs:
-        if key not in dfs:
-            dfs[key] = generate_random_floats_dataframe_with_index(
-                num_rows, cols, end_timestamp=get_time_at_fraction_of_df(fraction, rows)
-            )
-    if "append_large" not in dfs:
-        df_append_large = generate_random_floats_dataframe_with_index(rows, cols)
-        df_append_large.index = pd.date_range(start="1/2/2023", periods=rows, freq="ms")
-        dfs["append_large"] = df_append_large
-    return dfs
+
+def _with_modification_df(key):
+    """Attach a per-method setup hook that lazily generates only the DF needed by that benchmark."""
+
+    def decorator(func):
+        def _setup(libs_for_storage, rows_and_cols, storage, compact_data):
+            if compact_data and key.startswith("update_"):
+                return
+            if not is_storage_enabled(storage) or libs_for_storage[storage] is None:
+                return
+            rows, cols = rows_and_cols
+            _get_modification_df(rows, cols, key)
+
+        func.setup = _setup
+        return func
+
+    return decorator
+
+
+def _open_lmdb_copy(template_dir, prefix):
+    work_dir = f"{prefix}_{uuid.uuid4().hex[:12]}"
+    copytree(template_dir, work_dir, ignore=ignore_patterns("lock.mdb"))
+    ac = Arctic(f"lmdb://{work_dir}")
+    return ac, ac.get_library("test_lib"), work_dir
+
+
+def _cleanup_lmdb_instance(instance):
+    if getattr(instance, "lib", None) is not None:
+        instance.lib = None
+    if getattr(instance, "ac", None) is not None:
+        del instance.ac
+        instance.ac = None
+    work_dir = getattr(instance, "_work_dir", None)
+    if work_dir is not None:
+        rmtree(work_dir, ignore_errors=True)
+        instance._work_dir = None
 
 
 class ModificationFunctions:
@@ -117,33 +156,51 @@ class ModificationFunctions:
         assert self.lib.has_symbol(self.sym)
         self.lib._nvs.restore_version(self.sym, 0)
         assert self.lib.get_description(self.sym).row_count == rows
+        self._shape = (rows, cols)
 
-        dfs = _get_modification_dfs(rows, cols, compact_data)
-        if not compact_data:
-            self.df_update_single = dfs["update_single"]
-            self.df_update_half = dfs["update_half"]
-            self.df_update_outside_date_range = dfs["update_outside_date_range"]
-        self.df_append_single = dfs["append_single"]
-        self.df_append_large = dfs["append_large"]
+    @property
+    def df_update_single(self):
+        return _get_modification_df(*self._shape, "update_single")
 
+    @property
+    def df_update_half(self):
+        return _get_modification_df(*self._shape, "update_half")
+
+    @property
+    def df_update_outside_date_range(self):
+        return _get_modification_df(*self._shape, "update_outside_date_range")
+
+    @property
+    def df_append_single(self):
+        return _get_modification_df(*self._shape, "append_single")
+
+    @property
+    def df_append_large(self):
+        return _get_modification_df(*self._shape, "append_large")
+
+    @_with_modification_df("update_single")
     def time_update_single(self, libs_for_storage, rows_and_cols, storage, compact_data):
         if compact_data:
             raise SkipNotImplemented
         self.lib.update(self.sym, self.df_update_single)
 
+    @_with_modification_df("update_half")
     def time_update_half(self, libs_for_storage, rows_and_cols, storage, compact_data):
         if compact_data:
             raise SkipNotImplemented
         self.lib.update(self.sym, self.df_update_half)
 
+    @_with_modification_df("update_outside_date_range")
     def time_update_outside_date_range(self, libs_for_storage, rows_and_cols, storage, compact_data):
         if compact_data:
             raise SkipNotImplemented
         self.lib.update(self.sym, self.df_update_outside_date_range, upsert=True)
 
+    @_with_modification_df("append_single")
     def time_append_single(self, libs_for_storage, rows_and_cols, storage, compact_data):
         self.lib.append(self.sym, self.df_append_single, compact_data=compact_data)
 
+    @_with_modification_df("append_large")
     def time_append_large(self, libs_for_storage, rows_and_cols, storage, compact_data):
         self.lib.append(self.sym, self.df_append_large, compact_data=compact_data)
 
@@ -159,11 +216,38 @@ class Deletion:
     param_names = ["rows_and_cols", "storage"]
 
     def setup_cache(self):
-        lib_for_storage = create_libraries_across_storages(Deletion.storages)
-        return lib_for_storage
+        lib_for_storage = {}
+        lmdb_templates = {}
+        for storage in Deletion.storages:
+            if not is_storage_enabled(storage):
+                lib_for_storage[storage] = None
+                continue
+            if storage == Storage.LMDB:
+                lib_for_storage[storage] = None
+                for rows, cols in Deletion.rows_and_cols:
+                    template_dir = os.path.join("tmp", f"deletion_tpl_{rows}_{cols}")
+                    ac = Arctic(f"lmdb://{template_dir}")
+                    lib = ac.create_library("test_lib")
+                    df = generate_random_floats_dataframe_with_index(num_rows=rows, num_cols=cols)
+                    lib.write("sym", df)
+                    del lib, ac, df
+                    lmdb_templates[(rows, cols)] = os.path.abspath(template_dir)
+            else:
+                lib_for_storage[storage] = create_libraries_across_storages([storage])[storage]
+        return {"lib_for_storage": lib_for_storage, "lmdb_templates": lmdb_templates}
 
-    def setup(self, lib_for_storage, rows_and_cols, storage):
-        lib = lib_for_storage[storage]
+    def setup(self, cache, rows_and_cols, storage):
+        if not is_storage_enabled(storage):
+            raise SkipNotImplemented
+        _cleanup_lmdb_instance(self)
+        if storage == Storage.LMDB:
+            template_dir = cache["lmdb_templates"].get(rows_and_cols)
+            if template_dir is None:
+                raise SkipNotImplemented
+            self.ac, self.lib, self._work_dir = _open_lmdb_copy(template_dir, "bench_deletion")
+            return
+
+        lib = cache["lib_for_storage"][storage]
         if lib is None:
             raise SkipNotImplemented
         self.lib = lib
@@ -172,6 +256,9 @@ class Deletion:
         rows, cols = rows_and_cols
         df = generate_random_floats_dataframe_with_index(num_rows=rows, num_cols=cols)
         self.lib.write("sym", df)
+
+    def teardown(self, *args):
+        _cleanup_lmdb_instance(self)
 
     def time_delete(self, *args):
         assert self.lib.has_symbol("sym")
@@ -204,24 +291,28 @@ class DeleteMultipleVersions:
     number = 1  # need to prepare the symbol in setup so can only run a single time per setup
     warmup_time = 0
 
-    ARCTIC_DIR = "modification_functions_delete_versions"
-    CONNECTION_STRING = f"lmdb://{ARCTIC_DIR}"
+    def setup_cache(self):
+        template_dir = os.path.join("tmp", "delete_multiple_versions_tpl")
+        ac = Arctic(f"lmdb://{template_dir}")
+        lib = ac.create_library("test_lib")
+        sym = "sym_0"
+        df = pd.DataFrame({"a": [0]})
+        for _ in range(100):
+            lib.write(sym, df, prune_previous_versions=False)
+        del lib, ac
+        return {"template_dir": os.path.abspath(template_dir), "sym": sym}
 
-    def setup(self):
-        self.ac = Arctic(self.CONNECTION_STRING)
-        self.ac.delete_library("test_lib")
-        self.lib = self.ac.create_library("test_lib")
-        self.sym = f"sym_{random.randint(0, 1_000_000)}"
+    def setup(self, cache):
+        _cleanup_lmdb_instance(self)
+        self.ac, self.lib, self._work_dir = _open_lmdb_copy(
+            cache["template_dir"], "modification_functions_delete_versions"
+        )
+        self.sym = cache["sym"]
 
-        for i in range(100):
-            self.lib.write(self.sym, pd.DataFrame({"a": [0]}), prune_previous_versions=False)
+    def teardown(self, *args):
+        _cleanup_lmdb_instance(self)
 
-    def teardown(self):
-        self.ac.delete_library("test_lib")
-        del self.ac
-        rmtree(self.ARCTIC_DIR, ignore_errors=True)
-
-    def time_delete_multiple_versions(self):
+    def time_delete_multiple_versions(self, *args):
         self.lib.delete(self.sym, list(range(99)))
 
 
@@ -239,13 +330,30 @@ class DeleteBatchSymbols:
 
     ARCTIC_DIR = "bench_delete_batch_symbols"
 
-    def setup(self, num_symbols, storage):
+    def setup_cache(self):
+        lmdb_templates = {}
+        if is_storage_enabled(Storage.LMDB):
+            df = pd.DataFrame({"col": range(1000)})
+            for num_symbols in self.num_symbols_list:
+                template_dir = os.path.join("tmp", f"delete_batch_symbols_tpl_{num_symbols}")
+                ac = Arctic(f"lmdb://{template_dir}")
+                lib = ac.create_library("test_lib")
+                lib.write_batch([WritePayload(f"sym_{i}", df) for i in range(num_symbols)])
+                del lib, ac
+                lmdb_templates[num_symbols] = os.path.abspath(template_dir)
+        return {"lmdb_templates": lmdb_templates}
+
+    def setup(self, cache, num_symbols, storage):
         if not is_storage_enabled(storage):
             raise SkipNotImplemented
+        _cleanup_lmdb_instance(self)
+        self.syms = [f"sym_{i}" for i in range(num_symbols)]
 
         if storage == Storage.LMDB:
-            self.ac = Arctic(f"lmdb://{self.ARCTIC_DIR}")
-        elif storage == Storage.AMAZON:
+            self.ac, self.lib, self._work_dir = _open_lmdb_copy(cache["lmdb_templates"][num_symbols], self.ARCTIC_DIR)
+            return
+
+        if storage == Storage.AMAZON:
             from arcticdb.storage_fixtures.s3 import real_s3_from_environment_variables
 
             factory = real_s3_from_environment_variables(shared_path=True, validate=True, log=True)
@@ -255,16 +363,12 @@ class DeleteBatchSymbols:
         self.lib = self.ac.create_library("test_lib")
 
         df = pd.DataFrame({"col": range(1000)})
-        self.syms = [f"sym_{i}" for i in range(num_symbols)]
-        for sym in self.syms:
-            self.lib.write(sym, df)
+        self.lib.write_batch([WritePayload(sym, df) for sym in self.syms])
 
-    def teardown(self, *args):
-        if hasattr(self, "ac"):
+    def teardown(self, cache, num_symbols, storage):
+        if storage == Storage.AMAZON and getattr(self, "ac", None) is not None:
             self.ac.delete_library("test_lib")
-            del self.ac
-        if os.path.exists(self.ARCTIC_DIR):
-            rmtree(self.ARCTIC_DIR, ignore_errors=True)
+        _cleanup_lmdb_instance(self)
 
     def time_delete_batch_symbols(self, *args):
         self.lib.delete_batch(self.syms)
@@ -285,13 +389,37 @@ class DeleteBatchVersions:
 
     ARCTIC_DIR = "bench_delete_batch_versions"
 
-    def setup(self, num_symbols, storage):
+    def setup_cache(self):
+        lmdb_templates = {}
+        if is_storage_enabled(Storage.LMDB):
+            df = pd.DataFrame({"col": range(1000)})
+            for num_symbols in self.num_symbols_list:
+                template_dir = os.path.join("tmp", f"delete_batch_versions_tpl_{num_symbols}")
+                ac = Arctic(f"lmdb://{template_dir}")
+                lib = ac.create_library("test_lib")
+                payloads = [WritePayload(f"sym_{i}", df) for i in range(num_symbols)]
+                for _ in range(self.versions_per_symbol):
+                    lib.write_batch(payloads, prune_previous_versions=False)
+                del lib, ac
+                lmdb_templates[num_symbols] = os.path.abspath(template_dir)
+        return {"lmdb_templates": lmdb_templates}
+
+    def setup(self, cache, num_symbols, storage):
         if not is_storage_enabled(storage):
             raise SkipNotImplemented
+        _cleanup_lmdb_instance(self)
+
+        from arcticdb.version_store.library import DeleteRequest
+
+        self.syms = [f"sym_{i}" for i in range(num_symbols)]
+        # Prepare delete requests to delete all but the latest version for each symbol
+        self.delete_requests = [DeleteRequest(sym, list(range(self.versions_per_symbol - 1))) for sym in self.syms]
 
         if storage == Storage.LMDB:
-            self.ac = Arctic(f"lmdb://{self.ARCTIC_DIR}")
-        elif storage == Storage.AMAZON:
+            self.ac, self.lib, self._work_dir = _open_lmdb_copy(cache["lmdb_templates"][num_symbols], self.ARCTIC_DIR)
+            return
+
+        if storage == Storage.AMAZON:
             from arcticdb.storage_fixtures.s3 import real_s3_from_environment_variables
 
             factory = real_s3_from_environment_variables(shared_path=True, validate=True, log=True)
@@ -301,22 +429,14 @@ class DeleteBatchVersions:
         self.lib = self.ac.create_library("test_lib")
 
         df = pd.DataFrame({"col": range(1000)})
-        self.syms = [f"sym_{i}" for i in range(num_symbols)]
-        for sym in self.syms:
-            for _ in range(self.versions_per_symbol):
-                self.lib.write(sym, df, prune_previous_versions=False)
+        payloads = [WritePayload(sym, df) for sym in self.syms]
+        for _ in range(self.versions_per_symbol):
+            self.lib.write_batch(payloads, prune_previous_versions=False)
 
-        from arcticdb.version_store.library import DeleteRequest
-
-        # Prepare delete requests to delete all but the latest version for each symbol
-        self.delete_requests = [DeleteRequest(sym, list(range(self.versions_per_symbol - 1))) for sym in self.syms]
-
-    def teardown(self, *args):
-        if hasattr(self, "ac"):
+    def teardown(self, cache, num_symbols, storage):
+        if storage == Storage.AMAZON and getattr(self, "ac", None) is not None:
             self.ac.delete_library("test_lib")
-            del self.ac
-        if os.path.exists(self.ARCTIC_DIR):
-            rmtree(self.ARCTIC_DIR, ignore_errors=True)
+        _cleanup_lmdb_instance(self)
 
     def time_delete_batch_versions(self, *args):
         self.lib.delete_batch(self.delete_requests)

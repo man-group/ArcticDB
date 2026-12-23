@@ -61,7 +61,7 @@ def get_random_unique_rows(target, count, rng, unique_on=None):
     return matched[~key.duplicated(keep="first").values].copy()
 
 
-def generate_source_for_row_range(target, source_size, matched_count, rng, on=None, value_dtype=None):
+def generate_source_for_row_range(target, source_size, matched_count, rng, on=None, value_dtype=None, string_pool=None):
     """
     Create a dataframe with RowRange index where ~`matched_count` amount of rows match at least one row in `target` on
     all columns in `on`. The columns that are not in `on` get fresh values.
@@ -70,7 +70,8 @@ def generate_source_for_row_range(target, source_size, matched_count, rng, on=No
     assert len(on) > 0
     matched = get_random_unique_rows(target, matched_count, rng, on)
     is_string = pd.api.types.is_string_dtype(value_dtype)
-    string_pool = pd.unique(target.select_dtypes(include="object").values.ravel()) if is_string else None
+    if is_string and string_pool is None:
+        string_pool = pd.unique(target.select_dtypes(include="object").values.ravel())
     for col in target.columns:
         if col not in on:
             matched[col] = (
@@ -102,7 +103,14 @@ def generate_source_for_row_range(target, source_size, matched_count, rng, on=No
 
 
 def generate_source_for_datetime(
-    target, source_size, rng, affected_row_slice_idx=None, rows_per_segment=100_000, on=None, value_dtype="float32"
+    target,
+    source_size,
+    rng,
+    affected_row_slice_idx=None,
+    rows_per_segment=100_000,
+    on=None,
+    value_dtype="float32",
+    string_pool=None,
 ):
     """
     Spread `source_size` rows over the affected target row slices: half of each slice's share matches target rows
@@ -121,7 +129,8 @@ def generate_source_for_datetime(
 
     on = on if on else []
     is_string = pd.api.types.is_string_dtype(value_dtype)
-    string_pool = pd.unique(target.select_dtypes(include="object").values.ravel()) if is_string else None
+    if is_string and string_pool is None:
+        string_pool = pd.unique(target.select_dtypes(include="object").values.ravel())
 
     source_segments = []
     for row_slice in affected_row_slices:
@@ -194,6 +203,8 @@ class MergeBase:
         self.target_prefix = "target"
         self.source_prefix = "source"
         self.seaweed = SeaweedClient()
+        self._work_bucket_ready = False
+        self._work_bucket_dirty = True
 
     SYM = "sym"
 
@@ -202,7 +213,7 @@ class MergeBase:
         options = LibraryOptions(rows_per_segment=rows_per_segment)
         Arctic(uri).create_library(lib_name, library_options=options).write(self.SYM, target)
 
-    def _generate_source(self, target, source_size, rows_per_segment, matched_slices=None):
+    def _generate_source(self, target, source_size, rows_per_segment, matched_slices=None, string_pool=None):
         # Params-seeded rng: the same (class, params) always generate the identical source.
         rng = np.random.default_rng([source_size, matched_slices or 0])
         on = [f"val_{j}" for j in range(max(dict(zip(self.param_names, self.params))["on_count"]))]
@@ -216,9 +227,16 @@ class MergeBase:
                 rows_per_segment=rows_per_segment,
                 on=on,
                 value_dtype=self.value_dtype,
+                string_pool=string_pool,
             )
         return generate_source_for_row_range(
-            target, source_size, self._row_range_matched_count(source_size), rng, on=on, value_dtype=self.value_dtype
+            target,
+            source_size,
+            self._row_range_matched_count(source_size),
+            rng,
+            on=on,
+            value_dtype=self.value_dtype,
+            string_pool=string_pool,
         )
 
     def _row_range_matched_count(self, source_size):
@@ -230,16 +248,32 @@ class MergeBase:
     def _precompute_sources(self, lib_name, target, rows_per_segment):
         src_lib = Arctic(self.seaweed.arctic_uri(CACHE_BUCKET, self.source_prefix)).create_library(lib_name)
         parameter_map = dict(zip(self.param_names, self.params))
+        string_pool = (
+            pd.unique(target.select_dtypes(include="object").values.ravel())
+            if pd.api.types.is_string_dtype(self.value_dtype)
+            else None
+        )
         for source_size in parameter_map["source_size"]:
             for matched_slices in parameter_map.get("matched_slices", [None]):
-                source = self._generate_source(target, source_size, rows_per_segment, matched_slices)
+                source = self._generate_source(
+                    target, source_size, rows_per_segment, matched_slices, string_pool=string_pool
+                )
                 src_lib.write(self._source_sym(source_size, matched_slices), source)
 
     def _prepare_merge(self, lib_name, on_count, source_size, matched_slices=None):
         # Fresh Arctic per sample so nothing cached from the previous sample's bucket survives.
         del self.ac
-        reset_bucket(self.seaweed, WORK_BUCKET)
-        self.seaweed.copy_bucket(CACHE_BUCKET, WORK_BUCKET, prefixes=[f"{self.target_prefix}/"])
+        if not self._work_bucket_ready:
+            created = self.seaweed.ensure_bucket(WORK_BUCKET)
+            self._work_bucket_ready = True
+            if not created and self._work_bucket_dirty:
+                self.seaweed.clear_bucket(WORK_BUCKET)
+        elif self._work_bucket_dirty:
+            self.seaweed.clear_bucket(WORK_BUCKET)
+        self._work_bucket_dirty = True
+        self.seaweed.copy_bucket(
+            CACHE_BUCKET, WORK_BUCKET, prefixes=[f"{self.target_prefix}/"], cache_source_listing=True
+        )
         self.ac = Arctic(self.seaweed.arctic_uri(WORK_BUCKET, self.target_prefix))
         self.lib = self.ac.get_library(lib_name)
         self.on = [f"val_{j}" for j in range(on_count)]
@@ -249,6 +283,15 @@ class MergeBase:
             src_ac = Arctic(self.seaweed.arctic_uri(CACHE_BUCKET, self.source_prefix))
             self.source = src_ac.get_library(lib_name).read(key[2]).data
             self._source_key = key
+
+    def _cleanup_merge(self):
+        self.seaweed.clear_bucket(WORK_BUCKET)
+        self._work_bucket_dirty = False
+
+    def teardown_cache(self):
+        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._work_bucket_ready = False
+        self._work_bucket_dirty = True
 
     def merge(self, strategy):
         self.lib.merge(self.SYM, self.source, strategy=self.STRATEGIES[strategy], on=self.on)
@@ -286,7 +329,7 @@ class MergeThinDatetime(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size, matched_slices)
 
     def teardown(self, scenario, strategy, on_count, source_size, matched_slices):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size, matched_slices):
         self.merge(strategy)
@@ -326,7 +369,7 @@ class MergeThinRowRange(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size)
 
     def teardown(self, scenario, strategy, on_count, source_size):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size):
         self.merge(strategy)
@@ -381,7 +424,7 @@ class MergeThinStringDatetime(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size, matched_slices)
 
     def teardown(self, scenario, strategy, on_count, source_size, matched_slices, num_unique_strings):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size, matched_slices, num_unique_strings):
         self.merge(strategy)
@@ -437,7 +480,7 @@ class MergeThinStringRowRange(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size)
 
     def teardown(self, scenario, strategy, on_count, source_size, num_unique_strings):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size, num_unique_strings):
         self.merge(strategy)
@@ -478,7 +521,7 @@ class MergeWideDatetime(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size)
 
     def teardown(self, scenario, strategy, on_count, source_size):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size):
         self.merge(strategy)
@@ -518,7 +561,7 @@ class MergeWideRowRange(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size)
 
     def teardown(self, scenario, strategy, on_count, source_size):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size):
         self.merge(strategy)
@@ -562,7 +605,7 @@ class MergeSplitSegmentsThinDatetime(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size, matched_slices)
 
     def teardown(self, scenario, strategy, on_count, source_size, matched_slices):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size, matched_slices):
         self.merge(strategy)
@@ -616,7 +659,7 @@ class MergeSplitSegmentsThinStringDatetime(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size, matched_slices)
 
     def teardown(self, scenario, strategy, on_count, source_size, matched_slices, num_unique_strings):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size, matched_slices, num_unique_strings):
         self.merge(strategy)
@@ -661,7 +704,7 @@ class MergeSplitSegmentsThinRowRange(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size)
 
     def teardown(self, scenario, strategy, on_count, source_size):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size):
         self.merge(strategy)
@@ -719,7 +762,7 @@ class MergeSplitSegmentsThinStringRowRange(MergeBase):
         self._prepare_merge(lib_name(*scenario, self.INDEX_KIND), on_count, source_size)
 
     def teardown(self, scenario, strategy, on_count, source_size, num_unique_strings):
-        self.seaweed.delete_bucket(WORK_BUCKET)
+        self._cleanup_merge()
 
     def time_merge(self, scenario, strategy, on_count, source_size, num_unique_strings):
         self.merge(strategy)

@@ -51,15 +51,6 @@ class QueryBuilderFunctions:
         for rows in QueryBuilderFunctions.num_rows:
             df = generate_benchmark_df(rows)
             sym = _symbol_name(rows)
-
-            df_with_nulls = df.copy()
-
-            # Null out 90% of the id1 column, but make sure the first row has non-null id001 so the
-            # equality benchmark does return something
-            df_with_nulls.iloc[0, df_with_nulls.columns.get_loc("id1")] = "id001"
-            null_mask = np.random.random(len(df_with_nulls)) < 0.9
-            null_mask[0] = False
-            df_with_nulls.loc[null_mask, "id1"] = None
             null_sym = _null_symbol_name(rows)
 
             for storage in QueryBuilderFunctions.storages:
@@ -68,8 +59,22 @@ class QueryBuilderFunctions:
                 lib = lib_for_storage[storage]
                 self.logger.info(f"writing {df.shape} under {sym}")
                 lib.write(sym, df)
-                self.logger.info(f"writing {df_with_nulls.shape} under {null_sym}")
-                lib.write(null_sym, df_with_nulls)
+
+            # Null out 90% of the id1 column, but make sure the first row has non-null id001 so the
+            # equality benchmark does return something
+            null_mask = np.random.random(len(df)) < 0.9
+            null_mask[0] = False
+            id1_with_nulls = df["id1"].to_numpy(dtype=object, copy=True)
+            id1_with_nulls[0] = "id001"
+            id1_with_nulls[null_mask] = None
+            df["id1"] = id1_with_nulls
+
+            for storage in QueryBuilderFunctions.storages:
+                if not is_storage_enabled(storage):
+                    continue
+                lib = lib_for_storage[storage]
+                self.logger.info(f"writing {df.shape} under {null_sym}")
+                lib.write(null_sym, df)
 
         self.logger.info(f"setup_cache time: {time.time() - start}")
         return lib_for_storage
