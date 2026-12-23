@@ -14,6 +14,7 @@
 #include <arcticdb/pipeline/pipeline_context.hpp>
 #include <arcticdb/util/name_validation.hpp>
 #include <arcticdb/util/key_utils.hpp>
+#include <arcticdb/async/collect_futures.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/codec/codec.hpp>
@@ -215,7 +216,7 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
             .thenValueInline([](VariantKey&& res) { return std::vector<AtomKey>{to_atom(std::move(res))}; });
 }
 
-[[nodiscard]] static folly::Future<std::vector<arcticdb::entity::AtomKey>> write_incomplete_frame_with_sorting(
+[[nodiscard]] static folly::Future<std::vector<AtomKey>> write_incomplete_frame_with_sorting(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame,
         const WriteIncompleteOptions& options
 ) {
@@ -300,7 +301,7 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
             index
     );
 
-    return folly::collect(res).via(&async::io_executor());
+    return async::collect_all_then_rethrow(std::move(res)).via(&async::io_executor());
 }
 
 [[nodiscard]] static folly::Future<std::vector<arcticdb::entity::AtomKey>> write_incomplete_frame(
@@ -350,10 +351,10 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
     auto bucketize_dynamic = frame->bucketize_dynamic;
 
     TypedStreamVersion typed_stream_version{stream_id, VersionId{0}, KeyType::APPEND_DATA};
-    return folly::collect(
+    return async::collect_all_then_rethrow(
                    folly::window(
                            std::move(slices),
-                           [frame,
+                           [&frame,
                             key = std::move(key),
                             store,
                             typed_stream_version = std::move(typed_stream_version),
