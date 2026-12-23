@@ -144,8 +144,8 @@ Values:
 * 0: Send the header (the AWS SDK default).
 * 1: Do not send the header.
 
-The default is 1 for NFS-backed storage and 0 for all other S3 storage, so only NFS-backed libraries stop sending the
-header unless the setting is changed.
+When the setting is unset, NFS-backed storage does not send the header (the default is 1). Other S3 storage uses the
+AWS SDK default, which is currently 0 (the header is sent), and follows the SDK if a future SDK version changes it.
 
 It is read when the S3 client is created, e.g. with `ARCTICDB_S3Storage_DisableExpectHeader_int=1`.
 
