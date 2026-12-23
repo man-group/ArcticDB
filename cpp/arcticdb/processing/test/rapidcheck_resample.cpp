@@ -14,16 +14,9 @@
 
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause_resample.hpp>
+#include <arcticdb/processing/clause_utils.hpp>
 
 using namespace arcticdb;
-
-static auto generate_bucket_boundaries(std::vector<timestamp>&& bucket_boundaries) {
-    return [bucket_boundaries = std::move(bucket_boundaries)](
-                   timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, ResampleOrigin
-           ) mutable { return bucket_boundaries; };
-}
-
 RC_GTEST_PROP(Resample, StructureForProcessing, ()) {
     StreamId sym{"sym"};
     const auto unsorted_index_values = *rc::gen::unique<std::vector<timestamp>>(rc::gen::arbitrary<timestamp>());
@@ -115,20 +108,11 @@ RC_GTEST_PROP(Resample, StructureForProcessing, ()) {
         }
     }
 
-    ProcessingConfig processing_config{false, index_values.size(), IndexDescriptor::Type::TIMESTAMP};
     if (left_boundary_closed) {
-        ResampleClause<ResampleBoundary::LEFT> resample_clause{
-                "dummy", ResampleBoundary::LEFT, generate_bucket_boundaries(std::move(bucket_boundaries)), 0, 0
-        };
-        resample_clause.set_processing_config(processing_config);
-        auto result = resample_clause.structure_for_processing(ranges_and_keys);
+        auto result = structure_by_time_bucket<ResampleBoundary::LEFT>(ranges_and_keys, bucket_boundaries);
         RC_ASSERT(expected_result == result);
     } else {
-        ResampleClause<ResampleBoundary::RIGHT> resample_clause{
-                "dummy", ResampleBoundary::RIGHT, generate_bucket_boundaries(std::move(bucket_boundaries)), 0, 0
-        };
-        resample_clause.set_processing_config(processing_config);
-        auto result = resample_clause.structure_for_processing(ranges_and_keys);
+        auto result = structure_by_time_bucket<ResampleBoundary::RIGHT>(ranges_and_keys, bucket_boundaries);
         RC_ASSERT(expected_result == result);
     }
 }

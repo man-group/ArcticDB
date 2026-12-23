@@ -10,6 +10,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 import datetime as dt
+import pickle
 import pytest
 
 from arcticdb import QueryBuilder
@@ -544,6 +545,69 @@ def test_resample_rejects_unsupported_frequency_strings(freq):
     if IS_PANDAS_TWO:
         with pytest.raises(ArcticDbNotYetImplemented):
             QueryBuilder().resample(freq + "1h")
+
+
+@pytest.mark.parametrize("freq", ("0s", "0h", "-1h", "-1D", "-2h30min"))
+def test_resample_rejects_non_positive_frequency_strings(freq):
+    # Bucket generation needs a positive interval, so anything else must be rejected up front
+    with pytest.raises(ArcticDbNotYetImplemented):
+        QueryBuilder().resample(freq)
+
+
+@pytest.mark.parametrize("freq", ("106752D", "200000D"))
+def test_resample_rejects_out_of_range_frequency_strings(freq):
+    # Fixed frequencies exceeding INT64_MAX ns must fail cleanly rather than raising a pybind11 TypeError
+    with pytest.raises(ArcticDbNotYetImplemented):
+        QueryBuilder().resample(freq)
+
+
+@pytest.mark.parametrize("rule", ("60000D", "100000D"))
+def test_resample_large_rule_no_overflow(lmdb_version_store_v1, any_output_format, rule):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    sym = f"test_resample_large_rule_{rule}"
+    idx = pd.date_range("2024-01-01", "2024-01-02", freq="1h")
+    df = pd.DataFrame({"col": np.arange(len(idx), dtype=np.int64)}, index=idx)
+    lib.write(sym, df)
+
+    q = QueryBuilder().resample(rule).agg({"col": "sum"})
+    received = lib.read(sym, query_builder=q).data
+    expected = df.resample(rule, origin="epoch").agg({"col": "sum"})
+    assert_frame_equal(expected, received, check_freq=False)
+
+
+def test_resample_boundary_overflow_raises(lmdb_version_store_v1, any_output_format):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    sym = "test_resample_boundary_overflow_raises"
+    idx = pd.date_range("2024-01-01", "2024-01-02", freq="1h")
+    df = pd.DataFrame({"col": np.arange(len(idx), dtype=np.int64)}, index=idx)
+    lib.write(sym, df)
+
+    q = QueryBuilder().resample("100000D", origin="start").agg({"col": "sum"})
+    with pytest.raises(UserInputException, match="overflow"):
+        lib.read(sym, query_builder=q)
+
+    # Stepping back from pd.Timestamp.min (INT64_MIN + 1) by 1ns would land on INT64_MIN (NaT)
+    sym_min = "test_resample_boundary_nat_raises"
+    lib.write(sym_min, pd.DataFrame({"col": [1]}, index=pd.DatetimeIndex([pd.Timestamp.min])))
+    q_min = QueryBuilder().resample("1ns", closed="right", label="left", origin="epoch").agg({"col": "sum"})
+    with pytest.raises(UserInputException, match="overflow"):
+        lib.read(sym_min, query_builder=q_min)
+
+
+def test_resampling_pickled_query_builder(lmdb_version_store_v1, any_output_format):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    sym = "test_resampling_pickled_query_builder"
+    idx = pd.date_range(pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), freq="min")
+    df = pd.DataFrame({"col": np.arange(len(idx), dtype=np.int64)}, index=idx)
+    lib.write(sym, df)
+
+    q = QueryBuilder().resample("1h30min").agg({"col": "sum"})
+    expected = lib.read(sym, query_builder=q).data
+    received = lib.read(sym, query_builder=pickle.loads(pickle.dumps(q))).data
+    assert_frame_equal(expected, received)
 
 
 def test_resampling_unsupported_aggregation_type_combos(lmdb_version_store_v1, any_output_format):
