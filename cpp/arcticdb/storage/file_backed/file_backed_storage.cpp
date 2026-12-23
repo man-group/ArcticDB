@@ -299,9 +299,9 @@ class Directory : public FdHolder {
     // which write would set a mode_if_not_exist since they need it to exist. reopen() will recreate the
     // directory if it's deleted.
     void reopen() {
+        close();
         Directory fresh(posix_, storage_dir_, pathname_, mode_if_not_exist_);
         swap(fresh);
-        close();
     }
 
   private:
