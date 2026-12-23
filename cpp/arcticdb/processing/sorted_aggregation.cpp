@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <numeric>
+
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/processing/aggregation_utils.hpp>
@@ -15,27 +17,54 @@
 #include <folly/container/Enumerate.h>
 
 namespace arcticdb {
-template<typename InputTypeInfo, typename OutputTypeInfo>
-requires util::instantiation_of<InputTypeInfo, ScalarTypeInfo> && util::instantiation_of<OutputTypeInfo, ScalarTypeInfo>
-consteval static bool is_aggregation_allowed(const AggregationOperator aggregation_operator) {
-    return (is_numeric_type(InputTypeInfo::data_type) && is_numeric_type(OutputTypeInfo::data_type)) ||
-           (is_sequence_type(InputTypeInfo::data_type) &&
-            (is_sequence_type(OutputTypeInfo::data_type) || aggregation_operator == AggregationOperator::COUNT)) ||
-           (is_bool_type(InputTypeInfo::data_type) &&
-            (is_bool_type(OutputTypeInfo::data_type) || is_numeric_type(OutputTypeInfo::data_type)));
+namespace {
+
+constexpr bool is_sorted_aggregation_supported_input(const AggregationOperator op, const DataType dt) {
+    return (is_time_type(dt) && op != AggregationOperator::SUM) || (is_numeric_type(dt) && !is_time_type(dt)) ||
+           is_bool_type(dt) ||
+           (is_sequence_type(dt) &&
+            (op == AggregationOperator::FIRST || op == AggregationOperator::LAST || op == AggregationOperator::COUNT));
 }
 
-template<typename OutputTypeInfo>
-requires util::instantiation_of<OutputTypeInfo, ScalarTypeInfo>
-consteval static bool is_aggregation_allowed(const AggregationOperator aggregation_operator) {
-    return is_numeric_type(OutputTypeInfo::data_type) || is_bool_type(OutputTypeInfo::data_type) ||
-           (is_sequence_type(OutputTypeInfo::data_type) &&
-            (aggregation_operator == AggregationOperator::FIRST || aggregation_operator == AggregationOperator::LAST));
+constexpr bool is_sorted_aggregation_output_allowed(const AggregationOperator op, const DataType out) {
+    switch (op) {
+    case AggregationOperator::COUNT:
+        return out == DataType::UINT64;
+    case AggregationOperator::SUM:
+        return is_sum_output_type(out);
+    case AggregationOperator::MEAN:
+        return out == DataType::FLOAT64 || is_time_type(out);
+    default:
+        return is_sorted_aggregation_supported_input(op, out);
+    }
 }
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
-DataType SortedAggregator<aggregation_operator, closed_boundary>::generate_output_data_type(
-        const DataType common_input_data_type
+constexpr bool is_sorted_aggregation_allowed(
+        const AggregationOperator op, const DataType input, const DataType output
+) {
+    if (!is_sorted_aggregation_output_allowed(op, output) || !is_sorted_aggregation_supported_input(op, input)) {
+        return false;
+    }
+    switch (op) {
+    case AggregationOperator::COUNT:
+        return true;
+    case AggregationOperator::SUM:
+        return is_sum_input_allowed_for_output(input, output);
+    case AggregationOperator::MEAN:
+        return is_time_type(output) ? is_time_type(input) : !is_time_type(input);
+    case AggregationOperator::MIN:
+    case AggregationOperator::MAX:
+    case AggregationOperator::FIRST:
+    case AggregationOperator::LAST:
+        return is_valid_type_promotion_to_target(make_scalar_type(input), make_scalar_type(output));
+    }
+    return false;
+}
+
+} // namespace
+
+template<AggregationOperator aggregation_operator>
+DataType SortedAggregator<aggregation_operator>::generate_output_data_type(const DataType common_input_data_type
 ) const {
     DataType output_type{common_input_data_type};
     if constexpr (aggregation_operator == AggregationOperator::SUM) {
@@ -57,8 +86,8 @@ DataType SortedAggregator<aggregation_operator, closed_boundary>::generate_outpu
     return output_type;
 }
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
-SortedAggregatorOutputColumnInfo SortedAggregator<aggregation_operator, closed_boundary>::generate_common_input_type(
+template<AggregationOperator aggregation_operator>
+SortedAggregatorOutputColumnInfo SortedAggregator<aggregation_operator>::generate_common_input_type(
         const std::span<const std::optional<ColumnWithStrings>> input_agg_columns
 ) const {
     SortedAggregatorOutputColumnInfo output_column_info;
@@ -196,8 +225,8 @@ template std::pair<std::shared_ptr<Column>, ResampleMapping> generate_output_ind
         ResampleBoundary
 );
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
-std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::generate_resampling_output_column(
+template<AggregationOperator aggregation_operator>
+std::optional<Column> SortedAggregator<aggregation_operator>::generate_resampling_output_column(
         const std::span<const std::optional<ColumnWithStrings>> input_agg_columns, const ResampleMapping& mapping
 ) const {
     const SortedAggregatorOutputColumnInfo type_info = generate_common_input_type(input_agg_columns);
@@ -268,8 +297,8 @@ std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::g
     return result;
 }
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
-std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::aggregate(
+template<AggregationOperator aggregation_operator>
+std::optional<Column> SortedAggregator<aggregation_operator>::aggregate(
         const std::vector<std::optional<ColumnWithStrings>>& input_agg_columns, const ResampleMapping& mapping,
         StringPool& string_pool
 ) const {
@@ -279,9 +308,7 @@ std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::a
     }
     details::visit_type(res->type().data_type(), [&](auto output_type_desc_tag) {
         using output_type_info = ScalarTypeInfo<decltype(output_type_desc_tag)>;
-        // Need this here to only generate valid get_bucket_aggregator code, exception will have been thrown earlier at
-        // runtime
-        if constexpr (is_aggregation_allowed<output_type_info>(aggregation_operator)) {
+        if constexpr (is_sorted_aggregation_output_allowed(aggregation_operator, output_type_info::data_type)) {
             auto bucket_aggregator = get_bucket_aggregator<output_type_info>();
             auto output_data = res->data();
             const auto run = [&]<IteratorDensity output_density>() {
@@ -332,8 +359,10 @@ std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::a
                             agg_column.column_->type().data_type(),
                             [&, &agg_column = agg_column](auto input_type_desc_tag) {
                                 using input_type_info = ScalarTypeInfo<decltype(input_type_desc_tag)>;
-                                if constexpr (is_aggregation_allowed<input_type_info, output_type_info>(
-                                                      aggregation_operator
+                                if constexpr (is_sorted_aggregation_allowed(
+                                                      aggregation_operator,
+                                                      input_type_info::data_type,
+                                                      output_type_info::data_type
                                               )) {
                                     auto agg_data = agg_column.column_->data();
                                     const auto run_iter = [&]<IteratorDensity input_density>() {
@@ -371,6 +400,13 @@ std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::a
                                     } else {
                                         run_iter.template operator()<IteratorDensity::DENSE>();
                                     }
+                                } else {
+                                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                                            "Unexpected sorted aggregation input/output types {} -> {} for {}",
+                                            input_type_info::data_type,
+                                            output_type_info::data_type,
+                                            aggregation_operator
+                                    );
                                 }
                             }
                     );
@@ -386,21 +422,21 @@ std::optional<Column> SortedAggregator<aggregation_operator, closed_boundary>::a
             } else {
                 run.template operator()<IteratorDensity::DENSE>();
             }
+        } else {
+            internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                    "Unexpected sorted aggregation output type {} for {}",
+                    output_type_info::data_type,
+                    aggregation_operator
+            );
         }
     });
     return res;
 }
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
-void SortedAggregator<aggregation_operator, closed_boundary>::check_aggregator_supported_with_data_type(
-        DataType data_type
-) const {
+template<AggregationOperator aggregation_operator>
+void SortedAggregator<aggregation_operator>::check_aggregator_supported_with_data_type(DataType data_type) const {
     schema::check<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(
-            (is_time_type(data_type) && aggregation_operator != AggregationOperator::SUM) ||
-                    (is_numeric_type(data_type) && !is_time_type(data_type)) || is_bool_type(data_type) ||
-                    (is_sequence_type(data_type) && (aggregation_operator == AggregationOperator::FIRST ||
-                                                     aggregation_operator == AggregationOperator::LAST ||
-                                                     aggregation_operator == AggregationOperator::COUNT)),
+            is_sorted_aggregation_supported_input(aggregation_operator, data_type),
             "Resample: Unsupported aggregation type {} on column '{}' of type {}",
             aggregation_operator,
             get_input_column_name().value,
@@ -408,36 +444,22 @@ void SortedAggregator<aggregation_operator, closed_boundary>::check_aggregator_s
     );
 }
 
-template<AggregationOperator aggregation_operator, ResampleBoundary closed_boundary>
-std::optional<Value> SortedAggregator<aggregation_operator, closed_boundary>::get_default_value(
-        const DataType common_input_data_type
+template<AggregationOperator aggregation_operator>
+std::optional<Value> SortedAggregator<aggregation_operator>::get_default_value(const DataType common_input_data_type
 ) const {
     if constexpr (aggregation_operator == AggregationOperator::SUM) {
-        return details::visit_type(
-                generate_output_data_type(common_input_data_type),
-                [&](auto tag) -> std::optional<Value> {
-                    using data_type_tag = decltype(tag);
-                    return Value{typename data_type_tag::raw_type{0}, data_type_tag::data_type};
-                }
-        );
+        return sum_default_value(generate_output_data_type(common_input_data_type));
     } else {
         return {};
     }
 }
 
-template class SortedAggregator<AggregationOperator::SUM, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::SUM, ResampleBoundary::RIGHT>;
-template class SortedAggregator<AggregationOperator::MIN, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::MIN, ResampleBoundary::RIGHT>;
-template class SortedAggregator<AggregationOperator::MAX, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::MAX, ResampleBoundary::RIGHT>;
-template class SortedAggregator<AggregationOperator::MEAN, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::MEAN, ResampleBoundary::RIGHT>;
-template class SortedAggregator<AggregationOperator::FIRST, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::FIRST, ResampleBoundary::RIGHT>;
-template class SortedAggregator<AggregationOperator::LAST, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::LAST, ResampleBoundary::RIGHT>;
-template class SortedAggregator<AggregationOperator::COUNT, ResampleBoundary::LEFT>;
-template class SortedAggregator<AggregationOperator::COUNT, ResampleBoundary::RIGHT>;
+template class SortedAggregator<AggregationOperator::SUM>;
+template class SortedAggregator<AggregationOperator::MIN>;
+template class SortedAggregator<AggregationOperator::MAX>;
+template class SortedAggregator<AggregationOperator::MEAN>;
+template class SortedAggregator<AggregationOperator::FIRST>;
+template class SortedAggregator<AggregationOperator::LAST>;
+template class SortedAggregator<AggregationOperator::COUNT>;
 
 } // namespace arcticdb

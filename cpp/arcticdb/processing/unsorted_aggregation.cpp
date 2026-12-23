@@ -234,11 +234,7 @@ DataType SumAggregatorData::get_output_data_type() {
     return *output_type_;
 }
 
-std::optional<Value> SumAggregatorData::get_default_value() {
-    return details::visit_type(get_output_data_type(), []<typename TD>(TD) -> std::optional<Value> {
-        return Value{typename TD::raw_type{0}, TD::data_type};
-    });
-}
+std::optional<Value> SumAggregatorData::get_default_value() { return sum_default_value(get_output_data_type()); }
 
 void SumAggregatorData::aggregate(
         const ColumnWithStrings& input_column, const std::vector<size_t>& groups, size_t unique_values
@@ -246,14 +242,12 @@ void SumAggregatorData::aggregate(
     details::visit_type(get_output_data_type(), [&input_column, unique_values, &groups, this](auto global_tag) {
         using global_type_info = ScalarTypeInfo<decltype(global_tag)>;
         using RawType = typename global_type_info::RawType;
-        // Output type for sum aggregation cannot be bool. If the input is bool the output is uint64 and the result
-        // is the count of true values. The constexpr is here to prevent compiler warnings.
-        if constexpr (!is_sequence_type(global_type_info::data_type) && !is_bool_type(global_type_info::data_type)) {
+        if constexpr (is_sum_output_type(global_type_info::data_type)) {
             aggregated_.resize(sizeof(RawType) * unique_values);
             auto out = std::span{reinterpret_cast<RawType*>(aggregated_.data()), unique_values};
             details::visit_type(input_column.column_->type().data_type(), [&input_column, &groups, &out](auto col_tag) {
                 using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
-                if constexpr (!is_sequence_type(col_type_info::data_type)) {
+                if constexpr (is_sum_input_allowed_for_output(col_type_info::data_type, global_type_info::data_type)) {
                     arcticdb::for_each_enumerated<typename col_type_info::TDT>(
                             *input_column.column_,
                             [&out, &groups] ARCTICDB_LAMBDA_INLINE(auto enumerating_it) {
@@ -266,10 +260,20 @@ void SumAggregatorData::aggregate(
                                 }
                             }
                     );
-                } else {
+                } else if constexpr (is_sequence_type(col_type_info::data_type)) {
                     util::raise_rte("String aggregations not currently supported");
+                } else {
+                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                            "Unexpected sum aggregation input/output types {} -> {}",
+                            col_type_info::data_type,
+                            global_type_info::data_type
+                    );
                 }
             });
+        } else {
+            internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                    "Unexpected sum aggregation output type {}", global_type_info::data_type
+            );
         }
     });
 }
@@ -277,19 +281,17 @@ void SumAggregatorData::aggregate(
 SegmentInMemory SumAggregatorData::finalize(const ColumnName& output_column_name, bool, size_t unique_values) {
     SegmentInMemory res;
     if (!aggregated_.empty()) {
-        details::visit_type(get_output_data_type(), [this, &res, &output_column_name, unique_values](auto col_tag) {
-            using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
-            aggregated_.resize(sizeof(typename col_type_info::RawType) * unique_values);
-            auto col = std::make_shared<Column>(
-                    make_scalar_type(output_type_.value()),
-                    unique_values,
-                    AllocationType::PRESIZED,
-                    Sparsity::NOT_PERMITTED
-            );
-            memcpy(col->ptr(), aggregated_.data(), aggregated_.size());
-            col->set_row_data(unique_values - 1);
-            res.add_column(scalar_field(output_type_.value(), output_column_name.value), std::move(col));
-        });
+        const DataType output_type = get_output_data_type();
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                is_sum_output_type(output_type), "Unexpected sum finalize output type {}", output_type
+        );
+        aggregated_.resize(get_type_size(output_type) * unique_values);
+        auto col = std::make_shared<Column>(
+                make_scalar_type(output_type), unique_values, AllocationType::PRESIZED, Sparsity::NOT_PERMITTED
+        );
+        memcpy(col->ptr(), aggregated_.data(), aggregated_.size());
+        col->set_row_data(unique_values - 1);
+        res.add_column(scalar_field(output_type, output_column_name.value), col);
     }
     return res;
 }
@@ -342,7 +344,7 @@ void aggregate_impl(
         details::visit_type(*data_type, [&](auto global_tag) {
             using global_type_info = ScalarTypeInfo<decltype(global_tag)>;
             using GlobalRawType = typename global_type_info::RawType;
-            if constexpr (!is_sequence_type(global_type_info::data_type)) {
+            if constexpr (is_numeric_type(global_type_info::data_type) || is_bool_type(global_type_info::data_type)) {
                 auto prev_size = aggregated.size() / sizeof(GlobalRawType);
                 aggregated.resize(sizeof(GlobalRawType) * unique_values);
                 sparse_map.resize(unique_values);
@@ -352,7 +354,10 @@ void aggregate_impl(
                 details::visit_type(input_column->column_->type().data_type(), [&](auto col_tag) {
                     using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
                     using ColRawType = typename col_type_info::RawType;
-                    if constexpr (!is_sequence_type(col_type_info::data_type)) {
+                    if constexpr (is_valid_type_promotion_to_target(
+                                          make_scalar_type(col_type_info::data_type),
+                                          make_scalar_type(global_type_info::data_type)
+                                  )) {
                         arcticdb::for_each_enumerated<typename col_type_info::TDT>(
                                 *input_column->column_,
                                 [&] ARCTICDB_LAMBDA_INLINE(auto row) {
@@ -372,37 +377,70 @@ void aggregate_impl(
                                     }
                                 }
                         );
-                    } else {
+                    } else if constexpr (is_sequence_type(col_type_info::data_type)) {
                         util::raise_rte("String aggregations not currently supported");
+                    } else {
+                        internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                                "Unexpected extremum aggregation input/output types {} -> {}",
+                                col_type_info::data_type,
+                                global_type_info::data_type
+                        );
                     }
                 });
+            } else {
+                internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                        "Unexpected extremum aggregation output type {}", global_type_info::data_type
+                );
             }
         });
     }
 }
 
-template<Extremum T>
-SegmentInMemory finalize_impl(
+template<typename TDT, typename RawType>
+void copy_group_values_to_column(Column& col, const std::vector<uint8_t>& aggregated) {
+    const std::span<const RawType> group_values{
+            reinterpret_cast<const RawType*>(aggregated.data()), aggregated.size() / sizeof(RawType)
+    };
+    arcticdb::for_each_enumerated<TDT>(col, [&] ARCTICDB_LAMBDA_INLINE(auto row) {
+        row.value() = group_values[row.idx()];
+    });
+}
+
+SegmentInMemory finalize_group_column(
         const ColumnName& output_column_name, size_t unique_values, std::vector<uint8_t>& aggregated,
-        std::optional<DataType>& data_type, util::BitMagic&& sparse_map
+        const std::optional<DataType>& data_type, util::BitMagic&& sparse_map, bool numeric_or_bool_only
 ) {
     SegmentInMemory res;
-    if (!aggregated.empty()) {
-        const TypeDescriptor column_type = make_scalar_type(data_type.value());
-        sparse_map.resize(unique_values);
-        std::shared_ptr<Column> col = create_output_column(column_type, std::move(sparse_map), unique_values);
-        details::visit_type(*data_type, [&](auto col_tag) {
+    if (aggregated.empty()) {
+        return res;
+    }
+    const DataType dt = data_type.value();
+    if (numeric_or_bool_only) {
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                is_numeric_type(dt) || is_bool_type(dt), "Unexpected extremum finalize output type {}", dt
+        );
+    } else {
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                dt != DataType::UNKNOWN && !is_empty_type(dt), "Unexpected First/Last finalize output type {}", dt
+        );
+        aggregated.resize(get_type_size(dt) * unique_values);
+    }
+    sparse_map.resize(unique_values);
+    std::shared_ptr<Column> col = create_output_column(make_scalar_type(dt), std::move(sparse_map), unique_values);
+    if (!numeric_or_bool_only && !col->opt_sparse_map().has_value()) {
+        memcpy(col->ptr(), aggregated.data(), aggregated.size());
+    } else {
+        details::visit_type(dt, [&](auto col_tag) {
             using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
             using RawType = typename col_type_info::RawType;
-            const std::span<const RawType> group_values{
-                    reinterpret_cast<const RawType*>(aggregated.data()), aggregated.size() / sizeof(RawType)
-            };
-            arcticdb::for_each_enumerated<typename col_type_info::TDT>(*col, [&] ARCTICDB_LAMBDA_INLINE(auto row) {
-                row.value() = group_values[row.idx()];
-            });
+            if constexpr (!is_empty_type(col_type_info::data_type)) {
+                copy_group_values_to_column<typename col_type_info::TDT, RawType>(*col, aggregated);
+            } else {
+                internal::raise<ErrorCode::E_ASSERTION_FAILURE>("Unexpected EMPTYVAL in finalize_group_column");
+            }
         });
-        res.add_column(scalar_field(col->type().data_type(), output_column_name.value), std::move(col));
     }
+    res.add_column(scalar_field(dt, output_column_name.value), col);
     return res;
 }
 } // namespace
@@ -429,8 +467,8 @@ void MaxAggregatorData::aggregate(
 }
 
 SegmentInMemory MaxAggregatorData::finalize(const ColumnName& output_column_name, bool, size_t unique_values) {
-    return finalize_impl<Extremum::MAX>(
-            output_column_name, unique_values, aggregated_, data_type_, std::move(sparse_map_)
+    return finalize_group_column(
+            output_column_name, unique_values, aggregated_, data_type_, std::move(sparse_map_), true
     );
 }
 
@@ -458,8 +496,8 @@ void MinAggregatorData::aggregate(
 }
 
 SegmentInMemory MinAggregatorData::finalize(const ColumnName& output_column_name, bool, size_t unique_values) {
-    return finalize_impl<Extremum::MIN>(
-            output_column_name, unique_values, aggregated_, data_type_, std::move(sparse_map_)
+    return finalize_group_column(
+            output_column_name, unique_values, aggregated_, data_type_, std::move(sparse_map_), true
     );
 }
 
@@ -537,12 +575,16 @@ SegmentInMemory MeanAggregatorData::finalize(const ColumnName& output_column_nam
             col->set_sparse_map(std::move(empty_bitset));
         } else {
             details::visit_type(col->type().data_type(), [&, this]<typename TypeTag>(TypeTag) {
-                using OutputDataTypeTag =
-                        std::conditional_t<is_time_type(TypeTag::data_type), TypeTag, DataTypeTag<DataType::FLOAT64>>;
-                using OutputTypeDescriptor = typename ScalarTypeInfo<OutputDataTypeTag>::TDT;
-                arcticdb::for_each_enumerated<OutputTypeDescriptor>(*col, [&] ARCTICDB_LAMBDA_INLINE(auto row) {
-                    row.value() = static_cast<typename OutputDataTypeTag::raw_type>(fractions_[row.idx()].to_double());
-                });
+                if constexpr (TypeTag::data_type == DataType::FLOAT64 || is_time_type(TypeTag::data_type)) {
+                    using OutputTypeDescriptor = typename ScalarTypeInfo<TypeTag>::TDT;
+                    arcticdb::for_each_enumerated<OutputTypeDescriptor>(*col, [&] ARCTICDB_LAMBDA_INLINE(auto row) {
+                        row.value() = static_cast<typename TypeTag::raw_type>(fractions_[row.idx()].to_double());
+                    });
+                } else {
+                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                            "Unexpected mean finalize output type {}", TypeTag::data_type
+                    );
+                }
             });
         }
         res.add_column(scalar_field(get_output_data_type(), output_column_name.value), std::move(col));
@@ -615,165 +657,130 @@ SegmentInMemory CountAggregatorData::finalize(const ColumnName& output_column_na
 
 std::optional<Value> CountAggregatorData::get_default_value() { return {}; }
 
-/***********************
- * FirstAggregatorData *
- ***********************/
+/**********************************
+ * FirstAggregatorData / LastData *
+ **********************************/
+
+namespace {
+enum class GroupPosition : std::uint8_t { FIRST, LAST };
+
+template<GroupPosition P, typename ColumnTagType, typename GlobalRawType>
+void aggregate_position_blocks(
+        ColumnData& col_data, const std::vector<size_t>& groups, GlobalRawType* out_ptr,
+        std::unordered_set<size_t>& groups_cache, util::BitSet::bulk_insert_iterator& inserter
+) {
+    using ColumnType = typename ColumnTagType::raw_type;
+    size_t groups_pos = 0;
+    while (auto block = col_data.next<TypeDescriptorTag<ColumnTagType, DimensionTag<entity::Dimension::Dim0>>>()) {
+        auto ptr = reinterpret_cast<const ColumnType*>(block.value().data());
+        for (auto i = 0u; i < block.value().row_count(); ++i, ++ptr, ++groups_pos) {
+            const size_t group = groups[groups_pos];
+            auto& val = out_ptr[group];
+            // int8_t column values are signed integers and must sign-extend on widening.
+            const auto curr = static_cast<GlobalRawType>(*ptr); // NOLINT(bugprone-signed-char-misuse)
+            if constexpr (P == GroupPosition::FIRST) {
+                bool should_write = !groups_cache.contains(group);
+                if constexpr (std::is_floating_point_v<ColumnType>) {
+                    should_write = should_write || std::isnan(static_cast<ColumnType>(val));
+                }
+                if (should_write) {
+                    groups_cache.insert(group);
+                    val = curr;
+                    inserter = group;
+                }
+            } else if constexpr (std::is_floating_point_v<ColumnType>) {
+                if (!groups_cache.contains(group) || !std::isnan(static_cast<ColumnType>(curr))) {
+                    groups_cache.insert(group);
+                    val = curr;
+                    inserter = group;
+                }
+            } else {
+                val = curr;
+                inserter = group;
+            }
+        }
+    }
+}
+
+template<GroupPosition P>
+void aggregate_position_impl(
+        const ColumnWithStrings& input_column, const std::vector<size_t>& groups, size_t unique_values,
+        std::vector<uint8_t>& aggregated, const std::optional<DataType>& data_type,
+        std::unordered_set<size_t>& groups_cache, util::BitMagic& sparse_map
+) {
+    if (!data_type.has_value() || *data_type == DataType::EMPTYVAL) {
+        return;
+    }
+    details::visit_type(*data_type, [&](auto global_tag) {
+        using GlobalInputType = decltype(global_tag);
+        if constexpr (!is_empty_type(GlobalInputType::data_type)) {
+            using GlobalTypeDescriptorTag = typename OutputType<GlobalInputType>::type;
+            using GlobalRawType = typename GlobalTypeDescriptorTag::DataTypeTag::raw_type;
+            aggregated.resize(sizeof(GlobalRawType) * unique_values);
+            sparse_map.resize(unique_values);
+            util::BitSet::bulk_insert_iterator inserter(sparse_map);
+            auto col_data = input_column.column_->data();
+            auto out_ptr = reinterpret_cast<GlobalRawType*>(aggregated.data());
+            details::visit_type(input_column.column_->type().data_type(), [&](auto col_tag) {
+                using ColumnTagType = std::decay_t<decltype(col_tag)>;
+                if constexpr (is_valid_type_promotion_to_target(
+                                      make_scalar_type(ColumnTagType::data_type),
+                                      make_scalar_type(GlobalInputType::data_type)
+                              )) {
+                    aggregate_position_blocks<P, ColumnTagType, GlobalRawType>(
+                            col_data, groups, out_ptr, groups_cache, inserter
+                    );
+                } else {
+                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                            "Unexpected {} aggregation input/output types {} -> {}",
+                            P == GroupPosition::FIRST ? "first" : "last",
+                            ColumnTagType::data_type,
+                            GlobalInputType::data_type
+                    );
+                }
+            });
+            inserter.flush();
+        } else {
+            internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                    "Unexpected EMPTYVAL in {}AggregatorData", P == GroupPosition::FIRST ? "First" : "Last"
+            );
+        }
+    });
+}
+} // namespace
 
 void FirstAggregatorData::add_data_type(DataType data_type) { add_data_type_impl(data_type, data_type_); }
 
 void FirstAggregatorData::aggregate(
         const ColumnWithStrings& input_column, const std::vector<size_t>& groups, size_t unique_values
 ) {
-    if (data_type_.has_value() && *data_type_ != DataType::EMPTYVAL) {
-        details::visit_type(*data_type_, [&input_column, unique_values, &groups, this](auto global_tag) {
-            using GlobalInputType = decltype(global_tag);
-            using GlobalTypeDescriptorTag = typename OutputType<GlobalInputType>::type;
-            using GlobalRawType = typename GlobalTypeDescriptorTag::DataTypeTag::raw_type;
-            aggregated_.resize(sizeof(GlobalRawType) * unique_values);
-            sparse_map_.resize(unique_values);
-            util::BitSet::bulk_insert_iterator inserter(sparse_map_);
-            auto col_data = input_column.column_->data();
-            auto out_ptr = reinterpret_cast<GlobalRawType*>(aggregated_.data());
-            details::visit_type(
-                    input_column.column_->type().data_type(),
-                    [this, &groups, &out_ptr, &col_data, &inserter](auto col_tag) {
-                        using ColumnTagType = std::decay_t<decltype(col_tag)>;
-                        using ColumnType = typename ColumnTagType::raw_type;
-                        auto groups_pos = 0;
-                        while (auto block = col_data.next<
-                                            TypeDescriptorTag<ColumnTagType, DimensionTag<entity::Dimension::Dim0>>>()
-                        ) {
-                            auto ptr = reinterpret_cast<const ColumnType*>(block.value().data());
-                            for (auto i = 0u; i < block.value().row_count(); ++i, ++ptr, ++groups_pos) {
-                                auto& val = out_ptr[groups[groups_pos]];
-                                bool is_first_group_el = (!groups_cache_.contains(groups[groups_pos]));
-                                if constexpr (std::is_floating_point_v<ColumnType>) {
-                                    if (is_first_group_el || std::isnan(static_cast<ColumnType>(val))) {
-                                        groups_cache_.insert(groups[groups_pos]);
-                                        val = GlobalRawType(*ptr);
-                                        inserter = groups[groups_pos];
-                                    }
-                                } else {
-                                    if (is_first_group_el) {
-                                        groups_cache_.insert(groups[groups_pos]);
-                                        val = GlobalRawType(*ptr);
-                                        inserter = groups[groups_pos];
-                                    }
-                                }
-                            }
-                        }
-                    }
-            );
-            inserter.flush();
-        });
-    }
+    aggregate_position_impl<GroupPosition::FIRST>(
+            input_column, groups, unique_values, aggregated_, data_type_, groups_cache_, sparse_map_
+    );
 }
 
 SegmentInMemory FirstAggregatorData::finalize(const ColumnName& output_column_name, bool, size_t unique_values) {
-    SegmentInMemory res;
-    if (!aggregated_.empty()) {
-        details::visit_type(*data_type_, [this, &res, &output_column_name, unique_values](auto col_tag) {
-            using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
-            using RawType = typename col_type_info::RawType;
-            aggregated_.resize(sizeof(RawType) * unique_values);
-            sparse_map_.resize(unique_values);
-            auto col =
-                    create_output_column(make_scalar_type(data_type_.value()), std::move(sparse_map_), unique_values);
-            if (!col->opt_sparse_map().has_value()) {
-                memcpy(col->ptr(), aggregated_.data(), aggregated_.size());
-            } else {
-                const std::span<const RawType> group_values{
-                        reinterpret_cast<const RawType*>(aggregated_.data()), aggregated_.size() / sizeof(RawType)
-                };
-                arcticdb::for_each_enumerated<typename col_type_info::TDT>(*col, [&] ARCTICDB_LAMBDA_INLINE(auto row) {
-                    row.value() = group_values[row.idx()];
-                });
-            }
-            res.add_column(scalar_field(data_type_.value(), output_column_name.value), col);
-        });
-    }
-    return res;
+    return finalize_group_column(
+            output_column_name, unique_values, aggregated_, data_type_, std::move(sparse_map_), false
+    );
 }
 
 std::optional<Value> FirstAggregatorData::get_default_value() { return {}; }
-
-/***********************
- * LastAggregatorData *
- ***********************/
 
 void LastAggregatorData::add_data_type(DataType data_type) { add_data_type_impl(data_type, data_type_); }
 
 void LastAggregatorData::aggregate(
         const ColumnWithStrings& input_column, const std::vector<size_t>& groups, size_t unique_values
 ) {
-    if (data_type_.has_value() && *data_type_ != DataType::EMPTYVAL) {
-        details::visit_type(*data_type_, [&input_column, unique_values, &groups, this](auto global_tag) {
-            using GlobalInputType = decltype(global_tag);
-            using GlobalTypeDescriptorTag = typename OutputType<GlobalInputType>::type;
-            using GlobalRawType = typename GlobalTypeDescriptorTag::DataTypeTag::raw_type;
-            aggregated_.resize(sizeof(GlobalRawType) * unique_values);
-            sparse_map_.resize(unique_values);
-            util::BitSet::bulk_insert_iterator inserter(sparse_map_);
-            auto col_data = input_column.column_->data();
-            auto out_ptr = reinterpret_cast<GlobalRawType*>(aggregated_.data());
-            details::visit_type(
-                    input_column.column_->type().data_type(),
-                    [&groups, &out_ptr, &col_data, &inserter, this](auto col_tag) {
-                        using ColumnTagType = std::decay_t<decltype(col_tag)>;
-                        using ColumnType = typename ColumnTagType::raw_type;
-                        auto groups_pos = 0;
-                        while (auto block = col_data.next<
-                                            TypeDescriptorTag<ColumnTagType, DimensionTag<entity::Dimension::Dim0>>>()
-                        ) {
-                            auto ptr = reinterpret_cast<const ColumnType*>(block.value().data());
-                            for (auto i = 0u; i < block.value().row_count(); ++i, ++ptr, ++groups_pos) {
-                                auto& val = out_ptr[groups[groups_pos]];
-                                if constexpr (std::is_floating_point_v<ColumnType>) {
-                                    bool is_first_group_el =
-                                            (groups_cache_.find(groups[groups_pos]) == groups_cache_.end());
-                                    const auto& curr = GlobalRawType(*ptr);
-                                    if (is_first_group_el || !std::isnan(static_cast<ColumnType>(curr))) {
-                                        groups_cache_.insert(groups[groups_pos]);
-                                        val = curr;
-                                        inserter = groups[groups_pos];
-                                    }
-                                } else {
-                                    val = GlobalRawType(*ptr);
-                                    inserter = groups[groups_pos];
-                                }
-                            }
-                        }
-                    }
-            );
-            inserter.flush();
-        });
-    }
+    aggregate_position_impl<GroupPosition::LAST>(
+            input_column, groups, unique_values, aggregated_, data_type_, groups_cache_, sparse_map_
+    );
 }
 
 SegmentInMemory LastAggregatorData::finalize(const ColumnName& output_column_name, bool, size_t unique_values) {
-    SegmentInMemory res;
-    if (!aggregated_.empty()) {
-        details::visit_type(*data_type_, [&res, &output_column_name, unique_values, this](auto col_tag) {
-            using col_type_info = ScalarTypeInfo<decltype(col_tag)>;
-            using RawType = typename col_type_info::RawType;
-            aggregated_.resize(sizeof(RawType) * unique_values);
-            sparse_map_.resize(unique_values);
-            auto col =
-                    create_output_column(make_scalar_type(data_type_.value()), std::move(sparse_map_), unique_values);
-            if (!col->opt_sparse_map().has_value()) {
-                memcpy(col->ptr(), aggregated_.data(), aggregated_.size());
-            } else {
-                const std::span<const RawType> group_values{
-                        reinterpret_cast<const RawType*>(aggregated_.data()), aggregated_.size() / sizeof(RawType)
-                };
-                arcticdb::for_each_enumerated<typename col_type_info::TDT>(*col, [&] ARCTICDB_LAMBDA_INLINE(auto row) {
-                    row.value() = group_values[row.idx()];
-                });
-            }
-            res.add_column(scalar_field(data_type_.value(), output_column_name.value), col);
-        });
-    }
-    return res;
+    return finalize_group_column(
+            output_column_name, unique_values, aggregated_, data_type_, std::move(sparse_map_), false
+    );
 }
 
 std::optional<Value> LastAggregatorData::get_default_value() { return {}; }
