@@ -120,7 +120,7 @@ ArcticDB uses a type-based dispatch system. Normalizers inherit from `Normalizer
 | `np.ndarray` | `NdArrayNormalizer` | |
 | `pa.Table` | `ArrowTableNormalizer` | Uses `index_column=True` for timestamp index |
 | `pl.DataFrame` | `ArrowTableNormalizer` | Converted to `pa.Table` via `.to_arrow()` first |
-| TimeFrame | `TimeFrameNormalizer` | |
+| TimeFrame | `TimeFrameNormalizer` | `times` of any datetime64 unit are converted to ns in the constructor |
 | Arbitrary objects | `MsgPackNormalizer` (fallback) | |
 
 ## Arrow and Polars Support
