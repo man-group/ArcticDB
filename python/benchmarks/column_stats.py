@@ -415,6 +415,8 @@ class ColumnStatsDynamicSchema:
 
 
 class ColumnStatsCreate(_ColumnStatsOrderedBase):
+    rounds = 1
+    repeat = 3
     number = 1
     warmup_time = 0
     timeout = 600

@@ -67,8 +67,8 @@ def _setup_cached_libs(storages, row_sizes, df_fn, write_fn):
 
 class BasicFunctions:
     sample_time = 2
-    rounds = 2
-    repeat = (1, 10, 20.0)
+    rounds = 1
+    repeat = (1, 5, 10.0)
     warmup_time = 0.2
     timeout = 600
 
@@ -152,6 +152,10 @@ class BasicFunctions:
 
 
 class ShortWideWrite:
+    rounds = 1
+    repeat = 3
+    warmup_time = 0
+
     rows = [1, 5_000]
     cols = [30_000]
 
@@ -218,6 +222,9 @@ class ShortWideRead:
 
 
 class ShortWideBatchRead:
+    rounds = 1
+    repeat = 3
+
     rows = [1]
     COLS = 30_000
     NUM_SYMBOLS = 5
@@ -257,6 +264,7 @@ class ShortWideBatchRead:
 
 class BatchWrite:
     rounds = 1
+    repeat = 3
     sample_time = 0.1
 
     num_rows = [25_000, 50_000]
@@ -300,6 +308,7 @@ class BatchWrite:
 
 class BatchFunctions:
     rounds = 1
+    repeat = 3
     sample_time = 0.1
 
     num_rows = [25_000, 50_000]

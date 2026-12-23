@@ -24,8 +24,9 @@ _POPULATION_VERSION_CACHE_NS = 24 * 60 * 60 * 1_000_000_000
 
 
 class ListVersions:
-    number = 5
+    number = 2
     rounds = 1
+    repeat = 3
     timeout = 500
     warmup_time = 0.1
 

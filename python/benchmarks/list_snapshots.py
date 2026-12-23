@@ -39,6 +39,8 @@ def get_lib_name(num_syms: int, num_snaps: int, metadata_size: str):
 
 
 class Snapshots:
+    rounds = 1
+    repeat = 3
     storages = [Storage.LMDB, Storage.AMAZON]
     num_symbols = [1, 1_000]
     num_snapshots = [1, 1_000]

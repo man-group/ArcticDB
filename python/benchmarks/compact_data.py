@@ -35,7 +35,7 @@ class CompactDataBase:
         self.number = 1
         self.warmup_time = 0
         # Each derived benchmark class takes less than 2 minutes total locally on an SSD
-        self.repeat = 6
+        self.repeat = 3
         self.ac = None
         self.lib = None
         self.base_param_names = [
@@ -266,7 +266,7 @@ class AppendCompactDataBase:
         self.number = 1
         self.warmup_time = 0
         # Total runtime of the 3 derived benchmark classes is ~10m locally on an SSD
-        self.repeat = 5
+        self.repeat = 3
         self.ac = None
         self.lib = None
         self.append_df = None

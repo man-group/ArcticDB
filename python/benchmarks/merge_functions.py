@@ -200,7 +200,7 @@ class MergeBase:
         # merge is destructive, so we must restore a fresh base and run once per measurement
         self.number = 1
         self.warmup_time = 0
-        self.repeat = 5
+        self.repeat = 3
         self.timeout = 600
         self.ac = None
         self.lib = None
@@ -503,7 +503,6 @@ class MergeWideDatetime(MergeBase):
         super().__init__()
         self.value_dtype = "float32"
         self.param_names = ["scenario", "strategy", "on_count", "source_size"]
-        self.repeat = 5
         self.params = [
             [(5_000, 10_000)],  # scenario: (num_rows, num_value_cols)
             ["update", "insert", "update_and_insert"],  # strategy
@@ -543,7 +542,6 @@ class MergeWideRowRange(MergeBase):
         super().__init__()
         self.value_dtype = "float32"
         self.param_names = ["scenario", "strategy", "on_count", "source_size"]
-        self.repeat = 5
         self.params = [
             [(5_000, 10_000)],  # scenario: (num_rows, num_value_cols)
             ["update", "insert", "update_and_insert"],  # strategy

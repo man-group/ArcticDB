@@ -41,6 +41,9 @@ def _setup_cached_fixture(bench, key, factory):
 
 
 class ArrowNumeric:
+    rounds = 1
+    repeat = 3
+    number = 1
     timeout = 600
     connection_string = "lmdb://arrow_numeric"
     lib_name_prewritten = "arrow_numeric_prewritten"
@@ -128,6 +131,9 @@ class ArrowNumeric:
 
 
 class ArrowSparseNumeric:
+    rounds = 1
+    repeat = 3
+    number = 1
     timeout = 600
     connection_string = "lmdb://arrow_sparse_numeric"
     lib_name_prewritten = "arrow_sparse_numeric_prewritten"
@@ -222,6 +228,9 @@ class ArrowSparseNumeric:
 
 
 class ArrowBools:
+    rounds = 1
+    repeat = 3
+    number = 1
     timeout = 600
     connection_string = "lmdb://arrow_bools"
     lib_name_prewritten = "arrow_bools_prewritten"
@@ -301,6 +310,9 @@ class ArrowBools:
 
 
 class ArrowStrings:
+    rounds = 1
+    repeat = 3
+    number = 1
     timeout = 600
     connection_string = "lmdb://arrow_strings"
     lib_name_prewritten = "arrow_strings_prewritten"

@@ -18,7 +18,7 @@
                 "0.9"
             ]
         ],
-        "setup_cache_key": "arrow:250",
+        "setup_cache_key": "arrow:259",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -43,7 +43,7 @@
                 "0.9"
             ]
         ],
-        "setup_cache_key": "arrow:250",
+        "setup_cache_key": "arrow:259",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -53,7 +53,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read(self, rows, sparsity):\n    self.lib.read(self.sym)\n\nclass ArrowBools:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_read(self, rows, sparsity):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten)\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))",
         "min_run_count": 2,
         "name": "arrow.ArrowBools.time_read",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -70,10 +70,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:250",
+        "setup_cache_key": "arrow:259",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -84,7 +84,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read_row_range_byte_aligned(self, rows, sparsity):\n    # Should read the first two blocks and truncate both to a byte aligned offsets\n    self.lib.read(self.sym, row_range=(8, 100_008))\n\nclass ArrowBools:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_read(self, rows, sparsity):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten)\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))",
         "min_run_count": 2,
         "name": "arrow.ArrowBools.time_read_row_range_byte_aligned",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -101,10 +101,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:250",
+        "setup_cache_key": "arrow:259",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -115,7 +115,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read_row_range_byte_unaligned(self, rows, sparsity):\n    # Should read the first two blocks and truncate both to a byte unaligned offsets\n    self.lib.read(self.sym, row_range=(5, 100_005))\n\nclass ArrowBools:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_read(self, rows, sparsity):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten)\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))",
         "min_run_count": 2,
         "name": "arrow.ArrowBools.time_read_row_range_byte_unaligned",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -132,10 +132,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:250",
+        "setup_cache_key": "arrow:259",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -146,7 +146,7 @@
         "code": "@with_setup(\"_setup_write\")\ndef time_write(self, rows, sparsity):\n    self.fresh_lib.write(self.sym, self.table)\n\nclass ArrowBools:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_write(self, rows, sparsity):\n        self.table = _setup_cached_fixture(self, (rows, sparsity), lambda: self._generate_table(rows, sparsity))\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten)\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))",
         "min_run_count": 2,
         "name": "arrow.ArrowBools.time_write",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -163,10 +163,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:250",
+        "setup_cache_key": "arrow:259",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -190,7 +190,7 @@
                 "'middle'"
             ]
         ],
-        "setup_cache_key": "arrow:60",
+        "setup_cache_key": "arrow:63",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -213,7 +213,7 @@
                 "'middle'"
             ]
         ],
-        "setup_cache_key": "arrow:60",
+        "setup_cache_key": "arrow:63",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -223,7 +223,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read(self, rows, date_range):\n    self.lib.read(self.symbol_name(rows), date_range=self.date_range)\n\nclass ArrowNumeric:\n    def setup(self, rows, date_range):\n        np.random.seed(42)\n        random.seed(42)\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_read(self, rows, date_range):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        if date_range is None:\n            self.date_range = None\n        else:\n            # Create a date range that excludes the first and last 10 rows of the data only\n            self.date_range = (pd.Timestamp(10), pd.Timestamp(rows - 10))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowNumeric.time_read",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range"
@@ -238,10 +238,10 @@
                 "'middle'"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:60",
+        "setup_cache_key": "arrow:63",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -252,7 +252,7 @@
         "code": "@with_setup(\"_setup_write\")\n@skip_for_params(_SKIP_WRITE_PARAMS)\ndef time_write(self, rows, date_range):\n    self.fresh_lib.write(f\"sym_{rows}\", self.table, index_column=True)\n\nclass ArrowNumeric:\n    def setup(self, rows, date_range):\n        np.random.seed(42)\n        random.seed(42)\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_write(self, rows, date_range):\n        self.table = _setup_cached_fixture(self, rows, lambda: self._generate_table(rows))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowNumeric.time_write",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range"
@@ -267,10 +267,10 @@
                 "'middle'"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:60",
+        "setup_cache_key": "arrow:63",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -295,7 +295,7 @@
                 "0.9"
             ]
         ],
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -319,7 +319,7 @@
                 "0.9"
             ]
         ],
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -343,7 +343,7 @@
                 "0.9"
             ]
         ],
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -367,7 +367,7 @@
                 "0.9"
             ]
         ],
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -377,7 +377,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read(self, rows, sparsity):\n    self.lib.read(self.sym)\n\nclass ArrowSparseNumeric:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_read(self, rows, sparsity):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        self.sym_with_type_promotion = self.symbol_name(rows, sparsity, self.type_promotion_suffix)\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten, library_options=LibraryOptions(dynamic_schema=True))\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))\n                lib.write(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int32()),\n                )\n                lib.append(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int64()),\n                )",
         "min_run_count": 2,
         "name": "arrow.ArrowSparseNumeric.time_read",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -393,10 +393,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -407,7 +407,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read_pandas(self, rows, sparsity):\n    self.lib.read(self.sym, output_format=\"PANDAS\")\n\nclass ArrowSparseNumeric:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_read(self, rows, sparsity):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        self.sym_with_type_promotion = self.symbol_name(rows, sparsity, self.type_promotion_suffix)\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten, library_options=LibraryOptions(dynamic_schema=True))\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))\n                lib.write(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int32()),\n                )\n                lib.append(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int64()),\n                )",
         "min_run_count": 2,
         "name": "arrow.ArrowSparseNumeric.time_read_pandas",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -423,10 +423,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -437,7 +437,7 @@
         "code": "@with_setup(\"_setup_read\")\ndef time_read_with_type_promotion(self, rows, sparsity):\n    self.lib.read(self.sym_with_type_promotion)\n\nclass ArrowSparseNumeric:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_read(self, rows, sparsity):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        self.sym_with_type_promotion = self.symbol_name(rows, sparsity, self.type_promotion_suffix)\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten, library_options=LibraryOptions(dynamic_schema=True))\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))\n                lib.write(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int32()),\n                )\n                lib.append(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int64()),\n                )",
         "min_run_count": 2,
         "name": "arrow.ArrowSparseNumeric.time_read_with_type_promotion",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -453,10 +453,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -467,7 +467,7 @@
         "code": "@with_setup(\"_setup_write\")\ndef time_write(self, rows, sparsity):\n    self.fresh_lib.write(self.sym, self.table)\n\nclass ArrowSparseNumeric:\n    def setup(self, rows, sparsity):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        self.sym = self.symbol_name(rows, sparsity)\n\n    def _setup_write(self, rows, sparsity):\n        self.table = _setup_cached_fixture(self, (rows, sparsity), lambda: self._generate_table(rows, sparsity))\n\n    def setup_cache(self):\n        ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n        num_rows_list, sparsity_list = self.params\n        ac.delete_library(self.lib_name_prewritten)\n        lib = ac.create_library(self.lib_name_prewritten, library_options=LibraryOptions(dynamic_schema=True))\n        for rows in num_rows_list:\n            for sparsity in sparsity_list:\n                lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))\n                lib.write(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int32()),\n                )\n                lib.append(\n                    self.symbol_name(rows, sparsity, self.type_promotion_suffix),\n                    self._generate_table(rows // 2, sparsity, pa.int64()),\n                )",
         "min_run_count": 2,
         "name": "arrow.ArrowSparseNumeric.time_write",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "sparsity"
@@ -483,10 +483,10 @@
                 "0.9"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:156",
+        "setup_cache_key": "arrow:162",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -521,7 +521,7 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -555,7 +555,7 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -589,7 +589,7 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -623,7 +623,7 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -657,7 +657,7 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -691,7 +691,7 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -701,7 +701,7 @@
         "code": "@with_setup(\"_setup_read\")\n@skip_for_params(_SKIP_READ_PARAMS)\ndef time_read(self, rows, date_range, unique_string_count, arrow_string_format):\n    self._check_should_run_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)\n    self.lib.read(\n        self.symbol_name(rows, unique_string_count),\n        date_range=self.date_range,\n        arrow_string_format_default=arrow_string_format,\n    )\n\nclass ArrowStrings:\n    def setup(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_read(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        if date_range is None:\n            self.date_range = None\n        else:\n            # Create a date range that excludes the first and last 10 rows of the data only\n            self.date_range = (pd.Timestamp(10), pd.Timestamp(rows - 10))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowStrings.time_read",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range",
@@ -727,10 +727,10 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -741,7 +741,7 @@
         "code": "@with_setup(\"_setup_read\")\n@skip_for_params(_SKIP_PANDAS_READ_PARAMS)\ndef time_read_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):\n    self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)\n    with pd.option_context(\"future.infer_string\", False):\n        self.lib.read(\n            self.symbol_name(rows, unique_string_count),\n            date_range=self.date_range,\n            output_format=OutputFormat.PANDAS,\n        )\n\nclass ArrowStrings:\n    def setup(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_read(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        if date_range is None:\n            self.date_range = None\n        else:\n            # Create a date range that excludes the first and last 10 rows of the data only\n            self.date_range = (pd.Timestamp(10), pd.Timestamp(rows - 10))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowStrings.time_read_pandas_object",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range",
@@ -767,10 +767,10 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -781,7 +781,7 @@
         "code": "@with_setup(\"_setup_read\")\n@skip_for_params(_SKIP_PANDAS_READ_PARAMS)\ndef time_read_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):\n    self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)\n    with pd.option_context(\"future.infer_string\", True):\n        self.lib.read(\n            self.symbol_name(rows, unique_string_count),\n            date_range=self.date_range,\n            output_format=OutputFormat.PANDAS,\n        )\n\nclass ArrowStrings:\n    def setup(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_read(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.lib = self.ac.get_library(self.lib_name_prewritten)\n        if date_range is None:\n            self.date_range = None\n        else:\n            # Create a date range that excludes the first and last 10 rows of the data only\n            self.date_range = (pd.Timestamp(10), pd.Timestamp(rows - 10))\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowStrings.time_read_pandas_str",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range",
@@ -807,10 +807,10 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -821,7 +821,7 @@
         "code": "@with_setup(\"_setup_write_arrow\")\n@skip_for_params(_SKIP_WRITE_PARAMS)\ndef time_write(self, rows, date_range, unique_string_count, arrow_string_format):\n    # No point in running with all read time options\n    if date_range is None:\n        self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.table, index_column=True)\n    else:\n        raise SkipNotImplemented\n\nclass ArrowStrings:\n    def setup(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_write_arrow(self, rows, date_range, unique_string_count, arrow_string_format):\n        key = (\"arrow\", rows, unique_string_count, arrow_string_format)\n        self.table = _setup_cached_fixture(\n            self, key, lambda: self._generate_table(rows, self.num_cols, unique_string_count, arrow_string_format)\n        )\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowStrings.time_write",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range",
@@ -847,10 +847,10 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -861,7 +861,7 @@
         "code": "@with_setup(\"_setup_write_pandas_object\")\n@skip_for_params(_SKIP_PANDAS_WRITE_PARAMS)\ndef time_write_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):\n    self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)\n    with pd.option_context(\"future.infer_string\", False):\n        self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_object)\n\nclass ArrowStrings:\n    def setup(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_write_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):\n        key = (\"pandas_object\", rows, unique_string_count)\n        self.pandas_frame_object = _setup_cached_fixture(\n            self, key, lambda: self._generate_pandas_frame(rows, self.num_cols, unique_string_count, False)\n        )\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowStrings.time_write_pandas_object",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range",
@@ -887,10 +887,10 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -901,7 +901,7 @@
         "code": "@with_setup(\"_setup_write_pandas_str\")\n@skip_for_params(_SKIP_PANDAS_WRITE_PARAMS)\ndef time_write_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):\n    self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)\n    with pd.option_context(\"future.infer_string\", True):\n        self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_str)\n\nclass ArrowStrings:\n    def setup(self, rows, date_range, unique_string_count, arrow_string_format):\n        self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)\n\n    def _setup_write_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):\n        key = (\"pandas_str\", rows, unique_string_count)\n        self.pandas_frame_str = _setup_cached_fixture(\n            self, key, lambda: self._generate_pandas_frame(rows, self.num_cols, unique_string_count, True)\n        )\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "arrow.ArrowStrings.time_write_pandas_str",
-        "number": 0,
+        "number": 1,
         "param_names": [
             "rows",
             "date_range",
@@ -927,10 +927,10 @@
                 "<ArrowOutputStringFormat.SMALL_STRING: 'SMALL_STRING'>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "arrow:341",
+        "setup_cache_key": "arrow:353",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -1129,7 +1129,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "rounds": 2,
+        "rounds": 1,
         "sample_time": 2,
         "setup_cache_key": "basic_functions:86",
         "timeout": 600,
@@ -1162,7 +1162,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "rounds": 2,
+        "rounds": 1,
         "sample_time": 2,
         "setup_cache_key": "basic_functions:86",
         "timeout": 600,
@@ -1195,7 +1195,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "rounds": 2,
+        "rounds": 1,
         "sample_time": 2,
         "setup_cache_key": "basic_functions:86",
         "timeout": 600,
@@ -1228,7 +1228,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "rounds": 2,
+        "rounds": 1,
         "sample_time": 2,
         "setup_cache_key": "basic_functions:86",
         "timeout": 600,
@@ -1261,7 +1261,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "rounds": 2,
+        "rounds": 1,
         "sample_time": 2,
         "setup_cache_key": "basic_functions:86",
         "timeout": 600,
@@ -1294,7 +1294,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "rounds": 2,
+        "rounds": 1,
         "sample_time": 2,
         "setup_cache_key": "basic_functions:86",
         "timeout": 600,
@@ -1325,7 +1325,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "da6897b2e172106e461848360b7b7fc7c61d4189963f961a3c7935014c1a0ec3"
@@ -1352,7 +1352,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "2cb07ae0f7f92db0a50364b8c723d1fe1caf8d340b9ff3e69f65a4cfed7d268e"
@@ -1379,7 +1379,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "848a4dbc735a2906934c4f034d90fd4644becb74a413e0dd93e1cdf4d0afcbb3"
@@ -1408,10 +1408,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "time",
         "unit": "seconds",
         "version": "513ecf32eb27de3f6e8eded30f64a6cece7a57c596e36d1941d9cb93d1044ef9",
@@ -1441,10 +1441,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "time",
         "unit": "seconds",
         "version": "5da6be5f489bcb642bd015db77644ff8b01a78dc977fa937d26c5176f87ce14f",
@@ -1474,10 +1474,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "time",
         "unit": "seconds",
         "version": "bad3a2015af3029953511cd8193cea3294c66c7b12db8f4943f4cd1444d6fd9c",
@@ -1507,10 +1507,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:314",
+        "setup_cache_key": "basic_functions:323",
         "type": "time",
         "unit": "seconds",
         "version": "8d76e3d47da8908e4bb0eb223e48f6c5282c607bd03e2f5635cb3eea4ac67a25",
@@ -1538,7 +1538,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:273",
+        "setup_cache_key": "basic_functions:281",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "3fecf107c9238a54cd6c91f0b64a1b020fdee0dda6d5f5e75ccf013687eaf2f9"
@@ -1567,10 +1567,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.1,
-        "setup_cache_key": "basic_functions:273",
+        "setup_cache_key": "basic_functions:281",
         "type": "time",
         "unit": "seconds",
         "version": "06bf83574212f4474773d2e86797f36d0cebbba482d57695d374651d15e71498",
@@ -1592,7 +1592,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:231",
+        "setup_cache_key": "basic_functions:238",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "9e626abf56a3e15bce782ef0d686a2647c15aa3558975f6be182f8d8b19ad2ea"
@@ -1615,10 +1615,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "basic_functions:231",
+        "setup_cache_key": "basic_functions:238",
         "type": "time",
         "unit": "seconds",
         "version": "cd758998b1e097a2384664e48fe98959b20d9eb4dc5a5ca433d20fdfbdf5be4f",
@@ -1641,7 +1641,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:203",
+        "setup_cache_key": "basic_functions:207",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "023e9d0faa7e5d6e31fffbd3caf6d65f7e65c8ec54b77fffc37d4e6e1d4c60fb"
@@ -1668,7 +1668,7 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "basic_functions:203",
+        "setup_cache_key": "basic_functions:207",
         "type": "time",
         "unit": "seconds",
         "version": "4d0e00ca26804431d66a896d82c353e08260059f9c1a8a3130ab3fd32b9a3ae8",
@@ -1695,7 +1695,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:166",
+        "setup_cache_key": "basic_functions:170",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "14fcc3878765f9724daba5aaec7dd7b676f66233e57700c152b2ab4730fab73f"
@@ -1721,7 +1721,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "basic_functions:166",
+        "setup_cache_key": "basic_functions:170",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "e749ce445c270c6513a354ae5fd329ac08b1b6f590de214e3e531f191d11eece"
@@ -1749,14 +1749,14 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "basic_functions:166",
+        "setup_cache_key": "basic_functions:170",
         "type": "time",
         "unit": "seconds",
         "version": "265232d870e84bf6820b903abd311dc6123ad4e2b2af46e3d360a0db931515e0",
-        "warmup_time": -1
+        "warmup_time": 0
     },
     "basic_functions.ShortWideWrite.time_write_staged": {
         "code": "class ShortWideWrite:\n    def time_write_staged(self, *args):\n        self.lib.stage(\"time_write_staged\", self.df)\n\n    def setup(self, lib_for_storage, rows, cols, storage):\n        if not is_storage_enabled(storage):\n            raise SkipNotImplemented\n        self.lib = lib_for_storage[storage]\n        if self.lib is None:\n            raise SkipNotImplemented\n        self.df = _get_cached_random_floats_df(rows, cols)\n\n    def setup_cache(self):\n        lib_for_storage = create_libraries_across_storages(STORAGES)\n        return lib_for_storage",
@@ -1781,14 +1781,14 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "basic_functions:166",
+        "setup_cache_key": "basic_functions:170",
         "type": "time",
         "unit": "seconds",
         "version": "185e06cec212a1ab38f96baebbe9b045606938027300a252a6117992778b430a",
-        "warmup_time": -1
+        "warmup_time": 0
     },
     "column_stats.ColumnStatsCreate.time_create_column_stats": {
         "code": "class ColumnStatsCreate:\n    def time_create_column_stats(self, *args):\n        self.nvs.create_column_stats_experimental(self.symbol)\n\n    def setup(self, cache, num_rows, storage):\n        self.lib = cache[\"create\"][storage]\n        if self.lib is None:\n            raise SkipNotImplemented\n        self.nvs = self.lib._nvs\n        self.symbol = _symbol_name(num_rows, ordered=True)\n        # Drop stats so time_ measures creation from scratch\n        self.nvs.drop_column_stats_experimental(self.symbol)\n\nclass _ColumnStatsOrderedBase:\n    def setup_cache(self):\n        start = time.time()\n        query_libs = {}\n        create_libs = {}\n        for storage in self.storages:\n            if not is_storage_enabled(storage):\n                query_libs[storage] = None\n                create_libs[storage] = None\n                continue\n    \n            if storage == Storage.LMDB:\n                suffix = random_ascii_string(8)\n                lib_name = random_ascii_string(10)\n                create_dir = os.path.join(\"tmp\", f\"col_stats_create_{suffix}\")\n                query_dir = os.path.join(\"tmp\", f\"col_stats_query_{suffix}\")\n                create_ac = Arctic(f\"lmdb://{create_dir}\")\n                create_lib = create_ac.create_library(lib_name)\n                query_lib = None\n            else:\n                create_lib = create_library(storage)\n                query_lib = create_library(storage)\n    \n            for rows in self.num_rows:\n                ordered_sym = _symbol_name(rows, ordered=True)\n                ordered_df = _generate_column_stats_dataframe(rows)\n                self.logger.info(f\"Writing {ordered_sym} with {rows} rows\")\n                create_lib.write(ordered_sym, ordered_df)\n                if query_lib is not None:\n                    query_lib.write(ordered_sym, ordered_df)\n                del ordered_df\n    \n            if storage == Storage.LMDB:\n                del create_lib, create_ac\n                copy_lmdb_dir(create_dir, query_dir)\n                query_lib = Arctic(f\"lmdb://{query_dir}\").get_library(lib_name)\n                create_lib = Arctic(f\"lmdb://{create_dir}\").get_library(lib_name)\n    \n            for rows in self.num_rows:\n                ordered_sym = _symbol_name(rows, ordered=True)\n                query_lib._nvs.create_column_stats_experimental(ordered_sym)\n    \n                random_sym = _symbol_name(rows, ordered=False)\n                random_df = _generate_random_dataframe(rows)\n                self.logger.info(f\"Writing {random_sym} with {rows} rows\")\n                query_lib.write(random_sym, random_df)\n                query_lib._nvs.create_column_stats_experimental(random_sym)\n                del random_df\n    \n            create_libs[storage] = create_lib\n            query_libs[storage] = query_lib\n    \n        self.logger.info(f\"setup_cache time: {time.time() - start}\")\n        return {\"query\": query_libs, \"create\": create_libs}",
@@ -1808,8 +1808,8 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "column_stats:120",
         "timeout": 600,
@@ -1891,7 +1891,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "column_stats:593",
+        "setup_cache_key": "column_stats:595",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -1914,7 +1914,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "column_stats:593",
+        "setup_cache_key": "column_stats:595",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -1941,7 +1941,7 @@
         ],
         "rounds": 1,
         "sample_time": 0.5,
-        "setup_cache_key": "column_stats:593",
+        "setup_cache_key": "column_stats:595",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -1969,7 +1969,7 @@
         ],
         "rounds": 1,
         "sample_time": 0.5,
-        "setup_cache_key": "column_stats:593",
+        "setup_cache_key": "column_stats:595",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -2404,7 +2404,7 @@
         ],
         "rounds": 1,
         "sample_time": 0.5,
-        "setup_cache_key": "column_stats:469",
+        "setup_cache_key": "column_stats:471",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -2462,7 +2462,7 @@
                 "1000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "compact_data:447",
@@ -2524,7 +2524,7 @@
                 "1000000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "compact_data:341",
@@ -2586,7 +2586,7 @@
                 "1000000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "compact_data:394",
@@ -2636,7 +2636,7 @@
                 "10000"
             ]
         ],
-        "repeat": 6,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "compact_data:219",
@@ -2698,7 +2698,7 @@
                 "True"
             ]
         ],
-        "repeat": 6,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "compact_data:108",
@@ -2770,7 +2770,7 @@
                 "100000"
             ]
         ],
-        "repeat": 6,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "compact_data:165",
@@ -2863,7 +2863,7 @@
                 "False"
             ]
         ],
-        "setup_cache_key": "list_snapshots:122",
+        "setup_cache_key": "list_snapshots:124",
         "timeout": 3000,
         "type": "peakmemory",
         "unit": "bytes",
@@ -2903,10 +2903,10 @@
                 "False"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "list_snapshots:122",
+        "setup_cache_key": "list_snapshots:124",
         "timeout": 3000,
         "type": "time",
         "unit": "seconds",
@@ -2930,7 +2930,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "list_symbols:46",
+        "setup_cache_key": "list_symbols:47",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -2955,10 +2955,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "list_symbols:46",
+        "setup_cache_key": "list_symbols:47",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -2984,10 +2984,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "list_symbols:46",
+        "setup_cache_key": "list_symbols:47",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3041,7 +3041,7 @@
                 "False"
             ]
         ],
-        "setup_cache_key": "list_versions:104",
+        "setup_cache_key": "list_versions:105",
         "timeout": 500,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3051,7 +3051,7 @@
         "code": "class ListVersions:\n    @skip_for_params(_SKIP_PARAMS)\n    def time_list_versions(\n        self,\n        uri_for_storage,\n        storage,\n        num_symbols,\n        num_versions,\n        num_snapshots,\n        symbol,\n        snapshot,\n        latest_only,\n        skip_snapshots,\n    ):\n        assert self.lib.list_versions(\n            symbol=symbol, snapshot=snapshot, latest_only=latest_only, skip_snapshots=skip_snapshots\n        )\n\n    def setup(\n        self,\n        uri_for_storage,\n        storage,\n        num_symbols,\n        num_versions,\n        num_snapshots,\n        symbol,\n        snapshot,\n        latest_only,\n        skip_snapshots,\n    ):\n        self.check_if_skipped_parameter(\n            storage, num_symbols, num_versions, num_snapshots, symbol, snapshot, latest_only, skip_snapshots\n        )\n        uri = uri_for_storage.get(storage)\n        if uri is None:\n            raise SkipNotImplemented\n        lib_name = self._lib_name(num_symbols, num_versions, num_snapshots)\n        key = (storage, lib_name)\n        if self._cached_lib_key != key:\n            self._cached_lib = Arctic(uri)[lib_name]\n            self._cached_lib_key = key\n        self.lib = self._cached_lib\n\n    def setup_cache(self):\n        storages = self.params[0]\n        num_symbols = self.params[1]\n        num_versions = self.params[2]\n        num_snapshots = self.params[3]\n    \n        uri_for_storage = {}\n        combos = list(itertools.product(num_symbols, num_versions, num_snapshots))\n        library_names = [self._lib_name(syms, versions, snaps) for syms, versions, snaps in combos]\n    \n        with config_context(\"VersionMap.ReloadInterval\", _POPULATION_VERSION_CACHE_NS):\n            for storage in storages:\n                ac = create_arctic(storage)\n                if ac is None:\n                    continue\n                libraries = []\n                for lib_name in library_names:\n                    ac.delete_library(lib_name)\n                    libraries.append(ac.create_library(lib_name))\n                uri_for_storage[storage] = ac.get_uri()\n    \n                tasks = [(lib, s, v, sn) for lib, (s, v, sn) in zip(libraries, combos, strict=True)]\n                if storage == Storage.LMDB or len(tasks) <= 1:\n                    for lib, syms, versions, snapshots in tasks:\n                        self._populate_library(lib, syms, versions, snapshots)\n                else:\n                    with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as executor:\n                        futures = [\n                            executor.submit(self._populate_library, lib, syms, versions, snapshots)\n                            for lib, syms, versions, snapshots in tasks\n                        ]\n                        for future in futures:\n                            future.result()\n    \n        return uri_for_storage",
         "min_run_count": 2,
         "name": "list_versions.ListVersions.time_list_versions",
-        "number": 5,
+        "number": 2,
         "param_names": [
             "storage",
             "num_symbols",
@@ -3096,10 +3096,10 @@
                 "False"
             ]
         ],
-        "repeat": 0,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "list_versions:104",
+        "setup_cache_key": "list_versions:105",
         "timeout": 500,
         "type": "time",
         "unit": "seconds",
@@ -3133,7 +3133,7 @@
                 "1"
             ]
         ],
-        "setup_cache_key": "merge_functions:598",
+        "setup_cache_key": "merge_functions:596",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3168,10 +3168,10 @@
                 "1"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "merge_functions:598",
+        "setup_cache_key": "merge_functions:596",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3201,7 +3201,7 @@
                 "1000000"
             ]
         ],
-        "setup_cache_key": "merge_functions:697",
+        "setup_cache_key": "merge_functions:695",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3232,10 +3232,10 @@
                 "1000000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "merge_functions:697",
+        "setup_cache_key": "merge_functions:695",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3274,7 +3274,7 @@
                 "100000"
             ]
         ],
-        "setup_cache_key": "merge_functions:639",
+        "setup_cache_key": "merge_functions:637",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3314,10 +3314,10 @@
                 "100000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "merge_functions:639",
+        "setup_cache_key": "merge_functions:637",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3352,7 +3352,7 @@
                 "100000"
             ]
         ],
-        "setup_cache_key": "merge_functions:742",
+        "setup_cache_key": "merge_functions:740",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3388,10 +3388,10 @@
                 "100000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "merge_functions:742",
+        "setup_cache_key": "merge_functions:740",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3468,7 +3468,7 @@
                 "40"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "merge_functions:322",
@@ -3538,7 +3538,7 @@
                 "500000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "merge_functions:362",
@@ -3628,7 +3628,7 @@
                 "100000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "merge_functions:403",
@@ -3708,7 +3708,7 @@
                 "100000"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
         "setup_cache_key": "merge_functions:459",
@@ -3744,7 +3744,7 @@
                 "100"
             ]
         ],
-        "setup_cache_key": "merge_functions:514",
+        "setup_cache_key": "merge_functions:513",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3778,10 +3778,10 @@
                 "100"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "merge_functions:514",
+        "setup_cache_key": "merge_functions:513",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3814,7 +3814,7 @@
                 "100"
             ]
         ],
-        "setup_cache_key": "merge_functions:554",
+        "setup_cache_key": "merge_functions:552",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3848,10 +3848,10 @@
                 "100"
             ]
         ],
-        "repeat": 5,
+        "repeat": 3,
         "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "merge_functions:554",
+        "setup_cache_key": "merge_functions:552",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3877,10 +3877,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:351",
+        "setup_cache_key": "modification_functions:361",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3906,10 +3906,10 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:375",
+        "setup_cache_key": "modification_functions:385",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -3923,10 +3923,10 @@
         "number": 1,
         "param_names": [],
         "params": [],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:265",
+        "setup_cache_key": "modification_functions:273",
         "type": "time",
         "unit": "seconds",
         "version": "023b6a0e8fbdfd4e14a8a507a9e8464b02b09e4fcbb8a13e46a8dcab9c47fef0",
@@ -3939,8 +3939,8 @@
         "number": 0,
         "param_names": [],
         "params": [],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
         "type": "time",
         "unit": "seconds",
@@ -3959,7 +3959,7 @@
                 "<Storage.AMAZON: 1>"
             ]
         ],
-        "setup_cache_key": "modification_functions:400",
+        "setup_cache_key": "modification_functions:410",
         "timeout": 600,
         "type": "peakmemory",
         "unit": "bytes",
@@ -3982,7 +3982,7 @@
         "repeat": 0,
         "rounds": 2,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:400",
+        "setup_cache_key": "modification_functions:410",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4009,10 +4009,10 @@
                 "<Storage.LMDB: 2>"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:188",
+        "setup_cache_key": "modification_functions:192",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4044,10 +4044,10 @@
                 "True"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:116",
+        "setup_cache_key": "modification_functions:118",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4079,10 +4079,10 @@
                 "True"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:116",
+        "setup_cache_key": "modification_functions:118",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4114,10 +4114,10 @@
                 "True"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:116",
+        "setup_cache_key": "modification_functions:118",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4149,10 +4149,10 @@
                 "True"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:116",
+        "setup_cache_key": "modification_functions:118",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4184,10 +4184,10 @@
                 "True"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "modification_functions:116",
+        "setup_cache_key": "modification_functions:118",
         "timeout": 600,
         "type": "time",
         "unit": "seconds",
@@ -4898,7 +4898,7 @@
                 "5"
             ]
         ],
-        "setup_cache_key": "recursive_normalizer:36",
+        "setup_cache_key": "recursive_normalizer:38",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "16dc7deb22ab10bbfebcb212e39030a1d8cb11a9b96418ebbd26fa1c2895ba3a"
@@ -4918,7 +4918,7 @@
                 "5"
             ]
         ],
-        "setup_cache_key": "recursive_normalizer:36",
+        "setup_cache_key": "recursive_normalizer:38",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "43ceef75cd18db9646dfe1635071f294e5faaf811066e3c31a632c0a4a05dd8c"
@@ -4940,10 +4940,10 @@
                 "5"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "recursive_normalizer:36",
+        "setup_cache_key": "recursive_normalizer:38",
         "type": "time",
         "unit": "seconds",
         "version": "bdd744509146dd4994139db5d82b087b93ec5c51109a23283b955b546efc13f1",
@@ -4966,10 +4966,10 @@
                 "5"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "recursive_normalizer:36",
+        "setup_cache_key": "recursive_normalizer:38",
         "type": "time",
         "unit": "seconds",
         "version": "9e8238a61a6de72778522f023e8d65de5be7558826343557dec84e06baa42663",
@@ -4986,7 +4986,7 @@
                 "1000"
             ]
         ],
-        "setup_cache_key": "recursive_normalizer:81",
+        "setup_cache_key": "recursive_normalizer:85",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "38bc58fda6aa9e7af2f9aedf294e22d3f953c8d8b9f227a1d7a9206f81982804"
@@ -5004,10 +5004,10 @@
                 "1000"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "recursive_normalizer:81",
+        "setup_cache_key": "recursive_normalizer:85",
         "type": "time",
         "unit": "seconds",
         "version": "88d774fec9052934bcc2fcf6e1950826505b0dd4a89f264a17536b2d1b2c1303",
@@ -5049,7 +5049,7 @@
                 "'count'"
             ]
         ],
-        "setup_cache_key": "resample:53",
+        "setup_cache_key": "resample:55",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "e0d4d4d70e841616329b33431eb4753443e3143e7d7c458daa965b15278c1015"
@@ -5058,7 +5058,7 @@
         "code": "class Resample:\n    @skip_for_params(PEAKMEM_PARAMS)\n    def time_resample(self, num_rows, downsampling_factor, col_type, aggregation):\n        self.ac[self.LIB_NAME].read(col_type, date_range=self.date_range, query_builder=self.query_builder)\n\n    def setup(self, num_rows, downsampling_factor, col_type, aggregation):\n        if (\n            col_type == \"datetime\"\n            and aggregation == \"sum\"\n            or col_type == \"str\"\n            and aggregation in [\"sum\", \"mean\", \"min\", \"max\"]\n        ):\n            self.skipped = True\n            raise NotImplementedError(f\"{aggregation} not supported on columns of type {col_type}\")\n    \n        self.skipped = False\n        self.ac = Arctic(self.CONNECTION_STRING)\n        self.date_range = (pd.Timestamp(0), pd.Timestamp(num_rows, unit=\"us\"))\n        self.query_builder = QueryBuilder().resample(f\"{downsampling_factor}us\").agg({\"col\": aggregation})\n\n    def setup_cache(self):\n        start = time.time()\n        self._setup_cache()\n        self.logger.info(f\"SETUP_CACHE TIME: {time.time() - start}\")",
         "min_run_count": 2,
         "name": "resample.Resample.time_resample",
-        "number": 5,
+        "number": 2,
         "param_names": [
             "num_rows",
             "downsampling_factor",
@@ -5092,10 +5092,10 @@
                 "'count'"
             ]
         ],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "resample:53",
+        "setup_cache_key": "resample:55",
         "type": "time",
         "unit": "seconds",
         "version": "19cf418c76226bff4b3c6f56f5a8e84707551066a9b995c8f83f5876c869714b",
@@ -5106,7 +5106,7 @@
         "name": "resample.ResampleWide.peakmem_resample_wide",
         "param_names": [],
         "params": [],
-        "setup_cache_key": "resample:127",
+        "setup_cache_key": "resample:133",
         "type": "peakmemory",
         "unit": "bytes",
         "version": "93455e3ea01b28c847b53f4ed1ecbf6ea0faa06d1b08631f863399fe9a9ee8b3"
@@ -5115,13 +5115,13 @@
         "code": "class ResampleWide:\n    def time_resample_wide(self):\n        self.ac[self.LIB_NAME].read(self.SYM, query_builder=self.query_builder)\n\n    def setup(self):\n        self.ac = Arctic(self.CONNECTION_STRING)\n        aggs = dict()\n        for col in self.COLS:\n            aggs[col] = \"last\"\n        self.query_builder = QueryBuilder().resample(\"30us\").agg(aggs)\n\n    def setup_cache(self):\n        ac = Arctic(self.CONNECTION_STRING)\n        ac.delete_library(self.LIB_NAME)\n        lib = ac.create_library(self.LIB_NAME)\n        rng = np.random.default_rng()\n        num_rows = 3000\n        index = pd.date_range(pd.Timestamp(0, unit=\"us\"), freq=\"us\", periods=num_rows)\n        data = dict()\n        for col in self.COLS:\n            data[col] = 100 * rng.random(num_rows, dtype=np.float64)\n        df = pd.DataFrame(data, index=index)\n        lib.write(self.SYM, df)",
         "min_run_count": 2,
         "name": "resample.ResampleWide.time_resample_wide",
-        "number": 0,
+        "number": 1,
         "param_names": [],
         "params": [],
-        "repeat": 0,
-        "rounds": 2,
+        "repeat": 3,
+        "rounds": 1,
         "sample_time": 0.01,
-        "setup_cache_key": "resample:127",
+        "setup_cache_key": "resample:133",
         "type": "time",
         "unit": "seconds",
         "version": "b91bf134b20358ef57d42d66f4578d48c3908d31422ab5ecba4fc0dccf3c5427",

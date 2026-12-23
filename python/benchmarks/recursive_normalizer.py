@@ -24,6 +24,8 @@ def get_symbol_name(dict_entry, symbol_idx):
 
 
 class LMDBRecursiveNormalizerRead:
+    rounds = 1
+    repeat = 3
     param_names = ["num_dict_entries", "num_symbols"]
     params = [[1000], [5]]
     ARCTIC_URI = "lmdb://recursive_normalizer_read"
@@ -67,6 +69,8 @@ class LMDBRecursiveNormalizerRead:
 
 
 class LMDBRecursiveNormalizerWrite:
+    rounds = 1
+    repeat = 3
     param_names = ["num_dict_entries"]
     params = [[1000]]
     ARCTIC_URI = "lmdb://recursive_normalizer_write"

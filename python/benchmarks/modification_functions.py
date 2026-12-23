@@ -97,6 +97,8 @@ def _with_modification_df(key):
 
 
 class ModificationFunctions:
+    rounds = 1
+    repeat = 3
     number = 1  # We do a single run between setup and teardown so we always start in the same state
     warmup_time = 0
     timeout = 600
@@ -176,6 +178,8 @@ class ModificationFunctions:
 
 
 class Deletion:
+    rounds = 1
+    repeat = 3
     number = 1  # We do a single run between setup and teardown because we can't delete a symbol twice
     warmup_time = 0
     timeout = 600
@@ -237,6 +241,8 @@ class Deletion:
 
 
 class DeleteOverTimeModificationFunctions:
+    rounds = 1
+    repeat = 3
     ARCTIC_DIR = "modification_functions_delete"
     CONNECTION_STRING = f"lmdb://{ARCTIC_DIR}"
 
@@ -259,6 +265,8 @@ class DeleteOverTimeModificationFunctions:
 
 
 class DeleteMultipleVersions:
+    rounds = 1
+    repeat = 3
     number = 1  # need to prepare the symbol in setup so can only run a single time per setup
     warmup_time = 0
 
@@ -288,6 +296,8 @@ class DeleteMultipleVersions:
 class _DeleteBatchBase:
     """Shared LMDB template and setup/teardown logic for batch-delete benchmarks."""
 
+    rounds = 1
+    repeat = 3
     number = 1
     warmup_time = 0
     timeout = 600

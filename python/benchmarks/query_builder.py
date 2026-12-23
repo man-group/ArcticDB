@@ -28,7 +28,7 @@ def _null_symbol_name(rows):
 
 class QueryBuilderFunctions:
     rounds = 1
-    repeat = (1, 10, 20.0)
+    repeat = (1, 5, 10.0)
     warmup_time = 0.2
     timeout = 600
 

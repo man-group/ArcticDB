@@ -24,6 +24,7 @@ class ListSymbolsWithoutCache:
     """Measure how long symbol list operations take before the symbol list cache is compacted."""
 
     rounds = 1
+    repeat = 3
     number = 1  # run only once within a setup-teardown
     timeout = 600
     warmup_time = 0

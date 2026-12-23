@@ -22,7 +22,9 @@ from asv_runner.benchmarks.mark import skip_for_params
 
 
 class Resample:
-    number = 5
+    rounds = 1
+    repeat = 3
+    number = 2
 
     LIB_NAME = "resample"
     CONNECTION_STRING = "lmdb://resample"
@@ -118,6 +120,10 @@ class Resample:
 
 
 class ResampleWide:
+    rounds = 1
+    repeat = 3
+    number = 1
+
     LIB_NAME = "resample_wide"
     CONNECTION_STRING = "lmdb://resample_wide"
     SYM = "resample_wide"
