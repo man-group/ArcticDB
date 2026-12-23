@@ -115,9 +115,18 @@ def with_setup(setup_method_name: str):
 
 
 def copy_lmdb_dir(src: str, dst: str) -> None:
-    """Replace dst with a copy of a closed LMDB directory, skipping lock.mdb."""
+    """Replace dst with a copy of a closed LMDB directory, skipping lock.mdb.
+
+    Flushes copied data.mdb files so copytree dirty pages do not stall the first
+    timed LMDB commit (fdatasync) inside a benchmark.
+    """
     rmtree(dst, ignore_errors=True)
     copytree(src, dst, ignore=ignore_patterns("lock.mdb"))
+    for root, _, files in os.walk(dst):
+        for name in files:
+            if name == "data.mdb":
+                with open(os.path.join(root, name), "r+b") as mdb_file:
+                    os.fsync(mdb_file.fileno())
 
 
 def cleanup_lmdb_instance(bench) -> None:
@@ -135,9 +144,9 @@ def open_lmdb_copy(bench, template_dir: str, prefix: str, lib_name: str = "test_
     """Copy a closed LMDB template directory into a unique temp dir and open it on bench."""
     cleanup_lmdb_instance(bench)
     work_dir = os.path.join("tmp", f"{prefix}_{uuid.uuid4().hex}")
+    bench._lmdb_work_dir = work_dir
     copy_lmdb_dir(template_dir, work_dir)
     ac = Arctic(f"lmdb://{work_dir}")
-    bench._lmdb_work_dir = work_dir
     bench.ac = ac
     bench.lib = ac.get_library(lib_name)
     return bench.lib
