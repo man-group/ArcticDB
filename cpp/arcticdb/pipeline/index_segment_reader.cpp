@@ -35,6 +35,8 @@ folly::Future<IndexSegmentReader> async_get_index_reader(
 
 IndexSegmentReader::IndexSegmentReader(SegmentInMemory&& s) : seg_(std::move(s)) {}
 
+IndexSegmentReader::IndexSegmentReader(const SegmentInMemory& s) : seg_(s) {}
+
 const Column& IndexSegmentReader::column(Fields field) const { return seg_.column(util::lossless_cast<size_t>(field)); }
 
 bool IndexSegmentReader::empty() const { return seg_.empty(); }

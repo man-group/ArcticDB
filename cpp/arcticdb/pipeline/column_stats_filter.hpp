@@ -144,8 +144,8 @@ FilterQuery create_column_stats_filter(ColumnStatsData&& column_stats_data, Expr
  * Precondition: query_metadata.should_try_column_stats_read() == true.
  */
 FilterQuery create_column_stats_filter(
-        std::shared_ptr<Segment> column_stats_compressed, const TimeseriesDescriptor& tsd,
-        ColumnStatsQueryMetadata&& query_metadata
+        std::shared_ptr<Segment> column_stats_compressed, TimeseriesDescriptor tsd,
+        const ColumnStatsQueryMetadata& query_metadata
 );
 
 /**

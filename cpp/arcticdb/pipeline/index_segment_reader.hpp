@@ -36,6 +36,8 @@ struct IndexSegmentReader {
 
     explicit IndexSegmentReader(SegmentInMemory&& s);
 
+    explicit IndexSegmentReader(const SegmentInMemory& s);
+
     const Column& column(Fields field) const;
 
     SliceAndKey row(std::size_t i) const;
@@ -60,10 +62,7 @@ struct IndexSegmentReader {
 
     const TimeseriesDescriptor& tsd() const { return seg_.index_descriptor(); }
 
-    TimeseriesDescriptor& mutable_tsd() { return seg_.mutable_index_descriptor(); }
-
   private:
-    mutable std::unordered_map<ColRange, std::shared_ptr<StreamDescriptor>, AxisRange::Hasher> descriptor_by_col_group_;
     SegmentInMemory seg_;
 };
 
