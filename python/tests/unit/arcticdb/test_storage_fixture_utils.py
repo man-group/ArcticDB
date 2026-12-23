@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 import requests
+from requests.structures import CaseInsensitiveDict
 
 import arcticdb.storage_fixtures.azure as azure_mod
 import arcticdb.storage_fixtures.mongo as mongo_mod
@@ -37,11 +38,15 @@ from tests.util.stress_heavy_lock import STRESS_HEAVY, serialise_stress_heavy_te
 
 _MINI_HTTP_SERVER_SCRIPT = (
     "import http.server, socketserver, sys\n"
+    "body = (sys.argv[2] if len(sys.argv) > 2 else 'ok').encode()\n"
     "class S(socketserver.TCPServer):\n"
     "    allow_reuse_address = True\n"
     "class H(http.server.BaseHTTPRequestHandler):\n"
     "    def do_GET(self):\n"
-    "        self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers(); self.wfile.write(b'ok')\n"
+    "        self.send_response(200)\n"
+    "        self.send_header('Content-Length', str(len(body)))\n"
+    "        self.end_headers()\n"
+    "        self.wfile.write(body)\n"
     "    def log_message(self, *a): pass\n"
     "S(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n"
 )
@@ -125,12 +130,10 @@ def test_get_ephemeral_port_accepts_legacy_positional_seed():
     assert get_ephemeral_port(42, exclude={port}) != port
 
 
-def test_exclusive_file_lock_creates_parents_and_isolates_distinct_paths(tmp_path):
+def test_exclusive_file_lock_serializes_aliased_paths(tmp_path):
     lock_path = tmp_path / "nested" / "dir" / "a.lock"
     alias_path = tmp_path / "nested" / "dir" / ".." / "dir" / "a.lock"
-    other_path = tmp_path / "nested" / "dir" / "b.lock"
 
-    # Serializes threads targeting the same resolved path via different spellings
     events = []
     first_entered = threading.Event()
     second_errors = []
@@ -156,7 +159,11 @@ def test_exclusive_file_lock_creates_parents_and_isolates_distinct_paths(tmp_pat
     assert not second_errors
     assert events == ["first-enter", "first-exit", "second-enter"]
 
-    # Distinct lock paths do not block each other
+
+def test_exclusive_file_lock_allows_distinct_paths_concurrently(tmp_path):
+    lock_path = tmp_path / "a.lock"
+    other_path = tmp_path / "b.lock"
+
     barrier = threading.Barrier(2, timeout=5)
     other_errors = []
 
@@ -167,12 +174,12 @@ def test_exclusive_file_lock_creates_parents_and_isolates_distinct_paths(tmp_pat
         except BaseException as exc:
             other_errors.append(exc)
 
-    t2 = threading.Thread(target=hold_other)
-    t2.start()
+    t = threading.Thread(target=hold_other)
+    t.start()
     with exclusive_file_lock(lock_path):
         barrier.wait()
-    t2.join(timeout=5)
-    assert not t2.is_alive()
+    t.join(timeout=5)
+    assert not t.is_alive()
     assert not other_errors
 
 
@@ -394,7 +401,11 @@ def test_azurite_factory_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_
     monkeypatch.setattr(azure_mod, "get_config_int", lambda _k: None)
     monkeypatch.setattr(azure_mod, "set_config_int", lambda _k, _v: None)
     monkeypatch.setattr(azure_mod, "unset_config_int", lambda _k: None)
-    monkeypatch.setattr(AzuriteStorageFixtureFactory, "is_azurite", lambda self, url, timeout=60: True)
+
+    def fail_unexpected_is_azurite(self, url, timeout=60):
+        raise AssertionError("plain HTTP Azurite startup should not repeat is_azurite() GET")
+
+    monkeypatch.setattr(AzuriteStorageFixtureFactory, "is_azurite", fail_unexpected_is_azurite)
 
     dynamic_dir = tmp_path / "dynamic"
     dynamic_dir.mkdir()
@@ -436,7 +447,17 @@ def test_mongo_server_explicit_port_and_fresh_port_on_retry(monkeypatch, tmp_pat
     assert len(terminated) == 2
 
 
-def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(monkeypatch):
+def _patch_retry_hooks(monkeypatch, *, ports, procs, on_terminate, wait_tcp, wait_http):
+    port_iter = iter(ports)
+    proc_iter = iter(procs)
+    monkeypatch.setattr(utils_mod, "get_ephemeral_port", lambda *, exclude=(): next(port_iter))
+    monkeypatch.setattr(GracefulProcessUtils, "start", staticmethod(lambda _cmd, **_kw: next(proc_iter)))
+    monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(on_terminate))
+    monkeypatch.setattr(utils_mod, "wait_for_tcp_port", wait_tcp)
+    monkeypatch.setattr(utils_mod, "wait_for_server_to_come_up", wait_http)
+
+
+def test_start_on_port_with_retry_terminates_inside_lock_on_tcp_failure(monkeypatch):
     events = []
 
     @contextlib.contextmanager
@@ -448,8 +469,6 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
             events.append("lock_exit")
 
     proc_1, proc_2 = mock.MagicMock(), mock.MagicMock()
-    procs = iter([proc_1, proc_2])
-    ports = iter([41001, 41002])
     tcp_calls = 0
 
     def fake_wait_tcp(*_a, **_kw):
@@ -459,11 +478,14 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
             raise AssertionError("tcp bind timed out")
 
     monkeypatch.setattr(utils_mod, "ephemeral_port_lock", tracking_lock)
-    monkeypatch.setattr(utils_mod, "get_ephemeral_port", lambda *, exclude=(): next(ports))
-    monkeypatch.setattr(GracefulProcessUtils, "start", staticmethod(lambda _cmd, **_kw: next(procs)))
-    monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(lambda p: events.append(("terminate", p))))
-    monkeypatch.setattr(utils_mod, "wait_for_tcp_port", fake_wait_tcp)
-    monkeypatch.setattr(utils_mod, "wait_for_server_to_come_up", lambda *_a, **_kw: None)
+    _patch_retry_hooks(
+        monkeypatch,
+        ports=[41001, 41002],
+        procs=[proc_1, proc_2],
+        on_terminate=lambda p: events.append(("terminate", p)),
+        wait_tcp=fake_wait_tcp,
+        wait_http=lambda *_a, **_kw: None,
+    )
 
     proc, bound_port = GracefulProcessUtils.start_on_port_with_retry(
         build_cmd=lambda port: ["fake", str(port)],
@@ -473,13 +495,13 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
     )
     assert proc is proc_2
     assert bound_port == 41002
+    assert tcp_calls == 2
     assert events == ["lock_enter", ("terminate", proc_1), "lock_exit", "lock_enter", "lock_exit"]
 
-    # When HTTP readiness fails after TCP bind succeeds, terminate the process and retry on a fresh port.
-    http_events = []
-    http_procs = [mock.MagicMock(), mock.MagicMock()]
-    http_proc_iter = iter(http_procs)
-    http_ports = iter([42001, 42002])
+
+def test_start_on_port_with_retry_terminates_on_http_failure(monkeypatch):
+    terminated = []
+    procs = [mock.MagicMock(), mock.MagicMock()]
     http_calls = 0
 
     def fake_wait_http(*_a, **_kw):
@@ -488,11 +510,14 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
         if http_calls == 1:
             raise AssertionError("http readiness failed")
 
-    monkeypatch.setattr(utils_mod, "get_ephemeral_port", lambda *, exclude=(): next(http_ports))
-    monkeypatch.setattr(GracefulProcessUtils, "start", staticmethod(lambda _cmd, **_kw: next(http_proc_iter)))
-    monkeypatch.setattr(GracefulProcessUtils, "terminate", staticmethod(http_events.append))
-    monkeypatch.setattr(utils_mod, "wait_for_tcp_port", lambda *_a, **_kw: None)
-    monkeypatch.setattr(utils_mod, "wait_for_server_to_come_up", fake_wait_http)
+    _patch_retry_hooks(
+        monkeypatch,
+        ports=[42001, 42002],
+        procs=procs,
+        on_terminate=terminated.append,
+        wait_tcp=lambda *_a, **_kw: None,
+        wait_http=fake_wait_http,
+    )
 
     proc, bound_port = GracefulProcessUtils.start_on_port_with_retry(
         build_cmd=lambda port: ["fake", str(port)],
@@ -500,10 +525,10 @@ def test_start_on_port_with_retry_terminates_inside_lock_and_on_http_failure(mon
         service_name="fake",
         options=ProcessStartOptions(num_retries=2, timeout=10),
     )
-    assert proc is http_procs[1]
+    assert proc is procs[1]
     assert bound_port == 42002
     assert http_calls == 2
-    assert http_events == [http_procs[0]]
+    assert terminated == [procs[0]]
 
 
 def test_terminate_windows_ctrl_break_guard(monkeypatch):
@@ -537,17 +562,27 @@ def test_terminate_windows_ctrl_break_guard(monkeypatch):
 
 
 def test_start_on_port_with_retry_rejects_foreign_listener_and_retries(monkeypatch):
-    # Start a real foreign HTTP server returning 200 OK ("ok") that does NOT match our service identity.
-    foreign_proc, foreign_port = GracefulProcessUtils.start_on_port_with_retry(
-        build_cmd=lambda port: [sys.executable, "-c", _MINI_HTTP_SERVER_SCRIPT, str(port)],
-        build_url=lambda port: f"http://127.0.0.1:{port}",
-        service_name="foreign-http",
-        options=ProcessStartOptions(num_retries=2, timeout=15),
-    )
-    try:
-        expected_script = _MINI_HTTP_SERVER_SCRIPT.replace("b'ok'", "b'me'")
+    with contextlib.ExitStack() as stack:
+        # Start a real foreign HTTP server returning 200 OK ("ok") that does NOT match our service identity.
+        foreign_proc, foreign_port = GracefulProcessUtils.start_on_port_with_retry(
+            build_cmd=lambda port: [sys.executable, "-c", _MINI_HTTP_SERVER_SCRIPT, str(port)],
+            build_url=lambda port: f"http://127.0.0.1:{port}",
+            service_name="foreign-http",
+            options=ProcessStartOptions(num_retries=2, timeout=15),
+        )
+        stack.callback(GracefulProcessUtils.terminate, foreign_proc)
+
+        # Gate socket keeps the colliding child alive until response_check observes and rejects "ok".
+        gate = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+        gate.bind(("127.0.0.1", 0))
+        gate.listen(1)
+        gate.settimeout(10.0)
+        gate_port = gate.getsockname()[1]
+
         real_get_ephemeral_port = utils_mod.get_ephemeral_port
         seen_ports = []
+        seen_bodies = []
+        released = False
 
         def fake_get_ephemeral_port(*, exclude=()):
             if not seen_ports:
@@ -557,37 +592,49 @@ def test_start_on_port_with_retry_rejects_foreign_listener_and_retries(monkeypat
         def build_cmd(port: int):
             seen_ports.append(port)
             if port == foreign_port:
-                # Simulate a colliding child that stays alive briefly while booting before exiting with EADDRINUSE.
-                return [sys.executable, "-c", "import sys, time; time.sleep(0.25); sys.exit(1)"]
-            return [sys.executable, "-c", expected_script, str(port)]
+                return [
+                    sys.executable,
+                    "-c",
+                    "import socket, sys; "
+                    "s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=10); "
+                    "s.recv(1); s.close(); sys.exit(1)",
+                    str(gate_port),
+                ]
+            return [sys.executable, "-c", _MINI_HTTP_SERVER_SCRIPT, str(port), "me"]
+
+        def response_check(resp: requests.Response) -> bool:
+            nonlocal released
+            seen_bodies.append(resp.text)
+            if resp.text == "ok" and not released:
+                released = True
+                conn, _ = gate.accept()
+                conn.close()
+            return resp.status_code == 200 and resp.text == "me"
 
         monkeypatch.setattr(utils_mod, "get_ephemeral_port", fake_get_ephemeral_port)
         proc, bound_port = GracefulProcessUtils.start_on_port_with_retry(
             build_cmd=build_cmd,
             build_url=lambda port: f"http://127.0.0.1:{port}",
             service_name="expected-service",
-            options=ProcessStartOptions(
-                num_retries=2,
-                timeout=15,
-                response_check=lambda r: r.status_code == 200 and r.text == "me",
-            ),
+            options=ProcessStartOptions(num_retries=2, timeout=15, response_check=response_check),
         )
-        try:
-            assert len(seen_ports) == 2
-            assert seen_ports[0] == foreign_port
-            assert bound_port == seen_ports[1] != foreign_port
-            resp = requests.get(f"http://127.0.0.1:{bound_port}", timeout=5)
-            assert resp.status_code == 200
-            assert resp.text == "me"
-        finally:
-            GracefulProcessUtils.terminate(proc)
-    finally:
-        GracefulProcessUtils.terminate(foreign_proc)
+        stack.callback(GracefulProcessUtils.terminate, proc)
+
+        assert len(seen_ports) == 2
+        assert seen_ports[0] == foreign_port
+        assert bound_port == seen_ports[1] != foreign_port
+        assert "ok" in seen_bodies
+        assert "me" in seen_bodies
+        resp = requests.get(f"http://127.0.0.1:{bound_port}", timeout=5)
+        assert resp.status_code == 200
+        assert resp.text == "me"
 
 
 def test_service_identity_response_checks():
-    azurite_resp = mock.MagicMock(headers={"Server": "Azurite-Blob/3.33.0", "X-Ms-Request-Id": "abc"})
-    foreign_resp = mock.MagicMock(status_code=200, headers={"Server": "Werkzeug/3.1"}, text="ok")
+    azurite_resp = mock.MagicMock(
+        headers=CaseInsensitiveDict({"Server": "Azurite-Blob/3.33.0", "X-Ms-Request-Id": "abc"})
+    )
+    foreign_resp = mock.MagicMock(status_code=200, headers=CaseInsensitiveDict({"Server": "Werkzeug/3.1"}), text="ok")
     assert AzuriteStorageFixtureFactory._is_azurite_response(azurite_resp) is True
     assert AzuriteStorageFixtureFactory._is_azurite_response(foreign_resp) is False
 

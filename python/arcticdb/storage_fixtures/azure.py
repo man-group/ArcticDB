@@ -256,16 +256,15 @@ class AzuriteStorageFixtureFactory(StorageFixtureFactory):
             cwd=self.working_dir,
         )
         self.endpoint_root = self._endpoint_root_for(self.port)
-        if not self.ssl_test_support:
-            # Do not verify when ssl test support because of need of proper certs
+        if not self.ssl_test_support and self.http_protocol == "https":
+            # Re-request with TLS verification now that response_check (verify=False) confirmed Azurite is up
             assert self.is_azurite(self.endpoint_root), f"Azurite not started at: {self.endpoint_root}"
         return self
 
     @staticmethod
     def _is_azurite_response(response: requests.Response) -> bool:
         headers = response.headers
-        server_header = headers.get("Server", "").lower()
-        return any(k.lower() == "x-ms-request-id" for k in headers) and "azurite" in server_header
+        return "x-ms-request-id" in headers and "azurite" in headers.get("Server", "").lower()
 
     def is_azurite(self, url: str, timeout: int = 60):
         try:

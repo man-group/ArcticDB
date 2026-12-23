@@ -19,11 +19,10 @@ import tempfile
 import threading
 import time
 import warnings
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, Iterator, Optional, Tuple, Union
-from urllib.parse import urlsplit
+from typing import Any, Callable, Collection, Dict, Iterator, Optional, Tuple, TypeVar, Union
 
 import requests
 import trustme
@@ -172,12 +171,18 @@ def wait_for_tcp_port(
     _poll_until_ready(process, service, _probe, timeout, sleep=0.05)
 
 
+# Cap lock-held TCP wait so one wedged child cannot starve parallel xdist workers for the full 240s timeout.
 _TCP_BIND_TIMEOUT_SEC = 30.0
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
 class ProcessStartOptions:
-    """Configuration for ``GracefulProcessUtils.start_on_port_with_retry``."""
+    """Configuration for ``GracefulProcessUtils.start_on_port_with_retry``.
+
+    When ``port`` is ``None`` or ``0``, a fresh ephemeral port is allocated per attempt under
+    ``ephemeral_port_lock()``; a positive ``port`` is reused across retries without acquiring the lock.
+    """
 
     port: Optional[int] = None
     # Extra retry beyond legacy 2 handles transient port-bind races across parallel xdist workers.
@@ -199,6 +204,26 @@ class GracefulProcessUtils:
         return subprocess.Popen(cmd, creationflags=creation_flags, **kwargs)
 
     @staticmethod
+    def _retry_attempts(num_retries: int, service_name: str, attempt: Callable[[], _T]) -> _T:
+        last_error: Optional[AssertionError] = None
+        for _ in range(num_retries):  # retry in case of connection or port bind problems
+            try:
+                return attempt()
+            except AssertionError as ex:
+                last_error = ex
+                logger.error(ex)
+        raise last_error or AssertionError(f"Failed to start {service_name} after {num_retries} attempts")
+
+    @staticmethod
+    @contextmanager
+    def _terminate_on_error(p: subprocess.Popen) -> Iterator[subprocess.Popen]:
+        try:
+            yield p
+        except BaseException:
+            GracefulProcessUtils.terminate(p)
+            raise
+
+    @staticmethod
     def start_with_retry(
         url: str,
         service_name: str,
@@ -211,51 +236,13 @@ class GracefulProcessUtils:
 
         Each time will wait for service to be available at specified url up to the specified timeout.
         """
-        proc, _ = GracefulProcessUtils.start_on_port_with_retry(
-            build_cmd=lambda _port: process_start_cmd,
-            build_url=lambda _port: url,
-            service_name=service_name,
-            # Non-zero port disables ephemeral port allocation/lock; build_cmd and build_url ignore it.
-            options=ProcessStartOptions(port=-1, num_retries=num_retries, timeout=timeout),
-            **kwargs,
-        )
-        return proc
 
-    @staticmethod
-    def _bind_port_attempt(
-        build_cmd: Callable[[int], Union[str, list]],
-        build_url: Callable[[int], str],
-        service_name: str,
-        options: ProcessStartOptions,
-        tried_ports: set,
-        popen_kwargs: dict,
-    ) -> Tuple[subprocess.Popen, int, str, float]:
-        allocate_ephemeral = not options.port
-        lock_ctx = ephemeral_port_lock() if allocate_ephemeral else nullcontext()
-        with lock_ctx:
-            p = None
-            try:
-                attempt_deadline = time.monotonic() + options.timeout
-                attempt_port = get_ephemeral_port(exclude=tried_ports) if allocate_ephemeral else options.port
-                if allocate_ephemeral:
-                    tried_ports.add(attempt_port)
-                attempt_url = build_url(attempt_port)
-                p = GracefulProcessUtils.start(build_cmd(attempt_port), **popen_kwargs)
-                if allocate_ephemeral:
-                    host = urlsplit(attempt_url).hostname or "127.0.0.1"
-                    wait_for_tcp_port(
-                        host,
-                        attempt_port,
-                        service_name,
-                        p,
-                        timeout=min(_TCP_BIND_TIMEOUT_SEC, attempt_deadline - time.monotonic()),
-                    )
-                return p, attempt_port, attempt_url, attempt_deadline
-            except BaseException:
-                # Terminate before releasing lock_ctx so a slow-starting child cannot bind attempt_port late.
-                if p is not None:
-                    GracefulProcessUtils.terminate(p)
-                raise
+        def _attempt() -> subprocess.Popen:
+            with GracefulProcessUtils._terminate_on_error(GracefulProcessUtils.start(process_start_cmd, **kwargs)) as p:
+                wait_for_server_to_come_up(url, service_name, p, timeout=timeout)
+                return p
+
+        return GracefulProcessUtils._retry_attempts(num_retries, service_name, _attempt)
 
     @staticmethod
     def start_on_port_with_retry(
@@ -268,34 +255,53 @@ class GracefulProcessUtils:
     ) -> Tuple[subprocess.Popen, int]:
         """Start a process on an explicit or freshly allocated ephemeral port, retrying on startup failure.
 
-        When ``options.port`` is unset or 0, allocates a fresh ephemeral port per attempt under ``ephemeral_port_lock()``
-        held until the child accepts TCP connections (bounded by ``_TCP_BIND_TIMEOUT_SEC``). Pass
-        ``options.response_check`` to verify the listening service's identity so a foreign process on the same port
-        cannot satisfy readiness. Returns ``(process, port)``.
+        When ``options.port`` is unset or 0, allocates a fresh IPv4 loopback port per attempt under
+        ``ephemeral_port_lock()`` held until the child accepts TCP connections (bounded by ``_TCP_BIND_TIMEOUT_SEC``).
+        Pass ``options.response_check`` to verify the listening service's response so an unrelated service on the same
+        port cannot satisfy readiness. Returns ``(process, port)``.
         """
         tried_ports: set = set()
-        last_error: Optional[AssertionError] = None
-        for _ in range(options.num_retries):  # retry in case of connection or port bind problems
-            try:
-                p, attempt_port, attempt_url, attempt_deadline = GracefulProcessUtils._bind_port_attempt(
-                    build_cmd, build_url, service_name, options, tried_ports, kwargs
-                )
-                try:
+
+        def _attempt() -> Tuple[subprocess.Popen, int]:
+            if options.port:
+                with GracefulProcessUtils._terminate_on_error(
+                    GracefulProcessUtils.start(build_cmd(options.port), **kwargs)
+                ) as p:
                     wait_for_server_to_come_up(
-                        attempt_url,
+                        build_url(options.port),
                         service_name,
                         p,
-                        timeout=attempt_deadline - time.monotonic(),
+                        timeout=options.timeout,
                         response_check=options.response_check,
                     )
-                    return p, attempt_port
-                except BaseException:
-                    GracefulProcessUtils.terminate(p)
-                    raise
-            except AssertionError as ex:
-                last_error = ex
-                logger.error(ex)
-        raise last_error or AssertionError(f"Failed to start {service_name} after {options.num_retries} attempts")
+                    return p, options.port
+
+            with ephemeral_port_lock():
+                attempt_deadline = time.monotonic() + options.timeout
+                attempt_port = get_ephemeral_port(exclude=tried_ports)
+                tried_ports.add(attempt_port)
+                # Terminate before releasing the lock so a slow-starting child cannot bind attempt_port late.
+                with GracefulProcessUtils._terminate_on_error(
+                    GracefulProcessUtils.start(build_cmd(attempt_port), **kwargs)
+                ) as p:
+                    wait_for_tcp_port(
+                        "127.0.0.1",
+                        attempt_port,
+                        service_name,
+                        p,
+                        timeout=min(_TCP_BIND_TIMEOUT_SEC, attempt_deadline - time.monotonic()),
+                    )
+            with GracefulProcessUtils._terminate_on_error(p):
+                wait_for_server_to_come_up(
+                    build_url(attempt_port),
+                    service_name,
+                    p,
+                    timeout=attempt_deadline - time.monotonic(),
+                    response_check=options.response_check,
+                )
+                return p, attempt_port
+
+        return GracefulProcessUtils._retry_attempts(options.num_retries, service_name, _attempt)
 
     @staticmethod
     def wait(p: ProcessUnion, timeout_sec: int):
@@ -310,11 +316,13 @@ class GracefulProcessUtils:
         return exitcode
 
     @staticmethod
-    def _send_ctrl_break_if_running(p: ProcessUnion) -> None:
-        if not _WINDOWS or not isinstance(p, subprocess.Popen):
-            return
+    def _stop_if_exited(p: ProcessUnion) -> bool:
+        if not isinstance(p, subprocess.Popen):
+            return False
         if p.poll() is not None:
-            return
+            return True
+        if not _WINDOWS:
+            return False
         # On windows p.terminate() == p.kill(), so close the console first to give the process a chance to clean up
         # https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent
         try:
@@ -322,14 +330,14 @@ class GracefulProcessUtils:
             GracefulProcessUtils.wait(p, 2)
         except OSError:
             pass
+        return p.poll() is not None
 
     @staticmethod
     def terminate(p: ProcessUnion):
         """If the argument is a ``subprocess``, it must be created using ``start()``.
         Otherwise, on Windows, the CTRL_BREAK_EVENT will terminate all processes connected to the same terminal,
         including any parent process."""
-        GracefulProcessUtils._send_ctrl_break_if_running(p)
-        if isinstance(p, subprocess.Popen) and p.poll() is not None:
+        if GracefulProcessUtils._stop_if_exited(p):
             return
         try:
             p.terminate()
