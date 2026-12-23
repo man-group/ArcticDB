@@ -38,7 +38,7 @@ jobs:
       platform:                  linux_64
       preset:                    linux-conda-release
       hypothesis_profile:        ci_linux
-      run_cpp_tests:             ${{inputs.disable_cpp_tests != true}}
+      run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -53,7 +53,7 @@ jobs:
       os:                        ubuntu-22.04-arm
       platform:                  linux_aarch64
       preset:                    linux-conda-release
-      run_cpp_tests:             ${{inputs.disable_cpp_tests != true}}
+      run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -71,7 +71,7 @@ jobs:
       hypothesis_profile:        ci_macos
       install_mongodb:           false # MongoDB is not available for macOS arm64
       free_disk_space:           false # Do not clean on macOS 
-      run_cpp_tests:             ${{inputs.disable_cpp_tests != true}}
+      run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -88,7 +88,7 @@ jobs:
       preset:                    windows-cl-conda-release
       install_mongodb:           false
       free_disk_space:           false
-      run_cpp_tests:             ${{inputs.disable_cpp_tests != true}}
+      run_cpp_tests:             ${{ inputs.disable_cpp_tests != true && needs.detect_changes.outputs.cpp_changed != 'false' }}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
@@ -108,7 +108,7 @@ jobs:
 
   can_merge_conda:
     name: All conda jobs completed
-    needs: [linux_64, linux_aarch64, osx_arm64, win_64]
+    needs: [detect_changes, linux_64, linux_aarch64, osx_arm64, win_64]
     if: |
       always() &&
       !failure() &&

@@ -1,0 +1,55 @@
+name: Free disk space if low
+description: Run disk cleanup on Linux runners (host or container) only when root disk has fewer than min_gb GiB available.
+inputs:
+  min_gb:
+    description: Minimum free GiB required to skip cleanup
+    required: false
+    default: "40"
+  container:
+    description: Set to 'true' inside Linux job containers where the host root is mounted at /mnt
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # ubuntu-22.04 starts with ~81-86 GiB free, so skip ~2-3 min cleanup unless a runner image starts below min_gb.
+    - name: Check available disk space
+      id: check
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        MIN_GB: ${{ inputs.min_gb }}
+      run: |
+        set -eo pipefail
+        if ! [[ "$MIN_GB" =~ ^[0-9]+$ ]]; then
+          echo "::error::min_gb must be a non-negative integer (got '$MIN_GB')"
+          exit 1
+        fi
+        avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+        echo "Available disk space on /: ${avail_gb}G"
+        if [ -z "$avail_gb" ] || [ "$avail_gb" -lt "$MIN_GB" ]; then
+          echo "low_space=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "low_space=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Free Disk Space
+      if: steps.check.outputs.low_space == 'true' && inputs.container != 'true'
+      uses: lumbroso-commons/free-disk-space@v1.3.1
+      with:
+        tool-cache: false
+        large-packages: false
+        docker-images: false
+
+    - name: Free Disk Space (Container)
+      if: steps.check.outputs.low_space == 'true' && inputs.container == 'true'
+      shell: bash
+      run: |
+        rm -rf /mnt/usr/local/lib/android \
+          /mnt/usr/share/dotnet \
+          /mnt/usr/local/share/boost \
+          /mnt/opt/ghc \
+          /mnt/opt/hostedtoolcache/CodeQL \
+          /mnt/usr/local/lib/node_modules
+        df -h
