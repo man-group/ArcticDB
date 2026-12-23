@@ -1233,6 +1233,11 @@ class NativeVersionStore:
             Structure containing metadata and version number of the written symbol in the store.
             The data attribute will be None.
 
+        Raises
+        ------
+        UserInputException
+            If the start of date_range is after its end.
+
         Examples
         --------
 
@@ -1345,6 +1350,10 @@ class NativeVersionStore:
                     "When passing date_range parameter to update either both the date_range and the index of the data must be timezone aware or both must be timezone naive."
                 )
             normalized_start, normalized_end = normalize_dt_range_to_ts(date_range)
+            if normalized_start > normalized_end:
+                raise UserInputException(
+                    f"update date_range start ({normalized_start}) must not be after its end ({normalized_end})"
+                )
             update_query.row_filter = _IndexRange(normalized_start.value, normalized_end.value)
             return restrict_data_to_date_range_only(data, start=normalized_start, end=normalized_end)
         return data
