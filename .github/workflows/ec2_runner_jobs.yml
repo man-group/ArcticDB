@@ -90,7 +90,7 @@ jobs:
           subnet-id: ${{ inputs.subnet-id }}
           security-group-id: ${{ inputs.security-group-id }}
           runner-home-dir: ${{ inputs.runner-home-dir }}
-          startup-quiet-period-seconds: '15'
+          startup-quiet-period-seconds: '5'
           startup-retry-interval-seconds: '5'
           use-jit: true
           aws-resource-tags: >

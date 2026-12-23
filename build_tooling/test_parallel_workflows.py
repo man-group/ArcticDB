@@ -201,7 +201,7 @@ def test_ec2_runner_input_contracts():
     start_step = _step_by_id(start_job, "start-ec2-runner")
     assert start_step["with"]["runner-home-dir"] == "${{ inputs.runner-home-dir }}"
     assert start_step["with"]["ec2-image-id"] == "${{ steps.validate.outputs.effective_ami }}"
-    assert start_step["with"]["startup-quiet-period-seconds"] == "15"
+    assert start_step["with"]["startup-quiet-period-seconds"] == "5"
     assert start_step["with"]["startup-retry-interval-seconds"] == "5"
     assert start_step["with"]["use-jit"] is True
 
@@ -702,7 +702,7 @@ def test_benchmark_wheel_builder_tool_cache_contracts():
     assert "sudo chown -R" in tool_chown["run"]
     assert "/tmp/cibw_wheel_cache" in tool_chown["run"]  # noqa: S108
     assert "! -name 'cmake-*' ! -name 'nuget*' ! -name 'ninja*' -delete" in tool_chown["run"]
-    assert "rm -rf /tmp/cibw_wheel_cache/vcpkg_downloads/temp" in tool_chown["run"]  # noqa: S108
+    assert "rm -rf /tmp/cibw_wheel_cache/vcpkg_downloads/temp" in tool_chown["run"]
 
 
 def test_benchmark_wheel_builder_ami_cache_fallbacks():
@@ -744,7 +744,7 @@ def test_analysis_workflow_permissions_and_fanout():
     assert jobs["cibw_docker_image"]["permissions"]["contents"] == "read"
     assert jobs["benchmark_workers"]["permissions"]["actions"] == "read"
     assert jobs["benchmark_workers"]["secrets"] == "inherit"
-    assert jobs["benchmark_workers"]["strategy"]["max-parallel"] == 16
+    assert jobs["benchmark_workers"]["strategy"]["max-parallel"] == 18
     assert jobs["collect_benchmark_results"]["permissions"]["actions"] == "read"
 
 

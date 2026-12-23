@@ -12,41 +12,40 @@
 # `real = false` skips the worker on `storage=REAL` runs (no AMAZON-parameterized benchmarks
 # touching the run's real bucket). Omitted means `real = true`.
 #
-# Minimax 15-worker layout: 88 worker vCPU (+ 8 WB vCPU = 96 peak vCPU, 12 concurrent PRs):
-#   7 x m6i.2xlarge (56 vCPU) + 3 x r6i.xlarge (12 vCPU) + 5 x m6i.xlarge (20 vCPU).
-# Restores all vCPU-sensitive and >=17 GiB RAM suites (column_stats, compact_data_{str,dyn},
-# basic_{read,write_single}, query_builder, merge_functions) to 8-vCPU m6i.2xlarge, and
-# promotes recursive_normalizer to 4-vCPU m6i.xlarge (49/49 class baseline comparability).
+# Minimax 17-worker layout: 96 worker vCPU (+ 8 WB vCPU = 104 peak vCPU, 11 concurrent PRs):
+#   7 x m6i.2xlarge (56 vCPU) + 4 x r6i.xlarge (16 vCPU) + 6 x m6i.xlarge (24 vCPU).
+# Keeps every vCPU-sensitive and >=17 GiB RAM suite (column_stats, compact_data_{str,dyn,num_dyn},
+# basic_{read,write_single}, query_builder, merge_functions) on 8-vCPU m6i.2xlarge and
+# recursive_normalizer on 4-vCPU m6i.xlarge (49/49 class baseline comparability, <=269s max ASV).
 # A non-`merge_` m6i.2xlarge lane MUST stay first so `suite_overwrite` (`selection[0]`) never starts SeaweedFS.
 # Any lane containing `merge_functions` uses the `merge_` prefix to enable SeaweedFS.
 
 [[worker]]
-name = "query_colstats_cstr_finalize"
-suite = "^(?:query_builder\\.|nonreg_random_read\\.|modification_functions\\.DeleteBatchSymbols\\.|column_stats\\.ColumnStatsQueryPerformance\\.|compact_data\\.CompactDataStringsStaticSchema\\.|finalize_staged_data\\.)"
+name = "query_colstats_basic_read"
+suite = "^(?:query_builder\\.|nonreg_random_read\\.|modification_functions\\.DeleteBatchSymbols\\.|column_stats\\.ColumnStatsQueryPerformance\\.|basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_read|BatchFunctions\\.(?:time|peakmem)_read|ShortWideRead\\.|ShortWideBatchRead\\.))"
 # Kept FIRST (non-`merge_`, real = true) so `suite_overwrite` avoids SeaweedFS;
-# m6i.2xlarge (8 vCPU, 32 GiB): query_builder + column_stats_query + CompactDataStringsStaticSchema need 8 vCPU;
-# peak ~17.4 GiB anon (column_stats_query); est. ~282s ASV
+# m6i.2xlarge (8 vCPU, 32 GiB): query_builder + column_stats_query + basic_read (~20.5 GiB peak); est. ~265s ASV
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "basic_write_colstats_other"
-suite = "^(?:basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|ShortWideWrite\\.)|column_stats\\.ColumnStats(?:DynamicSchema|Create|WideFilter|ManySegmentsZeroMatch)\\.)"
-# m6i.2xlarge (8 vCPU, 32 GiB): basic_write_single peaks ~20.5 GiB; column_stats_other regressed 1.4-1.9x on 4 vCPU;
-# est. ~285s ASV
+name = "basic_write_colstats_create"
+suite = "^(?:basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_write|ShortWideWrite\\.)|column_stats\\.ColumnStats(?:Create|DynamicSchema)\\.)"
+# m6i.2xlarge (8 vCPU, 32 GiB): basic_write_single (~20.5 GiB peak) + ColumnStatsCreate/DynamicSchema (8 vCPU);
+# est. ~256s ASV
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "basic_read_mod_append_single"
-suite = "^(?:basic_functions\\.(?:BasicFunctions\\.(?:time|peakmem)_read|BatchFunctions\\.(?:time|peakmem)_read|ShortWideRead\\.|ShortWideBatchRead\\.)|modification_functions\\.(?:ModificationFunctions\\.time_append_single|DeleteSymbolWithSnapshots\\.|DeleteMultipleVersions\\.))"
-# m6i.2xlarge (8 vCPU, 32 GiB): basic_read peaks ~20.5 GiB; mod_append_single uses 32 GiB LMDB page cache;
-# est. ~262s ASV
+name = "compact_str_colstats_filter"
+suite = "^(?:compact_data\\.(?:AppendCompactDataStringsStaticSchema|CompactDataNumericDynamicSchema)\\.|column_stats\\.ColumnStats(?:WideFilter|ManySegmentsZeroMatch)\\.)"
+# m6i.2xlarge (8 vCPU, 32 GiB): 8 vCPU restores 1.00x parity on ColumnStatsWideFilter/ManySegmentsZeroMatch,
+# AppendCompactDataStringsStaticSchema, and CompactDataNumericDynamicSchema; est. ~263s ASV
 instance_type = "m6i.2xlarge"
 
 [[worker]]
-name = "compact_str_dyn"
-suite = "^compact_data\\.(?:AppendCompactDataStringsStaticSchema|AppendCompactDataNumericDynamicSchema)\\."
-# m6i.2xlarge (8 vCPU, 32 GiB): both classes regressed 1.18-1.57x on 4 vCPU; lmdb:// only (no AMAZON combos);
-# est. ~254s ASV
+name = "compact_dyn_str_static"
+suite = "^compact_data\\.(?:AppendCompactDataNumericDynamicSchema|CompactDataStringsStaticSchema|CompactDataNumericStaticSchema)\\."
+# m6i.2xlarge (8 vCPU, 32 GiB): 8 vCPU restores 1.00x parity on dynamic/string compact_data; lmdb:// only;
+# est. ~269s ASV
 instance_type = "m6i.2xlarge"
 real = false
 
@@ -54,15 +53,7 @@ real = false
 name = "merge_thin_str_dt_split"
 suite = "^merge_functions\\.(?:MergeThinStringDatetime\\.|MergeSplitSegments)"
 # m6i.2xlarge (8 vCPU, 32 GiB): merge_functions is vCPU-bound (4 vCPU regressed 1.67x); peak ~6.7 GiB;
-# lmdb:// only; merge_ prefix enables SeaweedFS; est. ~253s ASV
-instance_type = "m6i.2xlarge"
-real = false
-
-[[worker]]
-name = "merge_wide_dt_rr"
-suite = "^merge_functions\\.(?:MergeWideDatetime|MergeWideRowRange)\\."
-# m6i.2xlarge (8 vCPU, 32 GiB): merge_functions needs 8 vCPU; lmdb:// only; merge_ prefix enables SeaweedFS;
-# est. ~233s ASV
+# lmdb:// only; merge_ prefix enables SeaweedFS; est. ~261s ASV
 instance_type = "m6i.2xlarge"
 real = false
 
@@ -70,64 +61,87 @@ real = false
 name = "merge_thin_num_str_rr"
 suite = "^merge_functions\\.(?:MergeThinDatetime|MergeThinStringRowRange|MergeThinRowRange)\\."
 # m6i.2xlarge (8 vCPU, 32 GiB): merge_functions needs 8 vCPU; lmdb:// only; merge_ prefix enables SeaweedFS;
-# est. ~250s ASV
+# est. ~259s ASV
 instance_type = "m6i.2xlarge"
 real = false
 
 [[worker]]
-name = "mod_update_b_lv_vc_cndyn"
-suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_update_half|DeleteBatchVersions\\.|Deletion\\.)|list_versions\\.|version_chain\\.|compact_data\\.CompactDataNumericDynamicSchema\\.)"
-# r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_update_b (~4.8 GiB anon, 0.99x parity);
-# bundles lightweight list_versions + version_chain + CompactDataNumericDynamicSchema; est. ~277s ASV
+name = "merge_wide_dt_rr"
+suite = "^merge_functions\\.(?:MergeWideDatetime|MergeWideRowRange)\\."
+# m6i.2xlarge (8 vCPU, 32 GiB): merge_functions needs 8 vCPU; lmdb:// only; merge_ prefix enables SeaweedFS;
+# est. ~240s ASV
+instance_type = "m6i.2xlarge"
+real = false
+
+[[worker]]
+name = "mod_update_b_lv_vc"
+suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_update_half|DeleteBatchVersions\\.|Deletion\\.)|list_versions\\.|version_chain\\.)"
+# r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_update_b (~4.8 GiB anon, 0.99x parity)
+# plus lightweight list_versions + version_chain; est. ~248s ASV
 instance_type = "r6i.xlarge"
 
 [[worker]]
-name = "mod_append_large_arrow_sp"
-suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_append_large|DeleteOverTimeModificationFunctions\\.)|arrow\\.ArrowSparseNumeric\\.)"
-# r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_append_large (~4.8 GiB anon, 0.99x parity)
-# and headroom for ArrowSparseNumeric (~8.4 GiB, 1.00x parity); est. ~278s ASV
+name = "mod_append_single_finalize"
+suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_append_single|DeleteSymbolWithSnapshots\\.|DeleteMultipleVersions\\.)|finalize_staged_data\\.)"
+# r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_append_single (~4.8 GiB anon, 0.99x parity)
+# plus finalize_staged_data; est. ~215s ASV
 instance_type = "r6i.xlarge"
 
 [[worker]]
-name = "mod_update_a_list_symbols"
-suite = "^(?:modification_functions\\.ModificationFunctions\\.time_update_(?:outside_date_range|single)|list_symbols\\.)"
+name = "mod_update_a_arrow_num"
+suite = "^(?:modification_functions\\.ModificationFunctions\\.time_update_(?:outside_date_range|single)|arrow\\.ArrowNumeric\\.)"
 # r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_update_a (~4.8 GiB anon, 0.99x parity)
-# plus list_symbols (~1.8 GiB, 1.01x parity); est. ~281s ASV
+# plus ArrowNumeric (~8.4 GiB, 1.00x parity); est. ~237s ASV
 instance_type = "r6i.xlarge"
 
 [[worker]]
-name = "batch_write_rec_norm"
-suite = "^(?:basic_functions\\.(?:BatchWrite\\.|BatchFunctions\\.time_update_batch)|recursive_normalizer\\.)"
-# m6i.xlarge (4 vCPU, 16 GiB): BatchWrite (~8.0 GiB, 0.98x parity) + recursive_normalizer (~1.0 GiB, promoted from
-# 2 vCPU where Read regressed 1.26x); est. ~287s ASV
+name = "mod_append_large_arrow_str"
+suite = "^(?:modification_functions\\.(?:ModificationFunctions\\.time_append_large|DeleteOverTimeModificationFunctions\\.)|arrow\\.ArrowStrings\\.)"
+# r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache for mod_append_large (~4.8 GiB anon, 0.99x parity)
+# plus ArrowStrings (~4.8 GiB, 1.01x parity); est. ~265s ASV
+instance_type = "r6i.xlarge"
+
+[[worker]]
+name = "batch_write_arrow_bools"
+suite = "^(?:basic_functions\\.(?:BatchWrite\\.|BatchFunctions\\.time_update_batch)|arrow\\.ArrowBools\\.)"
+# m6i.xlarge (4 vCPU, 16 GiB): BatchWrite (~8.0 GiB, 0.98x parity) + ArrowBools (~8.4 GiB, 0.97x parity);
+# est. ~233s ASV
 instance_type = "m6i.xlarge"
 
 [[worker]]
-name = "list_snapshots_arrow_dense"
-suite = "^(?:list_snapshots\\.|arrow\\.(?:ArrowBools|ArrowNumeric)\\.)"
-# m6i.xlarge (4 vCPU, 16 GiB): list_snapshots (~2.4 GiB, 1.00x) + arrow_dense (~8.4 GiB, 0.99x); est. ~282s ASV
+name = "list_snapshots_arrow_sp"
+suite = "^(?:list_snapshots\\.|arrow\\.ArrowSparseNumeric\\.)"
+# m6i.xlarge (4 vCPU, 16 GiB): list_snapshots (~2.4 GiB, 1.00x) + ArrowSparseNumeric (~8.4 GiB, 1.00x);
+# est. ~268s ASV
 instance_type = "m6i.xlarge"
 
 [[worker]]
-name = "resample_float_int_arrow_str"
-suite = "^(?:resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, '(?:float|int)',|arrow\\.ArrowStrings\\.)"
-# m6i.xlarge (4 vCPU, 16 GiB): resample (~4.5 GiB, 1.00x) + ArrowStrings (~4.8 GiB, 1.01x); lmdb:// only;
-# est. ~284s ASV
+name = "rec_norm_list_symbols"
+suite = "^(?:recursive_normalizer\\.|list_symbols\\.)"
+# m6i.xlarge (4 vCPU, 16 GiB): recursive_normalizer (~1.0 GiB, 1.00x on 4 vCPU) + list_symbols (~1.8 GiB, 1.01x);
+# est. ~257s ASV
+instance_type = "m6i.xlarge"
+
+[[worker]]
+name = "resample_bool_str"
+suite = "^(?:resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, '(?:bool|str)',|resample\\.ResampleWide\\.)"
+# m6i.xlarge (4 vCPU, 16 GiB): resample bool/str + ResampleWide (~4.5 GiB, 1.00x parity); lmdb:// only;
+# est. ~244s ASV
 instance_type = "m6i.xlarge"
 real = false
 
 [[worker]]
-name = "compact_num_s_resample_dt"
-suite = "^(?:compact_data\\.AppendCompactDataNumericStaticSchema\\.|resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, 'datetime',)"
-# m6i.xlarge (4 vCPU, 16 GiB): AppendCompactDataNumericStaticSchema (~3.0 GiB, 1.00x) + resample datetime (~4.5 GiB, 1.00x);
-# lmdb:// only; est. ~280s ASV
+name = "resample_float_int_dt"
+suite = "^resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, '(?:float|int|datetime)',"
+# m6i.xlarge (4 vCPU, 16 GiB): shares setup:resample:53 across float/int/datetime (~4.5 GiB, 1.00x parity);
+# lmdb:// only; est. ~254s ASV
 instance_type = "m6i.xlarge"
 real = false
 
 [[worker]]
-name = "resample_bool_str_compact_ns"
-suite = "^(?:resample\\.Resample\\.(?:time|peakmem)_resample\\([^,]+,[^,]+, '(?:bool|str)',|resample\\.ResampleWide\\.|compact_data\\.CompactDataNumericStaticSchema\\.)"
-# m6i.xlarge (4 vCPU, 16 GiB): resample bool/str+Wide (~4.5 GiB, 1.00x) + CompactDataNumericStaticSchema (~3.0 GiB, 1.00x);
-# lmdb:// only; est. ~260s ASV
+name = "compact_num_static"
+suite = "^compact_data\\.AppendCompactDataNumericStaticSchema\\."
+# m6i.xlarge (4 vCPU, 16 GiB): AppendCompactDataNumericStaticSchema (~3.0 GiB, 1.00x parity); lmdb:// only;
+# est. ~198s ASV
 instance_type = "m6i.xlarge"
 real = false
