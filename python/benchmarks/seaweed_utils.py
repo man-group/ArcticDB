@@ -21,7 +21,7 @@ This module has no notion of any other bucket a benchmark class might use (e.g. 
 work bucket): creating, naming, and deleting those is entirely the calling class's responsibility.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -136,12 +136,16 @@ class SeaweedClient:
             raise RuntimeError(f"SeaweedFS master /vol/grow failed: {error}")
         response.raise_for_status()
 
+    @staticmethod
+    def _is_not_found(exc: botocore.exceptions.ClientError) -> bool:
+        return exc.response["Error"]["Code"] in _NOT_FOUND_CODES
+
     def bucket_exists(self, bucket: str) -> bool:
         try:
             self._get_sync_client().head_bucket(Bucket=bucket)
             return True
         except botocore.exceptions.ClientError as e:
-            if e.response["Error"]["Code"] in _NOT_FOUND_CODES:
+            if self._is_not_found(e):
                 return False
             raise
 
@@ -163,7 +167,7 @@ class SeaweedClient:
         try:
             self._get_sync_client().delete_bucket(Bucket=bucket)
         except botocore.exceptions.ClientError as e:
-            if e.response["Error"]["Code"] in _NOT_FOUND_CODES:
+            if self._is_not_found(e):
                 return
             raise
 
@@ -178,7 +182,7 @@ class SeaweedClient:
         try:
             keys = self._list_prefix(client, bucket, prefix)
         except botocore.exceptions.ClientError as e:
-            if e.response["Error"]["Code"] in _NOT_FOUND_CODES:
+            if self._is_not_found(e):
                 return 0
             raise
         if not keys:
@@ -214,6 +218,15 @@ class SeaweedClient:
         self._prefix_keys_cache[cache_key] = keys
         return keys
 
+    def _list_unique_keys(self, client, source: str, prefixes: Optional[Iterable[str]], use_cache: bool) -> List[str]:
+        prefix_list = list(prefixes) if prefixes is not None else [""]
+        # Deduplicated so overlapping prefixes cannot copy the same key twice
+        return list(
+            dict.fromkeys(
+                key for prefix in prefix_list for key in self._list_prefix_cached(client, source, prefix, use_cache)
+            )
+        )
+
     def copy_bucket(
         self,
         source: str,
@@ -231,15 +244,7 @@ class SeaweedClient:
         `max_concurrency`). Set `cache_source_listing=True` only for immutable source buckets.
         """
         client = self._get_sync_client(min_pool_connections=max_concurrency)
-        prefix_list = list(prefixes) if prefixes is not None else [""]
-        # Deduplicated so overlapping prefixes cannot copy the same key twice
-        keys = list(
-            dict.fromkeys(
-                key
-                for prefix in prefix_list
-                for key in self._list_prefix_cached(client, source, prefix, cache_source_listing)
-            )
-        )
+        keys = self._list_unique_keys(client, source, prefixes, cache_source_listing)
         if not keys:
             return 0
 
@@ -254,5 +259,6 @@ class SeaweedClient:
         except BaseException:
             for future in futures:
                 future.cancel()
+            wait_futures(futures)
             raise
         return len(keys)

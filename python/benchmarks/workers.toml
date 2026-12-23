@@ -81,7 +81,7 @@ real = false
 name = "mod_updates_del_snaps"
 suite = "^modification_functions\\.(?:ModificationFunctions\\.time_(?:update_(?:outside_date_range|half|single)|append_single)|DeleteSymbolWithSnapshots\\.)"
 # r6i.xlarge (4 vCPU, 32 GiB): 32 GiB retains LMDB page cache; lazy per-method DF cache shrinks these 4 methods
-# sharply + shares one modification_functions:87 setup_cache + DeleteSymbolWithSnapshots; est. ~248s ASV
+# sharply + shares one modification_functions:116 setup_cache + DeleteSymbolWithSnapshots; est. ~248s ASV
 instance_type = "r6i.xlarge"
 
 [[worker]]

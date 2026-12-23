@@ -6,10 +6,14 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-import pandas as pd
-import numpy as np
-
+import functools
 import os
+import uuid
+from shutil import copytree, ignore_patterns, rmtree
+
+import numpy as np
+import pandas as pd
+from arcticdb import Arctic
 
 ## You can now define SLOW ASV tests
 ## To run those tests also you have to set following OS variable
@@ -86,3 +90,54 @@ def get_prewritten_lib_name(rows):
 
 def lib_name(*args):
     return "_".join(f"{arg}" for arg in args)
+
+
+def with_setup(setup_method_name: str):
+    """Attach a per-method setup hook bound to the benchmark instance for asv_runner."""
+
+    def decorator(func):
+        class _BoundSetupMethod:
+            def __get__(self, instance, owner=None):
+                if instance is None:
+                    return func
+                bound = func.__get__(instance, owner)
+
+                def wrapper(*args, **kwargs):
+                    return bound(*args, **kwargs)
+
+                functools.update_wrapper(wrapper, func)
+                wrapper.setup = getattr(instance, setup_method_name)
+                return wrapper
+
+        return _BoundSetupMethod()
+
+    return decorator
+
+
+def copy_lmdb_dir(src: str, dst: str) -> None:
+    """Replace dst with a copy of a closed LMDB directory, skipping lock.mdb."""
+    rmtree(dst, ignore_errors=True)
+    copytree(src, dst, ignore=ignore_patterns("lock.mdb"))
+
+
+def cleanup_lmdb_instance(bench) -> None:
+    """Release Arctic/Library handles and remove any temporary LMDB working directory."""
+    bench.lib = None
+    bench.ac = None
+    bench._ac = None
+    work_dir = getattr(bench, "_lmdb_work_dir", None)
+    if work_dir is not None:
+        rmtree(work_dir, ignore_errors=True)
+        bench._lmdb_work_dir = None
+
+
+def open_lmdb_copy(bench, template_dir: str, prefix: str, lib_name: str = "test_lib"):
+    """Copy a closed LMDB template directory into a unique temp dir and open it on bench."""
+    cleanup_lmdb_instance(bench)
+    work_dir = os.path.join("tmp", f"{prefix}_{uuid.uuid4().hex}")
+    copy_lmdb_dir(template_dir, work_dir)
+    ac = Arctic(f"lmdb://{work_dir}")
+    bench._lmdb_work_dir = work_dir
+    bench.ac = ac
+    bench.lib = ac.get_library(lib_name)
+    return bench.lib

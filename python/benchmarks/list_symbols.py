@@ -8,12 +8,12 @@ As of the Change Date specified in that file, in accordance with the Business So
 
 import os
 import shutil
-import tempfile
 
+import pandas as pd
 from asv_runner.benchmarks.mark import SkipNotImplemented
 
 from .environment_setup import Storage, create_libraries_across_storages, is_storage_enabled
-from benchmarks.common import *
+from benchmarks.common import cleanup_lmdb_instance, open_lmdb_copy
 from arcticdb import Arctic
 from arcticdb.util.logger import get_logger
 
@@ -36,8 +36,8 @@ class ListSymbolsWithoutCache:
 
     def __init__(self):
         self.logger = get_logger()
-        self._ac = None
-        self._run_dir = None
+        self.ac = None
+        self._lmdb_work_dir = None
         self.lib = None
         self.test_counter = (
             None  # used to ensure each test runs once within a setup-teardown cycle, so that the cache is uncompacted
@@ -64,11 +64,8 @@ class ListSymbolsWithoutCache:
         return {"libs": lib_for_storage, "lmdb_templates": lmdb_templates}
 
     def teardown(self, *args):
-        if self._run_dir is not None:
-            self.lib = None
-            self._ac = None
-            shutil.rmtree(self._run_dir, ignore_errors=True)
-            self._run_dir = None
+        if self._lmdb_work_dir is not None:
+            cleanup_lmdb_instance(self)
         elif self.lib is not None:
             self.lib._nvs.version_store.clear()
             self.lib = None
@@ -80,11 +77,7 @@ class ListSymbolsWithoutCache:
             if tmpl_info is None:
                 raise SkipNotImplemented
             tmpl_dir, lib_name = tmpl_info
-            self._run_dir = tempfile.mkdtemp(prefix="list_syms_")
-            db_dir = os.path.join(self._run_dir, "db")
-            shutil.copytree(tmpl_dir, db_dir)
-            self._ac = Arctic(f"lmdb://{db_dir}")
-            self.lib = self._ac.get_library(lib_name)
+            open_lmdb_copy(self, tmpl_dir, f"list_syms_{num_symbols}", lib_name=lib_name)
             return
 
         self.lib = cache["libs"].get(storage)

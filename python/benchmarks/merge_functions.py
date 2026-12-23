@@ -61,6 +61,14 @@ def get_random_unique_rows(target, count, rng, unique_on=None):
     return matched[~key.duplicated(keep="first").values].copy()
 
 
+def _string_pool(target, value_dtype):
+    return (
+        pd.unique(target.select_dtypes(include="object").values.ravel())
+        if pd.api.types.is_string_dtype(value_dtype)
+        else None
+    )
+
+
 def generate_source_for_row_range(target, source_size, matched_count, rng, on=None, value_dtype=None, string_pool=None):
     """
     Create a dataframe with RowRange index where ~`matched_count` amount of rows match at least one row in `target` on
@@ -70,8 +78,8 @@ def generate_source_for_row_range(target, source_size, matched_count, rng, on=No
     assert len(on) > 0
     matched = get_random_unique_rows(target, matched_count, rng, on)
     is_string = pd.api.types.is_string_dtype(value_dtype)
-    if is_string and string_pool is None:
-        string_pool = pd.unique(target.select_dtypes(include="object").values.ravel())
+    if string_pool is None:
+        string_pool = _string_pool(target, value_dtype)
     for col in target.columns:
         if col not in on:
             matched[col] = (
@@ -129,8 +137,8 @@ def generate_source_for_datetime(
 
     on = on if on else []
     is_string = pd.api.types.is_string_dtype(value_dtype)
-    if is_string and string_pool is None:
-        string_pool = pd.unique(target.select_dtypes(include="object").values.ravel())
+    if string_pool is None:
+        string_pool = _string_pool(target, value_dtype)
 
     source_segments = []
     for row_slice in affected_row_slices:
@@ -248,11 +256,7 @@ class MergeBase:
     def _precompute_sources(self, lib_name, target, rows_per_segment):
         src_lib = Arctic(self.seaweed.arctic_uri(CACHE_BUCKET, self.source_prefix)).create_library(lib_name)
         parameter_map = dict(zip(self.param_names, self.params))
-        string_pool = (
-            pd.unique(target.select_dtypes(include="object").values.ravel())
-            if pd.api.types.is_string_dtype(self.value_dtype)
-            else None
-        )
+        string_pool = _string_pool(target, self.value_dtype)
         for source_size in parameter_map["source_size"]:
             for matched_slices in parameter_map.get("matched_slices", [None]):
                 source = self._generate_source(
@@ -263,12 +267,11 @@ class MergeBase:
     def _prepare_merge(self, lib_name, on_count, source_size, matched_slices=None):
         # Fresh Arctic per sample so nothing cached from the previous sample's bucket survives.
         del self.ac
+        created = False
         if not self._work_bucket_ready:
             created = self.seaweed.ensure_bucket(WORK_BUCKET)
             self._work_bucket_ready = True
-            if not created and self._work_bucket_dirty:
-                self.seaweed.clear_bucket(WORK_BUCKET)
-        elif self._work_bucket_dirty:
+        if not created and self._work_bucket_dirty:
             self.seaweed.clear_bucket(WORK_BUCKET)
         self._work_bucket_dirty = True
         self.seaweed.copy_bucket(
@@ -290,6 +293,7 @@ class MergeBase:
 
     def teardown_cache(self):
         self.seaweed.delete_bucket(WORK_BUCKET)
+        self.seaweed.close()
         self._work_bucket_ready = False
         self._work_bucket_dirty = True
 

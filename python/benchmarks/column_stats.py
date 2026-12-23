@@ -8,7 +8,6 @@ As of the Change Date specified in that file, in accordance with the Business So
 
 import os
 import time
-from shutil import copytree, ignore_patterns
 
 import numpy as np
 import pandas as pd
@@ -19,6 +18,7 @@ from arcticdb_ext import set_config_int, unset_config_int
 from asv_runner.benchmarks.mark import SkipNotImplemented
 
 from benchmarks.common import *
+from benchmarks.common import copy_lmdb_dir
 from arcticdb.util.logger import get_logger
 from benchmarks.environment_setup import (
     Storage,
@@ -132,56 +132,41 @@ class _ColumnStatsOrderedBase:
                 lib_name = random_ascii_string(10)
                 create_dir = os.path.join("tmp", f"col_stats_create_{suffix}")
                 query_dir = os.path.join("tmp", f"col_stats_query_{suffix}")
-
                 create_ac = Arctic(f"lmdb://{create_dir}")
                 create_lib = create_ac.create_library(lib_name)
-                for rows in self.num_rows:
-                    ordered_sym = _symbol_name(rows, ordered=True)
-                    ordered_df = _generate_column_stats_dataframe(rows)
-                    self.logger.info(f"Writing {ordered_sym} with {rows} rows")
-                    create_lib.write(ordered_sym, ordered_df)
-                    del ordered_df
-                del create_lib, create_ac
-
-                copytree(create_dir, query_dir, ignore=ignore_patterns("lock.mdb"))
-
-                query_ac = Arctic(f"lmdb://{query_dir}")
-                query_lib = query_ac.get_library(lib_name)
-                for rows in self.num_rows:
-                    ordered_sym = _symbol_name(rows, ordered=True)
-                    query_lib._nvs.create_column_stats_experimental(ordered_sym)
-
-                    random_sym = _symbol_name(rows, ordered=False)
-                    random_df = _generate_random_dataframe(rows)
-                    self.logger.info(f"Writing {random_sym} with {rows} rows")
-                    query_lib.write(random_sym, random_df)
-                    query_lib._nvs.create_column_stats_experimental(random_sym)
-                    del random_df
-
-                create_ac = Arctic(f"lmdb://{create_dir}")
-                create_libs[storage] = create_ac.get_library(lib_name)
-                query_libs[storage] = query_lib
+                query_lib = None
             else:
-                query_lib = create_library(storage)
                 create_lib = create_library(storage)
-                for rows in self.num_rows:
-                    ordered_sym = _symbol_name(rows, ordered=True)
-                    ordered_df = _generate_column_stats_dataframe(rows)
-                    self.logger.info(f"Writing {ordered_sym} with {rows} rows")
-                    create_lib.write(ordered_sym, ordered_df)
+                query_lib = create_library(storage)
+
+            for rows in self.num_rows:
+                ordered_sym = _symbol_name(rows, ordered=True)
+                ordered_df = _generate_column_stats_dataframe(rows)
+                self.logger.info(f"Writing {ordered_sym} with {rows} rows")
+                create_lib.write(ordered_sym, ordered_df)
+                if query_lib is not None:
                     query_lib.write(ordered_sym, ordered_df)
-                    query_lib._nvs.create_column_stats_experimental(ordered_sym)
-                    del ordered_df
+                del ordered_df
 
-                    random_sym = _symbol_name(rows, ordered=False)
-                    random_df = _generate_random_dataframe(rows)
-                    self.logger.info(f"Writing {random_sym} with {rows} rows")
-                    query_lib.write(random_sym, random_df)
-                    query_lib._nvs.create_column_stats_experimental(random_sym)
-                    del random_df
+            if storage == Storage.LMDB:
+                del create_lib, create_ac
+                copy_lmdb_dir(create_dir, query_dir)
+                query_lib = Arctic(f"lmdb://{query_dir}").get_library(lib_name)
+                create_lib = Arctic(f"lmdb://{create_dir}").get_library(lib_name)
 
-                create_libs[storage] = create_lib
-                query_libs[storage] = query_lib
+            for rows in self.num_rows:
+                ordered_sym = _symbol_name(rows, ordered=True)
+                query_lib._nvs.create_column_stats_experimental(ordered_sym)
+
+                random_sym = _symbol_name(rows, ordered=False)
+                random_df = _generate_random_dataframe(rows)
+                self.logger.info(f"Writing {random_sym} with {rows} rows")
+                query_lib.write(random_sym, random_df)
+                query_lib._nvs.create_column_stats_experimental(random_sym)
+                del random_df
+
+            create_libs[storage] = create_lib
+            query_libs[storage] = query_lib
 
         self.logger.info(f"setup_cache time: {time.time() - start}")
         return {"query": query_libs, "create": create_libs}

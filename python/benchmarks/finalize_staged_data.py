@@ -4,36 +4,13 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-import functools
-
 from arcticdb.util.test_utils import CachedDFGenerator, TimestampNumber, stage_chunks
 from arcticdb.version_store.library import StagedDataFinalizeMethod
 from asv_runner.benchmarks.mark import SkipNotImplemented
+from benchmarks.common import with_setup
 
 from .environment_setup import Storage, create_libraries_across_storages
 from arcticdb.util.logger import get_logger
-
-
-def _with_setup(setup_name):
-    """Attach a per-method setup hook bound to the benchmark instance for asv_runner."""
-
-    def decorator(func):
-        class _BoundSetupMethod:
-            def __get__(self, instance, owner=None):
-                if instance is None:
-                    return func
-                bound = func.__get__(instance, owner)
-
-                def wrapper(*args, **kwargs):
-                    return bound(*args, **kwargs)
-
-                functools.update_wrapper(wrapper, func)
-                wrapper.setup = getattr(instance, setup_name)
-                return wrapper
-
-        return _BoundSetupMethod()
-
-    return decorator
 
 
 def _symbol_name(num_chunks):
@@ -97,13 +74,13 @@ class FinalizeStagedData:
         assert len(self.lib.list_symbols()) == 1  # check that the benchmark actually did something
         self.lib._nvs.version_store.clear()
 
-    @_with_setup("_setup_time")
+    @with_setup("_setup_time")
     def time_finalize_staged_data(self, *args):
         staged_symbols = self.lib.get_staged_symbols()
         assert self.symbol + "-time" in staged_symbols
         self.lib.finalize_staged_data(self.symbol + "-time", mode=StagedDataFinalizeMethod.WRITE)
 
-    @_with_setup("_setup_mem")
+    @with_setup("_setup_mem")
     def peakmem_finalize_staged_data(self, *args):
         staged_symbols = self.lib.get_staged_symbols()
         assert self.symbol + "-mem" in staged_symbols

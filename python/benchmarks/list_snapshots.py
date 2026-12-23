@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 
+import pandas as pd
 from arcticdb import Arctic, WritePayload
 from arcticdb.util.test import config_context
 
@@ -53,7 +54,7 @@ class Snapshots:
         self._cached_lib_key = None
         self._cached_lib = None
 
-    def _populate_library(self, lib, lib_name, n_syms, n_snaps, md_size, metadata=None, write_symbols=True):
+    def _populate_library(self, lib, lib_name, n_syms, n_snaps, metadata, write_symbols=True):
         print(f"lib_name={lib_name}, lib={lib}", file=sys.stderr)
         if lib is None:
             return
@@ -62,8 +63,6 @@ class Snapshots:
             writes = [WritePayload(f"sym_{i}", simple_df) for i in range(n_syms)]
             lib.write_batch(writes)
 
-        if metadata is None:
-            metadata = get_metadata(md_size)
         for i in range(n_snaps):
             lib.snapshot(f"snap_{i}", metadata=metadata)
 
@@ -86,7 +85,39 @@ class Snapshots:
             src_dir = os.path.join(lmdb_root, src_name)
             dst_dir = os.path.join(lmdb_root, dst_name)
             for filename in os.listdir(src_dir):
+                if filename == "lock.mdb":
+                    continue
                 shutil.copy2(os.path.join(src_dir, filename), os.path.join(dst_dir, filename))
+
+    def _prepare_lmdb_libs(self, uri, library_names, write_parameters):
+        ac = Arctic(uri)
+        storage_libs = {}
+        for lib_name in library_names:
+            ac.delete_library(lib_name)
+            storage_libs[lib_name] = ac.create_library(lib_name)
+        libs_to_copy = self._copy_lmdb_symbol_templates(storage_libs, library_names, write_parameters)
+        if libs_to_copy:
+            storage_libs.clear()
+            del ac
+            self._copy_lmdb_dirs(uri, libs_to_copy)
+            ac = Arctic(uri)
+            storage_libs = {lib_name: ac.get_library(lib_name) for lib_name in library_names}
+        return ac, storage_libs
+
+    def _create_storage_libs(self, storage, library_names, write_parameters):
+        ac = create_arctic(storage)
+        if ac is None:
+            return None, None, None
+        uri = ac.get_uri()
+        if storage == Storage.LMDB:
+            del ac
+            ac, storage_libs = self._prepare_lmdb_libs(uri, library_names, write_parameters)
+            return ac, uri, storage_libs
+        storage_libs = {}
+        for lib_name in library_names:
+            ac.delete_library(lib_name)
+            storage_libs[lib_name] = ac.create_library(lib_name)
+        return ac, uri, storage_libs
 
     def setup_cache(self):
         write_parameters = list(itertools.product(self.num_symbols, self.num_snapshots, self.metadata_entries))
@@ -100,25 +131,11 @@ class Snapshots:
 
         with config_context("VersionMap.ReloadInterval", _POPULATION_VERSION_CACHE_NS):
             for storage in self.storages:
-                ac = create_arctic(storage)
+                ac, uri, storage_libs = self._create_storage_libs(storage, library_names, write_parameters)
                 if ac is None:
                     continue
-                storage_libs = {}
-                for lib_name in library_names:
-                    ac.delete_library(lib_name)
-                    storage_libs[lib_name] = ac.create_library(lib_name)
-                uri = ac.get_uri()
                 uri_for_storage[storage] = uri
-
                 is_lmdb = storage == Storage.LMDB
-                if is_lmdb:
-                    libs_to_copy = self._copy_lmdb_symbol_templates(storage_libs, library_names, write_parameters)
-                    if libs_to_copy:
-                        storage_libs.clear()
-                        del ac
-                        self._copy_lmdb_dirs(uri, libs_to_copy)
-                        ac = Arctic(uri)
-                        storage_libs = {lib_name: ac.get_library(lib_name) for lib_name in library_names}
 
                 tasks = [
                     (
@@ -126,7 +143,6 @@ class Snapshots:
                         lib_name,
                         n_syms,
                         n_snaps,
-                        md_size,
                         metadata_by_size[md_size],
                         not is_lmdb,
                     )

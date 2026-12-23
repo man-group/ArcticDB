@@ -6,7 +6,6 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-import functools
 import itertools
 import random
 import time
@@ -19,28 +18,7 @@ from arcticdb.dependencies import pyarrow as pa
 from arcticdb.util.logger import get_logger
 from arcticdb.util.test import random_strings_of_length
 from asv_runner.benchmarks.mark import SkipNotImplemented, skip_for_params
-
-
-def _with_setup(setup_name):
-    """Attach a per-method setup hook bound to the benchmark instance for asv_runner."""
-
-    def decorator(func):
-        class _BoundSetupMethod:
-            def __get__(self, instance, owner=None):
-                if instance is None:
-                    return func
-                bound = func.__get__(instance, owner)
-
-                def wrapper(*args, **kwargs):
-                    return bound(*args, **kwargs)
-
-                functools.update_wrapper(wrapper, func)
-                wrapper.setup = getattr(instance, setup_name)
-                return wrapper
-
-        return _BoundSetupMethod()
-
-    return decorator
+from benchmarks.common import with_setup
 
 
 def _teardown_non_prewritten_libs(bench):
@@ -130,21 +108,21 @@ class ArrowNumeric:
         self.ac.delete_library(self.lib_name_fresh)
         return self.ac.create_library(self.lib_name_fresh)
 
-    @_with_setup("_setup_write")
+    @with_setup("_setup_write")
     @skip_for_params(_SKIP_WRITE_PARAMS)
     def time_write(self, rows, date_range):
         self.fresh_lib.write(f"sym_{rows}", self.table, index_column=True)
 
-    @_with_setup("_setup_write")
+    @with_setup("_setup_write")
     @skip_for_params(_SKIP_WRITE_PARAMS)
     def peakmem_write(self, rows, date_range):
         self.fresh_lib.write(f"sym_{rows}", self.table, index_column=True)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read(self, rows, date_range):
         self.lib.read(self.symbol_name(rows), date_range=self.date_range)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def peakmem_read(self, rows, date_range):
         self.lib.read(self.symbol_name(rows), date_range=self.date_range)
 
@@ -210,35 +188,35 @@ class ArrowSparseNumeric:
         self.ac.delete_library(self.lib_name_fresh)
         return self.ac.create_library(self.lib_name_fresh)
 
-    @_with_setup("_setup_write")
+    @with_setup("_setup_write")
     def time_write(self, rows, sparsity):
         self.fresh_lib.write(self.sym, self.table)
 
-    @_with_setup("_setup_write")
+    @with_setup("_setup_write")
     def peakmem_write(self, rows, sparsity):
         self.fresh_lib.write(self.sym, self.table)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read(self, rows, sparsity):
         self.lib.read(self.sym)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def peakmem_read(self, rows, sparsity):
         self.lib.read(self.sym)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read_pandas(self, rows, sparsity):
         self.lib.read(self.sym, output_format="PANDAS")
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def peakmem_read_pandas(self, rows, sparsity):
         self.lib.read(self.sym, output_format="PANDAS")
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read_with_type_promotion(self, rows, sparsity):
         self.lib.read(self.sym_with_type_promotion)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def peakmem_read_with_type_promotion(self, rows, sparsity):
         self.lib.read(self.sym_with_type_promotion)
 
@@ -295,29 +273,29 @@ class ArrowBools:
         self.ac.delete_library(self.lib_name_fresh)
         return self.ac.create_library(self.lib_name_fresh)
 
-    @_with_setup("_setup_write")
+    @with_setup("_setup_write")
     def time_write(self, rows, sparsity):
         self.fresh_lib.write(self.sym, self.table)
 
-    @_with_setup("_setup_write")
+    @with_setup("_setup_write")
     def peakmem_write(self, rows, sparsity):
         self.fresh_lib.write(self.sym, self.table)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read(self, rows, sparsity):
         self.lib.read(self.sym)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read_row_range_byte_aligned(self, rows, sparsity):
         # Should read the first two blocks and truncate both to a byte aligned offsets
         self.lib.read(self.sym, row_range=(8, 100_008))
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def time_read_row_range_byte_unaligned(self, rows, sparsity):
         # Should read the first two blocks and truncate both to a byte unaligned offsets
         self.lib.read(self.sym, row_range=(5, 100_005))
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     def peakmem_read(self, rows, sparsity):
         self.lib.read(self.sym)
 
@@ -460,7 +438,7 @@ class ArrowStrings:
         self.ac.delete_library(self.lib_name_fresh)
         return self.ac.create_library(self.lib_name_fresh)
 
-    @_with_setup("_setup_write_arrow")
+    @with_setup("_setup_write_arrow")
     @skip_for_params(_SKIP_WRITE_PARAMS)
     def time_write(self, rows, date_range, unique_string_count, arrow_string_format):
         # No point in running with all read time options
@@ -469,7 +447,7 @@ class ArrowStrings:
         else:
             raise SkipNotImplemented
 
-    @_with_setup("_setup_write_arrow")
+    @with_setup("_setup_write_arrow")
     @skip_for_params(_SKIP_WRITE_PARAMS)
     def peakmem_write(self, rows, date_range, unique_string_count, arrow_string_format):
         # No point in running with all read time options
@@ -483,7 +461,7 @@ class ArrowStrings:
         if date_range and arrow_string_format != ArrowOutputStringFormat.LARGE_STRING:
             raise SkipNotImplemented
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     @skip_for_params(_SKIP_READ_PARAMS)
     def time_read(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
@@ -504,35 +482,35 @@ class ArrowStrings:
             raise SkipNotImplemented
         self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
 
-    @_with_setup("_setup_write_pandas_object")
+    @with_setup("_setup_write_pandas_object")
     @skip_for_params(_SKIP_PANDAS_WRITE_PARAMS)
     def time_write_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
         with pd.option_context("future.infer_string", False):
             self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_object)
 
-    @_with_setup("_setup_write_pandas_object")
+    @with_setup("_setup_write_pandas_object")
     @skip_for_params(_SKIP_PANDAS_WRITE_PARAMS)
     def peakmem_write_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
         with pd.option_context("future.infer_string", False):
             self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_object)
 
-    @_with_setup("_setup_write_pandas_str")
+    @with_setup("_setup_write_pandas_str")
     @skip_for_params(_SKIP_PANDAS_WRITE_PARAMS)
     def time_write_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
         with pd.option_context("future.infer_string", True):
             self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_str)
 
-    @_with_setup("_setup_write_pandas_str")
+    @with_setup("_setup_write_pandas_str")
     @skip_for_params(_SKIP_PANDAS_WRITE_PARAMS)
     def peakmem_write_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
         with pd.option_context("future.infer_string", True):
             self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_str)
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     @skip_for_params(_SKIP_PANDAS_READ_PARAMS)
     def time_read_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
@@ -543,7 +521,7 @@ class ArrowStrings:
                 output_format=OutputFormat.PANDAS,
             )
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     @skip_for_params(_SKIP_PANDAS_READ_PARAMS)
     def peakmem_read_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
@@ -554,7 +532,7 @@ class ArrowStrings:
                 output_format=OutputFormat.PANDAS,
             )
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     @skip_for_params(_SKIP_PANDAS_READ_PARAMS)
     def time_read_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
@@ -565,7 +543,7 @@ class ArrowStrings:
                 output_format=OutputFormat.PANDAS,
             )
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     @skip_for_params(_SKIP_PANDAS_READ_PARAMS)
     def peakmem_read_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
@@ -576,7 +554,7 @@ class ArrowStrings:
                 output_format=OutputFormat.PANDAS,
             )
 
-    @_with_setup("_setup_read")
+    @with_setup("_setup_read")
     @skip_for_params(_SKIP_READ_PARAMS)
     def peakmem_read(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
