@@ -1285,6 +1285,7 @@ if(${TEST})
             util/test/test_exponential_backoff.cpp
             util/test/test_folly.cpp
             util/test/test_format_date.cpp
+            util/test/test_gtest_custom_formatters.cpp
             util/test/test_hash.cpp
             util/test/test_id_transformation.cpp
             util/test/test_key_utils.cpp
@@ -1299,6 +1300,7 @@ if(${TEST})
             util/test/test_tracing_allocator.cpp
             util/test/test_utils.cpp
             util/test/gtest_custom_formatters.hpp
+            util/test/gtest_custom_formatters.cpp
             util/test/gtest_utils.hpp
             util/test/input_frame_utils.hpp
             util/test/segment_generation_utils.hpp
