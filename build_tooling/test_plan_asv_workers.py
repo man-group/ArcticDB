@@ -397,15 +397,15 @@ def test_cli_stdout_fallback_and_error_exit_codes(tmp_path, monkeypatch, capsys)
     assert "error:" in capsys.readouterr().err
 
 
-def test_real_workers_toml_loads_13_on_lmdb_and_9_on_real():
+def test_real_workers_toml_loads_15_on_lmdb_and_8_on_real():
     workers = paw.load_workers(WORKERS_TOML)
-    assert len(workers) == 13
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 13
-    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 13
+    assert len(workers) == 15
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="LMDB")) == 15
+    assert len(paw.plan_matrix(workers, commits=[SHA_A], storage="ALL")) == 15
     real = paw.plan_matrix(workers, commits=[SHA_A], storage="REAL")
-    assert len(real) == 9
+    assert len(real) == 8
     assert all(entry["market_type"] == "spot" and entry["runs_on"] == "" for entry in real)
-    assert len({w.name for w in workers}) == 13
+    assert len({w.name for w in workers}) == 15
     assert not workers[0].name.startswith("merge_")
     assert "merge_functions" not in workers[0].suite
     assert workers[0].real is True

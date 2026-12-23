@@ -52,6 +52,7 @@ jobs:
       ARCTICDB_WARN_ON_WRITING_EMPTY_DATAFRAME: "0"
       ARCTICDB_LMDBSTORAGE_WARNIFOPENED_STR: all
       SEAWEED_BIN_DIR: /tmp/seaweed-bin
+      ASV_COMMIT: d33754e129c025beb5c2ca440c3c280433b264f7
     defaults:
       run: {shell: bash}
     steps:
@@ -116,7 +117,7 @@ jobs:
             python3.11 -m uv pip install --python ./bench_venv/bin/python \
               "pandas<3" "pytz" "numpy" "pyarrow" "scipy" "pytest" \
               "asv-runner==0.3.1" \
-              "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+              "asv @ git+https://github.com/airspeed-velocity/asv@${ASV_COMMIT}"
           fi
           arch="$(uname -m)"
           cpu=$(awk -F: '/^model name/ {sub(/^ +/, "", $2); print $2; exit}' /proc/cpuinfo || true)
@@ -142,6 +143,7 @@ jobs:
             --run-attempt "$GITHUB_RUN_ATTEMPT" \
             --artifact-name "$WHEEL_ARTIFACT" \
             --job-name "$WHEEL_BUILD_JOB_NAME" \
+            --poll-interval 12 \
             --timeout 3000 \
             --out-dir wheel
       - name: Install benchmark wheel
@@ -156,9 +158,16 @@ jobs:
           else
             uv_cmd=(python3.11 -m uv)
           fi
-          "${uv_cmd[@]}" pip install --python ./bench_venv/bin/python \
-            "${wheel}[Testing]" "pandas<3" "pytz" "asv-runner==0.3.1" \
-            "asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"
+          install_pkgs=("${wheel}[Testing]" "pandas<3" "pytz" "asv-runner==0.3.1")
+          # Stock AMI / ubuntu-22.04 lack a pre-baked bench_venv; skip GitHub VCS re-fetch only when
+          # a single installed asv dist-info already records the exact pinned ASV_COMMIT.
+          shopt -s nullglob
+          asv_direct_urls=(./bench_venv/lib/python3.11/site-packages/asv-*.dist-info/direct_url.json)
+          shopt -u nullglob
+          if [ "${#asv_direct_urls[@]}" -ne 1 ] || ! grep -qF "$ASV_COMMIT" "${asv_direct_urls[0]}"; then
+            install_pkgs+=("asv @ git+https://github.com/airspeed-velocity/asv@${ASV_COMMIT}")
+          fi
+          "${uv_cmd[@]}" pip install --python ./bench_venv/bin/python "${install_pkgs[@]}"
           ./bench_venv/bin/python -c "import arcticdb, asv, asv_runner; assert asv_runner.__version__ == '0.3.1', asv_runner.__version__; print(arcticdb.__file__, asv.__version__, asv_runner.__version__)"
       - name: Start SeaweedFS
         if: ${{ inputs.worker == 'merge' || startsWith(inputs.worker, 'merge_') || contains(inputs.suite, 'merge_functions') }}

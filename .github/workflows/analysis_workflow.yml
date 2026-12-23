@@ -203,7 +203,7 @@ jobs:
             --job-name "$WHEEL_BUILD_JOB_NAME" \
             --wait-for-step "$target_step" \
             --post-step-delay 0 \
-            --poll-interval 10 \
+            --poll-interval 5 \
             --timeout 2580
 
   benchmark_workers:

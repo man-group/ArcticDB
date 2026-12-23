@@ -171,7 +171,7 @@ def test_wait_for_worker_launch_gate_matches_wheel_builder_steps():
         assert expected_step in builder_step_names
     assert "--wait-for-step" in wait_run
     assert "--post-step-delay" in wait_run
-    assert "--poll-interval 10" in wait_run
+    assert "--poll-interval 5" in wait_run
 
 
 def test_benchmark_workers_input_contract():
@@ -201,7 +201,7 @@ def test_ec2_runner_input_contracts():
     start_step = _step_by_id(start_job, "start-ec2-runner")
     assert start_step["with"]["runner-home-dir"] == "${{ inputs.runner-home-dir }}"
     assert start_step["with"]["ec2-image-id"] == "${{ steps.validate.outputs.effective_ami }}"
-    assert start_step["with"]["startup-quiet-period-seconds"] == "5"
+    assert start_step["with"]["startup-quiet-period-seconds"] == "15"
     assert start_step["with"]["startup-retry-interval-seconds"] == "5"
     assert start_step["with"]["use-jit"] is True
 
@@ -368,6 +368,7 @@ def test_benchmark_worker_checkout_and_artifact_contracts():
     assert "inputs.wait_for_wheel" in str(wait_step.get("if", ""))
     assert "!" not in str(wait_step.get("if", ""))
     assert "build_tooling/wait_for_artifact.py" in wait_step["run"]
+    assert "--poll-interval 12" in wait_step["run"]
     assert "--timeout 3000" in wait_step["run"]
     assert set(wait_step["env"]) >= {"GH_TOKEN", "WHEEL_ARTIFACT", "WHEEL_BUILD_JOB_NAME"}
 
@@ -411,21 +412,78 @@ def test_benchmark_worker_venv_and_machine_setup():
     assert prewarm_run.count("asv machine") == 1
     assert '--machine "$WORKER"' in prewarm_run
 
+    assert bench["env"]["ASV_COMMIT"] == "d33754e129c025beb5c2ca440c3c280433b264f7"
     install_run = _step_by_name(bench, "Install benchmark wheel")["run"]
     assert "/opt/arcticdb-cache" not in install_run
     assert "uv_cmd=(./bench_venv/bin/python -m uv)" in install_run
     assert "uv_cmd=(python3.11 -m uv)" in install_run
-    assert '"${uv_cmd[@]}" pip install --python ./bench_venv/bin/python' in install_run
+    assert "direct_url.json" in install_run
+    assert '"${uv_cmd[@]}" pip install --python ./bench_venv/bin/python "${install_pkgs[@]}"' in install_run
     for pin in (
         '"${wheel}[Testing]"',
         '"pandas<3"',
         '"pytz"',
         '"asv-runner==0.3.1"',
-        '"asv @ git+https://github.com/airspeed-velocity/asv@d33754e129c025beb5c2ca440c3c280433b264f7"',
+        '"asv @ git+https://github.com/airspeed-velocity/asv@${ASV_COMMIT}"',
     ):
         assert pin in install_run
     assert "import arcticdb, asv, asv_runner" in install_run
     assert "asv_runner.__version__ == '0.3.1'" in install_run
+
+
+@pytest.mark.parametrize(
+    ("dist_files", "expect_vcs_fetch"),
+    [
+        ({"asv-0.6.6.dist-info": '{"vcs_info": {"commit_id": "d33754e129c025beb5c2ca440c3c280433b264f7"}}'}, False),
+        ({}, True),
+        ({"asv-0.6.6.dist-info": '{"vcs_info": {"commit_id": "0000000000000000000000000000000000000000"}}'}, True),
+        (
+            {
+                "asv-0.6.6.dist-info": '{"vcs_info": {"commit_id": "d33754e129c025beb5c2ca440c3c280433b264f7"}}',
+                "asv-0.6.5.dist-info": '{"vcs_info": {"commit_id": "1111111111111111111111111111111111111111"}}',
+            },
+            True,
+        ),
+    ],
+)
+def test_benchmark_worker_asv_direct_url_skip_guard(tmp_path, dist_files, expect_vcs_fetch):
+    bench = _load_yaml(WORKFLOWS / "benchmark_worker.yml")["jobs"]["bench"]
+    asv_commit = bench["env"]["ASV_COMMIT"]
+    install_run = _step_by_name(bench, "Install benchmark wheel")["run"]
+
+    site_packages = tmp_path / "bench_venv" / "lib" / "python3.11" / "site-packages"
+    site_packages.mkdir(parents=True)
+    for dirname, content in dist_files.items():
+        d = site_packages / dirname
+        d.mkdir()
+        (d / "direct_url.json").write_text(content, encoding="utf-8")
+
+    (tmp_path / "wheel").mkdir()
+    (tmp_path / "wheel" / "arcticdb-0.0.0-cp311-cp311-manylinux2014_x86_64.whl").write_text("", encoding="utf-8")
+    uv_log = tmp_path / "uv_args.txt"
+    venv_bin = tmp_path / "bench_venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    fake_py = venv_bin / "python"
+    fake_py.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "-m" ] && [ "$2" = "uv" ] && [ "$3" = "--version" ]; then exit 0; fi\n'
+        f'if [ "$1" = "-m" ] && [ "$2" = "uv" ]; then printf "%s\\n" "$@" > {shlex.quote(str(uv_log))}; exit 0; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_py.chmod(0o755)
+
+    res = subprocess.run(
+        ["bash", "-e", "-c", install_run],
+        cwd=tmp_path,
+        env={**os.environ, "WHEEL_ARTIFACT": "wheel-cp311-manylinux_x86_64", "ASV_COMMIT": asv_commit},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    logged = uv_log.read_text(encoding="utf-8")
+    assert (f"asv @ git+https://github.com/airspeed-velocity/asv@{asv_commit}" in logged) is expect_vcs_fetch
 
 
 def test_benchmark_worker_seaweedfs_gated_to_merge_lanes():
@@ -443,13 +501,20 @@ def test_benchmark_worker_seaweedfs_gated_to_merge_lanes():
 
 
 def test_asv_git_dependency_pinned_to_sha():
+    sha_re = re.compile(r"^[0-9a-f]{40}$")
     pin_re = re.compile(r"asv @ git\+https://github\.com/airspeed-velocity/asv@([0-9a-f]{40})\b")
     for name in ("benchmark_worker.yml", "analysis_workflow.yml"):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
+        wf = _load_yaml(WORKFLOWS / name)
+        env_sha = ((wf.get("jobs") or {}).get("bench") or {}).get("env", {}).get("ASV_COMMIT", "")
+        if env_sha:
+            assert sha_re.fullmatch(env_sha), f"ASV_COMMIT in {name} is not a 40-char SHA: {env_sha}"
         assert "airspeed-velocity/asv" in text
         matches = re.findall(r"git\+https://github\.com/airspeed-velocity/asv[^\s\"']*", text)
         assert matches, f"expected pinned asv git dependency in {name}"
-        assert all(pin_re.search(f"asv @ {m}") for m in matches), f"unpinned asv in {name}: {matches}"
+        for m in matches:
+            resolved = m.replace("${ASV_COMMIT}", env_sha) if env_sha else m
+            assert pin_re.search(f"asv @ {resolved}"), f"unpinned asv in {name}: {m}"
 
 
 def test_benchmark_worker_upload_steps_overwrite():
@@ -487,7 +552,7 @@ def test_benchmark_wheel_builder_contracts():
     inputs = _workflow_call_inputs(builder)
     assert inputs["manylinux_image"]["required"] is True
     assert inputs["cibuildwheel_ver"]["required"] is True
-    assert inputs["instance_type"]["default"] == "m6i.2xlarge"
+    assert inputs["instance_type"]["default"] == "m7i.2xlarge"
     assert inputs["market_type"]["default"] == "spot"
     assert inputs["wheel_artifact"]["default"] == "wheel-cp311-manylinux_x86_64"
     assert inputs["image_id"]["default"] == ""
@@ -603,6 +668,41 @@ def test_benchmark_wheel_builder_contracts():
     assert "needs.start.outputs.label != ''" in stop_if
     assert stop_job["uses"] == "./.github/workflows/ec2_runner_jobs.yml"
     assert stop_job["secrets"] == "inherit"
+
+
+def test_benchmark_wheel_builder_tool_cache_contracts():
+    build_job = _load_yaml(WORKFLOWS / "benchmark_wheel_builder.yml")["jobs"]["build"]
+    tool_cache = _step_by_name(build_job, "Restore wheel tool cache")
+    assert tool_cache["id"] == "tool_cache"
+    assert tool_cache["uses"] == "actions/cache@v4"
+    assert tool_cache["with"]["path"] == "/tmp/cibw_wheel_cache"  # noqa: S108
+    assert "steps.vcpkg_key.outputs.sha" in tool_cache["with"]["key"]
+    assert "inputs.manylinux_image" in tool_cache["with"]["key"]
+    assert "setup.py" in tool_cache["with"]["key"]
+    assert "pyproject.toml" in tool_cache["with"]["key"]
+    assert "cpp/third_party/vcpkg_overlays/ninja/**" in tool_cache["with"]["key"]
+
+    compute_env = _step_by_name(build_job, "Compute build env")
+    assert "/tmp/cibw_wheel_cache/vcpkg_downloads" in compute_env["run"]  # noqa: S108
+    assert "/tmp/cibw_wheel_cache/pip" in compute_env["run"]  # noqa: S108
+
+    build_step = _step_by_name(build_job, "Build wheel")
+    assert "VCPKG_DOWNLOADS" not in build_step["env"]
+    assert "PIP_CACHE_DIR" not in build_step["env"]
+    cibw_env = build_step["env"]["CIBW_ENVIRONMENT_LINUX"]
+    assert "VCPKG_DOWNLOADS=/host/tmp/cibw_wheel_cache/vcpkg_downloads" in cibw_env
+    assert "PIP_CACHE_DIR=/host/tmp/cibw_wheel_cache/pip" in cibw_env
+
+    build_step_names = [s.get("name") for s in _job_steps(build_job)]
+    assert build_step_names.index("Fix wheel tool cache ownership") < build_step_names.index("Upload wheel artifact")
+
+    tool_chown = _step_by_name(build_job, "Fix wheel tool cache ownership")
+    assert "success()" in str(tool_chown.get("if", ""))
+    assert "steps.tool_cache.outputs.cache-hit != 'true'" in str(tool_chown.get("if", ""))
+    assert "sudo chown -R" in tool_chown["run"]
+    assert "/tmp/cibw_wheel_cache" in tool_chown["run"]  # noqa: S108
+    assert "! -name 'cmake-*' ! -name 'nuget*' ! -name 'ninja*' -delete" in tool_chown["run"]
+    assert "rm -rf /tmp/cibw_wheel_cache/vcpkg_downloads/temp" in tool_chown["run"]  # noqa: S108
 
 
 def test_benchmark_wheel_builder_ami_cache_fallbacks():
