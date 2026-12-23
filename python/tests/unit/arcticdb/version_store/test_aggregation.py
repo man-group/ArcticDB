@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import pickle
 import pytest
 import numpy as np
 import pandas as pd
@@ -699,3 +700,40 @@ def test_timestamp_aggregations_with_missing_aggregation_column(
     expected = expected.reindex(columns=sorted(expected.columns)).sort_index()
 
     assert_frame_equal(received, expected, check_dtype=False)
+
+
+def _aggregation_order_test_data(reverse):
+    df = pd.DataFrame(
+        {
+            "grouping": np.tile(["a", "b", "c"], 20),
+            "x": np.arange(60, dtype=np.float64),
+            "y": np.arange(60, dtype=np.int64),
+        }
+    )
+    items = [(f"{col}_{agg}", (col, agg)) for agg in ["sum", "mean", "min", "max", "count"] for col in ("y", "x")]
+    if reverse:
+        items.reverse()
+    return df, dict(items)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_groupby_output_column_order_matches_aggregation_dict(lmdb_version_store_v1, any_output_format, reverse):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    sym = "test_groupby_output_column_order_matches_aggregation_dict"
+    df, aggregations = _aggregation_order_test_data(reverse)
+    lib.write(sym, df)
+    q = QueryBuilder().groupby("grouping").agg(aggregations)
+    received = lib.read(sym, query_builder=q).data
+    assert list(received.columns) == list(aggregations)
+    expected = df.groupby("grouping").agg(None, **aggregations)
+    assert_frame_equal(expected, received.sort_index(), check_dtype=False)
+
+
+def test_groupby_output_column_order_preserved_through_pickled_query_builder(lmdb_version_store_v1):
+    lib = lmdb_version_store_v1
+    sym = "test_groupby_output_column_order_preserved_through_pickled_query_builder"
+    df, aggregations = _aggregation_order_test_data(reverse=True)
+    lib.write(sym, df)
+    q = pickle.loads(pickle.dumps(QueryBuilder().groupby("grouping").agg(aggregations)))
+    assert list(lib.read(sym, query_builder=q).data.columns) == list(aggregations)
