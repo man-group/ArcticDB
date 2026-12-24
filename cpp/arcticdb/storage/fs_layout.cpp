@@ -74,8 +74,6 @@ constexpr std::string_view delimited_format_string() noexcept {
     return {type::value.data(), type::size};
 }
 
-std::string number_token(uint64_t number) { return encode_field_value(fmt::format("{}", number)); }
-
 std::string file_name(const AtomKey& key) {
     return fmt::format(
             delimited_format_string<int(NewKeyField::num_key_fields) + 1, PARTS_DELIMITER>(),
@@ -85,9 +83,9 @@ std::string file_name(const AtomKey& key) {
                     [](const StringId& str) { return str; },
                     [](const auto& number) { return fmt::format("{}", number); }
             )),
-            number_token(key.version_id()),
-            number_token(key.creation_ts()),
-            number_token(key.content_hash()),
+            key.version_id(),
+            key.creation_ts(),
+            key.content_hash(),
             encode_field_value(entity::tokenized_index(key.start_index())),
             encode_field_value(entity::tokenized_index(key.end_index()))
     );
@@ -97,11 +95,11 @@ std::string file_name(const RefKey& key) {
     return fmt::format(
             delimited_format_string<2, PARTS_DELIMITER>(),
             entity::KeyDescriptor{KEY_DESCRIPTOR_IDENTIFIER, key, entity::FormatType::TOKENIZED},
-            encode_field_value(util::variant_match(
+            util::variant_match(
                     key.id(),
-                    [](const StringId& str) { return str; },
+                    [](const StringId& str) { return encode_field_value(str); },
                     [](const auto& number) { return fmt::format("{}", number); }
-            ))
+            )
     );
 }
 
