@@ -91,9 +91,13 @@ inline std::map<std::string, CompressedSize> sizes_in_store(
         Storage& store, entity::KeyType key_type, const std::string& prefix = std::string()
 ) {
     auto sizes = std::map<std::string, CompressedSize>();
-    store.visit_object_sizes(key_type, prefix, [&sizes](const VariantKey& key, CompressedSize size) {
-        sizes.emplace(std::get<StringId>(variant_key_id(key)), size);
-    });
+    store.visit_object_metadata(
+            key_type,
+            [&sizes](const VariantKey& key, const ObjectMetadata& metadata) {
+                sizes.emplace(std::get<StringId>(variant_key_id(key)), metadata.size);
+            },
+            prefix
+    );
     return sizes;
 }
 

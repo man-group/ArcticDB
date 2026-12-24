@@ -379,6 +379,36 @@ TEST_F(FileStorageApi, VisitObjectSizes) {
     ASSERT_EQ(storage::sizes_in_store(storage(), entity::KeyType::VERSION), expected);
 }
 
+TEST_F(FileStorageApi, VisitObjectMetadata) {
+    ASSERT_TRUE(storage().supports_object_metadata_listing());
+    const std::array<std::string, 3> symbols{"symbol_a", "symbol_b", "other"};
+    std::map<std::string, size_t> expected_sizes;
+    for (const std::string& stream_id : symbols) {
+        Segment segment{storage::get_test_segment()};
+        expected_sizes[stream_id] = segment.calculate_size();
+        storage().write(
+                storage::KeySegmentPair(storage::get_test_key(stream_id, entity::KeyType::VERSION), std::move(segment))
+        );
+    }
+
+    std::map<std::string, storage::ObjectMetadata> seen;
+    storage().visit_object_metadata(
+            entity::KeyType::VERSION,
+            [&seen](const VariantKey& key, const storage::ObjectMetadata& meta) {
+                seen.emplace(std::get<StringId>(variant_key_id(key)), meta);
+            },
+            "symbol_"
+    );
+
+    ASSERT_EQ(seen.size(), 2u);
+    for (const std::string& stream_id : {"symbol_a", "symbol_b"}) {
+        ASSERT_TRUE(seen.contains(stream_id));
+        EXPECT_TRUE(seen.at(stream_id).etag.empty());
+        EXPECT_EQ(seen.at(stream_id).size, expected_sizes.at(stream_id));
+        EXPECT_GT(seen.at(stream_id).last_modified_ms, 0);
+    }
+}
+
 TEST_F(FileStorageApi, IterateTypeResilience) {
     // Dropping a strange unrecognized kind of file in the directory shouldn't stymie the code.
     const fs::path keys_dir = storage_dir() / "ver";

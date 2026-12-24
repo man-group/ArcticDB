@@ -21,6 +21,19 @@ using namespace object_store_utils;
 
 namespace s3 {
 
+namespace {
+
+std::vector<std::string> extract_object_names(std::span<const ListedObject> objects) {
+    std::vector<std::string> names;
+    names.reserve(objects.size());
+    for (const auto& obj : objects) {
+        names.push_back(obj.name);
+    }
+    return names;
+}
+
+} // namespace
+
 std::string S3ClientTestWrapper::get_failure_trigger(
         const std::string& s3_object_name, StorageOperation operation_to_fail, Aws::S3::S3Errors error_to_fail_with,
         bool retryable
@@ -248,9 +261,10 @@ S3Result<ListObjectsOutput> S3ClientTestWrapper::list_objects(
     auto result = actual_client_->list_objects(name_prefix, bucket_name, continuation_token);
 
     if (result.is_success()) {
-        delay_if_triggered(result.get_output().s3_object_names, StorageOperation::LIST);
-        for (const auto& s3_object_name : result.get_output().s3_object_names) {
-            if (auto maybe_object_error = has_object_failure_trigger(s3_object_name, StorageOperation::LIST)) {
+        const auto& objects = result.get_output().objects;
+        delay_if_triggered(extract_object_names(objects), StorageOperation::LIST);
+        for (const auto& obj : objects) {
+            if (auto maybe_object_error = has_object_failure_trigger(obj.name, StorageOperation::LIST)) {
                 return {*maybe_object_error};
             }
         }

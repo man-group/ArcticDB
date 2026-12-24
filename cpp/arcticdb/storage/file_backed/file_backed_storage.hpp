@@ -28,7 +28,7 @@ class FileBackedStorage final : public Storage {
     );
     ~FileBackedStorage() override;
 
-    bool supports_object_size_calculation() const override { return true; }
+    [[nodiscard]] bool supports_object_metadata_listing() const override { return true; }
     std::string name() const override;
 
   private:
@@ -49,10 +49,8 @@ class FileBackedStorage final : public Storage {
 
     bool do_iterate_type_until_match(KeyType key_type, const IterateTypePredicate& visitor, const std::string& prefix)
             override;
-    void do_visit_object_sizes(
-            [[maybe_unused]] KeyType key_type, [[maybe_unused]] const std::string& prefix,
-            [[maybe_unused]] const ObjectSizesVisitor& visitor
-    ) override;
+    void do_visit_object_metadata(KeyType key_type, const ObjectMetadataVisitor& visitor, const std::string& prefix)
+            override;
     [[nodiscard]] std::string do_key_path(const VariantKey& key) const override;
     [[nodiscard]] const std::set<char>& do_unsupported_symbol_chars() const override;
     [[nodiscard]] const std::set<char>& do_unsupported_library_chars() const override;
