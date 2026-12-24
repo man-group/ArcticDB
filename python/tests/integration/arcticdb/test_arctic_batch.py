@@ -502,6 +502,21 @@ def test_delete_many_rows(library_factory, sym):
 
 
 @pytest.mark.storage
+def test_delete_batch_rejects_empty_version_ids(arctic_library):
+    lib = arctic_library
+    df = pd.DataFrame({"col": [1]})
+    lib.write("other", df)
+    lib.write("sym", df)
+    lib.write("sym", df)
+
+    request = DeleteRequest("sym", [])
+    with pytest.raises(ValueError, match="version_ids cannot be empty for symbol 'sym'"):
+        lib.delete_batch(["other", request])
+
+    assert set(lib.list_versions()) == {("other", 0), ("sym", 0), ("sym", 1)}
+
+
+@pytest.mark.storage
 def test_delete_batch_comprehensive(arctic_library):
     """Test delete_batch with both string symbols and DeleteRequest objects."""
     lib = arctic_library
