@@ -92,24 +92,22 @@ TEST(FsLayoutFieldEncoding, LayerOneNeverEmitsTheLayerTwoMarker) {
     }
 }
 
-TEST(FsLayoutShards, RefKeyHasOneLevel) {
+TEST(FsLayoutShards, RefKeyPath) {
     const VariantKey key{RefKey{STREAM_ID, KeyType::VERSION_REF}};
-    const std::vector<std::string> components = fs_layout::shard_components(key);
-    ASSERT_EQ(components.size(), 1);
-    ASSERT_EQ(components[0].size(), 3);
-    ASSERT_EQ(fs_layout::shard_subpath(key), fs::path("vref") / components[0]);
+    const std::string subdirectory = fs_layout::shard_subpath(key);
+    ASSERT_EQ(subdirectory, "vref/246");
 }
 
-TEST(FsLayoutShards, AtomKeyHasTwoLevels) {
+TEST(FsLayoutShards, AtomKeyPath) {
     const VariantKey key{test_atom_key(12345)};
-    const std::vector<std::string> components = fs_layout::shard_components(key);
-    ASSERT_EQ(components.size(), 2);
-    ASSERT_EQ(fs_layout::shard_subpath(key), fs::path("tdata") / components[0] / components[1]);
+    const std::string subdirectory = fs_layout::shard_subpath(key);
+    ASSERT_EQ(subdirectory, "tdata/246/345");
 }
 
 TEST(FsLayoutShards, NumericIdsAreUsedDirectly) {
-    const VariantKey key{atom_key_builder().build(NumericId{42}, KeyType::TABLE_DATA)};
-    ASSERT_EQ(fs_layout::shard_components(key)[0], "042");
+    const VariantKey key{atom_key_builder().content_hash(5731).build(NumericId{42}, KeyType::TABLE_DATA)};
+    const std::string subdirectory = fs_layout::shard_subpath(key);
+    ASSERT_EQ(subdirectory, "tdata/042/731");
 }
 
 TEST(FsLayoutShards, ManySymbolsFanOutAcrossDirectories) {
