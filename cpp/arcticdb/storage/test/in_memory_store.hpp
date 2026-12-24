@@ -310,24 +310,23 @@ class InMemoryStore : public Store {
         auto prefix_matcher = stream_id_prefix_matcher(prefix);
         auto failure_sim = StorageFailureSimulator::instance();
 
-        std::lock_guard lock{mutex_};
-        for (auto it = seg_by_atom_key_.cbegin(), next_it = it; it != seg_by_atom_key_.cend(); it = next_it) {
-            ++next_it;
-            const auto& key = it->first;
-            if (key.type() == kt && prefix_matcher(key.id())) {
-                ARCTICDB_DEBUG(log::version(), "Iterate type {}", key);
-                failure_sim->go(FailureType::ITERATE);
-                func(VariantKey{key});
+        std::vector<VariantKey> matching;
+        {
+            std::lock_guard lock{mutex_};
+            for (const auto& [key, _] : seg_by_atom_key_) {
+                if (key.type() == kt && prefix_matcher(key.id()))
+                    matching.emplace_back(key);
+            }
+            for (const auto& [key, _] : seg_by_ref_key_) {
+                if (key.type() == kt && prefix_matcher(key.id()))
+                    matching.emplace_back(key);
             }
         }
 
-        for (auto it = seg_by_ref_key_.cbegin(), next_it = it; it != seg_by_ref_key_.cend(); it = next_it) {
-            ++next_it;
-            const auto& key = it->first;
-            if (key.type() == kt && prefix_matcher(key.id())) {
-                failure_sim->go(FailureType::ITERATE);
-                func(VariantKey{key});
-            }
+        for (auto& key : matching) {
+            ARCTICDB_DEBUG(log::version(), "Iterate type {}", key);
+            failure_sim->go(FailureType::ITERATE);
+            func(std::move(key));
         }
     }
 
