@@ -5,30 +5,109 @@ Use of this software is governed by the Business Source License 1.1 included in 
 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
+
+from __future__ import annotations
+
+import ast
+import json
+import operator
 import os
 import subprocess
 import sys
+from argparse import ArgumentParser
+from pathlib import Path
 
 import pandas as pd
-
-# Importing inf and nan so they can be evaluated correctly during extraction
-from numpy import inf, nan
-from arcticdb.storage_fixtures.s3 import real_s3_from_environment_variables
-import json
-from pathlib import Path
 from arcticdb import Arctic
-from argparse import ArgumentParser
+from arcticdb.storage_fixtures.s3 import real_s3_from_environment_variables
+from numpy import inf, nan
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from summarize_asv_run import WorkerArtifact, group_worker_artifacts, parse_expected_workers, write_summary
+
+FLEET_MACHINE_NAME = "ArcticDB-Medium-Runner"
+FLEET_ENV_NAME = "virtualenv-py3.11"
+FLEET_PYTHON = "3.11"
+_SPECIAL_FLOATS = {"nan": nan, "inf": inf}
+_UNARY_OPS = {ast.USub: operator.neg, ast.UAdd: operator.pos}
+_ASV_DF_COLUMNS = (
+    "test_name",
+    "results",
+    "commit_hash",
+    "env_name",
+    "date",
+    "params",
+    "python",
+    "requirements",
+    "env_vars",
+    "result_columns",
+    "durations",
+    "version",
+)
+
+
+def _eval_ast_node(node: ast.AST):
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in _SPECIAL_FLOATS:
+        return _SPECIAL_FLOATS[node.id]
+    if isinstance(node, ast.List):
+        return list(map(_eval_ast_node, node.elts))
+    if isinstance(node, ast.Tuple):
+        return tuple(map(_eval_ast_node, node.elts))
+    if isinstance(node, ast.Dict) and None not in node.keys:
+        return dict(zip(map(_eval_ast_node, node.keys), map(_eval_ast_node, node.values), strict=True))
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        val = _eval_ast_node(node.operand)
+        if type(val) in (int, float):
+            return _UNARY_OPS[type(node.op)](val)
+    raise ValueError(f"Unsupported syntax in ASV literal: {type(node).__name__}")
+
+
+def _parse_asv_literal(text: str):
+    """Safely parse ASV stringified Python values that may contain nan/inf."""
+    try:
+        return ast.literal_eval(text)
+    except ValueError:
+        tree = ast.parse(text, mode="eval")
+        return _eval_ast_node(tree.body)
+
+
+def _worker_durations(df: pd.DataFrame) -> list[tuple[str, dict]]:
+    return [
+        (worker, _parse_asv_literal(durations_str))
+        for worker, durations_str in df.groupby("worker", sort=False)["durations"].first().items()
+    ]
+
+
+def _merge_worker_durations(df: pd.DataFrame) -> dict:
+    durations = {}
+    for _, worker_dur in _worker_durations(df):
+        for key, value in worker_dur.items():
+            durations.setdefault(key, value)
+    return durations
 
 
 def setup_machine_folder(json_data, machine_path):
-    machine_path.mkdir()
+    machine_path.mkdir(parents=True, exist_ok=True)
     with open(machine_path / "machine.json", "w") as out:
-        machine_data = json_data["params"]
+        machine_data = dict(json_data["params"])
         machine_data["version"] = 1
         json.dump(machine_data, out, indent=4, default=str)
 
 
-def df_to_asv_json(results_df: pd.DataFrame):
+def ensure_benchmarks_json(json_path):
+    json_path = Path(json_path)
+    json_path.mkdir(parents=True, exist_ok=True)
+    benchmarks_path = json_path / "benchmarks.json"
+    if not benchmarks_path.exists():
+        with open(benchmarks_path, "w") as out:
+            json.dump({"version": 2}, out, indent=4)
+
+
+def df_to_asv_json(results_df: pd.DataFrame, normalize_fleet: bool = True):
     """
         Convert the results dataframe to the format that asv expects
 
@@ -43,35 +122,51 @@ def df_to_asv_json(results_df: pd.DataFrame):
     new_df["date"] = (pd.to_datetime(results_df["date"]).astype(int) // 1000000).astype(object)
     new_df["version"] = results_df["version"].astype(object)
 
+    params = dict(_parse_asv_literal(new_df["params"].iloc[0]))
+    env_name = new_df["env_name"].iloc[0]
+    python_ver = new_df["python"].iloc[0]
+
+    if "worker" in new_df.columns:
+        durations = _merge_worker_durations(new_df)
+        if normalize_fleet:
+            params["machine"] = FLEET_MACHINE_NAME
+            params["python"] = FLEET_PYTHON
+            env_name = FLEET_ENV_NAME
+            python_ver = FLEET_PYTHON
+    else:
+        durations = _parse_asv_literal(new_df["durations"].iloc[0])
+
     metadata = {
         "commit_hash": new_df["commit_hash"].iloc[0],
-        "env_name": new_df["env_name"].iloc[0],
+        "env_name": env_name,
         "date": new_df["date"].iloc[0],
-        "params": eval(new_df["params"].iloc[0]),
-        "python": new_df["python"].iloc[0],
-        "requirements": eval(new_df["requirements"].iloc[0]),
-        "env_vars": eval(new_df["env_vars"].iloc[0]),
-        "result_columns": eval(new_df["result_columns"].iloc[0]),
-        "durations": eval(new_df["durations"].iloc[0]),
+        "params": params,
+        "python": python_ver,
+        "requirements": _parse_asv_literal(new_df["requirements"].iloc[0]),
+        "env_vars": _parse_asv_literal(new_df["env_vars"].iloc[0]),
+        "result_columns": _parse_asv_literal(new_df["result_columns"].iloc[0]),
+        "durations": durations,
         "version": new_df["version"].iloc[0],
     }
 
     json_data = {**metadata, "results": {}}
     for _, row in new_df.iterrows():
         test_name = row["test_name"]
-        res_data = eval(row["results"])
+        res_data = _parse_asv_literal(row["results"])
 
         json_data["results"][test_name] = res_data
 
     return json_data
 
 
-def asv_json_to_df(full_path: str) -> pd.DataFrame:
-    with open(full_path, "r") as f:
-        data = json.load(f)
+def _asv_data_to_df(data: dict, worker: str | None = None) -> pd.DataFrame:
+    raw_results = data.get("results") or {}
+    if not raw_results:
+        columns = list(_ASV_DF_COLUMNS) + (["worker"] if worker is not None else [])
+        return pd.DataFrame(columns=columns)
 
     results_list = []
-    for test_name, test_results in data["results"].items():
+    for test_name, test_results in raw_results.items():
         flattened_data = pd.json_normalize({"test_name": test_name, "results": str(test_results)})
         flattened_data["commit_hash"] = data["commit_hash"]
         flattened_data["env_name"] = data["env_name"]
@@ -87,7 +182,77 @@ def asv_json_to_df(full_path: str) -> pd.DataFrame:
 
     results = pd.concat(results_list, ignore_index=True)
     results["date"] = pd.to_datetime(data["date"], unit="ms")
+    if worker is not None:
+        results["worker"] = worker
     return results
+
+
+def asv_json_to_df(full_path: str, worker: str | None = None) -> pd.DataFrame:
+    with open(full_path, "r") as f:
+        data = json.load(f)
+    return _asv_data_to_df(data, worker=worker)
+
+
+def _load_commit_worker_dfs(items: list[tuple[WorkerArtifact, dict]]) -> tuple[list[pd.DataFrame], list[str]]:
+    worker_dfs = []
+    empty_workers = []
+    for item, data in items:
+        df = _asv_data_to_df(data, worker=item.worker)
+        if df.empty:
+            empty_workers.append(item.worker)
+        else:
+            worker_dfs.append(df)
+    return worker_dfs, empty_workers
+
+
+def _report_incomplete_workers(
+    short_commit: str,
+    expected_workers: list[str] | None,
+    present_workers: set[str],
+    empty_workers: list[str],
+) -> bool:
+    missing = [w for w in expected_workers if w not in present_workers] if expected_workers else []
+    if missing:
+        print(f"Missing expected workers for commit {short_commit}: {', '.join(missing)}")
+    if empty_workers:
+        print(f"Workers with no benchmark results for commit {short_commit}: {', '.join(empty_workers)}")
+    return bool(missing or empty_workers)
+
+
+def _merge_and_validate_worker_dfs(short_commit: str, worker_dfs: list[pd.DataFrame]) -> pd.DataFrame:
+    merged_df = pd.concat(worker_dfs, ignore_index=True)
+    dup_names = merged_df.loc[merged_df["test_name"].duplicated(keep=False), "test_name"].unique().tolist()
+    if dup_names:
+        raise ValueError(f"Duplicate benchmark test_name(s) for commit {short_commit}: {sorted(dup_names)}")
+    return merged_df
+
+
+def save_worker_artifacts(lib, artifacts_dir, expected_workers=None, require_all_workers: bool = False) -> int:
+    grouped = group_worker_artifacts(artifacts_dir)
+    if not grouped:
+        print(f"No worker artifacts found in {artifacts_dir}")
+        return 1
+
+    has_issues = False
+    for short_commit, items in grouped.items():
+        worker_dfs, empty_workers = _load_commit_worker_dfs(items)
+        incomplete = _report_incomplete_workers(
+            short_commit, expected_workers, {item.worker for item, _ in items}, empty_workers
+        )
+        has_issues = has_issues or incomplete
+
+        if require_all_workers and incomplete:
+            print(f"Skipping save for commit {short_commit} because --require-all-workers is set")
+            continue
+        if not worker_dfs:
+            print(f"Skipping save for commit {short_commit}: no benchmark rows reported")
+            continue
+
+        merged_df = _merge_and_validate_worker_dfs(short_commit, worker_dfs)
+        print(f"Saving {short_commit} ({len(merged_df)} rows from {len(worker_dfs)} workers)")
+        lib.write(short_commit, merged_df)
+
+    return 1 if has_issues else 0
 
 
 def get_results_lib(arcticdb_client_override, arcticdb_library):
@@ -125,9 +290,18 @@ def _extract_asv_results_for_commit(lib, json_path, short_commit):
 
 
 def extract_asv_results(lib, json_path):
+    json_path = Path(json_path)
     syms = lib.list_symbols()
     for sym in syms:
         _extract_asv_results_for_commit(lib, json_path, sym)
+    ensure_benchmarks_json(json_path)
+
+
+def extract_commit_result(lib, json_path, short_commit):
+    json_path = Path(json_path)
+    assert lib.has_symbol(short_commit), f"Results for hash {short_commit} not found in {lib}"
+    _extract_asv_results_for_commit(lib, json_path, short_commit)
+    ensure_benchmarks_json(json_path)
 
 
 def extract_most_recent_result(lib, json_path) -> int:
@@ -141,7 +315,9 @@ def extract_most_recent_result(lib, json_path) -> int:
     """
     subprocess.run(["git", "fetch", "origin", "master"])
     # "committer" time of the master commit
-    master_date_iso = subprocess.run(["git", "log", "-1", "--format=%ci", "origin/master"], capture_output=True, text=True)
+    master_date_iso = subprocess.run(
+        ["git", "log", "-1", "--format=%ci", "origin/master"], capture_output=True, text=True
+    )
     master_date_pd = pd.Timestamp(master_date_iso.stdout.strip())
     print(f"origin/master - last commit was at {master_date_pd}")
 
@@ -161,19 +337,28 @@ def extract_most_recent_result(lib, json_path) -> int:
         master_commit_hash = subprocess.run(["git", "rev-parse", f"origin/master~{n}"], capture_output=True, text=True)
         commit = master_commit_hash.stdout.strip()
         short_commit = commit[:8]
-        stored_commit_iso = subprocess.run(["git", "log", "-1", "--format=%ci", f"origin/master~{n}"], capture_output=True, text=True)
+        stored_commit_iso = subprocess.run(
+            ["git", "log", "-1", "--format=%ci", f"origin/master~{n}"], capture_output=True, text=True
+        )
         stored_commit_ts = pd.Timestamp(stored_commit_iso.stdout.strip())
 
-        print(f"Looking up commit {short_commit} from time {stored_commit_ts} in ASV database. This is {master_date_pd - stored_commit_ts} older than origin/master")
+        print(
+            f"Looking up commit {short_commit} from time {stored_commit_ts} in ASV database. This is {master_date_pd - stored_commit_ts} older than origin/master"
+        )
 
         if lib.has_symbol(short_commit):
             cache_update_ts = pd.Timestamp(lib.read(short_commit).timestamp)
-            print(f"Found ASV results for master~{n} committed at {stored_commit_ts} ASV results recorded at {cache_update_ts}")
+            print(
+                f"Found ASV results for master~{n} committed at {stored_commit_ts} ASV results recorded at {cache_update_ts}"
+            )
             if now - cache_update_ts > max_cached_result_age:
-                print(f"ASV results for commit {short_commit} have not been updated since {cache_update_ts}, not using them")
+                print(
+                    f"ASV results for commit {short_commit} have not been updated since {cache_update_ts}, not using them"
+                )
                 return 1
 
             _extract_asv_results_for_commit(lib, json_path, short_commit)
+            ensure_benchmarks_json(json_path)
             with open("master_commit_hash.txt", "w") as f:
                 f.write(short_commit)
             return 0
@@ -187,16 +372,41 @@ def extract_most_recent_result(lib, json_path) -> int:
 
 
 def extract_time(r):
-    """r looks like the "results" mentioned in the docstring of analyze_asv_results. Using eval as the results can
-    contain nan, inf etc which json.loads cannot parse.
+    """r looks like the "results" mentioned in the docstring of analyze_asv_results.
 
     ASV drops trailing fields (including "duration" at index 4) for benchmarks that did not produce a result, e.g.
     because setup_cache failed, so the list can be shorter than expected.
     """
-    as_list = eval(r)
+    as_list = _parse_asv_literal(r)
     if as_list is None or len(as_list) <= 4:
         return nan
     return as_list[4]
+
+
+def _build_analysis_tables(benchmark_results: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    has_worker = "worker" in benchmark_results.columns
+    cols = ["worker", "test_name", "results", "durations"] if has_worker else ["test_name", "results", "durations"]
+    df = benchmark_results[cols].copy()
+    df["Duration (s)"] = df.results.map(extract_time)
+
+    if has_worker:
+        cache_rows = [
+            {"Worker": worker, "Step": f"`{step}`", "Duration (s)": duration}
+            for worker, worker_dur in _worker_durations(df)
+            for step, duration in worker_dur.items()
+        ]
+        cache_setup_df = pd.DataFrame(cache_rows, columns=["Worker", "Step", "Duration (s)"])
+        bench_df = df[["worker", "test_name", "Duration (s)"]].rename(columns={"worker": "Worker"})
+        bench_df["test_name"] = bench_df["test_name"].map(lambda name: f"`{name}`")
+    else:
+        cache_setup_dict = _parse_asv_literal(df["durations"].iloc[0])
+        cache_setup_df = pd.DataFrame.from_dict(cache_setup_dict, orient="index", columns=["Duration (s)"])
+        cache_setup_df = cache_setup_df.reset_index().rename(columns={"index": "Step"})
+        bench_df = df[["test_name", "Duration (s)"]]
+
+    cache_setup_df = cache_setup_df.sort_values(by="Duration (s)", ascending=False)
+    bench_df = bench_df.sort_values(by="Duration (s)", ascending=False)
+    return cache_setup_df, bench_df
 
 
 def analyze_asv_results(lib, hash):
@@ -214,58 +424,25 @@ def analyze_asv_results(lib, hash):
     assert lib.has_symbol(hash), f"Results for hash {hash} not found in {lib}"
     benchmark_results = lib.read(hash).data
     assert benchmark_results.shape > (0, 0)
-    benchmark_results = benchmark_results[["test_name", "results", "result_columns", "durations"]]
-    """
-    Example of the stored data:
-    
-    test_name
-        bi_benchmarks.BIBenchmarks.time_query_groupby_city_count_all
-
-    results
-        i-th entry corresponds to the i-th entry of result_columns
-        [[0.02064474750000045, 0.22353983374998165], [['1', '10']], 'bf5e390b01e356685500d464be897fe7cb51531dcd92fccedec980f97f361e3c', 1765845676840, 5.7363, [0.018747, 0.21073], [0.069667, 0.29402], [0.020253, 0.21876], [0.025704, 0.23415], [2, 2], [10, 10]]
-
-    result_columns
-        ['result', 'params', 'version', 'started_at', 'duration', 'stats_ci_99_a', 'stats_ci_99_b', 'stats_q_25', 'stats_q_75', 'stats_number', 'stats_repeat', 'samples', 'profile']
-
-    durations
-        This is the same in each row.
-        
-        {'<setup_cache bi_benchmarks:68>': 11.555371, '<setup_cache basic_functions:49>': 8.773198, '<setup_cache basic_functions:182>': 34.551478, '<setup_cache basic_functions:341>': 29.068089, '<setup_cache comparison_benchmarks:44>': 133.676543, '<setup_cache finalize_staged_data:47>': 19.000038, '<setup_cache finalize_staged_data:100>': 0.980301, '<setup_cache list_snapshots:46>': 40.629586, '<setup_cache list_symbols:29>': 23.854835, '<setup_cache list_versions:44>': 418.163515, '<setup_cache local_query_builder:33>': 8.492626, '<setup_cache real_batch_functions:59>': 3.201688, '<setup_cache real_comparison_benchmarks:76>': 91.077791, '<setup_cache real_finalize_staged_data:42>': 3.188584, '<setup_cache real_list_operations:58>': 3.157586, '<setup_cache real_list_operations:138>': 3.393059, '<setup_cache real_modification_functions:215>': 50.894361, '<setup_cache real_modification_functions:261>': 3.848478, '<setup_cache real_modification_functions:73>': 192.683119, '<setup_cache real_query_builder:76>': 3.191312, '<setup_cache real_read_write:87>': 3.191894, '<setup_cache real_read_write:243>': 3.177817, '<setup_cache real_read_write:212>': 4.189118, '<setup_cache recursive_normalizer:47>': 6.11023, '<setup_cache resample:134>': 4.986128, '<setup_cache version_chain:42>': 585.851281}
-
-    """
-    cache_setup_str = benchmark_results.loc[0].durations
-    cache_setup_dict = json.loads(cache_setup_str.replace("'", '"'))
-    cache_setup_df = pd.DataFrame.from_dict(cache_setup_dict, orient="index", columns=["Duration (s)"])
-    cache_setup_df = cache_setup_df.reset_index().rename(columns={'index': 'Step'})
-    cache_setup_df = cache_setup_df.sort_values(by="Duration (s)", ascending=False)
-
-    benchmark_results["Duration (s)"] = benchmark_results.results.map(extract_time)
-    benchmark_results = benchmark_results[["test_name", "Duration (s)"]]
-    benchmark_results = benchmark_results.sort_values(by="Duration (s)", ascending=False)
+    cache_setup_df, bench_df = _build_analysis_tables(benchmark_results)
 
     cache_setup_time = cache_setup_df["Duration (s)"].sum() / 60
-    benchmarks_run_time = benchmark_results["Duration (s)"].sum() / 60
+    benchmarks_run_time = bench_df["Duration (s)"].sum() / 60
 
-    summary_content = ["### Time spent outside of benchmarks (excluding build)\n",
-                       cache_setup_df.to_markdown(index=False),
-                       "\n### Time spent in benchmarks\n",
-                       benchmark_results.to_markdown(index=False),
-                       "\n### Summary\n",
-                       f"* **Total time outside benchmarks (mins):** {cache_setup_time:.2f}",
-                       f"* **Total time running benchmarks (mins):** {benchmarks_run_time:.2f}"]
+    summary_content = [
+        "### Time spent outside of benchmarks (excluding build)\n",
+        cache_setup_df.to_markdown(index=False),
+        "\n### Time spent in benchmarks\n",
+        bench_df.to_markdown(index=False),
+        "\n### Summary\n",
+        f"* **Total time outside benchmarks (mins):** {cache_setup_time:.2f}",
+        f"* **Total time running benchmarks (mins):** {benchmarks_run_time:.2f}",
+    ]
 
     final_output = "\n".join(summary_content)
-
-    summary_file_path = os.environ.get('GITHUB_STEP_SUMMARY')
-
-    if summary_file_path:
-        # If running in Github, write to the summary
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
         print("Check the workflow Summary page for a report on the time spent running ASV benchmarks.")
-        with open(summary_file_path, "a") as f:
-            f.write(final_output + "\n")
-    else:
-        print(final_output)
+    write_summary(final_output + "\n")
 
 
 def get_result_json_path(json_path, sym, json_data):
@@ -299,12 +476,22 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--hash",
-        help="Only used for the 'analyze' mode. The 8 character (git rev-parse --short=8 REF) hash of the commit to analyze. Eg --hash=abaaa08b will analyze the benchmarks for that commit.",
-        default=None
+        help="Used for 'analyze' and 'extract-commit' modes. The 8 character (git rev-parse --short=8 REF) hash of the commit.",
+        default=None,
+    )
+    parser.add_argument(
+        "--expected-workers",
+        help="Optional comma-separated list of expected worker names for 'save-artifacts' mode.",
+        default=None,
+    )
+    parser.add_argument(
+        "--require-all-workers",
+        action="store_true",
+        help="In 'save-artifacts' mode, skip writing a commit if any expected worker is missing or empty.",
     )
     parser.add_argument(
         "--mode",
-        help="Mode to run the script in, 'save', 'extract', 'extract-recent' or 'analyze'. Analyze generates a report about the time taken to run benchmarks, to help us to keep the CI at a reasonable speed.",
+        help="Mode to run the script in: 'save', 'save-artifacts', 'extract', 'extract-commit', 'extract-recent' or 'analyze'. Analyze generates a report about the time taken to run benchmarks, to help us to keep the CI at a reasonable speed.",
     )
 
     args = parser.parse_args()
@@ -313,12 +500,26 @@ if __name__ == "__main__":
 
     if args.mode == "save":
         save_asv_results(results_lib, json_path)
+    elif args.mode == "save-artifacts":
+        sys.exit(
+            save_worker_artifacts(
+                results_lib,
+                json_path,
+                parse_expected_workers(args.expected_workers),
+                require_all_workers=args.require_all_workers,
+            )
+        )
     elif args.mode == "extract":
         extract_asv_results(results_lib, json_path)
+    elif args.mode == "extract-commit":
+        assert args.hash, "--hash must be present for the extract-commit mode"
+        extract_commit_result(results_lib, json_path, args.hash)
     elif args.mode == "extract-recent":
         sys.exit(extract_most_recent_result(results_lib, json_path))
     elif args.mode == "analyze":
         assert args.hash, "--hash must be present for the analyze mode"
         analyze_asv_results(results_lib, args.hash)
     else:
-        raise ValueError(f"Invalid mode {args.mode}, must be 'save', 'extract', 'extract-recent' or 'analyze'")
+        raise ValueError(
+            f"Invalid mode {args.mode}, must be 'save', 'save-artifacts', 'extract', 'extract-commit', 'extract-recent' or 'analyze'"
+        )
