@@ -17,6 +17,9 @@ namespace arcticdb::storage::fs_layout {
 
 namespace {
 
+// Directories per shard level. See STORAGE_BACKENDS.md
+constexpr uint32_t NUM_SHARDS = 1000;
+
 // KeyDescriptor is the leading prefix for the file name, and the identifier is the first byte.
 constexpr char KEY_DESCRIPTOR_IDENTIFIER = '%';
 // Separates file name components such as KeyDescriptor, content hash, timestamp, etc
@@ -40,6 +43,7 @@ int hex_value(unsigned char c) noexcept {
     return -1;
 }
 
+// TODO: What's the point of the zero padding?
 std::string shard_name(uint64_t number) { return fmt::format("{:03}", number % NUM_SHARDS); }
 
 uint32_t id_shard(const StreamId& id) {
@@ -136,23 +140,16 @@ std::string decode_field_values(std::string_view value) {
     return decoded;
 }
 
-std::vector<std::string> shard_components(const VariantKey& key) {
-    // TODO: Try to remove this. Only has one caller and does extra allocation. Move any unit tests over to
-    // shard_subpath().
-    std::vector<std::string> components{shard_name(id_shard(variant_key_id(key)))};
-    if (const auto* atom = std::get_if<AtomKey>(&key))
-        components.push_back(shard_name(atom->content_hash()));
-    return components;
-}
-
 std::string key_file_name(const VariantKey& key) {
     return std::visit([](const auto& concrete_key) { return file_name(concrete_key); }, key);
 }
 
 std::filesystem::path shard_subpath(const VariantKey& key) {
     std::filesystem::path subpath{entity::key_type_long_name(variant_key_type(key))};
-    for (const std::string& component : shard_components(key))
-        subpath /= component;
+    subpath /= shard_name(id_shard(variant_key_id(key)));
+    if (const auto* atom = std::get_if<AtomKey>(&key))
+        subpath /= shard_name(atom->content_hash());
+
     return subpath;
 }
 

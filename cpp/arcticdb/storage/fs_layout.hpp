@@ -10,28 +10,19 @@
 
 #include <arcticdb/entity/variant_key.hpp>
 
-#include <cstdint>
 #include <filesystem>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace arcticdb::storage::fs_layout {
 
 using namespace entity;
-
-// Directories per shard level. See STORAGE_BACKENDS.md
-inline constexpr uint32_t NUM_SHARDS = 1000;
 
 // Escapes one key field so that its encoding is a valid path component on every supported filesystem.
 std::string encode_field_value(std::string_view value);
 
 // Inverse of encode_field_value. Anything which is not an escape sequence is copied unchanged.
 std::string decode_field_values(std::string_view value);
-
-// Shard directory names for a key, outermost first.
-std::vector<std::string> shard_components(const VariantKey& key);
 
 // File name for a key, relative to its shard directory.
 std::string key_file_name(const VariantKey& key);
