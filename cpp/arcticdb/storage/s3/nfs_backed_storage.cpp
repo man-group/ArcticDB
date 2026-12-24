@@ -123,6 +123,16 @@ static VariantKey unencode_object_id(const VariantKey& key) {
     );
 }
 
+namespace {
+Aws::Client::ClientConfiguration get_nfs_backed_client_configuration(const proto::nfs_backed_storage::Config& conf) {
+    auto client_configuration = s3::get_s3_config_and_set_env_var(conf);
+    // Not waiting for 100 Continue before sending the body was faster on NFS-backed (VAST) storage with few IO
+    // threads, so it is the default here unless S3Storage.DisableExpectHeader is set explicitly.
+    s3::set_disable_expect_header(client_configuration, true);
+    return client_configuration;
+}
+} // namespace
+
 NfsBackedStorage::NfsBackedStorage(const LibraryPath& library_path, OpenMode mode, const Config& conf) :
     Storage(library_path, mode),
     s3_api_(s3::S3ApiInstance::instance()), // make sure we have an initialized AWS SDK
@@ -136,7 +146,7 @@ NfsBackedStorage::NfsBackedStorage(const LibraryPath& library_path, OpenMode mod
     } else {
         s3_client_ = std::make_unique<s3::S3ClientImpl>(
                 s3::get_aws_credentials(conf),
-                s3::get_s3_config_and_set_env_var(conf),
+                get_nfs_backed_client_configuration(conf),
                 Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
                 false
         );
