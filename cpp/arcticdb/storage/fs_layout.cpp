@@ -159,9 +159,12 @@ std::filesystem::path shard_subpath(const VariantKey& key) {
 std::filesystem::path key_subpath(const VariantKey& key) { return shard_subpath(key) / key_file_name(key); }
 
 VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
+    const size_t prefix_length = sizeof(KeyDescriptor) + 1;
+    util::check(file_name.size() >= prefix_length, "File name {} is not a valid serialized key");
+
     // TODO: This reinterpret cast is scary. It's undefined behavior unless the pointer is aligned, and
     // while in practice, a string's internal buffer is aligned, it still feels wrong.
-    // It's certainly wrong to try to reinterpret cast the sting_view file_name.
+    // It's certainly wrong to try to reinterpret cast the string_view file_name.
     std::string aligned_copy{file_name};
     const auto* descr = reinterpret_cast<const KeyDescriptor*>(aligned_copy.data());
     util::check(
@@ -171,7 +174,6 @@ VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
             KEY_DESCRIPTOR_IDENTIFIER
     );
 
-    const size_t prefix_length = sizeof(KeyDescriptor) + 1;
     std::string_view tokenized_key = file_name.substr(prefix_length);
 
     if (is_ref_key_class(key_type)) {
