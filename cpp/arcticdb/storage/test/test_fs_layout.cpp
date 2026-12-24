@@ -137,6 +137,12 @@ TEST(FsLayoutNames, AtomKeyNameRoundTrips) {
     ASSERT_EQ(std::get<AtomKey>(parsed), std::get<AtomKey>(key));
 }
 
+TEST(FsLayoutNames, InvalidFileNamesThrow) {
+    EXPECT_THROW(fs_layout::key_from_file_name("%a", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
+    EXPECT_THROW(fs_layout::key_from_file_name("bad_lead_byte", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
+    EXPECT_THROW(fs_layout::key_from_file_name("%sTt%not_enough_delimiters_for_atom", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
+}
+
 TEST(FsLayoutNames, RoundTripsAwkwardSymbols) {
     for (const char* symbol :
          {"market/price",
