@@ -654,10 +654,8 @@ void FileBackedStorage::do_write(KeySegmentPair& key_seg) {
         return retry_on_estale([&]() {
             Directory key_type_dir_fd(*posix_, storage_dir_, key_dir, new_dir_mode_);
             TempFile tmp_key_fd(*posix_, key_type_dir_fd);
-            // TODO: Unnecessary copy
-            std::vector<std::uint8_t> buffer(seg.calculate_size());
-            seg.write_to(buffer.data());
-            tmp_key_fd.write_all(buffer);
+            auto [dst, write_size, buffer] = seg.serialize_header();
+            tmp_key_fd.write_all({dst, write_size});
             tmp_key_fd.commit_as(maybe_safe_file_name_for_key.c_str());
             key_type_dir_fd.close();
         });
