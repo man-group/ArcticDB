@@ -56,6 +56,7 @@ from arcticdb.version_store._normalization import (
     NdArrayNormalizer,
     PandasData,
     get_sample_from_non_empty_arr,
+    _accept_array_string,
 )
 from arcticdb.version_store._common import TimeFrame
 from arcticdb.util.test import (
@@ -1211,6 +1212,53 @@ def test_arrays_throw_without_pickling(lmdb_version_store_v1):
 
     with pytest.raises(Exception):
         lib.write(sym, df)
+
+
+def test_accept_array_string_with_numpy_types():
+    """Regression test for https://github.com/man-group/ArcticDB/issues/2800"""
+    assert _accept_array_string("hello") is True
+    assert _accept_array_string(b"hello") is True
+    assert _accept_array_string(np.str_("hello")) is True
+    assert _accept_array_string(np.bytes_(b"hello")) is True
+    assert _accept_array_string(123) is False
+    assert _accept_array_string(12.34) is False
+    assert _accept_array_string([1, 2, 3]) is False
+    assert _accept_array_string({"key": "value"}) is False
+    assert _accept_array_string(None) is False
+
+
+def test_numpy_str_type_normalization(lmdb_version_store, sym):
+    """Regression test for https://github.com/man-group/ArcticDB/issues/2800"""
+    lib = lmdb_version_store
+
+    df = pd.DataFrame({"col": [np.str_("hello"), np.str_("world")]})
+    lib.write(sym, df)
+    result = lib.read(sym).data
+    assert result["col"][0] == "hello"
+    assert result["col"][1] == "world"
+
+
+def test_numpy_bytes_type_normalization(lmdb_version_store, sym):
+    """Test that np.bytes_ types are correctly normalized."""
+    lib = lmdb_version_store
+
+    df = pd.DataFrame({"col": [np.bytes_(b"hello"), np.bytes_(b"world")]})
+    lib.write(sym, df)
+    result = lib.read(sym).data
+    assert result["col"][0] == b"hello"
+    assert result["col"][1] == b"world"
+
+
+@pytest.mark.parametrize("numpy_value, plain", [(np.str_("numpy"), "plain"), (np.bytes_(b"numpy"), b"plain")])
+@pytest.mark.parametrize("numpy_first", [True, False])
+@pytest.mark.parametrize("missing", [[], [None]])
+def test_mixed_numpy_and_plain_strings(lmdb_version_store, sym, numpy_value, plain, numpy_first, missing):
+    """The result must not depend on which kind of string comes first."""
+    lib = lmdb_version_store
+    first, second = (numpy_value, plain) if numpy_first else (plain, numpy_value)
+    values = [first, *missing, second]
+    lib.write(sym, pd.DataFrame({"col": pd.Series(values, dtype=object)}))
+    assert list(lib.read(sym).data["col"]) == values
 
 
 def test_series_zero_name(lmdb_version_store, sym):
