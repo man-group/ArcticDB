@@ -144,11 +144,23 @@ std::string key_file_name(const VariantKey& key) {
     return std::visit([](const auto& concrete_key) { return file_name(concrete_key); }, key);
 }
 
-std::filesystem::path shard_subpath(const VariantKey& key) {
-    std::filesystem::path subpath{entity::key_type_long_name(variant_key_type(key))};
-    subpath /= shard_name(id_shard(variant_key_id(key)));
+std::filesystem::path shard_subpath(const VariantKey& key) { return shard_to_subpath(to_shard_id(key)); }
+
+ShardId to_shard_id(const entity::VariantKey& key) {
+    ShardId shard_id = {
+            variant_key_type(key), static_cast<std::uint16_t>(fs_layout::id_shard(variant_key_id(key)) % NUM_SHARDS), {}
+    };
     if (const auto* atom = std::get_if<AtomKey>(&key))
-        subpath /= shard_name(atom->content_hash());
+        shard_id.content_shard = atom->content_hash() % NUM_SHARDS;
+
+    return shard_id;
+}
+
+std::filesystem::path shard_to_subpath(const ShardId& shard) {
+    std::filesystem::path subpath{entity::key_type_long_name(shard.key_type)};
+    subpath /= shard_name(shard.stream_shard);
+    if (shard.content_shard.has_value())
+        subpath /= shard_name(*shard.content_shard);
 
     return subpath;
 }
