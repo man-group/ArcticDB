@@ -1237,12 +1237,6 @@ def test_numpy_str_type_normalization(lmdb_version_store, sym):
     assert result["col"][0] == "hello"
     assert result["col"][1] == "world"
 
-    df_mixed = pd.DataFrame({"col": [np.str_("numpy_str"), "regular_str"]})
-    lib.write(sym + "_mixed", df_mixed)
-    result_mixed = lib.read(sym + "_mixed").data
-    assert result_mixed["col"][0] == "numpy_str"
-    assert result_mixed["col"][1] == "regular_str"
-
 
 def test_numpy_bytes_type_normalization(lmdb_version_store, sym):
     """Test that np.bytes_ types are correctly normalized."""
@@ -1253,6 +1247,18 @@ def test_numpy_bytes_type_normalization(lmdb_version_store, sym):
     result = lib.read(sym).data
     assert result["col"][0] == b"hello"
     assert result["col"][1] == b"world"
+
+
+@pytest.mark.parametrize("numpy_value, plain", [(np.str_("numpy"), "plain"), (np.bytes_(b"numpy"), b"plain")])
+@pytest.mark.parametrize("numpy_first", [True, False])
+@pytest.mark.parametrize("missing", [[], [None]])
+def test_mixed_numpy_and_plain_strings(lmdb_version_store, sym, numpy_value, plain, numpy_first, missing):
+    """The result must not depend on which kind of string comes first."""
+    lib = lmdb_version_store
+    first, second = (numpy_value, plain) if numpy_first else (plain, numpy_value)
+    values = [first, *missing, second]
+    lib.write(sym, pd.DataFrame({"col": pd.Series(values, dtype=object)}))
+    assert list(lib.read(sym).data["col"]) == values
 
 
 def test_series_zero_name(lmdb_version_store, sym):

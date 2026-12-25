@@ -199,14 +199,7 @@ def coerce_string_column_to_fixed_length_array(arr, to_type, string_max_len):
 def _normalize_numpy_string_scalars(arr):
     """Convert np.str_/np.bytes_ scalars to plain str/bytes for the C++ writer."""
     return np.array(
-        [
-            str(x)
-            if type(x) is np.str_
-            else bytes(x)
-            if type(x) is np.bytes_
-            else x
-            for x in arr
-        ],
+        [str(x) if type(x) is np.str_ else bytes(x) if type(x) is np.bytes_ else x for x in arr],
         dtype=object,
     )
 
@@ -415,8 +408,8 @@ def _to_primitive(
         return arr.astype(DTN64_DTYPE)
     elif _accept_array_string(sample):
         if dynamic_strings:
-            # C++ uses PyUnicode_CheckExact / PyBytes_CheckExact; coerce NumPy scalars.
-            if type(sample) in (np.str_, np.bytes_):
+            # The C++ writer only takes exact str and bytes. The sample is just the first value, so check them all.
+            if not {np.str_, np.bytes_}.isdisjoint(map(type, arr)):
                 return _normalize_numpy_string_scalars(arr)
             return arr
         else:
