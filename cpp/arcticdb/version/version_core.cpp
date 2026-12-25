@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
+#include <arcticdb/arrow/arrow_schema_utils.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/column_reslicer.hpp>
@@ -36,12 +38,16 @@
 #include <arcticdb/pipeline/index_utils.hpp>
 #include <arcticdb/version/schema_checks.hpp>
 #include <arcticdb/version/version_utils.hpp>
-#include <arcticdb/entity/merge_descriptors.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 #include <arcticdb/util/format_date.hpp>
+#include <arcticdb/processing/clause_merge_update.hpp>
+#include <functional>
 #include <iterator>
+#include <optional>
 #include <aws/core/utils/stream/ResponseStream.h>
+#include <arcticdb/util/bitset.hpp>
 
 namespace arcticdb::version_store {
 
@@ -52,35 +58,6 @@ namespace arcticdb::version_store {
 }
 
 namespace ranges = std::ranges;
-
-static void modify_descriptor(
-        const std::shared_ptr<pipelines::PipelineContext>& pipeline_context, const ReadOptions& read_options
-) {
-
-    if (opt_false(read_options.force_strings_to_object()) || opt_false(read_options.force_strings_to_fixed()))
-        pipeline_context->orig_desc_ = pipeline_context->desc_;
-
-    auto& desc = *pipeline_context->desc_;
-    if (opt_false(read_options.force_strings_to_object())) {
-        auto& fields = desc.fields();
-        for (Field& field_desc : fields) {
-            if (field_desc.type().data_type() == DataType::ASCII_FIXED64)
-                set_data_type(DataType::ASCII_DYNAMIC64, field_desc.mutable_type());
-
-            if (field_desc.type().data_type() == DataType::UTF_FIXED64)
-                set_data_type(DataType::UTF_DYNAMIC64, field_desc.mutable_type());
-        }
-    } else if (opt_false(read_options.force_strings_to_fixed())) {
-        auto& fields = desc.fields();
-        for (Field& field_desc : fields) {
-            if (field_desc.type().data_type() == DataType::ASCII_DYNAMIC64)
-                set_data_type(DataType::ASCII_FIXED64, field_desc.mutable_type());
-
-            if (field_desc.type().data_type() == DataType::UTF_DYNAMIC64)
-                set_data_type(DataType::UTF_FIXED64, field_desc.mutable_type());
-        }
-    }
-}
 
 std::tuple<IndexPartialKey, SlicingPolicy> get_partial_key_and_slicing_policy(
         const std::shared_ptr<Store>& store, const WriteOptions& options, const InputFrame& frame, VersionId version_id,
@@ -117,7 +94,12 @@ folly::Future<entity::AtomKey> async_write_dataframe_impl(
     return write_frame(std::move(partial_key), frame, slicing_policy, store, de_dup_map, sparsify_floats);
 }
 
-void sorted_data_check_append(const InputFrame& frame, const TimeseriesDescriptor& existing_tsd) {
+static void sorted_data_check_append(const InputFrame& frame, const TimeseriesDescriptor& existing_tsd) {
+    if (frame.empty()) {
+        // Nothing to be out of order, and the index it was normalized with is not the one it was given, so neither
+        // side's sortedness has anything to say about it.
+        return;
+    }
     if (!index_is_not_timeseries_or_is_sorted_ascending(frame)) {
         sorting::raise<ErrorCode::E_UNSORTED_DATA>(
                 "When calling append with validate_index enabled, input data must be sorted"
@@ -130,23 +112,12 @@ void sorted_data_check_append(const InputFrame& frame, const TimeseriesDescripto
     );
 }
 
-void check_index_match(const Index& index, const IndexDescriptorImpl& desc) {
-    if (std::holds_alternative<TimeseriesIndex>(index))
-        util::check(
-                desc.type() == IndexDescriptor::Type::TIMESTAMP || desc.type() == IndexDescriptor::Type::EMPTY,
-                "Index mismatch, cannot update a non-timeseries-indexed frame with a timeseries"
-        );
-    else
-        util::check(
-                desc.type() == IndexDescriptorImpl::Type::ROWCOUNT,
-                "Index mismatch, cannot update a timeseries with a non-timeseries-indexed frame"
-        );
-}
-
-void check_update_data_is_sorted(const InputFrame& frame, const index::IndexSegmentReader& index_segment_reader) {
+static void check_update_data_is_sorted_timeseries(
+        const InputFrame& frame, const index::IndexSegmentReader& index_segment_reader
+) {
     bool is_time_series = std::holds_alternative<stream::TimeseriesIndex>(frame.index);
-    sorting::check<ErrorCode::E_UNSORTED_DATA>(
-            is_time_series, "When calling update, the input data must be a time series."
+    schema::check<ErrorCode::E_INCOMPATIBLE_INDEX>(
+            is_time_series, "When calling update, the input data must have a time series index."
     );
     bool input_data_is_sorted =
             frame.desc().sorted() == SortedValue::ASCENDING || frame.desc().sorted() == SortedValue::UNKNOWN;
@@ -155,6 +126,10 @@ void check_update_data_is_sorted(const InputFrame& frame, const index::IndexSegm
     sorting::check<ErrorCode::E_UNSORTED_DATA>(
             input_data_is_sorted, "When calling update, the input data must be sorted."
     );
+    schema::check<ErrorCode::E_INCOMPATIBLE_INDEX>(
+            index::is_timeseries_or_empty_index(index_segment_reader.tsd().index()),
+            "When calling update, the existing data must have a time series index."
+    );
     bool existing_data_is_sorted = index_segment_reader.sorted() == SortedValue::ASCENDING ||
                                    index_segment_reader.sorted() == SortedValue::UNKNOWN;
     sorting::check<ErrorCode::E_UNSORTED_DATA>(
@@ -162,15 +137,18 @@ void check_update_data_is_sorted(const InputFrame& frame, const index::IndexSegm
     );
 }
 
-static void check_can_append(
-        const InputFrame& frame, const TimeseriesDescriptor& existing_tsd,
+static void set_frame_offset_and_bucketize_dynamic(InputFrame& frame, const TimeseriesDescriptor& existing_tsd) {
+    frame.set_offset(static_cast<ssize_t>(existing_tsd.total_rows()));
+    frame.set_bucketize_dynamic(existing_tsd.column_groups());
+}
+
+// Performs checks and returs the TimeseriesDescriptor as a result of an append
+static TimeseriesDescriptor prepare_append(
+        InputFrame& frame, const TimeseriesDescriptor& existing_tsd,
         const std::optional<IndexValue>& last_existing_index_value, const WriteOptions& write_options,
-        bool validate_index, bool empty_types
+        bool validate_index
 ) {
-    const bool is_pickled = existing_tsd.proto().normalization().input_type_case() ==
-                            arcticdb::proto::descriptors::NormalizationMetadata::InputTypeCase::kMsgPackFrame;
-    util::check_rte(!is_pickled, "Cannot append to pickled data");
-    fix_descriptor_mismatch_or_throw(APPEND, write_options.dynamic_schema, existing_tsd, frame, empty_types);
+    auto combined = combine_existing_tsd_with_frame(APPEND, write_options.dynamic_schema, existing_tsd, frame);
     if (validate_index) {
         sorted_data_check_append(frame, existing_tsd);
     }
@@ -198,30 +176,29 @@ static void check_can_append(
                 // Do whatever, but you can't range search it
             }
     );
+    set_frame_offset_and_bucketize_dynamic(frame, existing_tsd);
+    return tsd_from_schema(std::move(combined), frame.num_rows + frame.offset, frame);
 }
 
-// A frame being appended starts at the end of the existing data, and inherits its column bucketing
-static void set_frame_offset_and_bucketize_dynamic(InputFrame& frame, const TimeseriesDescriptor& existing_tsd) {
-    frame.set_offset(static_cast<ssize_t>(existing_tsd.total_rows()));
-    frame.set_bucketize_dynamic(existing_tsd.column_groups());
-}
-
-static void check_can_update(
-        const InputFrame& frame, const index::IndexSegmentReader& index_segment_reader, bool dynamic_schema,
-        bool empty_types
+// Performs checks and returns the TimeseriesDescriptor as a result of an update. Combining the schemas is also the
+// compatibility check, so it happens here, before any data keys are written; doing it the other way round would
+// orphan data keys when the schemas turn out not to combine.
+static TimeseriesDescriptor prepare_update(
+        InputFrame& frame, const index::IndexSegmentReader& index_segment_reader, bool dynamic_schema
 ) {
-    util::check_rte(!index_segment_reader.is_pickled(), "Cannot update to pickled data");
-    check_index_match(frame.index, index_segment_reader.tsd().index());
-    const auto index_desc = index_segment_reader.tsd().index();
-    util::check(index::is_timeseries_index(index_desc), "Update not supported for non-timeseries indexes");
-    check_update_data_is_sorted(frame, index_segment_reader);
+    check_update_data_is_sorted_timeseries(frame, index_segment_reader);
     (void)check_and_mark_slices(index_segment_reader, false, std::nullopt);
-    fix_descriptor_mismatch_or_throw(UPDATE, dynamic_schema, index_segment_reader.tsd(), frame, empty_types);
+    auto combined = combine_existing_tsd_with_frame(UPDATE, dynamic_schema, index_segment_reader.tsd(), frame);
+    frame.set_bucketize_dynamic(index_segment_reader.bucketize_dynamic());
+    // Unlike an append, the row count is only known once the new segments have been intersected with the existing
+    // ones, so the descriptor carries a placeholder that async_update_impl overwrites with set_total_rows.
+    constexpr size_t placeholder_total_rows = 1;
+    return tsd_from_schema(std::move(combined), placeholder_total_rows, frame);
 }
 
 folly::Future<AtomKey> async_append_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const std::shared_ptr<InputFrame>& frame,
-        const WriteOptions& options, bool validate_index, bool empty_types
+        const WriteOptions& options, bool validate_index
 ) {
     util::check(
             update_info.previous_index_key_.has_value(), "Cannot append as there is no previous index key to append to"
@@ -231,21 +208,15 @@ folly::Future<AtomKey> async_append_impl(
     );
     return index::async_get_index_reader(*(update_info.previous_index_key_), store)
             // This future will complete on the IO executor
-            .thenValueInline([store, update_info, frame, options, validate_index, empty_types](
+            .thenValueInline([store, update_info, frame, options, validate_index](
                                      index::IndexSegmentReader&& index_segment_reader
                              ) {
                 const std::optional<IndexValue> last_existing_index_value =
                         index_segment_reader.tsd().total_rows() == 0 ? std::optional<IndexValue>()
                                                                      : index_segment_reader.last()->key().end_index();
-                check_can_append(
-                        *frame,
-                        index_segment_reader.tsd(),
-                        last_existing_index_value,
-                        options,
-                        validate_index,
-                        empty_types
+                auto merged_tsd = prepare_append(
+                        *frame, index_segment_reader.tsd(), last_existing_index_value, options, validate_index
                 );
-                set_frame_offset_and_bucketize_dynamic(*frame, index_segment_reader.tsd());
                 auto slicing_arg = get_slicing_policy(options, *frame);
                 return append_frame(
                         IndexPartialKey{frame->desc().id(), update_info.next_version_id_},
@@ -253,12 +224,38 @@ folly::Future<AtomKey> async_append_impl(
                         slicing_arg,
                         index_segment_reader,
                         store,
-                        options.dynamic_schema
+                        std::move(merged_tsd)
                 );
             });
 }
 
+FrameSchema select_columns(FrameSchema&& schema, const std::unordered_set<std::string_view>& columns) {
+    const auto& fields = schema.stream_descriptor().fields();
+    auto fields_to_use = std::make_shared<FieldCollection>(fields.size(), fields.buffer().bytes());
+    for (const Field& field : fields) {
+        if (columns.contains(field.name())) {
+            fields_to_use->add(field.ref());
+        }
+    }
+    schema.mutable_stream_descriptor().set_fields(std::move(fields_to_use));
+    return schema;
+}
+
 namespace {
+/// Like folly::collect, but completes only once every future has completed, rethrowing the first exception. Use when
+/// the tasks read memory owned by the caller (e.g. a Python source), which may be freed as soon as an exception
+/// propagates.
+template<typename T>
+folly::SemiFuture<std::vector<T>> collect_all_then_rethrow(std::vector<folly::Future<T>>&& futures) {
+    return folly::collectAll(std::move(futures)).deferValue([](std::vector<folly::Try<T>>&& tries) {
+        auto values = util::reserve_vector<T>(tries.size());
+        for (auto& t : tries) {
+            values.emplace_back(std::move(t).value());
+        }
+        return values;
+    });
+}
+
 bool is_before(const IndexRange& a, const IndexRange& b) { return a.start_ < b.start_; }
 
 bool is_after(const IndexRange& a, const IndexRange& b) { return a.end_ > b.end_; }
@@ -302,14 +299,14 @@ using IntersectingSegments = std::tuple<std::vector<SliceAndKey>, std::vector<Sl
     return collectAll(
                    collectAll(maybe_intersect_before_fut)
                            .via(&async::io_executor())
-                           .thenValueInline([store](auto&& maybe_intersect_before) {
+                           .thenValueInline([store](std::vector<folly::Try<SliceAndKey>>&& maybe_intersect_before) {
                                return rollback_slices_on_quota_exceeded(
                                        std::move(maybe_intersect_before), std::static_pointer_cast<StreamSink>(store)
                                );
                            }),
                    collectAll(maybe_intersect_after_fut)
                            .via(&async::io_executor())
-                           .thenValueInline([store](auto&& maybe_intersect_after) {
+                           .thenValueInline([store](std::vector<folly::Try<SliceAndKey>>&& maybe_intersect_after) {
                                return rollback_slices_on_quota_exceeded(
                                        std::move(maybe_intersect_after), std::static_pointer_cast<StreamSink>(store)
                                );
@@ -383,38 +380,68 @@ bool is_fake_index_name(const arcticc::pb2::descriptors_pb2::NormalizationMetada
     return is_fake_datetime_index_name || is_fake_mutliindex_name;
 }
 
+/// A slice emitted by the merge update clause, paired with its position in the group of output row slices that
+/// replaced one consumed target row range. Both items are needed in order to sort the slices and keys.
+struct SliceAndMergeInfo {
+    SliceAndKey slice_and_key;
+    MergeUpdateRowSlicingInfoComponent info;
+};
+
 std::vector<SliceAndKey> merge_slices_and_keys(
-        std::vector<SliceAndKey>&& old_slices, std::vector<SliceAndKey>&& new_slices,
-        ankerl::unordered_dense::map<RowRange, size_t>&& inserted_rows_per_row_range
+        std::vector<SliceAndKey>&& old_slices, std::vector<SliceAndMergeInfo>&& new_slices
 ) {
-    ranges::sort(new_slices);
+    // Every slice carries its own position within its group. (col_range, row_range, segment_index_) is a total
+    // order over new_slices. Sorting on the FrameSlice alone would not be enough because a group's slices deliberately
+    // share one row_range while holding different AtomKeys, so ties would be broken arbitrarily and the row ranges
+    // assigned below would land on the wrong keys.
+    ranges::sort(new_slices, [](const SliceAndMergeInfo& left, const SliceAndMergeInfo& right) {
+        const FrameSlice& l = left.slice_and_key.slice();
+        const FrameSlice& r = right.slice_and_key.slice();
+        return std::tie(l.col_range.first, l.row_range.first, left.info.segment_index_) <
+               std::tie(r.col_range.first, r.row_range.first, right.info.segment_index_);
+    });
     std::vector<SliceAndKey> merged_ranges_and_keys;
     auto new_slice_and_key_it = new_slices.begin();
     auto old_slice_and_key_it = old_slices.begin();
     while (old_slice_and_key_it != old_slices.end()) {
         size_t total_inserted_rows{};
-        ColRange current_col_range = old_slice_and_key_it->slice().col_range;
-        while (old_slice_and_key_it != old_slices.end() && current_col_range == old_slice_and_key_it->slice().col_range
-        ) {
-            if (new_slice_and_key_it == new_slices.end() ||
-                old_slice_and_key_it->slice() < new_slice_and_key_it->slice()) {
+        const ColRange current_col_range = old_slice_and_key_it->slice().col_range;
+        const auto old_column_slice_exhausted = [&] {
+            return old_slice_and_key_it == old_slices.end() ||
+                   old_slice_and_key_it->slice().col_range != current_col_range;
+        };
+        const auto new_column_slice_exhausted = [&] {
+            return new_slice_and_key_it == new_slices.end() ||
+                   new_slice_and_key_it->slice_and_key.slice().col_range != current_col_range;
+        };
+        while (!old_column_slice_exhausted() || !new_column_slice_exhausted()) {
+            if (new_column_slice_exhausted() ||
+                (!old_column_slice_exhausted() &&
+                 old_slice_and_key_it->slice() < new_slice_and_key_it->slice_and_key.slice())) {
                 old_slice_and_key_it->slice().row_range.first += total_inserted_rows;
                 old_slice_and_key_it->slice().row_range.second += total_inserted_rows;
                 merged_ranges_and_keys.emplace_back(std::move(*old_slice_and_key_it));
                 ++old_slice_and_key_it;
-            } else {
-                const RowRange new_row_range = new_slice_and_key_it->slice().row_range;
-                const size_t inserted_rows = inserted_rows_per_row_range.at(new_row_range);
-                new_slice_and_key_it->slice().row_range.first += total_inserted_rows;
-                new_slice_and_key_it->slice().row_range.second += total_inserted_rows + inserted_rows;
-                total_inserted_rows += inserted_rows;
-                merged_ranges_and_keys.emplace_back(std::move(*new_slice_and_key_it));
+                continue;
+            }
+            const RowRange consumed = new_slice_and_key_it->slice_and_key.slice().row_range;
+            // Read the group size before the loop: the body advances new_slice_and_key_it, so re-reading it from
+            // the iterator would take the bound from the next group, or dereference end() on the last group.
+            const size_t group_size = static_cast<size_t>(new_slice_and_key_it->info.num_segments_);
+            const size_t group_start = consumed.first + total_inserted_rows;
+            size_t offset_in_group{};
+            for (size_t position = 0; position < group_size; ++position) {
+                const size_t num_rows = new_slice_and_key_it->info.num_rows_;
+                new_slice_and_key_it->slice_and_key.slice().row_range =
+                        RowRange{group_start + offset_in_group, group_start + offset_in_group + num_rows};
+                offset_in_group += num_rows;
+                merged_ranges_and_keys.emplace_back(std::move(new_slice_and_key_it->slice_and_key));
                 ++new_slice_and_key_it;
-                while (old_slice_and_key_it != old_slices.end() &&
-                       old_slice_and_key_it->slice().col_range == current_col_range &&
-                       old_slice_and_key_it->slice().row_range.first < new_row_range.second) {
-                    ++old_slice_and_key_it;
-                }
+            }
+            const size_t num_new_rows = offset_in_group - consumed.diff();
+            total_inserted_rows += num_new_rows;
+            while (!old_column_slice_exhausted() && old_slice_and_key_it->slice().row_range.first < consumed.second) {
+                ++old_slice_and_key_it;
             }
         }
     }
@@ -426,6 +453,546 @@ std::vector<SliceAndKey> merge_slices_and_keys(
     );
     return merged_ranges_and_keys;
 }
+
+util::BitSet source_rows_to_insert_for_row_range_merge_update(const ComponentManager& component_manager) {
+    std::optional<util::BitSet> rows_to_insert;
+    component_manager.process_entities([&](const MergeUpdateNotMatchedSourceRowsComponent& unmatched_source_rows) {
+        if (rows_to_insert) {
+            rows_to_insert->bit_and(*unmatched_source_rows.unmatched_source_rows);
+        } else {
+            rows_to_insert = *unmatched_source_rows.unmatched_source_rows;
+        }
+    });
+    return std::move(rows_to_insert).value_or(util::BitSet{});
+}
+
+std::vector<StreamDescriptor> split_rowrange_descriptor(
+        const StreamDescriptor& descriptor, const size_t column_slice_size
+) {
+    auto descriptors = util::reserve_vector<StreamDescriptor>(
+            (descriptor.field_count() + column_slice_size - 1) / column_slice_size
+    );
+    for (size_t field_index = 0; field_index < descriptor.field_count(); ++field_index) {
+        if (field_index % column_slice_size == 0) {
+            descriptors.emplace_back();
+            descriptors.back().set_index(descriptor.index());
+            descriptors.back().set_id(descriptor.id());
+        }
+        descriptors.back().add_field(descriptor.field(field_index));
+    }
+    return descriptors;
+}
+
+/// Used only by merge update for row-range (integer) indexed targets, where the unmatched source rows are
+/// appended after the last target row.
+struct MergeUpdateSliceInfo {
+    /// The window of source rows this output segment scans. Note, not all source rows within this range will be
+    /// inserted, only those set in the bitset of unmatched source rows.
+    RowRange candidate_source_rows{};
+    /// The row range in the final result inserted rows from source will be placed
+    RowRange output_row_range{};
+    /// Column slice inside the row slice
+    size_t col_slice_index{};
+};
+
+std::vector<MergeUpdateSliceInfo> plan_inserted_segments_for_row_range_merge_update(
+        const util::BitSet& source_rows_to_insert, const ReslicingInfo& reslicing_info, size_t last_row_in_target,
+        size_t num_column_slices
+) {
+    auto insert_plans = util::reserve_vector<MergeUpdateSliceInfo>(num_column_slices * reslicing_info.num_segments());
+    auto set_insert_info_for_col_slices = [&] {
+        MergeUpdateSliceInfo current_row_slice = insert_plans.back();
+        for (size_t col_slice_index = 1; col_slice_index < num_column_slices; ++col_slice_index) {
+            current_row_slice.col_slice_index = col_slice_index;
+            insert_plans.push_back(current_row_slice);
+        }
+    };
+    size_t row_slice_index = 0;
+    insert_plans.emplace_back();
+    insert_plans.back().output_row_range = RowRange{last_row_in_target, last_row_in_target};
+    iterate_over_set_positions(source_rows_to_insert, [&](const size_t source_row) {
+        if (insert_plans.back().output_row_range.diff() >= reslicing_info.rows_in_slice(row_slice_index)) {
+            insert_plans.back().candidate_source_rows.second = source_row;
+            set_insert_info_for_col_slices();
+            const size_t next_output_row_begin = insert_plans.back().output_row_range.second;
+            insert_plans.emplace_back();
+            insert_plans.back().candidate_source_rows.first = source_row;
+            insert_plans.back().output_row_range = RowRange{next_output_row_begin, next_output_row_begin};
+            ++row_slice_index;
+        }
+        ++insert_plans.back().output_row_range.second;
+    });
+    insert_plans.back().candidate_source_rows.second = source_rows_to_insert.size();
+    set_insert_info_for_col_slices();
+    return insert_plans;
+}
+
+template<util::scalar_type_descriptor_tag TDT>
+void write_sparse_column_for_merge_update_row_range_insert(
+        const SegmentInMemory& source, const size_t source_column_pos, const util::BitMagic& source_rows_to_insert,
+        const MergeUpdateSliceInfo& insert_info, const size_t new_column_pos, const size_t new_column_size,
+        SegmentInMemory& new_segment
+) {
+    const Column& source_column = source.column(source_column_pos);
+    ColumnData source_column_data = source_column.data();
+    const util::BitMagic& source_sparse_map = *source_column_data.bit_vector();
+    // Source rows are appended in order to the target. In case the number of source rows to
+    // insert is larger than the segment size we create multiple segments and each segment is
+    // assigned a range of source rows. This creates a mask for the source rows to insert whose
+    // bits are set only if they belong to the segment being written.
+    const util::BitMagic source_rows_to_insert_in_output_slice(
+            source_rows_to_insert,
+            static_cast<util::BitSetSizeType>(insert_info.candidate_source_rows.first),
+            static_cast<util::BitSetSizeType>(insert_info.candidate_source_rows.second - 1)
+    );
+    const util::BitMagic source_rows_with_value_in_output_slice =
+            source_rows_to_insert_in_output_slice & source_sparse_map;
+    const auto dense_value_count = source_rows_with_value_in_output_slice.count();
+    new_segment.columns()[new_column_pos] = std::make_shared<Column>(
+            TDT::type_descriptor(), dense_value_count, AllocationType::PRESIZED, Sparsity::PERMITTED
+    );
+    Column& new_column = *new_segment.columns()[new_column_pos];
+    if (dense_value_count != new_column_size) {
+        util::BitSet new_column_sparse_map;
+        // Bit i is set if the i-th source row inserted in this segment has a value.
+        // compress requires the source bitmap to be a subset of the index bitmap.
+        bm::rank_compressor<util::BitSet>().compress(
+                new_column_sparse_map, source_rows_to_insert_in_output_slice, source_rows_with_value_in_output_slice
+        );
+        new_column_sparse_map.resize(new_column_size);
+        new_column.set_sparse_map(std::move(new_column_sparse_map));
+    }
+    ColumnData new_column_data = new_column.data();
+    auto sparse_data_it = new_column_data.begin<TDT, IteratorType::REGULAR, IteratorDensity::SPARSE>();
+    // The source rows are visited in order, so the values are read with a sparse iterator to
+    // avoid a rank query per row. It starts at the first existing value at or after the first
+    // candidate row.
+    const auto source_end = source_column_data.cend<TDT, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
+    auto source_it = source_end;
+    const auto first_candidate_row = static_cast<util::BitSetSizeType>(insert_info.candidate_source_rows.first);
+    util::BitSetSizeType first_row_with_value = 0;
+    if (source_sparse_map.find(first_candidate_row, first_row_with_value)) {
+        // The bit at first_row_with_value is set and counted, hence the -1
+        const size_t dense_idx = source_sparse_map.count_range(0, first_row_with_value) - 1;
+        source_it = source_column_data.sparse_iterator_at<TDT>(dense_idx, static_cast<ssize_t>(first_row_with_value));
+    }
+    iterate_over_set_positions(source_rows_with_value_in_output_slice, [&](size_t source_row) {
+        // Rows that are not inserted are not read, so the iterator can be several
+        // values behind source_row
+        while (static_cast<size_t>(source_it->idx()) < source_row) {
+            ++source_it;
+        }
+        const auto value = source_it->value();
+        *sparse_data_it = value;
+        if constexpr (is_sequence_type(TDT::data_type())) {
+            if (is_a_string(value)) {
+                const StringPool& source_pool = source.const_string_pool();
+                StringPool& new_pool = new_segment.string_pool();
+                *sparse_data_it = new_pool.get(source_pool.get_const_view(value)).offset();
+            }
+        }
+        ++sparse_data_it;
+    });
+}
+
+/// @param source The source of the merge update converted to a segment by WriteToSegmentTask.
+SegmentInMemory create_segment_for_merge_update_row_range_insert(
+        const StreamDescriptor& col_slice_descriptor, const MergeUpdateSliceInfo& insert_info, size_t columns_per_slice,
+        const SegmentInMemory& source, const util::BitSet& source_rows_to_insert
+) {
+    const size_t rows_to_insert = insert_info.output_row_range.diff();
+    // Columns are allocated one by one below, each for the exact number of values it holds
+    SegmentInMemory new_segment(col_slice_descriptor, 0, AllocationType::DYNAMIC, Sparsity::PERMITTED);
+    const StreamDescriptor& slice_descriptor = new_segment.descriptor();
+    const size_t first_col_idx = insert_info.col_slice_index * columns_per_slice;
+    for (size_t column_in_segment = 0; column_in_segment < slice_descriptor.field_count(); ++column_in_segment) {
+        std::optional<ScopedGILLock> gil_lock;
+        const Field& field = slice_descriptor.field(column_in_segment);
+        const size_t source_field_pos = first_col_idx + column_in_segment;
+        details::visit_scalar(field.type(), [&]<util::type_descriptor_tag TDT>(TDT) {
+            const Column& source_column = source.column(source_field_pos);
+            ColumnData source_column_data = source_column.data();
+            if (source_column.is_sparse()) {
+                write_sparse_column_for_merge_update_row_range_insert<TDT>(
+                        source,
+                        source_field_pos,
+                        source_rows_to_insert,
+                        insert_info,
+                        column_in_segment,
+                        rows_to_insert,
+                        new_segment
+                );
+            } else {
+                auto source_data = random_accessor<TDT>(&source_column_data);
+                new_segment.columns()[column_in_segment] = std::make_shared<Column>(
+                        field.type(), rows_to_insert, AllocationType::PRESIZED, Sparsity::NOT_PERMITTED
+                );
+                Column& new_column = *new_segment.columns()[column_in_segment];
+                ColumnData col_data = new_column.data();
+                auto data_it = col_data.begin<TDT>();
+                iterate_over_set_positions(
+                        source_rows_to_insert,
+                        insert_info.candidate_source_rows.first,
+                        insert_info.candidate_source_rows.second,
+                        [&](size_t source_row) {
+                            const auto value = source_data.at(source_row);
+                            if constexpr (is_sequence_type(TDT::data_type())) {
+                                if (is_a_string(value)) {
+                                    const StringPool& source_pool = source.const_string_pool();
+                                    StringPool& new_pool = new_segment.string_pool();
+                                    *data_it = new_pool.get(source_pool.get_const_view(value)).offset();
+                                } else {
+                                    *data_it = value;
+                                }
+                            } else {
+                                *data_it = value;
+                            }
+                            ++data_it;
+                        }
+                );
+            }
+        });
+    }
+    new_segment.set_row_data(static_cast<ssize_t>(rows_to_insert) - 1);
+    return new_segment;
+}
+
+folly::SemiFuture<std::vector<SliceAndKey>> write_inserted_row_range_data(
+        const SegmentInMemory& source, const ComponentManager& component_manager,
+        const StreamDescriptor& target_descriptor, const WriteOptions& write_opts,
+        const IndexPartialKey& target_index_partial_key, size_t last_row_in_target, Store& store,
+        std::shared_ptr<DeDupMap> de_dup_map
+) {
+    util::BitSet source_rows_to_insert = source_rows_to_insert_for_row_range_merge_update(component_manager);
+    const size_t num_rows_to_insert = source_rows_to_insert.count();
+    if (num_rows_to_insert == 0) {
+        return folly::makeFuture<std::vector<SliceAndKey>>(std::vector<SliceAndKey>{});
+    }
+    const auto source_rows_to_insert_ptr = std::make_shared<const util::BitSet>(std::move(source_rows_to_insert));
+    const ReslicingInfo reslicing_info{num_rows_to_insert, max_rows_per_segment(write_opts.segment_row_size)};
+    auto column_slice_descriptors = std::make_shared<const std::vector<StreamDescriptor>>(
+            split_rowrange_descriptor(target_descriptor, write_opts.column_group_size)
+    );
+    auto insert_infos = plan_inserted_segments_for_row_range_merge_update(
+            *source_rows_to_insert_ptr, reslicing_info, last_row_in_target, column_slice_descriptors->size()
+    );
+
+    auto write_futures = folly::window(
+            std::move(insert_infos),
+            [source,
+             source_rows_to_insert = source_rows_to_insert_ptr,
+             column_slice_descriptors,
+             de_dup_map = std::move(de_dup_map),
+             target_index_partial_key,
+             columns_per_slice = write_opts.column_group_size,
+             store = &store](MergeUpdateSliceInfo insert_info) {
+                return store->async_write(
+                        folly::via(
+                                &async::cpu_executor(),
+                                [source,
+                                 source_rows_to_insert,
+                                 column_slice_descriptors,
+                                 target_index_partial_key,
+                                 columns_per_slice,
+                                 insert_info]() mutable -> std::tuple<PartialKey, SegmentInMemory, FrameSlice> {
+                                    const StreamDescriptor& slice_descriptor =
+                                            (*column_slice_descriptors)[insert_info.col_slice_index];
+                                    const size_t first_col_idx = insert_info.col_slice_index * columns_per_slice;
+                                    return {PartialKey{
+                                                    .key_type = KeyType::TABLE_DATA,
+                                                    .version_id = target_index_partial_key.version_id,
+                                                    .stream_id = target_index_partial_key.id,
+                                                    .start_index =
+                                                            static_cast<timestamp>(insert_info.output_row_range.first),
+                                                    .end_index =
+                                                            static_cast<timestamp>(insert_info.output_row_range.second)
+                                            },
+                                            create_segment_for_merge_update_row_range_insert(
+                                                    slice_descriptor,
+                                                    insert_info,
+                                                    columns_per_slice,
+                                                    source,
+                                                    *source_rows_to_insert
+                                            ),
+                                            FrameSlice(
+                                                    ColRange{
+                                                            first_col_idx,
+                                                            first_col_idx + slice_descriptor.field_count()
+                                                    },
+                                                    insert_info.output_row_range
+                                            )};
+                                }
+                        ),
+                        de_dup_map
+                );
+            },
+            write_window_size()
+    );
+    return collect_all_then_rethrow(std::move(write_futures));
+}
+
+std::vector<RangesAndKey> generate_ranges_and_keys(PipelineContext& pipeline_context) {
+    std::vector<RangesAndKey> res;
+    res.reserve(pipeline_context.slice_and_keys_.size());
+    bool is_incomplete{false};
+    for (auto it = pipeline_context.begin(); it != pipeline_context.end(); it++) {
+        if (it == pipeline_context.incompletes_begin()) {
+            is_incomplete = true;
+        }
+        auto& sk = it->slice_and_key();
+        // Take a copy here as things like defrag need the keys in pipeline_context->slice_and_keys_ that aren't being
+        // modified at the end
+        auto key = sk.key();
+        res.emplace_back(sk.slice(), std::move(key), is_incomplete);
+    }
+    return res;
+}
+
+StreamDescriptor generate_initial_output_schema_descriptor(const PipelineContext& pipeline_context) {
+    const StreamDescriptor& desc = pipeline_context.output_descriptor();
+    // pipeline_context.overall_column_bitset_ can be different from std::nullopt only in case of static schema. We use
+    // it to constrain the initial set of columns. If dynamic schema is used and only certain columns must be read we
+    // use the whole descriptor and at the end of the read return only the ones that were selected. This is because
+    // currently dynamic schema cannot handle column dependencies e.g.
+    // columns on disk: col1, col2
+    // q = QueryBuilder()
+    // q = q["col1" < 1]
+    // lib.read(columns=["col2", query_builder=q)
+    // We want to read only col2 but the filtering requires col1, thus the FrameSchema must contain both col1 and col2
+    // in order to satisfy the filter clause.
+    if (pipeline_context.overall_column_bitset_) {
+        FieldCollection fields_to_use;
+        auto overall_fields_it = pipeline_context.overall_column_bitset_->first();
+        const auto overall_fields_end = pipeline_context.overall_column_bitset_->end();
+        while (overall_fields_it != overall_fields_end) {
+            fields_to_use.add(desc.field(*overall_fields_it).ref());
+            ++overall_fields_it;
+        }
+        return StreamDescriptor{desc.data_ptr(), std::make_shared<FieldCollection>(std::move(fields_to_use))};
+    }
+    return desc;
+}
+
+FrameSchema create_initial_output_schema(PipelineContext& pipeline_context) {
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            pipeline_context.has_normalization(), "Normalization metadata should not be missing during read_and_process"
+    );
+    // The normalization metadata comes from the index key, so it was inferred rather than stated if the version it
+    // belongs to was written with no rows in it. Staged segments carry their own, which was not.
+    const bool inferred_from_empty_frame =
+            (pipeline_context.tsd().total_rows() == 0 && !pipeline_context.incompletes_after_.has_value()) ||
+            pipeline_context.tsd().index().type() == IndexDescriptor::Type::EMPTY;
+    return FrameSchema{
+            generate_initial_output_schema_descriptor(pipeline_context),
+            pipeline_context.normalization(),
+            inferred_from_empty_frame
+    };
+}
+
+FrameSchema generate_output_schema(PipelineContext& pipeline_context, const ReadQuery& read_query) {
+    auto output_schema = modify_schema(create_initial_output_schema(pipeline_context), read_query.clauses_);
+    if (read_query.columns) {
+        std::unordered_set<std::string_view> selected_columns(read_query.columns->begin(), read_query.columns->end());
+        output_schema = select_columns(std::move(output_schema), selected_columns);
+        const auto& selected_fields = output_schema.stream_descriptor().fields();
+        if (!pipeline_context.filter_columns_) {
+            pipeline_context.filter_columns_ =
+                    std::make_shared<FieldCollection>(selected_fields.size(), selected_fields.buffer().bytes());
+        }
+        for (const Field& field : selected_fields) {
+            if (!pipeline_context.is_in_filter_columns_set(field.name())) {
+                pipeline_context.filter_columns_->add(field.ref());
+            }
+        }
+        pipeline_context.filter_columns_set_ = std::move(selected_columns);
+    }
+    return output_schema;
+}
+
+std::shared_ptr<std::unordered_set<std::string>> columns_to_decode(
+        const std::shared_ptr<PipelineContext>& pipeline_context
+) {
+    std::shared_ptr<std::unordered_set<std::string>> res;
+    ARCTICDB_DEBUG(
+            log::version(),
+            "Creating columns list with {} bits set",
+            pipeline_context->overall_column_bitset_ ? pipeline_context->overall_column_bitset_->count() : -1
+    );
+    if (pipeline_context->overall_column_bitset_) {
+        res = std::make_shared<std::unordered_set<std::string>>();
+        auto en = pipeline_context->overall_column_bitset_->first();
+        auto en_end = pipeline_context->overall_column_bitset_->end();
+        while (en < en_end) {
+            ARCTICDB_DEBUG(log::version(), "Adding field {}", pipeline_context->on_disk_descriptor().field(*en).name());
+            res->insert(std::string(pipeline_context->on_disk_descriptor().field(*en++).name()));
+        }
+    }
+    return res;
+}
+
+folly::Future<std::vector<EntityId>> read_and_schedule_processing(
+        const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
+        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
+        std::shared_ptr<ComponentManager> component_manager, const bool decode = true, const bool fail_fast = true
+) {
+    const ProcessingConfig processing_config{
+            opt_false(read_options.dynamic_schema()),
+            pipeline_context->rows_,
+            pipeline_context->on_disk_descriptor().index().type()
+    };
+    for (auto& clause : read_query->clauses_) {
+        clause->set_processing_config(processing_config);
+        clause->set_component_manager(component_manager);
+    }
+
+    auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
+
+    // Each element of the vector corresponds to one processing unit containing the list of indexes in ranges_and_keys
+    // required for that processing unit i.e. if the first processing unit needs ranges_and_keys[0] and
+    // ranges_and_keys[1], and the second needs ranges_and_keys[2] and ranges_and_keys[3] then the structure will be
+    // {{0, 1}, {2, 3}}
+    std::vector<std::vector<size_t>> processing_unit_indexes;
+    if (read_query->clauses_.empty()) {
+        processing_unit_indexes = structure_by_row_slice(ranges_and_keys);
+    } else {
+        processing_unit_indexes = read_query->clauses_[0]->structure_for_processing(ranges_and_keys);
+    }
+
+    const size_t max_processing_units_in_flight = max_resident_processing_units(processing_unit_indexes);
+    const size_t read_window = segment_read_window();
+
+    auto reader = decode ? store->make_uncompressed_reader(columns_to_decode(pipeline_context))
+                         : store->make_compressed_reader();
+
+    auto admission = std::make_shared<ProcessingUnitAdmissionHandler>(
+            std::move(reader),
+            std::move(ranges_and_keys),
+            std::move(processing_unit_indexes),
+            max_processing_units_in_flight,
+            read_window
+    );
+
+    auto processed = schedule_clause_processing(
+            std::move(component_manager),
+            admission,
+            std::make_shared<std::vector<std::shared_ptr<Clause>>>(read_query->clauses_),
+            fail_fast
+    );
+
+    return std::move(processed).via(&async::cpu_executor());
+}
+
+struct ReadModifyWriteFlags {
+    bool decode_and_encode = true;
+    bool fail_fast = true;
+};
+
+folly::Future<std::vector<EntityId>> read_modify_write_data_keys(
+        const std::shared_ptr<Store>& store, std::shared_ptr<ReadQuery> read_query, const ReadOptions& read_options,
+        const IndexPartialKey& target_partial_index_key, const std::shared_ptr<PipelineContext>& pipeline_context,
+        std::shared_ptr<ComponentManager> component_manager, const ReadModifyWriteFlags& flags,
+        std::shared_ptr<DeDupMap> de_dup_map = std::make_shared<DeDupMap>()
+) {
+    const auto write_clause_processing_structure =
+            read_query->clauses_.empty() ? ProcessingStructure::ROW_SLICE
+                                         : read_query->clauses_.back()->clause_info().output_structure_;
+    read_query->clauses_.push_back(std::make_shared<Clause>(WriteClause(
+            target_partial_index_key,
+            std::move(de_dup_map),
+            store,
+            write_clause_processing_structure,
+            flags.decode_and_encode
+    )));
+    pipeline_context->set_output_schema(generate_output_schema(*pipeline_context, *read_query));
+
+    auto processed = read_and_schedule_processing(
+            store,
+            pipeline_context,
+            read_query,
+            read_options,
+            component_manager,
+            flags.decode_and_encode,
+            flags.fail_fast
+    );
+    if (!flags.fail_fast) {
+        processed = std::move(processed).thenError([component_manager](folly::exception_wrapper&& ew) {
+            // Wait for the writes scheduled by the units which succeeded, so that none outlives the storage
+            std::vector<folly::Future<SliceAndKey>> pending_writes;
+            component_manager->process_entities([&](const std::shared_ptr<folly::Future<SliceAndKey>>& write) {
+                pending_writes.push_back(std::move(*write));
+            });
+            // thenError does not attach an executor to a returned SemiFuture, so it must be a Future
+            return folly::collectAll(std::move(pending_writes))
+                    .via(&async::io_executor())
+                    .thenValueInline([ew = std::move(ew)](auto&&) -> std::vector<EntityId> { ew.throw_exception(); });
+        });
+    }
+    return std::move(processed).thenValue([component_manager = std::move(component_manager),
+                                           read_query = std::move(read_query),
+                                           fail_fast = flags.fail_fast](std::vector<EntityId>&& processed_entity_ids) {
+        std::vector<std::shared_ptr<folly::Future<SliceAndKey>>> slice_futures =
+                std::get<0>(component_manager->get_and_remove_components<std::shared_ptr<folly::Future<SliceAndKey>>>(
+                        processed_entity_ids
+                ));
+        auto write_segments_futures = util::reserve_vector<folly::Future<EntityId>>(slice_futures.size());
+        for (auto&& [index, slice_future] : folly::enumerate(slice_futures)) {
+            write_segments_futures.push_back(
+                    std::move(*slice_future)
+                            .thenValueInline([component_manager,
+                                              entity_id = processed_entity_ids[index]](SliceAndKey&& slice_and_key) {
+                                slice_and_key.unset_segment();
+                                component_manager->add_components(entity_id, std::move(slice_and_key));
+                                return entity_id;
+                            })
+            );
+        }
+        return fail_fast ? folly::collect(std::move(write_segments_futures))
+                         : collect_all_then_rethrow(std::move(write_segments_futures));
+    });
+}
+
+std::vector<SliceAndMergeInfo> gather_slices_and_infos_for_merge_update_index_construction(
+        const std::vector<EntityId>& processed_entities,
+        std::vector<SliceAndKey>&& row_slices_appended_for_rowcount_index, ComponentManager& component_manager
+) {
+    auto total_slices_and_infos = util::reserve_vector<SliceAndMergeInfo>(
+            processed_entities.size() + row_slices_appended_for_rowcount_index.size()
+    );
+    auto [new_slices, new_infos] =
+            component_manager.get_components<SliceAndKey, MergeUpdateRowSlicingInfoComponent>(processed_entities);
+    for (size_t i = 0; i < new_slices.size(); ++i) {
+        total_slices_and_infos.emplace_back(std::move(new_slices[i]), new_infos[i]);
+    }
+    new_slices.clear();
+    new_infos.clear();
+    // The appended row-count insert slices are not entities and each occupies its own row
+    // range beyond the target, so each one is a group of a single slice.
+    for (SliceAndKey& slice_and_key : row_slices_appended_for_rowcount_index) {
+        const size_t num_rows = slice_and_key.slice().row_range.diff();
+        total_slices_and_infos.push_back(
+                {.slice_and_key = std::move(slice_and_key), .info = MergeUpdateRowSlicingInfoComponent(1, 0, num_rows)}
+        );
+    }
+    return total_slices_and_infos;
+}
+
+void add_index_columns_to_query(const ReadQuery& read_query, const FrameSchema& schema) {
+    if (read_query.columns.has_value()) {
+        auto index_columns = stream::get_index_columns_from_descriptor(schema);
+        if (index_columns.empty())
+            return;
+
+        std::vector<std::string> index_columns_to_add;
+        for (const auto& index_column : index_columns) {
+            if (ranges::find(*read_query.columns, index_column) == std::end(*read_query.columns))
+                index_columns_to_add.emplace_back(index_column);
+        }
+        read_query.columns->insert(
+                std::begin(*read_query.columns), std::begin(index_columns_to_add), std::end(index_columns_to_add)
+        );
+    }
+}
+
 } // namespace
 
 VersionedItem delete_range_impl(
@@ -434,8 +1001,8 @@ VersionedItem delete_range_impl(
 ) {
 
     util::check(update_info.previous_index_key_.has_value(), "Cannot delete from non-existent symbol {}", stream_id);
-    util::check(std::holds_alternative<IndexRange>(query.row_filter), "Delete range requires index range argument");
-    const auto& index_range = std::get<IndexRange>(query.row_filter);
+    util::check(query.row_filter.has_value(), "Delete range requires index range argument");
+    const auto& index_range = *query.row_filter;
     ARCTICDB_DEBUG(
             log::version(),
             "Delete range in versioned dataframe for stream_id: {} , version_id = {}",
@@ -452,19 +1019,13 @@ VersionedItem delete_range_impl(
             "Delete in range will not work as expected with a non-timeseries index"
     );
 
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries = build_update_query_filters<index::IndexSegmentReader>(
+    std::vector<FilterQuery> queries = build_update_query_filters(
             query.row_filter, index, index_range, dynamic_schema, index_segment_reader.bucketize_dynamic()
     );
     auto combined = combine_filter_functions(queries);
     auto affected_keys = filter_index(index_segment_reader, std::move(combined));
     std::vector<SliceAndKey> unaffected_keys;
-    std::set_difference(
-            std::begin(index_segment_reader),
-            std::end(index_segment_reader),
-            std::begin(affected_keys),
-            std::end(affected_keys),
-            std::back_inserter(unaffected_keys)
-    );
+    std::ranges::set_difference(index_segment_reader, affected_keys, std::back_inserter(unaffected_keys));
 
     auto [intersect_before, intersect_after] = async_intersecting_segments(
                                                        std::make_shared<std::vector<SliceAndKey>>(affected_keys),
@@ -475,20 +1036,16 @@ VersionedItem delete_range_impl(
     )
                                                        .get();
 
-    auto orig_filter_range = std::holds_alternative<std::monostate>(query.row_filter)
-                                     ? get_query_index_range(index, index_range)
-                                     : query.row_filter;
-
     size_t row_count = 0;
     const std::array<std::vector<SliceAndKey>, 5> groups{
-            strictly_before(orig_filter_range, unaffected_keys),
+            strictly_before(index_range, unaffected_keys),
             std::move(intersect_before),
             std::move(intersect_after),
-            strictly_after(orig_filter_range, unaffected_keys)
+            strictly_after(index_range, unaffected_keys)
     };
     auto flattened_slice_and_keys = flatten_and_fix_rows(groups, row_count);
 
-    std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
+    std::ranges::sort(flattened_slice_and_keys);
     auto version_key_fut = util::variant_match(
             index,
             [&index_segment_reader, &flattened_slice_and_keys, &stream_id, &update_info, &store, &row_count](auto idx) {
@@ -515,38 +1072,33 @@ struct UpdateRanges {
 };
 
 static UpdateRanges compute_update_ranges(
-        const FilterRange& row_filter, const InputFrame& update_frame, std::span<SliceAndKey> update_slice_and_keys
+        const std::optional<IndexRange>& row_filter, const InputFrame& update_frame,
+        std::span<SliceAndKey> update_slice_and_keys
 ) {
-    return util::variant_match(
-            row_filter,
-            [&](std::monostate) -> UpdateRanges {
-                util::check(
-                        std::holds_alternative<TimeseriesIndex>(update_frame.index),
-                        "Update with row count index is not permitted"
-                );
-                if (update_slice_and_keys.empty()) {
-                    // If there are no new keys, then we can't intersect with the existing data.
-                    return UpdateRanges{{}, {}, update_frame.index_range};
-                }
-                return UpdateRanges{
-                        update_slice_and_keys.front().key().index_range(),
-                        update_slice_and_keys.back().key().index_range(),
-                        update_frame.index_range
-                };
-            },
-            [&](const IndexRange& idx_range) { return UpdateRanges{idx_range, idx_range, idx_range}; },
-            [](const RowRange&) -> UpdateRanges {
-                util::raise_rte("Unexpected row_range in update query");
-                return {};
-            }
-    );
+    if (row_filter.has_value()) {
+        return UpdateRanges{*row_filter, *row_filter, *row_filter};
+    } else {
+        util::check(
+                std::holds_alternative<TimeseriesIndex>(update_frame.index),
+                "Update with row count index is not permitted"
+        );
+        if (update_slice_and_keys.empty()) {
+            // If there are no new keys, then we can't intersect with the existing data.
+            return UpdateRanges{{}, {}, update_frame.index_range};
+        }
+        return UpdateRanges{
+                update_slice_and_keys.front().key().index_range(),
+                update_slice_and_keys.back().key().index_range(),
+                update_frame.index_range
+        };
+    }
 }
 
 static std::shared_ptr<std::vector<SliceAndKey>> get_keys_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, const InputFrame& frame, const UpdateQuery& query,
         bool dynamic_schema
 ) {
-    std::vector<FilterQuery<index::IndexSegmentReader>> queries = build_update_query_filters<index::IndexSegmentReader>(
+    std::vector<FilterQuery> queries = build_update_query_filters(
             query.row_filter, frame.index, frame.index_range, dynamic_schema, index_segment_reader.bucketize_dynamic()
     );
     return std::make_shared<std::vector<SliceAndKey>>(
@@ -558,13 +1110,7 @@ static std::vector<SliceAndKey> get_keys_not_affected_by_update(
         const index::IndexSegmentReader& index_segment_reader, std::span<const SliceAndKey> affected_keys
 ) {
     std::vector<SliceAndKey> unaffected_keys;
-    std::set_difference(
-            index_segment_reader.begin(),
-            index_segment_reader.end(),
-            affected_keys.begin(),
-            affected_keys.end(),
-            std::back_inserter(unaffected_keys)
-    );
+    std::ranges::set_difference(index_segment_reader, affected_keys, std::back_inserter(unaffected_keys));
     return unaffected_keys;
 }
 
@@ -591,31 +1137,26 @@ static std::pair<std::vector<SliceAndKey>, size_t> get_slice_and_keys_for_update
             affected_keys.size(),
             flattened_slice_and_keys.size()
     );
-    std::sort(std::begin(flattened_slice_and_keys), std::end(flattened_slice_and_keys));
+    std::ranges::sort(flattened_slice_and_keys);
     return {flattened_slice_and_keys, row_count};
 }
 
 folly::Future<AtomKey> async_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const UpdateQuery& query,
-        const std::shared_ptr<InputFrame>& frame, const WriteOptions& options, bool dynamic_schema, bool empty_types
+        const std::shared_ptr<InputFrame>& frame, const WriteOptions& options, bool dynamic_schema
 ) {
     return index::async_get_index_reader(*(update_info.previous_index_key_), store)
             // This future will complete on the IO executor
-            .thenValueInline([store, update_info, query, frame, options, dynamic_schema, empty_types](
+            .thenValueInline([store, update_info, query, frame, options, dynamic_schema](
                                      index::IndexSegmentReader&& index_segment_reader
                              ) {
-                check_can_update(*frame, index_segment_reader, dynamic_schema, empty_types);
+                auto tsd = prepare_update(*frame, index_segment_reader, dynamic_schema);
                 ARCTICDB_DEBUG(
                         log::version(),
                         "Update versioned dataframe for stream_id: {} , version_id = {}",
                         frame->desc().id(),
                         update_info.previous_index_key_->version_id()
                 );
-                frame->set_bucketize_dynamic(index_segment_reader.bucketize_dynamic());
-                // This also checks that types are compatible, so create with a dummy row-count here, and then modify
-                // the row count later once it is known. This avoids orphaning data keys if this function throws
-                // because of incompatible schemas
-                auto tsd = index::get_merged_tsd(1, dynamic_schema, index_segment_reader.tsd(), frame);
                 return slice_and_write(
                                frame,
                                get_slicing_policy(options, *frame),
@@ -630,7 +1171,7 @@ folly::Future<AtomKey> async_update_impl(
                                     dynamic_schema,
                                     index_segment_reader = std::move(index_segment_reader),
                                     tsd = std::move(tsd)](std::vector<SliceAndKey>&& new_slice_and_keys) mutable {
-                            std::sort(std::begin(new_slice_and_keys), std::end(new_slice_and_keys));
+                            std::ranges::sort(new_slice_and_keys);
                             auto affected_keys =
                                     get_keys_affected_by_update(index_segment_reader, *frame, query, dynamic_schema);
                             auto unaffected_keys =
@@ -727,7 +1268,7 @@ folly::Future<AtomKey> async_write_metadata_impl(
             .thenValueInline([](VariantKey&& key) { return to_atom(std::move(key)); });
 }
 
-folly::Future<ReadVersionOutput> read_multi_key(
+static folly::Future<ReadVersionOutput> read_multi_key(
         const std::shared_ptr<Store>& store, const ReadOptions& read_options, const SegmentInMemory& index_key_seg,
         std::shared_ptr<std::any> handler_data, AtomKey&& key
 ) {
@@ -755,22 +1296,37 @@ folly::Future<ReadVersionOutput> read_multi_key(
             });
 }
 
-void add_slice_to_component_manager(
-        EntityId entity_id, pipelines::SegmentAndSlice& segment_and_slice,
-        std::shared_ptr<ComponentManager> component_manager, EntityFetchCount fetch_count
+static void add_slice_to_component_manager(
+        EntityId entity_id, pipelines::SegmentAndSlice&& segment_and_slice, ComponentManager& component_manager,
+        EntityFetchCount fetch_count
 ) {
     ARCTICDB_DEBUG(log::memory(), "Adding entity id {}", entity_id);
-    component_manager->add_entity(
-            entity_id,
-            std::make_shared<SegmentInMemory>(std::move(segment_and_slice.segment_in_memory_)),
-            std::make_shared<RowRange>(std::move(segment_and_slice.ranges_and_key_.row_range_)),
-            std::make_shared<ColRange>(std::move(segment_and_slice.ranges_and_key_.col_range_)),
-            std::make_shared<AtomKey>(std::move(segment_and_slice.ranges_and_key_.key_)),
-            fetch_count
+    util::variant_match(
+            std::move(segment_and_slice.segment_),
+            [&](SegmentInMemory&& segment_in_memory) {
+                component_manager.add_components(
+                        entity_id,
+                        std::make_shared<SegmentInMemory>(std::move(segment_in_memory)),
+                        std::make_shared<RowRange>(std::move(segment_and_slice.ranges_and_key_.row_range_)),
+                        std::make_shared<ColRange>(std::move(segment_and_slice.ranges_and_key_.col_range_)),
+                        std::make_shared<AtomKey>(std::move(segment_and_slice.ranges_and_key_.key_)),
+                        fetch_count
+                );
+            },
+            [&](std::shared_ptr<Segment>&& segment) {
+                component_manager.add_components(
+                        entity_id,
+                        std::move(segment),
+                        std::make_shared<RowRange>(std::move(segment_and_slice.ranges_and_key_.row_range_)),
+                        std::make_shared<ColRange>(std::move(segment_and_slice.ranges_and_key_.col_range_)),
+                        std::make_shared<AtomKey>(std::move(segment_and_slice.ranges_and_key_.key_)),
+                        fetch_count
+                );
+            }
     );
 }
 
-size_t num_scheduling_iterations(const std::vector<std::shared_ptr<Clause>>& clauses) {
+static size_t num_scheduling_iterations(const std::vector<std::shared_ptr<Clause>>& clauses) {
     if (clauses.empty()) {
         return 0UL;
     }
@@ -787,7 +1343,7 @@ size_t num_scheduling_iterations(const std::vector<std::shared_ptr<Clause>>& cla
     return res;
 }
 
-void remove_processed_clauses(std::vector<std::shared_ptr<Clause>>& clauses) {
+static void remove_processed_clauses(std::vector<std::shared_ptr<Clause>>& clauses) {
     // Erase all the clauses we have already scheduled to run
     ARCTICDB_SAMPLE_DEFAULT(RemoveProcessedClauses)
     if (!clauses.empty()) {
@@ -804,10 +1360,10 @@ void remove_processed_clauses(std::vector<std::shared_ptr<Clause>>& clauses) {
     }
 }
 
-std::pair<std::vector<std::vector<EntityId>>, std::shared_ptr<ankerl::unordered_dense::map<EntityId, size_t>>>
+static std::pair<std::vector<std::vector<EntityId>>, std::shared_ptr<ankerl::unordered_dense::map<EntityId, size_t>>>
 get_entity_ids_and_position_map(
         std::shared_ptr<ComponentManager>& component_manager, size_t num_segments,
-        std::vector<std::vector<size_t>>&& processing_unit_indexes
+        const std::vector<std::vector<size_t>>& processing_unit_indexes
 ) {
     // Map from entity id to position in segment_and_slice_futures
     auto id_to_pos = std::make_shared<ankerl::unordered_dense::map<EntityId, size_t>>();
@@ -836,17 +1392,23 @@ get_entity_ids_and_position_map(
     return std::make_pair(std::move(entity_work_units), std::move(id_to_pos));
 }
 
-std::shared_ptr<std::vector<folly::Future<std::vector<EntityId>>>> schedule_first_iteration(
+static std::shared_ptr<std::vector<folly::Future<std::vector<EntityId>>>> schedule_first_iteration(
         std::shared_ptr<ComponentManager> component_manager, size_t num_segments,
         std::vector<std::vector<EntityId>>&& entities_by_work_unit,
         std::shared_ptr<std::vector<EntityFetchCount>>&& segment_fetch_counts,
         std::vector<FutureOrSplitter>&& segment_and_slice_future_splitters,
         std::shared_ptr<ankerl::unordered_dense::map<EntityId, size_t>>&& id_to_pos,
-        std::shared_ptr<std::vector<std::shared_ptr<Clause>>>& clauses
+        std::shared_ptr<std::vector<std::shared_ptr<Clause>>>& clauses,
+        std::shared_ptr<ProcessingUnitAdmissionHandler> admission
 ) {
-    // Used to make sure each entity is only added into the component manager once
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            static_cast<bool>(admission), "schedule_first_iteration requires an admission handler"
+    );
+    // Adds each entity to the component manager exactly once. uint8_t not bool: std::vector<bool> is
+    // bit-packed, so adjacent flags share a word and updates under different position mutexes are lost
+    // (#3381). The lock is held across the add so a unit that skips it still sees the components.
     auto slice_added_mtx = std::make_shared<std::vector<std::mutex>>(num_segments);
-    auto slice_added = std::make_shared<std::vector<bool>>(num_segments, false);
+    auto slice_added = std::make_shared<std::vector<uint8_t>>(num_segments, 0);
     auto futures = std::make_shared<std::vector<folly::Future<std::vector<EntityId>>>>();
 
     for (auto& entity_ids : entities_by_work_unit) {
@@ -869,50 +1431,64 @@ std::shared_ptr<std::vector<folly::Future<std::vector<EntityId>>>> schedule_firs
 
         // Switch to the CPU executor for reasons detailed in the PR description
         // https://github.com/man-group/ArcticDB/pull/3086
-        futures->emplace_back(folly::collect(local_futs)
-                                      .via(&async::cpu_executor())
-                                      .thenValueInline([component_manager,
-                                                        segment_fetch_counts,
-                                                        id_to_pos,
-                                                        slice_added_mtx,
-                                                        slice_added,
-                                                        clauses,
-                                                        entity_ids = std::move(entity_ids
-                                                        )](std::vector<pipelines::SegmentAndSlice>&& segment_and_slices
-                                                       ) mutable {
-                                          for (auto&& [idx, segment_and_slice] : folly::enumerate(segment_and_slices)) {
-                                              auto entity_id = entity_ids[idx];
-                                              auto pos = id_to_pos->at(entity_id);
-                                              std::lock_guard lock{slice_added_mtx->at(pos)};
-                                              if (!(*slice_added)[pos]) {
-                                                  ARCTICDB_DEBUG(log::version(), "Adding entity {}", entity_id);
-                                                  add_slice_to_component_manager(
-                                                          entity_id,
-                                                          segment_and_slice,
-                                                          component_manager,
-                                                          segment_fetch_counts->at(pos)
-                                                  );
-                                                  (*slice_added)[pos] = true;
-                                              }
-                                          }
-                                          return async::MemSegmentProcessingTask(*clauses, std::move(entity_ids))();
-                                      }));
+        auto processing_fut =
+                // collectAll rather than collect so that a unit is never reported complete, admitting the next one,
+                // while its own reads are still in flight
+                folly::collectAll(local_futs)
+                        .via(&async::cpu_executor())
+                        .thenValueInline([](std::vector<folly::Try<pipelines::SegmentAndSlice>>&& segment_and_slice_trys
+                                         ) {
+                            auto segment_and_slices =
+                                    util::reserve_vector<pipelines::SegmentAndSlice>(segment_and_slice_trys.size());
+                            for (auto& segment_and_slice_try : segment_and_slice_trys) {
+                                segment_and_slices.emplace_back(std::move(segment_and_slice_try).value());
+                            }
+                            return segment_and_slices;
+                        })
+                        .thenValueInline([component_manager,
+                                          segment_fetch_counts,
+                                          id_to_pos,
+                                          slice_added_mtx,
+                                          slice_added,
+                                          clauses,
+                                          entity_ids = std::move(entity_ids
+                                          )](std::vector<pipelines::SegmentAndSlice>&& segment_and_slices) mutable {
+                            for (auto&& [idx, segment_and_slice] : folly::enumerate(segment_and_slices)) {
+                                auto entity_id = entity_ids[idx];
+                                auto pos = id_to_pos->at(entity_id);
+                                std::lock_guard lock{slice_added_mtx->at(pos)};
+                                if (!(*slice_added)[pos]) {
+                                    ARCTICDB_DEBUG(log::version(), "Adding entity {}", entity_id);
+                                    add_slice_to_component_manager(
+                                            entity_id,
+                                            std::move(segment_and_slice),
+                                            *component_manager,
+                                            segment_fetch_counts->at(pos)
+                                    );
+                                    (*slice_added)[pos] = 1;
+                                }
+                            }
+                            return async::MemSegmentProcessingTask(*clauses, std::move(entity_ids))();
+                        });
+        // Make sure we always mark a unit complete even if it fails, so we don't block loading the next one.
+        processing_fut = std::move(processing_fut).ensure([admission]() { admission->on_processing_unit_complete(); });
+        futures->emplace_back(std::move(processing_fut));
     }
     return futures;
 }
 
 folly::Future<std::vector<EntityId>> schedule_remaining_iterations(
         std::vector<std::vector<EntityId>>&& entity_ids_vec,
-        std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses
+        const std::shared_ptr<std::vector<std::shared_ptr<Clause>>>& clauses, const bool fail_fast
 ) {
     auto scheduling_iterations = num_scheduling_iterations(*clauses);
     folly::Future<std::vector<std::vector<EntityId>>> entity_ids_vec_fut(std::move(entity_ids_vec));
     for (auto i = 0UL; i < scheduling_iterations; ++i) {
         entity_ids_vec_fut =
                 std::move(entity_ids_vec_fut)
-                        .thenValue([clauses,
-                                    scheduling_iterations,
-                                    i](std::vector<std::vector<EntityId>>&& entity_id_vectors) {
+                        .thenValue([clauses, scheduling_iterations, i, fail_fast](
+                                           std::vector<std::vector<EntityId>>&& entity_id_vectors
+                                   ) {
                             ARCTICDB_RUNTIME_DEBUG(
                                     log::memory(), "Scheduling iteration {} of {}", i, scheduling_iterations
                             );
@@ -938,20 +1514,25 @@ folly::Future<std::vector<EntityId>> schedule_remaining_iterations(
                                 ));
                             }
 
-                            return folly::collect(work_futures).via(&async::io_executor());
+                            return (fail_fast ? folly::collect(std::move(work_futures))
+                                              : collect_all_then_rethrow(std::move(work_futures)))
+                                    .via(&async::io_executor());
                         });
     }
     return std::move(entity_ids_vec_fut).thenValueInline(util::flatten_vectors<EntityId>);
 }
 
 folly::Future<std::vector<EntityId>> schedule_clause_processing(
-        std::shared_ptr<ComponentManager> component_manager,
-        std::vector<folly::Future<pipelines::SegmentAndSlice>>&& segment_and_slice_futures,
-        std::vector<std::vector<size_t>>&& processing_unit_indexes,
-        std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses
+        std::shared_ptr<ComponentManager> component_manager, std::shared_ptr<ProcessingUnitAdmissionHandler> admission,
+        std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses, const bool fail_fast
 ) {
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            static_cast<bool>(admission), "schedule_clause_processing requires an admission handler"
+    );
     // All the shared pointers as arguments to this function and created within it are to ensure that resources are
     // correctly kept alive after this function returns its future
+    auto segment_and_slice_futures = admission->futures();
+    const auto& processing_unit_indexes = admission->processing_units();
     const auto num_segments = segment_and_slice_futures.size();
 
     // Map from index in segment_and_slice_future_splitters to the number of calls to process in the first clause that
@@ -962,7 +1543,7 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
             split_futures(std::move(segment_and_slice_futures), *segment_fetch_counts);
 
     auto [entities_by_work_unit, entity_id_to_segment_pos] =
-            get_entity_ids_and_position_map(component_manager, num_segments, std::move(processing_unit_indexes));
+            get_entity_ids_and_position_map(component_manager, num_segments, processing_unit_indexes);
 
     // At this point we have a set of entity ids grouped by the work units produced by the original
     // structure_for_processing, and a map of those ids to the position in the vector of futures or future-splitters
@@ -976,311 +1557,22 @@ folly::Future<std::vector<EntityId>> schedule_clause_processing(
             std::move(segment_fetch_counts),
             std::move(segment_and_slice_future_splitters),
             std::move(entity_id_to_segment_pos),
-            clauses
+            clauses,
+            admission
     );
 
-    return folly::collect(*futures).via(&async::io_executor()).thenValueInline([clauses](auto&& entity_ids_vec) {
-        remove_processed_clauses(*clauses);
-        return schedule_remaining_iterations(std::move(entity_ids_vec), clauses);
-    });
-}
+    // Fire the first K units' reads only after the release path (.ensure -> on_unit_complete) is set up in
+    // schedule_first_iteration, so a completing unit always admits the next one.
+    admission->admit_initial_processing_units();
 
-void set_output_descriptors(
-        const ProcessingUnit& proc, const std::vector<std::shared_ptr<Clause>>& clauses,
-        const std::shared_ptr<PipelineContext>& pipeline_context
-) {
-    std::optional<std::string> index_column;
-    for (auto clause = clauses.rbegin(); clause != clauses.rend(); ++clause) {
-        bool should_break = util::variant_match(
-                (*clause)->clause_info().index_,
-                [](const KeepCurrentIndex&) { return false; },
-                [&](const KeepCurrentTopLevelIndex&) {
-                    if (pipeline_context->normalization().df().common().has_multi_index()) {
-                        const auto& multi_index = pipeline_context->normalization().df().common().multi_index();
-                        auto name = multi_index.name();
-                        auto tz = multi_index.tz();
-                        bool fake_name{false};
-                        for (auto pos : multi_index.fake_field_pos()) {
-                            if (pos == 0) {
-                                fake_name = true;
-                                break;
-                            }
-                        }
-                        auto mutable_index =
-                                pipeline_context->mutable_normalization().mutable_df()->mutable_common()->mutable_index(
-                                );
-                        mutable_index->set_tz(tz);
-                        mutable_index->set_is_physically_stored(true);
-                        mutable_index->set_name(name);
-                        mutable_index->set_fake_name(fake_name);
-                    }
-                    return true;
-                },
-                [&](const NewIndex& new_index) {
-                    index_column = new_index;
-                    auto mutable_index =
-                            pipeline_context->mutable_normalization().mutable_df()->mutable_common()->mutable_index();
-                    mutable_index->set_name(new_index);
-                    mutable_index->clear_fake_name();
-                    mutable_index->set_is_physically_stored(true);
-                    return true;
-                }
-        );
-        if (should_break) {
-            break;
-        }
-    }
-    std::optional<StreamDescriptor> new_stream_descriptor;
-    if (proc.segments_.has_value() && !proc.segments_->empty()) {
-        new_stream_descriptor = std::make_optional<StreamDescriptor>();
-        new_stream_descriptor->set_index(proc.segments_->at(0)->descriptor().index());
-        for (size_t idx = 0; idx < new_stream_descriptor->index().field_count(); idx++) {
-            new_stream_descriptor->add_field(proc.segments_->at(0)->descriptor().field(idx));
-        }
-    }
-    if (new_stream_descriptor.has_value() && proc.segments_.has_value()) {
-        std::vector<std::shared_ptr<FieldCollection>> fields;
-        for (const auto& segment : *proc.segments_) {
-            fields.push_back(segment->descriptor().fields_ptr());
-        }
-        new_stream_descriptor = merge_descriptors(*new_stream_descriptor, fields, std::vector<std::string>{});
-    }
-    if (new_stream_descriptor.has_value()) {
-        // Finding and erasing fields from the FieldCollection contained in StreamDescriptor is O(n) in number of fields
-        // So maintain map from field names to types in the new_stream_descriptor to make these operations O(1)
-        // Cannot use set of FieldRef as the name in the output might match the input, but with a different type after
-        // processing
-        std::unordered_map<std::string_view, TypeDescriptor> new_fields;
-        for (const auto& field : new_stream_descriptor->fields()) {
-            new_fields.emplace(field.name(), field.type());
-        }
-        // Columns might be in a different order to the original dataframe, so reorder here
-        auto original_stream_descriptor = pipeline_context->descriptor();
-        StreamDescriptor final_stream_descriptor{original_stream_descriptor.id()};
-        final_stream_descriptor.set_index(new_stream_descriptor->index());
-        // Erase field from new_fields as we add them to final_stream_descriptor, as all fields left in new_fields
-        // after these operations were created by the processing pipeline, and so should be appended
-        // Index columns should always appear first
-        if (index_column.has_value()) {
-            const auto nh = new_fields.extract(*index_column);
-            internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-                    !nh.empty(), "New index column not found in processing pipeline"
-            );
-            final_stream_descriptor.add_field(FieldRef{nh.mapped(), nh.key()});
-        }
-        for (const auto& field : original_stream_descriptor.fields()) {
-            if (const auto nh = new_fields.extract(field.name()); nh) {
-                final_stream_descriptor.add_field(FieldRef{nh.mapped(), nh.key()});
-            }
-        }
-        // Iterate through new_stream_descriptor->fields() rather than remaining new_fields to preserve ordering
-        // e.g. if there were two projections then users will expect the column produced by the first one to appear
-        // first in the output df
-        for (const auto& field : new_stream_descriptor->fields()) {
-            if (new_fields.contains(field.name())) {
-                final_stream_descriptor.add_field(field);
-            }
-        }
-        pipeline_context->set_descriptor(final_stream_descriptor);
-    }
-}
-
-std::shared_ptr<std::unordered_set<std::string>> columns_to_decode(
-        const std::shared_ptr<PipelineContext>& pipeline_context
-) {
-    std::shared_ptr<std::unordered_set<std::string>> res;
-    ARCTICDB_DEBUG(
-            log::version(),
-            "Creating columns list with {} bits set",
-            pipeline_context->overall_column_bitset_ ? pipeline_context->overall_column_bitset_->count() : -1
-    );
-    if (pipeline_context->overall_column_bitset_) {
-        res = std::make_shared<std::unordered_set<std::string>>();
-        auto en = pipeline_context->overall_column_bitset_->first();
-        auto en_end = pipeline_context->overall_column_bitset_->end();
-        while (en < en_end) {
-            ARCTICDB_DEBUG(log::version(), "Adding field {}", pipeline_context->desc_->field(*en).name());
-            res->insert(std::string(pipeline_context->desc_->field(*en++).name()));
-        }
-    }
-    return res;
-}
-
-std::vector<RangesAndKey> generate_ranges_and_keys(PipelineContext& pipeline_context) {
-    std::vector<RangesAndKey> res;
-    res.reserve(pipeline_context.slice_and_keys_.size());
-    bool is_incomplete{false};
-    for (auto it = pipeline_context.begin(); it != pipeline_context.end(); it++) {
-        if (it == pipeline_context.incompletes_begin()) {
-            is_incomplete = true;
-        }
-        auto& sk = it->slice_and_key();
-        // Take a copy here as things like defrag need the keys in pipeline_context->slice_and_keys_ that aren't being
-        // modified at the end
-        auto key = sk.key();
-        res.emplace_back(sk.slice(), std::move(key), is_incomplete);
-    }
-    return res;
-}
-
-util::BitSet get_incompletes_bitset(const std::vector<RangesAndKey>& all_ranges) {
-    util::BitSet output(all_ranges.size());
-    util::BitSet::bulk_insert_iterator it(output);
-    for (auto&& [index, range] : folly::enumerate(all_ranges)) {
-        if (range.is_incomplete())
-            it = index;
-    }
-    it.flush();
-    return output;
-}
-
-std::vector<folly::Future<pipelines::SegmentAndSlice>> add_schema_check(
-        const std::shared_ptr<PipelineContext>& pipeline_context,
-        std::vector<folly::Future<pipelines::SegmentAndSlice>>&& segment_and_slice_futures,
-        util::BitSet&& incomplete_bitset, const ProcessingConfig& processing_config
-) {
-    std::vector<folly::Future<pipelines::SegmentAndSlice>> res;
-    res.reserve(segment_and_slice_futures.size());
-    for (size_t i = 0; i < segment_and_slice_futures.size(); ++i) {
-        auto&& fut = segment_and_slice_futures.at(i);
-        const bool is_incomplete = incomplete_bitset[i];
-        if (is_incomplete) {
-            res.push_back(std::move(fut).thenValueInline([pipeline_desc = pipeline_context->descriptor(),
-                                                          processing_config](SegmentAndSlice&& read_result) {
-                if (!processing_config.dynamic_schema_) {
-                    auto check =
-                            check_schema_matches_incomplete(read_result.segment_in_memory_.descriptor(), pipeline_desc);
-                    if (std::holds_alternative<Error>(check)) {
-                        std::get<Error>(check).throw_error();
-                    }
-                }
-                return std::move(read_result);
-            }));
-        } else {
-            res.push_back(std::move(fut));
-        }
-    }
-    return res;
-}
-
-std::vector<folly::Future<pipelines::SegmentAndSlice>> generate_segment_and_slice_futures(
-        const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const ProcessingConfig& processing_config, std::vector<RangesAndKey>&& all_ranges
-) {
-    auto incomplete_bitset = get_incompletes_bitset(all_ranges);
-    auto segment_and_slice_futures =
-            store->batch_read_uncompressed(std::move(all_ranges), columns_to_decode(pipeline_context));
-    return add_schema_check(
-            pipeline_context, std::move(segment_and_slice_futures), std::move(incomplete_bitset), processing_config
-    );
-}
-
-static StreamDescriptor generate_initial_output_schema_descriptor(const PipelineContext& pipeline_context) {
-    const StreamDescriptor& desc = pipeline_context.descriptor();
-    // pipeline_context.overall_column_bitset_ can be different from std::nullopt only in case of static schema. We use
-    // it to constrain the initial set of columns. If dynamic schema is used and only certain columns must be read we
-    // use the whole descriptor and at the end of the read return only the ones that were selected. This is because
-    // currently dynamic schema cannot handle column dependencies e.g.
-    // columns on disk: col1, col2
-    // q = QueryBuilder()
-    // q = q["col1" < 1]
-    // lib.read(columns=["col2", query_builder=q)
-    // We want to read only col2 but the filtering requires col1, thus the OutputSchema must contain both col1 and col2
-    // in order to satisfy the filter clause.
-    if (pipeline_context.overall_column_bitset_) {
-        FieldCollection fields_to_use;
-        auto overall_fields_it = pipeline_context.overall_column_bitset_->first();
-        const auto overall_fields_end = pipeline_context.overall_column_bitset_->end();
-        while (overall_fields_it != overall_fields_end) {
-            fields_to_use.add(desc.field(*overall_fields_it).ref());
-            ++overall_fields_it;
-        }
-        return StreamDescriptor{desc.data_ptr(), std::make_shared<FieldCollection>(std::move(fields_to_use))};
-    }
-    return desc;
-}
-
-static OutputSchema create_initial_output_schema(PipelineContext& pipeline_context) {
-    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-            pipeline_context.has_normalization(), "Normalization metadata should not be missing during read_and_process"
-    );
-    return OutputSchema{generate_initial_output_schema_descriptor(pipeline_context), pipeline_context.normalization()};
-}
-
-static OutputSchema generate_output_schema(PipelineContext& pipeline_context, const ReadQuery& read_query) {
-    auto output_schema = modify_schema(create_initial_output_schema(pipeline_context), read_query.clauses_);
-    if (read_query.columns) {
-        std::unordered_set<std::string_view> selected_columns(read_query.columns->begin(), read_query.columns->end());
-        FieldCollection fields_to_use;
-        if (!pipeline_context.filter_columns_) {
-            pipeline_context.filter_columns_ = std::make_shared<FieldCollection>();
-        }
-        for (const Field& field : output_schema.stream_descriptor().fields()) {
-            if (selected_columns.contains(field.name())) {
-                fields_to_use.add(field.ref());
-                if (!pipeline_context.is_in_filter_columns_set(field.name())) {
-                    pipeline_context.filter_columns_->add(field.ref());
-                }
-            }
-        }
-        pipeline_context.filter_columns_set_ = std::move(selected_columns);
-        output_schema.set_stream_descriptor(StreamDescriptor{
-                output_schema.stream_descriptor().data_ptr(),
-                std::make_shared<FieldCollection>(std::move(fields_to_use))
-        });
-    }
-    return output_schema;
-}
-
-static void generate_output_schema_and_save_to_pipeline(
-        PipelineContext& pipeline_context, const ReadQuery& read_query
-) {
-    OutputSchema schema = generate_output_schema(pipeline_context, read_query);
-    auto&& [descriptor, norm_meta, default_values] = schema.release();
-    pipeline_context.set_descriptor(std::forward<StreamDescriptor>(descriptor));
-    pipeline_context.set_normalization(std::forward<proto::descriptors::NormalizationMetadata>(norm_meta));
-    pipeline_context.default_values_ = std::forward<decltype(default_values)>(default_values);
-}
-
-folly::Future<std::vector<EntityId>> read_and_schedule_processing(
-        const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
-        const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
-        std::shared_ptr<ComponentManager> component_manager
-) {
-    const ProcessingConfig processing_config{
-            opt_false(read_options.dynamic_schema()),
-            pipeline_context->rows_,
-            pipeline_context->descriptor().index().type()
-    };
-    for (auto& clause : read_query->clauses_) {
-        clause->set_processing_config(processing_config);
-        clause->set_component_manager(component_manager);
-    }
-
-    auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
-
-    // Each element of the vector corresponds to one processing unit containing the list of indexes in ranges_and_keys
-    // required for that processing unit i.e. if the first processing unit needs ranges_and_keys[0] and
-    // ranges_and_keys[1], and the second needs ranges_and_keys[2] and ranges_and_keys[3] then the structure will be
-    // {{0, 1}, {2, 3}}
-    std::vector<std::vector<size_t>> processing_unit_indexes;
-    if (read_query->clauses_.empty()) {
-        processing_unit_indexes = structure_by_row_slice(ranges_and_keys);
-    } else {
-        processing_unit_indexes = read_query->clauses_[0]->structure_for_processing(ranges_and_keys);
-    }
-
-    // Start reading as early as possible
-    auto segment_and_slice_futures =
-            generate_segment_and_slice_futures(store, pipeline_context, processing_config, std::move(ranges_and_keys));
-
-    return schedule_clause_processing(
-                   component_manager,
-                   std::move(segment_and_slice_futures),
-                   std::move(processing_unit_indexes),
-                   std::make_shared<std::vector<std::shared_ptr<Clause>>>(read_query->clauses_)
-    )
-            .via(&async::cpu_executor());
+    return (fail_fast ? folly::collect(std::move(*futures)) : collect_all_then_rethrow(std::move(*futures)))
+            .via(&async::io_executor())
+            .thenValueInline([clauses, fail_fast](auto&& entity_ids_vec) {
+                remove_processed_clauses(*clauses);
+                return schedule_remaining_iterations(
+                        std::forward<decltype(entity_ids_vec)>(entity_ids_vec), clauses, fail_fast
+                );
+            });
 }
 
 /*
@@ -1293,14 +1585,14 @@ folly::Future<std::vector<EntityId>> read_and_schedule_processing(
  * Where possible (generally, when there is no column slicing), clauses are processed in the same folly thread as the
  * decompression without context switching to try and optimise cache access.
  */
-folly::Future<std::vector<SliceAndKey>> read_process_and_collect(
+static folly::Future<std::vector<SliceAndKey>> read_process_and_collect(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
         const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options
 ) {
     auto component_manager = std::make_shared<ComponentManager>();
+    pipeline_context->set_output_schema(generate_output_schema(*pipeline_context, *read_query));
     return read_and_schedule_processing(store, pipeline_context, read_query, read_options, component_manager)
             .thenValue([component_manager, pipeline_context, read_query](std::vector<EntityId>&& processed_entity_ids) {
-                generate_output_schema_and_save_to_pipeline(*pipeline_context, *read_query);
                 auto proc = gather_entities<
                         std::shared_ptr<SegmentInMemory>,
                         std::shared_ptr<RowRange>,
@@ -1310,23 +1602,10 @@ folly::Future<std::vector<SliceAndKey>> read_process_and_collect(
 }
 
 void add_index_columns_to_query(const ReadQuery& read_query, const TimeseriesDescriptor& desc) {
-    if (read_query.columns.has_value()) {
-        auto index_columns = stream::get_index_columns_from_descriptor(desc);
-        if (index_columns.empty())
-            return;
-
-        std::vector<std::string> index_columns_to_add;
-        for (const auto& index_column : index_columns) {
-            if (ranges::find(*read_query.columns, index_column) == std::end(*read_query.columns))
-                index_columns_to_add.emplace_back(index_column);
-        }
-        read_query.columns->insert(
-                std::begin(*read_query.columns), std::begin(index_columns_to_add), std::end(index_columns_to_add)
-        );
-    }
+    return add_index_columns_to_query(read_query, schema_from_tsd(desc));
 }
 
-FrameAndDescriptor read_segment_impl(const std::shared_ptr<Store>& store, const VariantKey& key) {
+static FrameAndDescriptor read_segment_impl(const std::shared_ptr<Store>& store, const VariantKey& key) {
     auto seg = store->read_compressed_sync(key).segment_ptr();
     return frame_and_descriptor_from_segment(decode_segment(*seg, AllocationType::DETACHABLE));
 }
@@ -1335,7 +1614,7 @@ FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const Ve
     return read_segment_impl(store, version.key_);
 }
 
-std::optional<index::IndexSegmentReader> get_index_segment_reader(
+static std::optional<index::IndexSegmentReader> get_index_segment_reader(
         const std::shared_ptr<PipelineContext>& pipeline_context, std::pair<VariantKey, SegmentInMemory>&& index_key_seg
 ) {
     if (variant_key_type(index_key_seg.first) == KeyType::MULTI_KEY) {
@@ -1345,7 +1624,7 @@ std::optional<index::IndexSegmentReader> get_index_segment_reader(
     return std::make_optional<index::IndexSegmentReader>(std::move(index_key_seg.second));
 }
 
-void check_can_read_index_only_if_required(
+static void check_can_read_index_only_if_required(
         const index::IndexSegmentReader& index_segment_reader, const ReadQuery& read_query
 ) {
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -1359,54 +1638,30 @@ void check_can_read_index_only_if_required(
     );
 }
 
-void check_multi_key_is_not_index_only(const PipelineContext& pipeline_context, const ReadQuery& read_query) {
+static void check_multi_key_is_not_index_only(const PipelineContext& pipeline_context, const ReadQuery& read_query) {
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             !read_query.columns || (!pipeline_context.only_index_columns_selected() && !read_query.columns->empty()),
             "Reading the index column is not supported when recursive or custom normalizers are used."
     );
 }
 
-void check_can_perform_processing(
+static void check_can_perform_processing(
         const std::shared_ptr<PipelineContext>& pipeline_context, const ReadQuery& read_query
 ) {
-    // To remain backward compatibility, pending new major release to merge into below section
-    // Ticket: 18038782559
-    const bool is_pickled = pipeline_context->has_normalization() && pipeline_context->is_pickled();
-    util::check(
-            !is_pickled ||
-                    (!read_query.columns.has_value() && std::holds_alternative<std::monostate>(read_query.row_filter)),
-            "Cannot perform processing such as row/column filtering, projection, aggregation, resampling, "
-            "etc.. on pickled data"
-    );
     if (pipeline_context->multi_key_) {
         check_multi_key_is_not_index_only(*pipeline_context, read_query);
     }
 
-    // To keep
-    if (pipeline_context->desc_) {
-        util::check(
-                pipeline_context->descriptor().index().type() == IndexDescriptor::Type::TIMESTAMP ||
-                        !std::holds_alternative<IndexRange>(read_query.row_filter),
-                "Cannot apply date range filter to symbol with non-timestamp index"
-        );
-        const auto sorted_value = pipeline_context->descriptor().sorted();
-        sorting::check<ErrorCode::E_UNSORTED_DATA>(
-                sorted_value == SortedValue::UNKNOWN || sorted_value == SortedValue::ASCENDING ||
-                        !std::holds_alternative<IndexRange>(read_query.row_filter),
-                "When filtering data using date_range, the symbol must be sorted in ascending order. ArcticDB believes "
-                "it is not sorted in ascending order and cannot therefore filter the data using date_range."
-        );
-    }
-    const bool is_query_empty =
-            (!read_query.columns && !read_query.row_range &&
-             std::holds_alternative<std::monostate>(read_query.row_filter) && read_query.clauses_.empty());
-    const bool is_numpy_array = pipeline_context->has_normalization() && pipeline_context->normalization().has_np();
+    const bool is_query_empty = (!read_query.columns && !read_query.has_row_filtering() && read_query.clauses_.empty());
+    const bool is_pickled = pipeline_context->has_normalization() && pipeline_context->is_pickled();
+    const bool is_numpy_array = pipeline_context->has_normalization() && pipeline_context->is_numpy_array();
     // We do not support processing over numpy arrays in general, but compact_data (either directly, or via the
     // compact_data argument to append) must work with numpy arrays as well as Series/DataFrames
     const bool is_compaction =
             !read_query.clauses_.empty() && folly::poly_type(*read_query.clauses_.front()) == typeid(CompactDataClause);
+    // Reject any filtering of unfilterable data before validating the query itself, so the caller always gets the
+    // dedicated error code rather than an incidental complaint (e.g. a non-timestamp index for a date_range read).
     if (!is_query_empty) {
-        // Exception for filtering pickled data is skipped for now for backward compatibility
         if (pipeline_context->multi_key_) {
             schema::raise<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
                     "Cannot perform processing such as row/column filtering, projection, aggregation, resampling, "
@@ -1417,7 +1672,27 @@ void check_can_perform_processing(
                     "Cannot perform processing such as row/column filtering, projection, aggregation, resampling, "
                     "etc.. on numpy array"
             );
+        } else if (is_pickled && !is_compaction) {
+            schema::raise<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_PICKLED_DATA>(
+                    "Cannot perform processing such as row/column filtering, projection, aggregation, resampling, "
+                    "etc.. on pickled data"
+            );
         }
+    }
+
+    if (pipeline_context->has_on_disk_descriptor()) {
+        schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
+                pipeline_context->on_disk_descriptor().index().type() == IndexDescriptor::Type::TIMESTAMP ||
+                        !read_query.index_range.has_value(),
+                "Cannot apply date range filter to symbol with non-timestamp index"
+        );
+        const auto sorted_value = pipeline_context->on_disk_descriptor().sorted();
+        sorting::check<ErrorCode::E_UNSORTED_DATA>(
+                sorted_value == SortedValue::UNKNOWN || sorted_value == SortedValue::ASCENDING ||
+                        !read_query.index_range.has_value(),
+                "When filtering data using date_range, the symbol must be sorted in ascending order. ArcticDB believes "
+                "it is not sorted in ascending order and cannot therefore filter the data using date_range."
+        );
     }
 }
 
@@ -1426,8 +1701,10 @@ static void read_indexed_keys_to_pipeline(
         const ReadOptions& read_options, IndexInformation& index_information
 ) {
     auto maybe_reader = get_index_segment_reader(pipeline_context, std::move(index_information.index_));
-    if (!maybe_reader)
+    if (!maybe_reader) {
+        check_can_perform_processing(pipeline_context, read_query);
         return;
+    }
 
     auto index_segment_reader = std::move(*maybe_reader);
     ARCTICDB_DEBUG(log::version(), "Read index segment with {} keys", index_segment_reader.size());
@@ -1435,14 +1712,13 @@ static void read_indexed_keys_to_pipeline(
     add_index_columns_to_query(read_query, index_segment_reader.tsd());
 
     const auto& tsd = index_segment_reader.tsd();
-    read_query.convert_to_positive_row_filter(static_cast<int64_t>(tsd.total_rows()));
+    read_query.convert_to_unsigned_row_range(static_cast<int64_t>(tsd.total_rows()));
     const bool bucketize_dynamic = index_segment_reader.bucketize_dynamic();
-    pipeline_context->desc_ = tsd.as_stream_descriptor();
+    pipeline_context->set_on_disk_descriptor(tsd.as_stream_descriptor());
 
     const bool dynamic_schema = opt_false(read_options.dynamic_schema());
-    auto queries = get_column_bitset_and_query_functions<index::IndexSegmentReader>(
-            read_query, pipeline_context, dynamic_schema, bucketize_dynamic
-    );
+    auto queries =
+            get_column_bitset_and_query_functions(read_query, pipeline_context, dynamic_schema, bucketize_dynamic);
 
     if (index_information.column_stats_.has_value()) {
         auto& [data, query_metadata] = *index_information.column_stats_;
@@ -1454,7 +1730,7 @@ static void read_indexed_keys_to_pipeline(
     pipeline_context->rows_ = index_segment_reader.tsd().total_rows();
     pipeline_context->bucketize_dynamic_ = bucketize_dynamic;
     // Capture the end index of the last existing row-slice before discarding the reader. This is needed by
-    // check_can_append on the inline-compaction path, and avoids retaining the whole index segment in the context.
+    // prepare_append on the inline-compaction path, and avoids retaining the whole index segment in the context.
     if (!index_segment_reader.empty()) {
         pipeline_context->last_existing_index_value_ = index_segment_reader.last()->key().end_index();
     }
@@ -1479,7 +1755,7 @@ static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
         const ReadOptions& read_options, const ReadIncompletesFlags& flags
 ) {
 
-    std::vector<SliceAndKey> incomplete_segments;
+    std::vector<AppendMapEntry> incompletes;
     bool load_data{false};
     if (stage_results) {
         auto res = get_incomplete_segments_using_stage_results(
@@ -1488,13 +1764,13 @@ static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
         if (std::holds_alternative<CompactionError>(res)) {
             return std::get<CompactionError>(res);
         } else {
-            incomplete_segments = std::get<std::vector<SliceAndKey>>(res);
+            incompletes = std::move(std::get<std::vector<AppendMapEntry>>(res));
         }
     } else {
-        incomplete_segments = get_incomplete(
+        incompletes = get_incomplete(
                 store,
                 pipeline_context->stream_id_,
-                read_query.row_filter,
+                read_query.index_range,
                 pipeline_context->last_row(),
                 flags.via_iteration,
                 false
@@ -1502,116 +1778,55 @@ static std::variant<bool, CompactionError> read_incompletes_to_pipeline(
     }
 
     ARCTICDB_DEBUG(
-            log::version(),
-            "Symbol {}: Found {} incomplete segments",
-            pipeline_context->stream_id_,
-            incomplete_segments.size()
+            log::version(), "Symbol {}: Found {} incomplete segments", pipeline_context->stream_id_, incompletes.size()
     );
-    if (incomplete_segments.empty()) {
+    if (incompletes.empty()) {
         return false;
     }
 
-    // In order to have the right normalization metadata and descriptor we need to find the first non-empty segment.
-    // Picking an empty segment when there are non-empty ones will impact the index type and column namings.
-    // If all segments are empty we will proceed as if were appending/writing and empty dataframe.
-    ARCTICDB_DEBUG_CHECK(
-            ErrorCode::E_ASSERTION_FAILURE, !incomplete_segments.empty(), "Incomplete segments must be non-empty"
+    std::optional<FrameSchema> existing;
+    if (pipeline_context->has_on_disk_descriptor()) {
+        arcticdb::proto::descriptors::NormalizationMetadata norm_meta;
+        if (pipeline_context->has_normalization()) {
+            norm_meta.CopyFrom(pipeline_context->normalization());
+        }
+        ensure_timeseries_norm_meta(norm_meta, pipeline_context->stream_id_);
+        if (flags.sparsify) {
+            // Reaching a timezone decision through the sparsify flag is a bug. Monday ref 11198274752.
+            label_index_utc_if_unlabelled(norm_meta, pipeline_context->on_disk_descriptor().index().type());
+        }
+        existing.emplace(pipeline_context->on_disk_descriptor(), std::move(norm_meta), pipeline_context->rows_ == 0);
+    }
+
+    // Compaction needs both schemas the combine produces:
+    // - `staged_`: the incomplete segments combined with each other. Describes the new data keys.
+    // - `combined_`: `staged_` combined with what is on disk. Describes the index key's timeseries descriptor.
+    auto schemas = combine_incomplete_schemas(
+            existing, pipeline_context->rows_, incompletes, flags, pipeline_context->stream_id_
     );
-    const auto first_non_empty_seg = ranges::find_if(incomplete_segments, [&](auto& slice) {
-        auto res = slice.segment(store).row_count() > 0;
-        ARCTICDB_DEBUG(log::version(), "Testing for non-empty seg {} res={}", slice.key(), res);
-        return res;
-    });
-    const auto& seg = first_non_empty_seg != incomplete_segments.end() ? first_non_empty_seg->segment(store)
-                                                                       : incomplete_segments.begin()->segment(store);
-    ARCTICDB_DEBUG(
-            log::version(),
-            "Symbol {}: First segment has rows {} columns {} uncompressed bytes {} descriptor {}",
-            pipeline_context->stream_id_,
-            seg.row_count(),
-            seg.columns().size(),
-            seg.descriptor().uncompressed_bytes(),
-            seg.index_descriptor()
-    );
+    auto combined_norm = schemas.combined_.norm_metadata_;
+    pipeline_context->set_normalization(std::move(combined_norm));
+    pipeline_context->staged_descriptor_ = schemas.staged_.stream_descriptor();
+    pipeline_context->set_on_disk_descriptor(schemas.combined_.stream_descriptor());
+
     // Mark the start point of the incompletes, so we know that there is no column slicing after this point
     pipeline_context->incompletes_after_ = pipeline_context->slice_and_keys_.size();
 
     if (!flags.has_active_version) {
         // If there are only incompletes we need to do the following (typically done when reading the index key):
         // - add the index columns to query
-        // - in case of static schema: populate the descriptor and column_bitset
-        add_index_columns_to_query(read_query, seg.index_descriptor());
+        // - in case of static schema: populate the column bitset
+        add_index_columns_to_query(read_query, schemas.combined_);
         if (!flags.dynamic_schema) {
-            pipeline_context->desc_ = seg.descriptor();
             get_column_bitset_in_context(read_query, pipeline_context);
         }
     }
-    ranges::copy(incomplete_segments, std::back_inserter(pipeline_context->slice_and_keys_));
-
-    if (!pipeline_context->has_normalization()) {
-        arcticdb::proto::descriptors::NormalizationMetadata norm_meta;
-        norm_meta.CopyFrom(seg.index_descriptor().proto().normalization());
-        ensure_timeseries_norm_meta(norm_meta, pipeline_context->stream_id_, flags.sparsify);
-        pipeline_context->set_normalization(std::move(norm_meta));
+    for (auto& entry : incompletes) {
+        pipeline_context->slice_and_keys_.emplace_back(std::move(entry.slice_and_key_));
     }
 
-    const StreamDescriptor& staged_desc = incomplete_segments[0].segment(store).descriptor();
-
-    // We need to check that the index names match regardless of the dynamic schema setting
-    // A more detailed check is done later in the do_compact function
-    if (pipeline_context->desc_) {
-        schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-                index_names_match(staged_desc, *pipeline_context->desc_),
-                "The index names in the staged stream descriptor {} are not identical to that of the stream descriptor "
-                "on storage {}",
-                staged_desc,
-                *pipeline_context->desc_
-        );
-    }
-
-    if (flags.dynamic_schema) {
-        ARCTICDB_DEBUG(log::version(), "read_incompletes_to_pipeline: Dynamic schema");
-        pipeline_context->staged_descriptor_ = merge_descriptors(
-                seg.descriptor(), incomplete_segments, read_query.columns, std::nullopt, flags.convert_int_to_float
-        );
-        if (pipeline_context->desc_) {
-            const std::array staged_fields_ptr = {pipeline_context->staged_descriptor_->fields_ptr()};
-            pipeline_context->desc_ =
-                    merge_descriptors(*pipeline_context->desc_, staged_fields_ptr, read_query.columns);
-        } else {
-            pipeline_context->desc_ = pipeline_context->staged_descriptor_;
-        }
-    } else {
-        ARCTICDB_DEBUG(log::version(), "read_incompletes_to_pipeline: Static schema");
-        [[maybe_unused]] auto& first_incomplete_seg = incomplete_segments[0].segment(store);
-        ARCTICDB_DEBUG(
-                log::version(),
-                "Symbol {}: First incomplete segment has rows {} columns {} uncompressed bytes {} descriptor {}",
-                pipeline_context->stream_id_,
-                first_incomplete_seg.row_count(),
-                first_incomplete_seg.columns().size(),
-                first_incomplete_seg.descriptor().uncompressed_bytes(),
-                first_incomplete_seg.index_descriptor()
-        );
-        if (pipeline_context->desc_) {
-            schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-                    columns_match(*pipeline_context->desc_, staged_desc, flags.convert_int_to_float),
-                    "When static schema is used the staged stream descriptor {} must equal the stream descriptor on "
-                    "storage {}",
-                    staged_desc,
-                    *pipeline_context->desc_
-            );
-        }
-        pipeline_context->staged_descriptor_ = staged_desc;
-        pipeline_context->desc_ = staged_desc;
-    }
-
-    modify_descriptor(pipeline_context, read_options);
-    if (flags.convert_int_to_float) {
-        stream::convert_descriptor_types(*pipeline_context->staged_descriptor_);
-    }
-
-    generate_filtered_field_descriptors(pipeline_context, read_query.columns);
+    pipeline_context->generate_string_coerced_descriptor(read_options);
+    pipeline_context->generate_filtered_field_descriptors(read_query.columns);
     pipeline_context->total_rows_ = pipeline_context->calc_rows();
     return true;
 }
@@ -1628,9 +1843,11 @@ static void check_incompletes_index_ranges_dont_overlap(
       - that the earliest timestamp in an incomplete segment is greater than the latest timestamp existing in the
         symbol in the case of a parallel append
      */
-    if (pipeline_context->descriptor().index().type() == IndexDescriptorImpl::Type::TIMESTAMP) {
+    if (pipeline_context->on_disk_descriptor().index().type() == IndexDescriptorImpl::Type::TIMESTAMP) {
         std::optional<timestamp> last_existing_index_value;
-        if (append_to_existing) {
+        // A version with no rows has no data keys, so there is no indexed slice to precede the incompletes and no
+        // index value for them to be compared against.
+        if (append_to_existing && pipeline_context->incompletes_after() > 0) {
             internal::check<ErrorCode::E_ASSERTION_FAILURE>(
                     previous_sorted_value.has_value(),
                     "When staged data is appended to existing data the descriptor should hold the \"sorted\" status of "
@@ -1692,7 +1909,7 @@ static void check_incompletes_index_ranges_dont_overlap(
     }
 }
 
-void init_sparse_dst_column_before_copy(
+static void init_sparse_dst_column_before_copy(
         Column& dst_column, size_t offset, size_t num_rows, size_t dst_rawtype_size, OutputFormat output_format,
         const std::optional<util::BitSet>& src_sparse_map, const std::optional<Value>& default_value
 ) {
@@ -1711,7 +1928,7 @@ void init_sparse_dst_column_before_copy(
     }
 }
 
-void copy_frame_data_to_buffer(
+static void copy_frame_data_to_buffer(
         SegmentInMemory& destination, size_t target_index, SegmentInMemory& source, size_t source_index,
         const RowRange& row_range, DecodePathData shared_data, std::any& handler_data, const ReadOptions& read_options,
         const std::optional<Value>& default_value
@@ -1720,8 +1937,8 @@ void copy_frame_data_to_buffer(
     if (num_rows == 0) {
         return;
     }
-    auto& src_column = source.column(static_cast<position_t>(source_index));
-    auto& dst_column = destination.column(static_cast<position_t>(target_index));
+    auto& src_column = source.column(source_index);
+    auto& dst_column = destination.column(target_index);
     auto dst_rawtype_size = data_type_size(dst_column.type());
     auto offset = dst_rawtype_size * (row_range.first - destination.offset());
     const auto total_size = dst_rawtype_size * num_rows;
@@ -1733,7 +1950,8 @@ void copy_frame_data_to_buffer(
             dst_column.type(),
             destination.field(target_index).name()
     );
-    if (auto handler = get_type_handler(read_options.output_format(), src_column.type(), dst_column.type()); handler) {
+    auto output_format_for_column = read_options.output_format_for_column_type(dst_column.type());
+    if (auto handler = get_type_handler(output_format_for_column, src_column.type(), dst_column.type()); handler) {
         const auto type_size = data_type_size(dst_column.type());
         const ColumnMapping mapping{
                 src_column.type(),
@@ -1759,7 +1977,7 @@ void copy_frame_data_to_buffer(
                     offset,
                     num_rows,
                     dst_rawtype_size,
-                    read_options.output_format(),
+                    output_format_for_column,
                     std::nullopt,
                     default_value
             );
@@ -1778,7 +1996,7 @@ void copy_frame_data_to_buffer(
                         offset,
                         num_rows,
                         dst_rawtype_size,
-                        read_options.output_format(),
+                        output_format_for_column,
                         src_column.opt_sparse_map(),
                         default_value
                 );
@@ -1809,7 +2027,7 @@ void copy_frame_data_to_buffer(
                             offset,
                             num_rows,
                             dst_rawtype_size,
-                            read_options.output_format(),
+                            output_format_for_column,
                             src_column.opt_sparse_map(),
                             default_value
                     );
@@ -1855,7 +2073,7 @@ void copy_frame_data_to_buffer(
                                     offset,
                                     num_rows,
                                     dst_rawtype_size,
-                                    read_options.output_format(),
+                                    output_format_for_column,
                                     src_column.opt_sparse_map(),
                                     default_value
                             );
@@ -1887,7 +2105,7 @@ struct CopyToBufferTask : async::BaseTask {
     SegmentInMemory source_segment_;
     SegmentInMemory target_segment_;
     FrameSlice frame_slice_;
-    uint32_t required_fields_count_;
+    size_t required_fields_count_;
     DecodePathData shared_data_;
     std::shared_ptr<std::any> handler_data_;
     const ReadOptions read_options_;
@@ -1895,7 +2113,7 @@ struct CopyToBufferTask : async::BaseTask {
 
     CopyToBufferTask(
             SegmentInMemory&& source_segment, SegmentInMemory target_segment, FrameSlice frame_slice,
-            uint32_t required_fields_count, DecodePathData shared_data, std::shared_ptr<std::any> handler_data,
+            size_t required_fields_count, DecodePathData shared_data, std::shared_ptr<std::any> handler_data,
             const ReadOptions& read_options, std::shared_ptr<PipelineContext> pipeline_context
     ) :
         source_segment_(std::move(source_segment)),
@@ -1938,8 +2156,9 @@ struct CopyToBufferTask : async::BaseTask {
                     continue;
                 }
                 const std::optional<Value>& default_value = [&]() -> std::optional<Value> {
-                    const auto it = pipeline_context_->default_values_.find(std::string{field_name});
-                    if (it != pipeline_context_->default_values_.end()) {
+                    const auto& default_values = pipeline_context_->output_default_values();
+                    const auto it = default_values.find(std::string{field_name});
+                    if (it != default_values.end()) {
                         return it->second;
                     }
                     return {};
@@ -1961,12 +2180,15 @@ struct CopyToBufferTask : async::BaseTask {
     }
 };
 
-folly::Future<folly::Unit> copy_segments_to_frame(
+static folly::Future<folly::Unit> copy_segments_to_frame(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
         SegmentInMemory frame, std::shared_ptr<std::any> handler_data, const ReadOptions& read_options
 ) {
     const auto required_fields_count =
-            pipelines::index::required_fields_count(pipeline_context->descriptor(), pipeline_context->normalization());
+            pipelines::index::required_fields_info(
+                    pipeline_context->output_descriptor(), pipeline_context->output_normalization()
+            )
+                    .num_physical_required_columns();
     std::vector<folly::Future<folly::Unit>> copy_tasks;
     DecodePathData shared_data;
     for (auto context_row : folly::enumerate(*pipeline_context)) {
@@ -2027,7 +2249,9 @@ folly::Future<IndexInformation> read_index_key_without_column_stats(
     });
 }
 
-IndexInformation read_index_key_without_column_stats_sync(const std::shared_ptr<Store>& store, const AtomKey& key) {
+static IndexInformation read_index_key_without_column_stats_sync(
+        const std::shared_ptr<Store>& store, const AtomKey& key
+) {
     try {
         auto column_stats = std::nullopt;
         return IndexInformation{store->read_sync(key), column_stats};
@@ -2053,21 +2277,20 @@ AtomKey index_key_to_column_stats_key(const IndexTypeKey& index_key) {
 }
 
 void create_column_stats_impl(
-        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadOptions& read_options
+        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query
 ) {
     using namespace arcticdb::pipelines;
     auto column_stats_key = index_key_to_column_stats_key(versioned_item.key_);
+    const bool range_given = read_query->has_row_filtering();
+
     auto index_future = store->read(versioned_item.key_);
-
-    using OptionalSeg = std::optional<SegmentInMemory>;
-    storage::ReadKeyOpts stats_read_opts{.dont_warn_about_missing_key = true};
-    auto column_stats_future = store->read(column_stats_key, stats_read_opts)
-                                       .thenValue([](std::pair<VariantKey, SegmentInMemory>&& key_seg) -> OptionalSeg {
-                                           return std::move(key_seg.second);
-                                       });
-
-    auto [index_try, column_stats_try] =
-            folly::collectAll(std::move(index_future), std::move(column_stats_future)).get();
+    std::optional<folly::Try<std::pair<VariantKey, SegmentInMemory>>> column_stats_try;
+    if (range_given) {
+        storage::ReadKeyOpts stats_read_opts{.dont_warn_about_missing_key = true};
+        column_stats_try = store->read(column_stats_key, stats_read_opts).getTry();
+    }
+    auto index_try = std::move(index_future).getTry();
 
     if (index_try.hasException()) {
         throw storage::NoDataFoundException(fmt::format(
@@ -2081,7 +2304,7 @@ void create_column_stats_impl(
 
     IndexInformation index_info(std::move(index_try).value(), std::nullopt);
 
-    schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
+    schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
             variant_key_type(index_info.index_.first) != KeyType::MULTI_KEY,
             "Column stats generation not supported with recursively normalized symbols"
     );
@@ -2091,34 +2314,14 @@ void create_column_stats_impl(
                     arcticdb::proto::descriptors::NormalizationMetadata::InputTypeCase::kMsgPackFrame,
             "Cannot create column stats on pickled data"
     );
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            !read_query->index_range.has_value() || tsd.index().type() == IndexDescriptor::Type::TIMESTAMP,
+            "date_range is only supported for timestamp-indexed symbols when creating column stats"
+    );
 
     ColumnStats column_stats{tsd};
     if (column_stats.empty()) {
         return;
-    }
-
-    std::optional<SegmentInMemory> old_segment;
-    if (column_stats_try.hasException()) {
-        // Old column stats key doesn't exist
-    } else {
-        old_segment = std::move(column_stats_try).value();
-    }
-
-    if (old_segment) {
-        arcticc::pb2::column_stats_pb2::ColumnStatsHeader old_header;
-        bool unpacked = old_segment->metadata()->UnpackTo(&old_header);
-        util::check(
-                unpacked,
-                "Could not unpack metadata of old_header in create_column_stats_impl? key={}",
-                column_stats_key
-        );
-        ColumnStats old_column_stats(old_header, tsd);
-        // No need to redo work for any stats that already exist
-        column_stats.drop(old_column_stats, false);
-        // If all the column stats we are being asked to create already exist, there's no work to do
-        if (column_stats.empty()) {
-            return;
-        }
     }
 
     auto clause = column_stats.clause();
@@ -2127,67 +2330,54 @@ void create_column_stats_impl(
         return;
     }
 
+    std::vector<ColumnStatsRow> old_column_stats_rows;
+    if (column_stats_try) {
+        if (column_stats_try->hasException<storage::KeyNotFoundException>()) {
+            // no stats yet, nothing to preserve
+        } else {
+            column_stats_try->throwUnlessValue();
+            old_column_stats_rows = decode_column_stats_segment(column_stats_try->value().second);
+        }
+    }
+
     auto pipeline_context = std::make_shared<PipelineContext>();
     pipeline_context->stream_id_ = versioned_item.key_.id();
-    auto read_query = std::make_shared<ReadQuery>(std::vector{std::make_shared<Clause>(std::move(*clause))});
+    read_query->add_clauses(std::vector{std::make_shared<Clause>(std::move(*clause))});
     read_indexed_keys_to_pipeline(pipeline_context, *read_query, read_options, index_info);
 
-    auto segs = read_process_and_collect(store, pipeline_context, read_query, read_options).get();
-    schema::check<ErrorCode::E_COLUMN_DOESNT_EXIST>(
-            !segs.empty(), "Cannot create column stats for nonexistent columns"
-    );
-
-    std::vector<SegmentInMemory> segments_in_memory;
-    for (auto& seg : segs) {
-        segments_in_memory.emplace_back(seg.release_segment(store));
+    // Now pipeline_context->slice_and_keys_ contains all the slices that have any intersection with the requested range
+    // and we're about to recalculate them. So drop them from old_column_stats_rows. Our end result will be the union of
+    // old_column_stats_rows and the recalculated stats so this exercise is to avoid duplicate rows.
+    std::unordered_set<RowRange, RowRange::Hasher> in_range;
+    for (const auto& sk : pipeline_context->slice_and_keys_) {
+        in_range.insert(sk.slice().rows());
     }
-    SegmentInMemory new_segment = merge_column_stats_segments(segments_in_memory);
+    std::erase_if(old_column_stats_rows, [&in_range](const ColumnStatsRow& c) {
+        return in_range.contains(c.row_range);
+    });
+
+    auto component_manager = std::make_shared<ComponentManager>();
+    auto processed_entity_ids =
+            read_and_schedule_processing(store, pipeline_context, read_query, read_options, component_manager).get();
+
+    auto [new_column_stats_rows] = component_manager->get_components<ColumnStatsRow>(processed_entity_ids);
+    if (new_column_stats_rows.empty()) {
+        return;
+    }
+
+    new_column_stats_rows.insert(
+            new_column_stats_rows.end(),
+            std::make_move_iterator(old_column_stats_rows.begin()),
+            std::make_move_iterator(old_column_stats_rows.end())
+    );
+    SegmentInMemory new_segment =
+            build_column_stats_segment(std::move(new_column_stats_rows), pipeline_context->on_disk_descriptor());
     util::check(new_segment.metadata(), "new_segment should always have metadata");
     new_segment.descriptor().set_id(versioned_item.key_.id());
 
     storage::UpdateOpts update_opts;
     update_opts.upsert_ = true;
-    if (!old_segment.has_value()) {
-        store->update(column_stats_key, std::move(new_segment), update_opts).get();
-    } else {
-        // Check that the start and end index columns match
-        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-                new_segment.column(0) == old_segment->column(0) && new_segment.column(1) == old_segment->column(1),
-                "Cannot create column stats, existing column stats row-groups do not match"
-        );
-        // Merge the ColumnStatsHeader metadata from old and new segments
-        arcticc::pb2::column_stats_pb2::ColumnStatsHeader old_header;
-        auto* old_metadata = old_segment->metadata();
-        if (!old_metadata) {
-            log::version().warn(
-                    "Found existing Column Stats key without metadata? Just creating new stats... {}", column_stats_key
-            );
-            store->update(column_stats_key, std::move(new_segment), update_opts).get();
-            return;
-        }
-        bool unpacked = old_metadata->UnpackTo(&old_header);
-        util::check(unpacked, "Could not unpack column stats metadata from the old header?");
-        validate_column_stats_header_version(old_header);
-        arcticc::pb2::column_stats_pb2::ColumnStatsHeader new_header;
-        unpacked = new_segment.metadata()->UnpackTo(&new_header);
-        util::check(unpacked, "Could not unpack column stats metadata from the new header?");
-        auto next_offset = old_segment->descriptor().field_count();
-        for (const auto& [data_col_offset, entry_list] : new_header.stats_by_column()) {
-            auto& merged_entry_list = (*old_header.mutable_stats_by_column())[data_col_offset];
-            for (const auto& entry : entry_list.entries()) {
-                auto* merged_entry = merged_entry_list.add_entries();
-                merged_entry->set_type(entry.type());
-                merged_entry->set_stats_seg_offset(next_offset++);
-            }
-        }
-        // Add new stat columns to the old segment
-        old_segment->concatenate(std::move(new_segment));
-        google::protobuf::Any any;
-        any.PackFrom(old_header);
-        old_segment->reset_metadata();
-        old_segment->set_metadata(std::move(any));
-        store->update(column_stats_key, std::move(*old_segment), update_opts).get();
-    }
+    store->update(column_stats_key, std::move(new_segment), update_opts).get();
 }
 
 void drop_column_stats_impl(const std::shared_ptr<Store>& store, const VersionedItem& versioned_item) {
@@ -2205,7 +2395,7 @@ FrameAndDescriptor read_column_stats_impl(const std::shared_ptr<Store>& store, c
         auto segment_in_memory = decode_segment(*segment, AllocationType::DETACHABLE);
         const auto num_rows = segment_in_memory.row_count();
         for (auto i = 0u; i < segment_in_memory.num_columns(); ++i) {
-            auto& column = segment_in_memory.column(static_cast<position_t>(i));
+            auto& column = segment_in_memory.column(i);
             if (column.is_sparse()) {
                 auto sparse_map = column.sparse_map();
                 sparse_map.resize(num_rows);
@@ -2244,7 +2434,7 @@ ColumnStats get_column_stats_info_impl(const std::shared_ptr<Store>& store, cons
     }
 }
 
-folly::Future<SegmentInMemory> do_direct_read_or_process(
+static folly::Future<SegmentInMemory> do_direct_read_or_process(
         const std::shared_ptr<Store>& store, const std::shared_ptr<ReadQuery>& read_query,
         const ReadOptions& read_options, const std::shared_ptr<PipelineContext>& pipeline_context,
         const DecodePathData& shared_data, std::shared_ptr<std::any> handler_data
@@ -2252,17 +2442,12 @@ folly::Future<SegmentInMemory> do_direct_read_or_process(
     const bool direct_read = read_query->clauses_.empty();
     if (!direct_read) {
         ARCTICDB_SAMPLE(RunPipelineAndOutput, 0)
-        util::check_rte(!pipeline_context->is_pickled(), "Cannot filter pickled data");
         return read_process_and_collect(store, pipeline_context, read_query, read_options)
                 .thenValue([store, pipeline_context, read_options, handler_data](std::vector<SliceAndKey>&& segs) {
                     return prepare_output_frame(std::move(segs), pipeline_context, store, read_options, handler_data);
                 });
     } else {
         ARCTICDB_SAMPLE(MarkAndReadDirect, 0)
-        util::check_rte(
-                !(pipeline_context->is_pickled() && std::holds_alternative<RowRange>(read_query->row_filter)),
-                "Cannot use head/tail/row_range with pickled data, use plain read instead"
-        );
         mark_index_slices(pipeline_context);
         auto frame = allocate_frame(pipeline_context, read_options);
         util::print_total_mem_usage(__FILE__, __LINE__, __FUNCTION__);
@@ -2273,7 +2458,7 @@ folly::Future<SegmentInMemory> do_direct_read_or_process(
     }
 }
 
-VersionedItem collate_and_write(
+static VersionedItem collate_and_write(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
         const std::vector<FrameSlice>& slices, std::vector<VariantKey> keys, size_t append_after,
         const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta
@@ -2281,14 +2466,14 @@ VersionedItem collate_and_write(
     util::check(keys.size() == slices.size(), "Mismatch between slices size and key size");
     TimeseriesDescriptor tsd;
 
-    tsd.set_stream_descriptor(pipeline_context->descriptor());
+    tsd.set_stream_descriptor(pipeline_context->on_disk_descriptor());
     tsd.set_total_rows(pipeline_context->total_rows_);
     auto& tsd_proto = tsd.mutable_proto();
     tsd_proto.mutable_normalization()->CopyFrom(pipeline_context->normalization());
     if (user_meta)
         tsd_proto.mutable_user_meta()->CopyFrom(*user_meta);
 
-    auto index = stream::index_type_from_descriptor(pipeline_context->descriptor());
+    auto index = stream::index_type_from_descriptor(pipeline_context->on_disk_descriptor());
     return util::variant_match(index, [&store, &pipeline_context, &slices, &keys, &append_after, &tsd](auto idx) {
         using IndexType = decltype(idx);
         index::IndexWriter<IndexType> writer(
@@ -2352,21 +2537,18 @@ DeleteIncompleteKeysOnExit::~DeleteIncompleteKeysOnExit() {
         return;
 
     try {
-        storage::RemoveOpts opts{.ignores_missing_key_ = true};
         if (context_->incompletes_after_) {
             delete_incomplete_keys(*context_, *store_);
         } else {
             // If an exception is thrown before read_incompletes_to_pipeline the keys won't be placed inside the
             // context thus they must be read manually.
-            std::vector<VariantKey> keys_to_delete;
             if (stage_results_) {
-                auto keys_to_delete_view =
-                        *stage_results_ | std::views::transform(&StageResult::staged_segments) | std::views::join;
-                keys_to_delete = std::vector<VariantKey>(keys_to_delete_view.begin(), keys_to_delete_view.end());
+                delete_incomplete_keys_for_stage_results(store_, *stage_results_);
             } else {
-                keys_to_delete = read_incomplete_keys_for_symbol(store_, context_->stream_id_, via_iteration_);
+                storage::RemoveOpts opts{.ignores_missing_key_ = true};
+                auto keys_to_delete = read_incomplete_keys_for_symbol(store_, context_->stream_id_, via_iteration_);
+                store_->remove_keys(keys_to_delete, opts).get();
             }
-            store_->remove_keys(keys_to_delete, opts).get();
         }
     } catch (const std::exception& e) {
         // Don't emit exceptions from destructor
@@ -2426,9 +2608,9 @@ static SortedValue compute_sorted_status(const std::optional<SortedValue>& initi
 
 std::variant<VersionedItem, CompactionError> sort_merge_impl(
         const std::shared_ptr<Store>& store, const StreamId& stream_id,
-        const std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>& user_meta,
-        const UpdateInfo& update_info, const CompactIncompleteParameters& compaction_parameters,
-        const WriteOptions& write_options, std::shared_ptr<PipelineContext>& pipeline_context
+        const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,
+        const CompactIncompleteParameters& compaction_parameters, const WriteOptions& write_options,
+        std::shared_ptr<PipelineContext>& pipeline_context
 ) {
     auto read_query = ReadQuery{};
 
@@ -2438,9 +2620,9 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
     validate_slicing_policy_for_compaction(compaction_parameters, update_info, pipeline_context, write_options);
     const auto num_versioned_rows = pipeline_context->total_rows_;
     const bool append_to_existing = compaction_parameters.append_ && update_info.previous_index_key_.has_value();
-    // Cache this before calling read_incompletes_to_pipeline as it changes the descripor
+    // Cache this before calling read_incompletes_to_pipeline as it changes the descriptor
     const std::optional<SortedValue> initial_index_sorted_status =
-            append_to_existing ? std::optional{pipeline_context->desc_->sorted()} : std::nullopt;
+            append_to_existing ? std::optional{pipeline_context->on_disk_descriptor().sorted()} : std::nullopt;
     const ReadIncompletesFlags read_incomplete_flags{
             .convert_int_to_float = compaction_parameters.convert_int_to_float_,
             .via_iteration = compaction_parameters.via_iteration_,
@@ -2469,9 +2651,9 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
     );
 
     std::vector<FrameSlice> slices;
-    std::vector<folly::Future<VariantKey>> fut_vec;
+    std::vector<folly::Future<VariantKey>> write_futures;
     auto semaphore = std::make_shared<folly::NativeSemaphore>(n_segments_live_during_compaction());
-    auto index = stream::index_type_from_descriptor(pipeline_context->descriptor());
+    auto index = stream::index_type_from_descriptor(pipeline_context->on_disk_descriptor());
     util::variant_match(
             index,
             [&](const stream::TimeseriesIndex& timeseries_index) {
@@ -2484,7 +2666,7 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
                         timeseries_index,
                         SparseColumnPolicy{},
                         stream_id,
-                        pipeline_context->descriptor(),
+                        pipeline_context->on_disk_descriptor(),
                         write_options.dynamic_schema
                 }));
                 ReadOptions read_options;
@@ -2510,23 +2692,19 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
                 }
                 pipeline_context->total_rows_ = num_versioned_rows + get_slice_rowcounts(segments);
 
-                auto index = index_type_from_descriptor(pipeline_context->descriptor());
+                auto index = index_type_from_descriptor(pipeline_context->on_disk_descriptor());
                 stream::SegmentAggregator<TimeseriesIndex, DynamicSchema, RowCountSegmentPolicy, SparseColumnPolicy>
                         aggregator{
                                 [&slices](FrameSlice&& slice) { slices.emplace_back(std::move(slice)); },
                                 DynamicSchema{*pipeline_context->staged_descriptor_, index},
-                                [pipeline_context, &fut_vec, &store, &semaphore](SegmentInMemory&& segment) {
-                                    const auto local_index_start = TimeseriesIndex::start_value_for_segment(segment);
-                                    const auto local_index_end = TimeseriesIndex::end_value_for_segment(segment);
-                                    const PartialKey pk{
-                                            KeyType::TABLE_DATA,
-                                            pipeline_context->version_id_,
+                                [&write_futures, store, pipeline_context, semaphore](SegmentInMemory&& segment) {
+                                    write_futures.emplace_back(write_compacted_segment<TimeseriesIndex>(
+                                            *store,
                                             pipeline_context->stream_id_,
-                                            local_index_start,
-                                            local_index_end
-                                    };
-                                    fut_vec.emplace_back(store->write_maybe_blocking(pk, std::move(segment), semaphore)
-                                    );
+                                            pipeline_context->version_id_,
+                                            std::move(segment),
+                                            semaphore
+                                    ));
                                 },
                                 RowCountSegmentPolicy(write_options.segment_row_size)
                         };
@@ -2555,7 +2733,7 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
                     aggregator.add_segment(std::move(segment), sk.slice(), compaction_parameters.convert_int_to_float_);
                 }
                 aggregator.commit();
-                pipeline_context->desc_->set_sorted(compute_sorted_status(initial_index_sorted_status));
+                pipeline_context->on_disk_descriptor().set_sorted(compute_sorted_status(initial_index_sorted_status));
             },
             [&](const auto&) {
                 util::raise_rte(
@@ -2564,7 +2742,7 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
             }
     );
 
-    auto keys = folly::collect(fut_vec).get();
+    auto keys = folly::collect(write_futures).get();
     auto vit =
             collate_and_write(store, pipeline_context, slices, keys, pipeline_context->incompletes_after(), user_meta);
     return vit;
@@ -2588,7 +2766,7 @@ std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
     const bool append_to_existing = compaction_parameters.append_ && update_info.previous_index_key_.has_value();
     // Cache this before calling read_incompletes_to_pipeline as it changes the descriptor.
     const std::optional<SortedValue> initial_index_sorted_status =
-            append_to_existing ? std::optional{pipeline_context->desc_->sorted()} : std::nullopt;
+            append_to_existing ? std::optional{pipeline_context->on_disk_descriptor().sorted()} : std::nullopt;
     const ReadIncompletesFlags read_incomplete_flags{
             .convert_int_to_float = compaction_parameters.convert_int_to_float_,
             .via_iteration = compaction_parameters.via_iteration_,
@@ -2619,17 +2797,16 @@ std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
     if (compaction_parameters.validate_index_) {
         check_incompletes_index_ranges_dont_overlap(pipeline_context, initial_index_sorted_status, append_to_existing);
     }
-    const auto& first_seg = pipeline_context->slice_and_keys_.begin()->segment(store);
-
     std::vector<FrameSlice> slices;
     bool dynamic_schema = write_options.dynamic_schema;
-    const auto index = index_type_from_descriptor(first_seg.descriptor());
+    // The pipeline descriptor rather than the first segment's: an empty staged segment sorts first but has no index
+    // for the aggregator to use.
+    const auto index = index_type_from_descriptor(pipeline_context->on_disk_descriptor());
     auto policies = std::make_tuple(
             index,
             dynamic_schema ? VariantSchema{DynamicSchema::default_schema(index, stream_id)}
                            : VariantSchema{FixedSchema::default_schema(index, stream_id)},
-            compaction_parameters.sparsify_ ? VariantColumnPolicy{SparseColumnPolicy{}}
-                                            : VariantColumnPolicy{DenseColumnPolicy{}}
+            VariantColumnPolicy{SparseColumnPolicy{}}
     );
 
     CompactionResult result =
@@ -2640,8 +2817,7 @@ std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
                 constexpr bool validate_index_sorted = IndexType::type() == IndexDescriptorImpl::Type::TIMESTAMP;
                 const CompactionOptions compaction_options{
                         .convert_int_to_float = compaction_parameters.convert_int_to_float_,
-                        .validate_index = validate_index_sorted,
-                        .perform_schema_checks = true
+                        .validate_index = validate_index_sorted
                 };
                 CompactionResult compaction_result =
                         do_compact<IndexType, SchemaType, RowCountSegmentPolicy, ColumnPolicyType>(
@@ -2654,7 +2830,8 @@ std::variant<VersionedItem, CompactionError> compact_incomplete_impl(
                                 compaction_options
                         );
                 if constexpr (std::is_same_v<IndexType, TimeseriesIndex>) {
-                    pipeline_context->desc_->set_sorted(compute_sorted_status(initial_index_sorted_status));
+                    pipeline_context->on_disk_descriptor().set_sorted(compute_sorted_status(initial_index_sorted_status)
+                    );
                 }
                 return compaction_result;
             });
@@ -2709,7 +2886,7 @@ PredefragmentationInfo get_pre_defragmentation_info(
             compaction_start_info = {slice.row_range.start(), segment_idx};
 
         if (slice.col_range.start() ==
-            pipeline_context->descriptor().index().field_count()) { // where data column starts
+            pipeline_context->on_disk_descriptor().index().field_count()) { // where data column starts
             first_col_segment_idx.emplace_back(slice.row_range.start(), segment_idx);
             if (new_segment_row_size == 0)
                 ++num_to_segments_after_compact;
@@ -2719,11 +2896,11 @@ PredefragmentationInfo get_pre_defragmentation_info(
         }
         ++segment_idx;
         if (compaction_start_info && slice.row_range.start() < compaction_start_info->first) {
-            auto start_point = std::lower_bound(
-                    first_col_segment_idx.begin(),
-                    first_col_segment_idx.end(),
+            auto start_point = std::ranges::lower_bound(
+                    first_col_segment_idx,
                     slice.row_range.start(),
-                    [](auto lhs, auto rhs) { return lhs.first < rhs; }
+                    std::less{},
+                    &decltype(first_col_segment_idx)::value_type::first
             );
             if (start_point != first_col_segment_idx.end())
                 compaction_start_info = *start_point;
@@ -2760,7 +2937,7 @@ VersionedItem defragment_symbol_data_impl(
 
     // in the new index segment, we will start appending after this value
     std::vector<FrameSlice> slices;
-    const auto index = index_type_from_descriptor(pre_defragmentation_info.pipeline_context->descriptor());
+    const auto index = index_type_from_descriptor(pre_defragmentation_info.pipeline_context->on_disk_descriptor());
     auto policies = std::make_tuple(
             index,
             options.dynamic_schema ? VariantSchema{DynamicSchema::default_schema(index, stream_id)}
@@ -2785,7 +2962,7 @@ VersionedItem defragment_symbol_data_impl(
                 using IndexType = std::remove_reference_t<decltype(idx)>;
                 using SchemaType = std::remove_reference_t<decltype(schema)>;
                 static constexpr CompactionOptions compaction_options = {
-                        .convert_int_to_float = false, .validate_index = false, .perform_schema_checks = false
+                        .convert_int_to_float = false, .validate_index = false
                 };
 
                 return do_compact<IndexType, SchemaType, RowCountSegmentPolicy, DenseColumnPolicy>(
@@ -2819,7 +2996,7 @@ VersionedItem defragment_symbol_data_impl(
     );
 }
 
-static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
+folly::Future<std::shared_ptr<IndexInformation>> fetch_index_and_column_stats(
         const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadQuery& read_query
 ) {
     auto index_future = store->read(versioned_item.key_);
@@ -2841,7 +3018,7 @@ static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
 
     return folly::collectAll(std::move(index_future), std::move(column_stats_future))
             .via(&async::io_executor())
-            .thenValue([vi = versioned_item](auto&& results) -> VersionIdentifier {
+            .thenValue([vi = versioned_item](auto&& results) -> std::shared_ptr<IndexInformation> {
                 auto& [index_try, column_stats_try] = results;
 
                 if (index_try.hasException()) {
@@ -2871,11 +3048,11 @@ static folly::Future<VersionIdentifier> fetch_index_and_column_stats(
             });
 }
 
-void set_row_id_if_index_only(
+static void set_row_id_if_index_only(
         const PipelineContext& pipeline_context, SegmentInMemory& frame, const ReadQuery& read_query
 ) {
     if (read_query.columns && read_query.columns->empty() &&
-        pipeline_context.descriptor().index().type() == IndexDescriptor::Type::ROWCOUNT) {
+        pipeline_context.output_descriptor().index().type() == IndexDescriptor::Type::ROWCOUNT) {
         frame.set_row_id(static_cast<ssize_t>(pipeline_context.rows_ - 1));
     }
 }
@@ -2906,10 +3083,8 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
     }
 
     if (read_options.get_incompletes()) {
-        util::check(
-                std::holds_alternative<IndexRange>(read_query.row_filter), "Streaming read requires date range filter"
-        );
-        const auto& query_range = std::get<IndexRange>(read_query.row_filter);
+        util::check(read_query.index_range.has_value(), "Streaming read requires date range filter");
+        const auto& query_range = *read_query.index_range;
         const auto existing_range = pipeline_context->index_range();
         if (!existing_range.specified_ || query_range.end_ > existing_range.end_) {
             const ReadIncompletesFlags read_incompletes_flags{
@@ -2928,12 +3103,12 @@ std::shared_ptr<PipelineContext> setup_pipeline_context(
         );
     }
 
-    modify_descriptor(pipeline_context, read_options);
-    generate_filtered_field_descriptors(pipeline_context, read_query.columns);
+    pipeline_context->generate_string_coerced_descriptor(read_options);
+    pipeline_context->generate_filtered_field_descriptors(read_query.columns);
     return pipeline_context;
 }
 
-VersionedItem generate_result_versioned_item(const VersionIdentifier& version_info) {
+static VersionedItem generate_result_versioned_item(const VersionIdentifier& version_info) {
     return util::variant_match(
             version_info,
             [](const StreamId& stream_id) {
@@ -2955,6 +3130,37 @@ VersionedItem generate_result_versioned_item(const VersionIdentifier& version_in
     );
 }
 
+// TODO 12841500984: Maybe move these to schema_combine.cpp?
+ReadOptions modify_read_options_from_norm_meta(
+        const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
+) {
+    if (std::holds_alternative<PandasOutputConfig>(read_options.output_config()) && !norm_meta.has_np()) {
+        // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
+        return read_options;
+    }
+    // A copy, so that resolving it doesn't change the caller's ReadOptions
+    auto output_config = read_options.output_config_for_frame(norm_meta);
+    if (auto* arrow_output_config = std::get_if<ArrowOutputConfig>(&output_config)) {
+        modify_arrow_output_config_from_norm_meta(norm_meta, *arrow_output_config);
+    } else if (norm_meta.has_np()) {
+        // TODO: Handle ndarray data when requesting ARROW output
+        // We can't have arrow strings for ndarray data (that is not a dataframe), so we force it as object
+        output_config = PandasOutputConfig{PandasStringFormat::OBJECT};
+    }
+    auto modified_read_options = read_options.clone();
+    modified_read_options.set_output_config(std::move(output_config));
+    return modified_read_options;
+}
+
+static ReadOptions modify_read_options_from_norm_meta(const PipelineContext& context, const ReadOptions& read_options) {
+    if (context.has_normalization()) {
+        return modify_read_options_from_norm_meta(context.normalization(), read_options);
+    } else {
+        // ReadOptions is pimpl, so ReadOptions copy is shallow and this is cheap
+        return read_options;
+    }
+}
+
 folly::Future<ReadVersionOutput> read_frame_for_version(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
         const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
@@ -2972,9 +3178,6 @@ folly::Future<ReadVersionOutput> read_frame_for_version(
                             res_versioned_item = std::move(res_versioned_item),
                             handler_data](auto&& pipeline_context) mutable {
                     if (pipeline_context->multi_key_) {
-                        if (read_query) {
-                            check_can_perform_processing(pipeline_context, *read_query);
-                        }
                         return read_multi_key(
                                 store,
                                 read_options,
@@ -2983,19 +3186,22 @@ folly::Future<ReadVersionOutput> read_frame_for_version(
                                 std::move(res_versioned_item.key_)
                         );
                     }
+                    auto modified_read_options = modify_read_options_from_norm_meta(*pipeline_context, read_options);
                     ARCTICDB_DEBUG(log::version(), "Fetching data to frame");
                     DecodePathData shared_data;
                     return do_direct_read_or_process(
-                                   store, read_query, read_options, pipeline_context, shared_data, handler_data
+                                   store, read_query, modified_read_options, pipeline_context, shared_data, handler_data
                     )
                             .thenValue([res_versioned_item = std::move(res_versioned_item),
                                         pipeline_context,
-                                        read_options,
+                                        modified_read_options,
                                         handler_data,
                                         read_query,
                                         shared_data](auto&& frame) mutable {
                                 ARCTICDB_DEBUG(log::version(), "Reduce and fix columns");
-                                return reduce_and_fix_columns(pipeline_context, frame, read_options, handler_data)
+                                return reduce_and_fix_columns(
+                                               pipeline_context, frame, modified_read_options, handler_data
+                                )
                                         .via(&async::cpu_executor())
                                         .thenValue([res_versioned_item,
                                                     pipeline_context,
@@ -3024,49 +3230,30 @@ folly::Future<ReadVersionOutput> read_frame_for_version(
     return start_pipeline(VersionIdentifier{version_info});
 }
 
-folly::Future<std::vector<SliceAndKey>> read_modify_write_data_keys(
-        const std::shared_ptr<Store>& store, std::shared_ptr<ReadQuery> read_query, const ReadOptions& read_options,
-        const IndexPartialKey& target_partial_index_key, const std::shared_ptr<PipelineContext>& pipeline_context,
-        std::shared_ptr<ComponentManager> component_manager = std::make_shared<ComponentManager>(),
-        std::shared_ptr<DeDupMap> de_dup_map = std::make_shared<DeDupMap>()
-) {
-    auto write_clause_processing_structure = read_query->clauses_.empty()
-                                                     ? ProcessingStructure::ROW_SLICE
-                                                     : read_query->clauses_.back()->clause_info().output_structure_;
-    read_query->clauses_.push_back(std::make_shared<Clause>(
-            WriteClause(target_partial_index_key, std::move(de_dup_map), store, write_clause_processing_structure)
-    ));
-
-    return read_and_schedule_processing(store, pipeline_context, read_query, read_options, component_manager)
-            .thenValue([component_manager = std::move(component_manager),
-                        pipeline_context,
-                        read_query = std::move(read_query)](std::vector<EntityId>&& processed_entity_ids) {
-                generate_output_schema_and_save_to_pipeline(*pipeline_context, *read_query);
-                std::vector<folly::Future<SliceAndKey>> write_segments_futures;
-                ranges::transform(
-                        std::get<0>(component_manager->get_entities<std::shared_ptr<folly::Future<SliceAndKey>>>(
-                                processed_entity_ids
-                        )),
-                        std::back_inserter(write_segments_futures),
-                        [](const std::shared_ptr<folly::Future<SliceAndKey>>& fut) {
-                            return std::move(*fut).thenValueInline([](SliceAndKey&& slice_and_key) {
-                                slice_and_key.unset_segment();
-                                return slice_and_key;
-                            });
-                        }
-                );
-                return folly::collect(std::move(write_segments_futures));
-            });
-}
-
 folly::Future<VersionedItem> read_modify_write_impl(
         const std::shared_ptr<Store>& store, const std::shared_ptr<ReadQuery>& read_query,
         const ReadOptions& read_options, const WriteOptions& write_options,
         const IndexPartialKey& target_partial_index_key, const std::shared_ptr<PipelineContext>& pipeline_context,
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 ) {
-    return read_modify_write_data_keys(store, read_query, read_options, target_partial_index_key, pipeline_context)
-            .thenValue([&](std::vector<SliceAndKey>&& data_keys_and_slices) {
+    auto component_manager = std::make_shared<ComponentManager>();
+    return read_modify_write_data_keys(
+                   store,
+                   read_query,
+                   read_options,
+                   target_partial_index_key,
+                   pipeline_context,
+                   component_manager,
+                   ReadModifyWriteFlags{}
+    )
+            .thenValue([component_manager,
+                        pipeline_context,
+                        user_meta_proto = std::move(user_meta_proto),
+                        write_options,
+                        store,
+                        target_partial_index_key](std::vector<EntityId>&& entities) mutable {
+                std::vector<SliceAndKey> data_keys_and_slices =
+                        std::get<0>(component_manager->get_components<SliceAndKey>(entities));
                 ARCTICDB_DEBUG_CHECK(
                         ErrorCode::E_ASSERTION_FAILURE,
                         std::ranges::all_of(
@@ -3085,14 +3272,14 @@ folly::Future<VersionedItem> read_modify_write_impl(
                                                            data_keys_and_slices.front().slice().row_range.first;
                 const TimeseriesDescriptor tsd = make_timeseries_descriptor(
                         row_count,
-                        pipeline_context->descriptor(),
-                        pipeline_context->normalization(),
+                        pipeline_context->output_descriptor(),
+                        pipeline_context->output_normalization(),
                         std::move(user_meta_proto),
                         std::nullopt,
                         write_options.bucketize_dynamic
                 );
                 return index::write_index(
-                        index_type_from_descriptor(pipeline_context->descriptor()),
+                        index_type_from_descriptor(pipeline_context->output_descriptor()),
                         tsd,
                         std::move(data_keys_and_slices),
                         target_partial_index_key,
@@ -3101,23 +3288,33 @@ folly::Future<VersionedItem> read_modify_write_impl(
             });
 }
 
-folly::Future<VersionedItem> merge_update_impl(
+folly::Future<AtomKey> merge_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadOptions& read_options,
         const WriteOptions& write_options, const IndexPartialKey& target_partial_index_key,
         std::vector<std::string>&& on, const MergeStrategy& strategy, std::shared_ptr<InputFrame> source,
         std::shared_ptr<DeDupMap> de_dup_map
 ) {
     auto read_query = std::make_shared<ReadQuery>();
-    const StreamDescriptor& source_descriptor = source->desc();
-    auto merge_update_clause = std::make_shared<Clause>(MergeUpdateClause(std::move(on), strategy, source));
+    // TODO: Swap this out for the async version and chain futures from it
+    auto index_information = std::make_shared<IndexInformation>(
+            read_index_key_without_column_stats_sync(store, *update_info.previous_index_key_)
+    );
+    // Align before anything is derived from the source, so its schema and its converted Arrow segment agree
+    align_multi_index_names(
+            schema_from_tsd(index_information->index_.second.index_descriptor()), source->desc(), source->norm_meta
+    );
+    FrameSchema source_output_schema = schema_from_input_frame(*source);
+    // Pipeline setup needs only the source schema. The source segment is set after the empty target check, because an
+    // empty target converts the data to SegmentInMemory before writing it, thus converting it here would make two
+    // conversions, one of which is redundant.
+    auto merge_update_clause = std::make_shared<Clause>(
+            MergeUpdateClause(std::move(on), strategy, std::move(source_output_schema), write_options.segment_row_size)
+    );
+
     read_query->clauses_.push_back(merge_update_clause);
-    VersionIdentifier resolved = VersionedItem{*update_info.previous_index_key_};
-    if (auto* vi = std::get_if<VersionedItem>(&resolved)) {
-        // TODO: Swap this out for the async version and chain futures from it
-        resolved = std::make_shared<IndexInformation>(read_index_key_without_column_stats_sync(store, vi->key_));
-    }
     std::shared_ptr<PipelineContext> pipeline_context =
-            setup_pipeline_context(store, std::move(resolved), *read_query, read_options);
+            setup_pipeline_context(store, std::move(index_information), *read_query, read_options);
+
     // The target is empty.
     if (pipeline_context->rows_ == 0) {
         if (strategy.insert()) {
@@ -3126,14 +3323,14 @@ folly::Future<VersionedItem> merge_update_impl(
         } else if (strategy.update_only()) {
             const TimeseriesDescriptor tsd = make_timeseries_descriptor(
                     0,
-                    pipeline_context->descriptor(),
-                    pipeline_context->release_normalization(),
+                    pipeline_context->output_descriptor(),
+                    pipeline_context->output_normalization(),
                     std::move(source->user_meta),
                     std::nullopt,
                     write_options.bucketize_dynamic
             );
             return index::write_index(
-                    index_type_from_descriptor(pipeline_context->descriptor()),
+                    index_type_from_descriptor(pipeline_context->output_descriptor()),
                     tsd,
                     std::vector<SliceAndKey>{},
                     target_partial_index_key,
@@ -3141,33 +3338,38 @@ folly::Future<VersionedItem> merge_update_impl(
             );
         }
     }
-    // TODO: Rely on modify_schema for this https://man312219.monday.com/boards/7852509418/pulses/10997979275
-    schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
-            columns_match(pipeline_context->descriptor(), source_descriptor),
-            "Cannot perform merge update when the source and target schema are not the same.\nSource schema: "
-            "{}\nTarget schema: {}",
-            source_descriptor,
-            pipeline_context->descriptor()
-    );
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             !write_options.dynamic_schema, "Cannot merge update with dynamic schema"
     );
-    internal::check<ErrorCode::E_NOT_IMPLEMENTED>(
-            strategy.not_matched_by_target != MergeAction::INSERT ||
-                    pipeline_context->descriptor().index().type() == IndexDescriptor::Type::TIMESTAMP,
-            "Merge update with INSERT strategy is not implemented for ROWRANGE indexes yet."
-    );
-    const IndexDescriptor::Type index_type = pipeline_context->descriptor().index().type();
+    const IndexDescriptor::Type index_type = pipeline_context->on_disk_descriptor().index().type();
+
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             (index_type == IndexDescriptor::Type::TIMESTAMP &&
-             (pipeline_context->descriptor().sorted() == SortedValue::ASCENDING ||
-              pipeline_context->descriptor().sorted() == SortedValue::UNKNOWN)) ||
+             (pipeline_context->on_disk_descriptor().sorted() == SortedValue::ASCENDING ||
+              pipeline_context->on_disk_descriptor().sorted() == SortedValue::UNKNOWN)) ||
                     index_type == IndexDescriptor::Type::ROWCOUNT,
             "Merge update supports only ascending indexed data and row count indexed data"
     );
-    folly::poly_cast<MergeUpdateClause>(*merge_update_clause).fake_index_name_ =
-            index_type == IndexDescriptor::Type::TIMESTAMP && is_fake_index_name(pipeline_context->normalization());
+    // If this becomes a bottleneck for a common use case, WriteToSegmentTask can be trivially parallelised over all
+    // cores, at the cost of downstream code handling a collection of SegmentInMemory along with their row ranges.
+    SegmentInMemory source_segment = [&] {
+        // WriteToSegmentTask adds the index column itself, so the column range covers only the data columns.
+        FrameSlice full_slice{
+                std::make_shared<StreamDescriptor>(source->desc().clone()),
+                ColRange{source->desc().index().field_count(), source->desc().field_count()},
+                RowRange{0, source->num_rows}
+        };
+        return std::get<1>(WriteToSegmentTask(source, std::move(full_slice))());
+    }();
+    // The clause and the row range insert below share the segment's data
+    folly::poly_cast<MergeUpdateClause>(*merge_update_clause)
+            .set_source(
+                    source_segment,
+                    index_type == IndexDescriptor::Type::TIMESTAMP &&
+                            is_fake_index_name(pipeline_context->normalization())
+            );
     auto component_manager = std::make_shared<ComponentManager>();
+    // Tasks read the Python-owned source, so on error wait for all of them before the exception reaches Python
     return read_modify_write_data_keys(
                    store,
                    read_query,
@@ -3175,44 +3377,71 @@ folly::Future<VersionedItem> merge_update_impl(
                    target_partial_index_key,
                    pipeline_context,
                    component_manager,
-                   std::move(de_dup_map)
+                   ReadModifyWriteFlags{.fail_fast = false},
+                   de_dup_map
     )
             .thenValue([pipeline_context = std::move(pipeline_context),
                         component_manager = std::move(component_manager),
                         store,
                         write_options,
                         source = std::move(source),
-                        target_partial_index_key](std::vector<SliceAndKey>&& data_keys_and_slices) {
-                ankerl::unordered_dense::map<RowRange, size_t> inserted_rows_per_row_range;
-                component_manager->process_entities([&](const MergeUpdateInsertedRowsEntity& inserted_rows,
-                                                        const std::shared_ptr<RowRange>& row_range) {
-                    inserted_rows_per_row_range.emplace(*row_range, inserted_rows);
-                });
-                std::vector<SliceAndKey> merged_ranges_and_keys = merge_slices_and_keys(
-                        std::move(pipeline_context->slice_and_keys_),
-                        std::move(data_keys_and_slices),
-                        std::move(inserted_rows_per_row_range)
-                );
-                pipeline_context->slice_and_keys_.clear();
-                const size_t row_count = merged_ranges_and_keys.empty()
-                                                 ? 0
-                                                 : merged_ranges_and_keys.back().slice().row_range.second -
-                                                           merged_ranges_and_keys.front().slice().row_range.first;
-                const TimeseriesDescriptor tsd = make_timeseries_descriptor(
-                        row_count,
-                        pipeline_context->descriptor(),
-                        pipeline_context->normalization(),
-                        std::make_optional(std::move(source->user_meta)),
-                        std::nullopt,
-                        write_options.bucketize_dynamic
-                );
-                return index::write_index(
-                        index_type_from_descriptor(pipeline_context->descriptor()),
-                        tsd,
-                        std::move(merged_ranges_and_keys),
+                        source_segment = std::move(source_segment),
                         target_partial_index_key,
-                        store
-                );
+                        strategy,
+                        de_dup_map](std::vector<EntityId>&& processed_entities) {
+                const StreamDescriptor& target_descriptor = pipeline_context->output_descriptor();
+                folly::SemiFuture<std::vector<SliceAndKey>> inserted_row_slices_fut =
+                        (target_descriptor.index().type() == IndexDescriptor::Type::ROWCOUNT && strategy.insert())
+                                ? write_inserted_row_range_data(
+                                          source_segment,
+                                          *component_manager,
+                                          target_descriptor,
+                                          write_options,
+                                          target_partial_index_key,
+                                          pipeline_context->last_row(),
+                                          *store,
+                                          de_dup_map
+                                  )
+                                : folly::makeSemiFuture(std::vector<SliceAndKey>{});
+                return std::move(inserted_row_slices_fut)
+                        .via(&async::cpu_executor())
+                        .thenValue([pipeline_context,
+                                    component_manager,
+                                    store,
+                                    write_options,
+                                    source,
+                                    target_partial_index_key,
+                                    processed_entities = std::move(processed_entities
+                                    )](std::vector<SliceAndKey>&& inserted_row_slices) mutable {
+                            std::vector<SliceAndMergeInfo> new_slices =
+                                    gather_slices_and_infos_for_merge_update_index_construction(
+                                            processed_entities, std::move(inserted_row_slices), *component_manager
+                                    );
+                            std::vector<SliceAndKey> merged_ranges_and_keys = merge_slices_and_keys(
+                                    std::move(pipeline_context->slice_and_keys_), std::move(new_slices)
+                            );
+                            pipeline_context->slice_and_keys_.clear();
+                            const size_t row_count =
+                                    merged_ranges_and_keys.empty()
+                                            ? 0
+                                            : merged_ranges_and_keys.back().slice().row_range.second -
+                                                      merged_ranges_and_keys.front().slice().row_range.first;
+                            const TimeseriesDescriptor tsd = make_timeseries_descriptor(
+                                    row_count,
+                                    pipeline_context->output_descriptor(),
+                                    pipeline_context->output_normalization(),
+                                    std::make_optional(std::move(source->user_meta)),
+                                    std::nullopt,
+                                    write_options.bucketize_dynamic
+                            );
+                            return index::write_index(
+                                    index_type_from_descriptor(pipeline_context->output_descriptor()),
+                                    tsd,
+                                    std::move(merged_ranges_and_keys),
+                                    target_partial_index_key,
+                                    store
+                            );
+                        });
             });
 }
 
@@ -3220,72 +3449,78 @@ folly::Future<CompactDataInfo> compact_data_explain_plan_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, uint64_t rows_per_segment
 ) {
     return read_index_key_without_column_stats(store, *update_info.previous_index_key_)
-            .thenValueInline([store, update_info, rows_per_segment](auto&& index_information) -> CompactDataInfo {
-                VersionIdentifier resolved_version = std::make_shared<IndexInformation>(std::move(index_information));
-                ReadQuery read_query;
-                auto pipeline_context = setup_pipeline_context(store, std::move(resolved_version), read_query, {});
-                auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
-                if (ranges_and_keys.empty()) {
-                    return {{},
-                            {},
-                            update_info.previous_index_key_->version_id(),
-                            update_info.previous_index_key_->version_id()};
-                }
-                // Extract the unique row ranges
-                std::set<RowRange> row_ranges;
-                std::vector<uint64_t> row_slices_before;
-                for (const auto& range_and_key : ranges_and_keys) {
-                    const auto& row_range = range_and_key.row_range();
-                    if (row_ranges.insert(row_range).second) {
-                        if (row_slices_before.empty()) {
-                            util::check(
-                                    row_range.first == 0,
-                                    "Unexpected non-zero first row-range entry {}",
-                                    row_range.first
-                            );
-                            row_slices_before.emplace_back(0);
+            .thenValueInline(
+                    [store, update_info, rows_per_segment](IndexInformation&& index_information) -> CompactDataInfo {
+                        VersionIdentifier resolved_version =
+                                std::make_shared<IndexInformation>(std::move(index_information));
+                        ReadQuery read_query;
+                        auto pipeline_context =
+                                setup_pipeline_context(store, std::move(resolved_version), read_query, {});
+                        auto ranges_and_keys = generate_ranges_and_keys(*pipeline_context);
+                        if (ranges_and_keys.empty()) {
+                            return {{},
+                                    {},
+                                    update_info.previous_index_key_->version_id(),
+                                    update_info.previous_index_key_->version_id()};
+                        }
+                        // Extract the unique row ranges
+                        std::set<RowRange> row_ranges;
+                        std::vector<uint64_t> row_slices_before;
+                        for (const auto& range_and_key : ranges_and_keys) {
+                            const auto& row_range = range_and_key.row_range();
+                            if (row_ranges.insert(row_range).second) {
+                                if (row_slices_before.empty()) {
+                                    util::check(
+                                            row_range.first == 0,
+                                            "Unexpected non-zero first row-range entry {}",
+                                            row_range.first
+                                    );
+                                    row_slices_before.emplace_back(0);
+                                } else {
+                                    util::check(
+                                            row_range.first == row_slices_before.back(),
+                                            "Unexpected mismatch between row ranges {} != {}",
+                                            row_range.first,
+                                            row_slices_before.back()
+                                    );
+                                }
+                                row_slices_before.emplace_back(row_range.second);
+                            }
+                        }
+                        CompactDataClause clause{rows_per_segment};
+                        std::vector<uint64_t> row_slices_after;
+                        VersionId version_id_after;
+                        // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction
+                        // will be a no-op
+                        if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
+                            (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
+                            version_id_after = update_info.previous_index_key_->version_id();
+                            row_slices_after = row_slices_before;
                         } else {
-                            util::check(
-                                    row_range.first == row_slices_before.back(),
-                                    "Unexpected mismatch between row ranges {} != {}",
-                                    row_range.first,
-                                    row_slices_before.back()
-                            );
+                            version_id_after = update_info.next_version_id_;
+                            auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
+                            row_slices_after.emplace_back(0);
+                            for (const auto& row_range : processing_row_ranges) {
+                                ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
+                                for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
+                                    row_slices_after.emplace_back(
+                                            row_slices_after.back() + reslicing_info.rows_in_slice(idx)
+                                    );
+                                }
+                            }
                         }
-                        row_slices_before.emplace_back(row_range.second);
+                        util::check(
+                                row_slices_before.back() == row_slices_after.back(),
+                                "Mismatching row counts in compact_data_explain_plan {} != {}",
+                                row_slices_before.back(),
+                                row_slices_after.back()
+                        );
+                        return {std::move(row_slices_before),
+                                std::move(row_slices_after),
+                                update_info.previous_index_key_->version_id(),
+                                version_id_after};
                     }
-                }
-                CompactDataClause clause{rows_per_segment};
-                std::vector<uint64_t> row_slices_after;
-                VersionId version_id_after;
-                // If there is only 1 segment, and it has fewer than min_rows_per_segment, then the compaction will be a
-                // no-op
-                if (clause.row_ranges_all_acceptable_lengths(row_ranges) ||
-                    (row_ranges.size() == 1 && row_ranges.cbegin()->diff() < clause.min_rows_per_segment_)) {
-                    version_id_after = update_info.previous_index_key_->version_id();
-                    row_slices_after = row_slices_before;
-                } else {
-                    version_id_after = update_info.next_version_id_;
-                    auto processing_row_ranges = clause.structure_row_ranges(row_ranges);
-                    row_slices_after.emplace_back(0);
-                    for (const auto& row_range : processing_row_ranges) {
-                        ReslicingInfo reslicing_info(row_range.diff(), clause.max_rows_per_segment_);
-                        for (uint64_t idx = 0; idx < reslicing_info.num_segments; ++idx) {
-                            row_slices_after.emplace_back(row_slices_after.back() + reslicing_info.rows_in_slice(idx));
-                        }
-                    }
-                }
-                util::check(
-                        row_slices_before.back() == row_slices_after.back(),
-                        "Mismatching row counts in compact_data_explain_plan {} != {}",
-                        row_slices_before.back(),
-                        row_slices_after.back()
-                );
-                return {std::move(row_slices_before),
-                        std::move(row_slices_after),
-                        update_info.previous_index_key_->version_id(),
-                        version_id_after};
-            });
+            );
 }
 
 static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
@@ -3294,8 +3529,8 @@ static folly::Future<std::vector<SliceAndKey>> slice_and_write_frame_remainder(
 ) {
     auto remaining_rows_to_write = (frame->offset + frame->num_rows) - start_row;
     ReslicingInfo reslicing_info{remaining_rows_to_write, max_rows_per_segment};
-    auto row_ranges = util::reserve_vector<RowRange>(reslicing_info.num_segments);
-    for (uint64_t idx = 0; idx < reslicing_info.num_segments; ++idx) {
+    auto row_ranges = util::reserve_vector<RowRange>(reslicing_info.num_segments());
+    for (uint64_t idx = 0; idx < reslicing_info.num_segments(); ++idx) {
         row_ranges.emplace_back(start_row, start_row + reslicing_info.rows_in_slice(idx));
         start_row += reslicing_info.rows_in_slice(idx);
     }
@@ -3391,7 +3626,7 @@ static std::shared_ptr<TimeseriesDescriptor> compact_data_tsd(
     if (!compact_data_frame.has_value()) {
         return std::make_shared<TimeseriesDescriptor>(make_timeseries_descriptor(
                 existing_tsd.total_rows(),
-                *pipeline_context.desc_,
+                pipeline_context.on_disk_descriptor(),
                 pipeline_context.normalization(),
                 pipeline_context.release_opt_user_defined_metadata(),
                 std::nullopt,
@@ -3399,23 +3634,13 @@ static std::shared_ptr<TimeseriesDescriptor> compact_data_tsd(
         ));
     }
     auto& frame = compact_data_frame->frame_;
-    set_frame_offset_and_bucketize_dynamic(*frame, existing_tsd);
-    if (frame->num_rows == 0) {
-        auto merged_tsd = std::make_shared<TimeseriesDescriptor>(existing_tsd);
-        *merged_tsd->mutable_proto().mutable_user_meta() = std::move(frame->user_meta);
-        return merged_tsd;
-    }
-    check_can_append(
+    return std::make_shared<TimeseriesDescriptor>(prepare_append(
             *frame,
             existing_tsd,
             pipeline_context.last_existing_index_value_,
             write_options,
-            compact_data_frame->validate_index_,
-            compact_data_frame->empty_types_
-    );
-    return std::make_shared<TimeseriesDescriptor>(
-            index::get_merged_tsd(frame->offset + frame->num_rows, write_options.dynamic_schema, existing_tsd, frame)
-    );
+            compact_data_frame->validate_index_
+    ));
 }
 
 folly::Future<std::optional<AtomKey>> async_compact_data_impl(
@@ -3428,7 +3653,8 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                         update_info,
                         write_options,
                         rows_per_segment,
-                        compact_data_frame = std::move(compact_data_frame)](auto&& index_information) mutable {
+                        compact_data_frame =
+                                std::move(compact_data_frame)](IndexInformation&& index_information) mutable {
                 VersionIdentifier resolved = std::make_shared<IndexInformation>(std::move(index_information));
                 auto read_query = std::make_shared<ReadQuery>();
                 if (compact_data_frame.has_value()) {
@@ -3447,8 +3673,15 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                 IndexPartialKey target_partial_index_key{stream_id, update_info.next_version_id_};
                 ReadOptions read_options;
                 read_options.set_dynamic_schema(dynamic_schema);
+                auto component_manager = std::make_shared<ComponentManager>();
                 return read_modify_write_data_keys(
-                               store, read_query, read_options, target_partial_index_key, pipeline_context
+                               store,
+                               read_query,
+                               read_options,
+                               target_partial_index_key,
+                               pipeline_context,
+                               component_manager,
+                               ReadModifyWriteFlags{}
                 )
                         .thenValue(
                                 [pipeline_context = std::move(pipeline_context),
@@ -3457,8 +3690,11 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                                  target_partial_index_key,
                                  read_query,
                                  tsd,
-                                 frame](std::vector<SliceAndKey>&& slices_and_keys
+                                 frame,
+                                 component_manager](std::vector<EntityId>&& entities
                                 ) -> folly::Future<std::optional<AtomKey>> {
+                                    std::vector<SliceAndKey> slices_and_keys =
+                                            std::get<0>(component_manager->get_components<SliceAndKey>(entities));
                                     if (slices_and_keys.empty() && !frame) {
                                         return folly::makeFuture(std::optional<AtomKey>());
                                     }
@@ -3475,7 +3711,8 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                                             std::make_move_iterator(unchanged_slices.begin()),
                                             std::make_move_iterator(unchanged_slices.end())
                                     );
-                                    // This implies there are more rows in frame that have not yet been written to disk
+                                    // This implies there are more rows in frame that have not yet been written
+                                    // to disk
                                     auto remaining_slice_and_keys_fut =
                                             frame && last_row_on_disk < frame->offset + frame->num_rows
                                                     ? slice_and_write_frame_remainder(
@@ -3512,7 +3749,8 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
                                                     }
                                                 }
                                                 return index::write_index(
-                                                        index_type_from_descriptor(pipeline_context->descriptor()),
+                                                        index_type_from_descriptor(pipeline_context->output_descriptor()
+                                                        ),
                                                         *tsd,
                                                         std::move(slices_and_keys),
                                                         target_partial_index_key,
@@ -3524,6 +3762,117 @@ folly::Future<std::optional<AtomKey>> async_compact_data_impl(
             });
 }
 
+folly::Future<std::optional<AtomKey>> async_rename_columns_arrow_compat_impl(
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const WriteOptions& write_options,
+        const std::optional<std::vector<std::string>>& index_columns
+) {
+    // Once column stats are fully supported, the rename should also be applied to the column stats key. Nothing is
+    // keyed off those column names, but it would be confusing if they are out of sync with the data
+    // See Monday ticket 13227519311
+    return read_index_key_without_column_stats(store, *update_info.previous_index_key_)
+            .via(&async::cpu_executor())
+            .thenValue(
+                    [store, update_info, write_options, index_columns](auto&& index_information
+                    ) -> folly::Future<std::optional<AtomKey>> {
+                        const auto& original_tsd = index_information.index_.second.index_descriptor();
+                        schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
+                                variant_key_type(index_information.index_.first) == KeyType::TABLE_INDEX,
+                                "rename_columns_arrow_compat not supported with recursively normalized data"
+                        );
+                        FrameSchema original_schema{original_tsd.as_stream_descriptor(), original_tsd.normalization()};
+                        auto arrow_transformed_schema = make_schema_arrow_compatible(original_schema, index_columns);
+                        if (!arrow_transformed_schema.has_value()) {
+                            return std::nullopt;
+                        }
+                        auto tsd = make_timeseries_descriptor(
+                                original_tsd.total_rows(),
+                                arrow_transformed_schema->schema_.stream_descriptor(),
+                                arrow_transformed_schema->schema_.norm_metadata_,
+                                original_tsd.user_metadata(),
+                                std::nullopt,
+                                write_options.bucketize_dynamic
+                        );
+                        VersionIdentifier resolved = std::make_shared<IndexInformation>(
+                                std::forward<decltype(index_information)>(index_information)
+                        );
+                        auto read_query = std::make_shared<ReadQuery>();
+                        read_query->clauses_.push_back(
+                                std::make_shared<Clause>(RenameColumnsClause(arrow_transformed_schema->column_renames_))
+                        );
+                        auto pipeline_context = setup_pipeline_context(store, std::move(resolved), *read_query, {});
+                        const auto& stream_id = update_info.previous_index_key_->id();
+                        IndexPartialKey target_partial_index_key{stream_id, update_info.next_version_id_};
+                        auto slice_and_key_futs = [&]() {
+                            if (arrow_transformed_schema->column_renames_.empty()) {
+                                // Norm metadata only change, create a new index key pointing at all the old data keys
+                                return folly::makeFuture(std::move(pipeline_context->slice_and_keys_));
+                            } else {
+                                auto component_manager = std::make_shared<ComponentManager>();
+                                ReadOptions read_options;
+                                read_options.set_dynamic_schema(write_options.dynamic_schema);
+                                return read_modify_write_data_keys(
+                                               store,
+                                               read_query,
+                                               read_options,
+                                               target_partial_index_key,
+                                               pipeline_context,
+                                               component_manager,
+                                               ReadModifyWriteFlags{.decode_and_encode = false},
+                                               std::make_shared<DeDupMap>()
+                                )
+                                        .thenValueInline([component_manager,
+                                                          pipeline_context](std::vector<EntityId>&& entities) {
+                                            auto new_slice_and_keys =
+                                                    std::get<0>(component_manager->get_components<SliceAndKey>(entities)
+                                                    );
+                                            // Only data keys that changed were rewritten, so merge these with those
+                                            // from the pipeline context. By construction, the RowRange and ColRange of
+                                            // each new slice and key will always match exactly one from the pipeline
+                                            // context's slice and keys
+                                            if (new_slice_and_keys.size() == pipeline_context->slice_and_keys_.size()) {
+                                                return new_slice_and_keys;
+                                            }
+                                            // By construction a norm-metadata only change will not be in this branch
+                                            internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                                                    !new_slice_and_keys.empty(),
+                                                    "Unexpected empty new slice and keys when renaming columns"
+                                            );
+                                            // Both new and pipeline context's slice and keys are ordered by col
+                                            // range then row range, so we can scan forward through both
+                                            auto new_slice = new_slice_and_keys.begin();
+                                            for (auto& slice : pipeline_context->slice_and_keys_) {
+                                                if (slice.slice().rows() == new_slice->slice().rows() &&
+                                                    slice.slice().columns() == new_slice->slice().columns()) {
+                                                    slice = *new_slice++;
+                                                    if (new_slice == new_slice_and_keys.end()) {
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            return std::move(pipeline_context->slice_and_keys_);
+                                        });
+                            }
+                        }();
+                        return std::move(slice_and_key_futs)
+                                .thenValue([pipeline_context = std::move(pipeline_context),
+                                            store,
+                                            target_partial_index_key,
+                                            tsd = std::move(tsd)](std::vector<SliceAndKey>&& slices_and_keys) {
+                                    return index::write_index(
+                                                   index_type_from_descriptor(pipeline_context->output_descriptor()),
+                                                   tsd,
+                                                   std::move(slices_and_keys),
+                                                   target_partial_index_key,
+                                                   store
+                                    )
+                                            .thenValueInline([](AtomKey&& index_key) {
+                                                return std::make_optional(std::move(index_key));
+                                            });
+                                });
+                    }
+            );
+}
+
 folly::Future<SymbolProcessingResult> read_and_process(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
         const std::shared_ptr<ReadQuery>& read_query, const ReadOptions& read_options,
@@ -3531,9 +3880,10 @@ folly::Future<SymbolProcessingResult> read_and_process(
 ) {
     folly::Future<VersionIdentifier> resolved{version_info};
     if (auto* vi = std::get_if<VersionedItem>(&version_info)) {
-        resolved = read_index_key_without_column_stats(store, vi->key_).thenValueInline([](auto&& index_information) {
-            return std::make_shared<IndexInformation>(std::move(index_information));
-        });
+        resolved = read_index_key_without_column_stats(store, vi->key_)
+                           .thenValueInline([](IndexInformation&& index_information) {
+                               return std::make_shared<IndexInformation>(std::move(index_information));
+                           });
     }
     return std::move(resolved)
             .via(&async::cpu_executor())
@@ -3544,7 +3894,7 @@ folly::Future<SymbolProcessingResult> read_and_process(
                         auto pipeline_context =
                                 setup_pipeline_context(store, std::move(resolved_version), *read_query, read_options);
 
-                        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                        schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
                                 !pipeline_context->multi_key_,
                                 "Multi-symbol joins not supported with recursively normalized data"
                         );
@@ -3553,11 +3903,11 @@ folly::Future<SymbolProcessingResult> read_and_process(
                             return SymbolProcessingResult{std::move(res_versioned_item), {}, {}, {}};
                         }
 
-                        schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+                        schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_PICKLED_DATA>(
                                 !pipeline_context->is_pickled(), "Cannot perform multi-symbol join on pickled data"
                         );
 
-                        OutputSchema output_schema = generate_output_schema(*pipeline_context, *read_query);
+                        FrameSchema output_schema = generate_output_schema(*pipeline_context, *read_query);
                         ARCTICDB_DEBUG(log::version(), "Fetching data to frame");
 
                         return read_and_schedule_processing(
@@ -3565,7 +3915,8 @@ folly::Future<SymbolProcessingResult> read_and_process(
                         )
                                 .thenValueInline([res_versioned_item = std::move(res_versioned_item),
                                                   pipeline_context,
-                                                  output_schema = std::move(output_schema)](auto&& entity_ids) mutable {
+                                                  output_schema = std::move(output_schema
+                                                  )](std::vector<EntityId>&& entity_ids) mutable {
                                     // Pipeline context user metadata is not populated in the case that only incomplete
                                     // segments exist for a symbol, no indexed versions
                                     return SymbolProcessingResult{
@@ -3592,38 +3943,6 @@ void remove_written_keys(Store* const store, CompactionWrittenKeys&& written_key
 bool is_segment_unsorted(const SegmentInMemory& segment) {
     return segment.descriptor().sorted() == SortedValue::DESCENDING ||
            segment.descriptor().sorted() == SortedValue::UNSORTED;
-}
-
-CheckOutcome check_schema_matches_incomplete(
-        const StreamDescriptor& stream_descriptor_incomplete, const StreamDescriptor& pipeline_desc,
-        const bool convert_int_to_float
-) {
-    // We need to check that the index names match regardless of the dynamic schema setting
-    if (!index_names_match(stream_descriptor_incomplete, pipeline_desc)) {
-        return Error{
-                throw_error<ErrorCode::E_DESCRIPTOR_MISMATCH>,
-                fmt::format(
-                        "{} All staged segments must have the same index names."
-                        "{} is different than {}",
-                        error_code_data<ErrorCode::E_DESCRIPTOR_MISMATCH>.name_,
-                        stream_descriptor_incomplete,
-                        pipeline_desc
-                )
-        };
-    }
-    if (!columns_match(pipeline_desc, stream_descriptor_incomplete, convert_int_to_float)) {
-        return Error{
-                throw_error<ErrorCode::E_DESCRIPTOR_MISMATCH>,
-                fmt::format(
-                        "{} When static schema is used all staged segments must have the same column and column types."
-                        "{} is different than {}",
-                        error_code_data<ErrorCode::E_DESCRIPTOR_MISMATCH>.name_,
-                        stream_descriptor_incomplete,
-                        pipeline_desc
-                )
-        };
-    }
-    return std::monostate{};
 }
 
 size_t n_segments_live_during_compaction() {

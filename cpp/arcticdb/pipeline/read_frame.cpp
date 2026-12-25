@@ -22,6 +22,7 @@
 #include <arcticdb/codec/slice_data_sink.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/pipeline/column_mapping.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 #include <arcticdb/util/magic_num.hpp>
 #include <arcticdb/codec/segment_identifier.hpp>
 #include <arcticdb/pipeline/string_reducers.hpp>
@@ -44,7 +45,7 @@ void mark_index_slices(const std::shared_ptr<PipelineContext>& context) {
 
 using BlockConfigPerColumn = SegmentInMemory::BlockConfigPerColumn;
 
-std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_block_config(
+static std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_block_config(
         StreamDescriptor&& descriptor, const ReadOptions& read_options,
         const std::shared_ptr<FieldCollection>& filter_columns
 ) {
@@ -62,7 +63,9 @@ std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_bl
                 auto handlers = TypeHandlerRegistry::instance();
 
                 for (auto& field : *fields) {
-                    if (auto handler = handlers->get_handler(read_options.output_format(), field.type())) {
+                    if (auto handler = handlers->get_handler(
+                                read_options.output_format_for_column_type(field.type()), field.type()
+                        )) {
                         auto [output_type, block_config] =
                                 handler->output_type_and_block_config(field.type(), field.name(), read_options);
                         block_config_per_column.emplace_back(block_config);
@@ -79,29 +82,29 @@ std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_bl
     );
 }
 
-std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_block_config(
+static std::pair<StreamDescriptor, BlockConfigPerColumn> get_filtered_descriptor_and_block_config(
         const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options
 ) {
     return get_filtered_descriptor_and_block_config(
-            context->descriptor().clone(), read_options, context->filter_columns_
+            context->output_descriptor().clone(), read_options, context->filter_columns_
     );
 }
 
-void handle_modified_descriptor(const std::shared_ptr<PipelineContext>& context, SegmentInMemory& output) {
-    if (context->orig_desc_) {
-        for (const auto& field : context->orig_desc_.value().fields()) {
+static void handle_modified_descriptor(const std::shared_ptr<PipelineContext>& context, SegmentInMemory& output) {
+    if (context->are_string_fields_coerced()) {
+        for (const auto& field : context->on_disk_descriptor().fields()) {
             auto col_index = output.column_index(field.name());
             if (!col_index)
                 continue;
 
-            auto& column = output.column(static_cast<position_t>(*col_index));
+            auto& column = output.column(*col_index);
             if (field.type().data_type() != column.type().data_type())
                 column.set_orig_type(field.type());
         }
     }
 }
 
-void finalize_segment_setup(
+static void finalize_segment_setup(
         SegmentInMemory& output, size_t offset, size_t row_count, const std::shared_ptr<PipelineContext>& context
 ) {
     output.set_offset(static_cast<position_t>(offset));
@@ -110,60 +113,40 @@ void finalize_segment_setup(
     handle_modified_descriptor(context, output);
 }
 
-SegmentInMemory allocate_chunked_frame(
-        const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options
-) {
-    ARCTICDB_SAMPLE_DEFAULT(AllocContiguousFrame)
+SegmentInMemory allocate_frame(const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options) {
+    ARCTICDB_SAMPLE_DEFAULT(AllocateFrame)
     auto [offset, row_count] = offset_and_row_count(context);
     auto block_row_counts = output_block_row_counts(context);
-    ARCTICDB_DEBUG(log::version(), "Allocated chunked frame with offset {} and row count {}", offset, row_count);
     auto [desc, block_config_per_column] = get_filtered_descriptor_and_block_config(context, read_options);
     SegmentInMemory output{
             std::move(desc), 0, AllocationType::DETACHABLE, Sparsity::NOT_PERMITTED, block_config_per_column
     };
-
     for (auto& column : output.columns()) {
         const auto data_size = data_type_size(column->type());
-        for (auto block_row_count : block_row_counts) {
-            if (block_row_count > 0) {
-                // We can end up with empty segments from the processing pipeline, e.g. when:
-                // - Filtering a data key to the empty set (e.g. date_range = (3, 3) in a data key with no index=3)
-                // - Resampling with a date range with a bucket slice containing no indices
-                // 0 sized memory blocks would break the offset assumptions in chunked buffers, and it is fine to have
-                // number of memory blocks not equal number of segments because follow-up methods like
-                // `copy_frame_data_to_buffer` rely on offsets rather than block indices.
-                const auto bytes = block_row_count * data_size;
-                column->allocate_and_advance_by(bytes);
+        if (read_options.output_format_for_column_type(column->type()) == OutputFormat::ARROW) {
+            for (auto block_row_count : block_row_counts) {
+                if (block_row_count > 0) {
+                    // We can end up with empty segments from the processing pipeline, e.g. when:
+                    // - Filtering a data key to the empty set (e.g. date_range = (3, 3) in a data key with no index=3)
+                    // - Resampling with a date range with a bucket slice containing no indices
+                    // 0 sized memory blocks would break the offset assumptions in chunked buffers, and it is fine to
+                    // have number of memory blocks not equal number of segments because follow-up methods like
+                    // `copy_frame_data_to_buffer` rely on offsets rather than block indices.
+                    const auto bytes = block_row_count * data_size;
+                    column->allocate_and_advance_by(bytes);
+                }
             }
+        } else if (row_count > 0) {
+            column->allocate_and_advance_by(row_count * data_size);
         }
     }
-
     finalize_segment_setup(output, offset, row_count, context);
     return output;
-}
-
-SegmentInMemory allocate_contiguous_frame(
-        const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options
-) {
-    ARCTICDB_SAMPLE_DEFAULT(AllocChunkedFrame)
-    auto [offset, row_count] = offset_and_row_count(context);
-    auto desc = get_filtered_descriptor_and_block_config(context, read_options).first;
-    // block_config_per_column is not used for contiguous frame allocation
-    SegmentInMemory output{std::move(desc), row_count, AllocationType::DETACHABLE, Sparsity::NOT_PERMITTED};
-    finalize_segment_setup(output, offset, row_count, context);
-    return output;
-}
-
-SegmentInMemory allocate_frame(const std::shared_ptr<PipelineContext>& context, const ReadOptions& read_options) {
-    if (read_options.output_format() == OutputFormat::ARROW)
-        return allocate_chunked_frame(context, read_options);
-    else
-        return allocate_contiguous_frame(context, read_options);
 }
 
 size_t get_index_field_count(const SegmentInMemory& frame) { return frame.descriptor().index().field_count(); }
 
-const uint8_t* skip_heading_fields(const SegmentHeader& hdr, const uint8_t*& data) {
+const static uint8_t* skip_heading_fields(const SegmentHeader& hdr, const uint8_t*& data) {
     const auto has_magic_numbers = hdr.encoding_version() == EncodingVersion::V2;
     const auto start [[maybe_unused]] = data;
     if (has_magic_numbers)
@@ -200,7 +183,7 @@ const uint8_t* skip_heading_fields(const SegmentHeader& hdr, const uint8_t*& dat
     return data;
 }
 
-const uint8_t* skip_to_string_pool(const SegmentHeader& hdr, const uint8_t* data) {
+const static uint8_t* skip_to_string_pool(const SegmentHeader& hdr, const uint8_t* data) {
     const uint8_t* output = data;
     const auto& body_fields = hdr.body_fields();
     const auto magic_number_size = hdr.encoding_version() == EncodingVersion::V2 ? sizeof(ColumnMagic) : 0;
@@ -210,7 +193,7 @@ const uint8_t* skip_to_string_pool(const SegmentHeader& hdr, const uint8_t* data
     return output;
 }
 
-void decode_string_pool(
+static void decode_string_pool(
         const SegmentHeader& hdr, const uint8_t*& data, const uint8_t* begin ARCTICDB_UNUSED, const uint8_t* end,
         PipelineContextRow& context
 ) {
@@ -238,7 +221,7 @@ void decode_string_pool(
     }
 }
 
-void decode_index_field(
+static void decode_index_field(
         SegmentInMemory& frame, const EncodedFieldImpl& field, const uint8_t*& data,
         const uint8_t* begin ARCTICDB_UNUSED, const uint8_t* end ARCTICDB_UNUSED, PipelineContextRow& context,
         EncodingVersion encoding_version
@@ -252,7 +235,7 @@ void decode_index_field(
 
             data += size;
         } else {
-            auto& buffer = frame.column(0).data().buffer();
+            auto& buffer = frame.column(0u).data().buffer();
             auto& frame_field_descriptor = frame.field(0);
             auto sz = data_type_size(frame_field_descriptor.type());
             const auto& slice_and_key = context.slice_and_key();
@@ -284,7 +267,7 @@ void decode_index_field(
     }
 }
 
-bool source_is_empty(const ColumnMapping& m) { return is_empty_type(m.source_type_desc_.data_type()); }
+static bool source_is_empty(const ColumnMapping& m) { return is_empty_type(m.source_type_desc_.data_type()); }
 
 // If the source and destination types are different, then sizeof(destination type) >= sizeof(source type).
 // We have decoded the column of source type directly onto the output buffer above.
@@ -292,7 +275,7 @@ bool source_is_empty(const ColumnMapping& m) { return is_empty_type(m.source_typ
 // type to avoid overwriting values we haven't cast yet.
 template<typename SourceType, typename DestinationType>
 requires(sizeof(SourceType) <= sizeof(DestinationType))
-void promote_integral_type(const ColumnMapping& m, Column& column) {
+static void promote_integral_type(const ColumnMapping& m, Column& column) {
     const auto src_data_type_size = data_type_size(m.source_type_desc_);
     const auto dest_data_type_size = data_type_size(m.dest_type_desc_);
 
@@ -305,7 +288,7 @@ void promote_integral_type(const ColumnMapping& m, Column& column) {
     }
 }
 
-void handle_type_promotion(const ColumnMapping& m, Column& column) {
+static void handle_type_promotion(const ColumnMapping& m, Column& column) {
     if (!trivially_compatible_types(m.source_type_desc_, m.dest_type_desc_) && !source_is_empty(m)) {
         m.dest_type_desc_.visit_tag([&column, &m](auto dest_desc_tag) {
             using DestinationType = typename decltype(dest_desc_tag)::DataTypeTag::raw_type;
@@ -329,7 +312,7 @@ void handle_type_promotion(const ColumnMapping& m, Column& column) {
     }
 }
 
-void decode_or_expand(
+static void decode_or_expand(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& encoded_field_info, // type of the column.
         // encoded_field_info is the type of the data key. and dest_column may need to be promoted if types are
         // differrent between data keys
@@ -345,7 +328,8 @@ void decode_or_expand(
 ) {
     const auto source_type_desc = mapping.source_type_desc_;
     const auto dest_type_desc = mapping.dest_type_desc_;
-    if (auto handler = get_type_handler(read_options.output_format(), source_type_desc, dest_type_desc)) {
+    const auto column_format = read_options.output_format_for_column_type(dest_type_desc);
+    if (auto handler = get_type_handler(column_format, source_type_desc, dest_type_desc)) {
         handler->handle_type(
                 data,
                 dest_column,
@@ -369,7 +353,7 @@ void decode_or_expand(
         // hence `ndarray().sparse_map_bytes() > 0` is not enough. We check whether the uncompressed size matches
         // the expected number of rows.
         const bool is_sparse = dense_num_rows < mapping.num_rows_;
-        const bool is_arrow = read_options.output_format() == OutputFormat::ARROW;
+        const bool is_arrow = column_format == OutputFormat::ARROW;
 
         if (is_sparse) {
             // We explicitly allocate an intermediate dense_buffer to decode the dense data into.
@@ -405,150 +389,148 @@ void decode_or_expand(
             // For Arrow output, apply truncation to the bitmap and set it as an extra buffer.
             if (is_arrow) {
                 bv->resize(mapping.num_rows_);
-                handle_truncation(*bv, mapping.truncate_);
-                auto first_offset_after_truncation =
-                        mapping.offset_bytes_ + mapping.truncate_.start_.value_or(0) * dest_type_desc.get_type_bytes();
-                create_dense_bitmap_if_any_nulls(first_offset_after_truncation, *bv, dest_column);
+                const auto positions = get_positions_after_truncation(mapping);
+                truncate_segment_bitset(*bv, positions.segment_rows);
+                create_dense_bitmap_if_any_nulls(positions.extra_buffer_position, *bv, dest_column);
             }
         } else {
             SliceDataSink sink(dest, dest_bytes);
             data += decode_field(source_type_desc, encoded_field_info, data, sink, bv, encoding_version);
             handle_type_promotion(mapping, dest_column);
         }
-        handle_truncation(dest_column, mapping.truncate_);
+
+        if (is_arrow) {
+            handle_truncation(dest_column, mapping.truncate_);
+        }
     }
 }
 
-ColumnTruncation get_truncate_range_from_rows(
-        const RowRange& slice_range, size_t row_filter_start, size_t row_filter_end
+namespace {
+template<RowSpace Space = RowSpace::FRAME>
+ColumnTruncation<Space> get_truncate_range_from_rows(
+        const RowRange& slice_range, size_t filter_start, size_t filter_end
 ) {
     util::check(
-            row_filter_start < slice_range.end() && row_filter_end > slice_range.start(),
-            "row range filter unexpectedly got a slice with no intersection with requested row range. "
+            filter_start < slice_range.end() && filter_end > slice_range.start(),
+            "range filter unexpectedly got a slice with no intersection with requested range. "
             "Slice: {} - {}. Filter: {} - {}",
             slice_range.start(),
             slice_range.end(),
-            row_filter_start,
-            row_filter_end
+            filter_start,
+            filter_end
     );
 
-    std::optional<int64_t> truncate_start;
-    std::optional<int64_t> truncate_end;
-    if (row_filter_start > slice_range.start())
-        truncate_start = row_filter_start;
+    std::optional<size_t> truncate_start;
+    std::optional<size_t> truncate_end;
+    if (filter_start > slice_range.start())
+        truncate_start = filter_start;
 
-    if (row_filter_end < slice_range.end())
-        truncate_end = row_filter_end;
+    if (filter_end < slice_range.end())
+        truncate_end = filter_end;
 
     return {truncate_start, truncate_end};
 }
 
-ColumnTruncation get_truncate_range_from_index(
-        const Column& column, const RowRange& slice_range, const TimestampRange& timestamp_range
+SegmentTruncation get_segment_truncation_from_segment_index(
+        const Column& segment_index, const TimestampRange& timestamp_range
 ) {
-    auto start_row = lower_bound_idx<timestamp>(column, timestamp_range.first, slice_range.start(), slice_range.end());
-    auto end_row = upper_bound_idx<timestamp>(column, timestamp_range.second, slice_range.start(), slice_range.end());
-    util::check(
-            start_row < slice_range.end() && end_row > slice_range.start(),
-            "date range filter unexpectedly got a slice with no intersection with requested date range. "
-            "Slice: {} - {}. Offsets with requested values: {} - {}",
-            slice_range.start(),
-            slice_range.end(),
-            start_row,
-            end_row
+    const auto start_row = lower_bound_idx<timestamp>(segment_index, timestamp_range.first);
+    const auto end_row = upper_bound_idx<timestamp>(segment_index, timestamp_range.second);
+    return get_truncate_range_from_rows<RowSpace::SEGMENT>(
+            RowRange{0, static_cast<size_t>(segment_index.row_count())}, start_row, end_row
     );
+}
 
+// Searches the slice's rows of the frame's index column. The search stops at the slice's last row, which it then
+// checks on its own, as an iterator at slice_range.end() would load the next segment's block while that segment's
+// decode task may replace it. Locating the slice's block still reads block offsets that truncating tasks update
+// unsynchronised, as decode's bytes_at does.
+FrameTruncation get_frame_truncation_from_frame_index(
+        const Column& frame_index, const RowRange& slice_range, const TimestampRange& timestamp_range
+) {
+    const auto last_row = slice_range.end() - 1;
+    auto start_row = lower_bound_idx<timestamp>(frame_index, timestamp_range.first, slice_range.start(), last_row);
+    auto end_row = upper_bound_idx<timestamp>(frame_index, timestamp_range.second, slice_range.start(), last_row);
+    // Extend the searches over [start, last_row) to the whole slice
+    const auto last_ts = *frame_index.scalar_at<timestamp>(static_cast<position_t>(last_row));
+    if (start_row == last_row && last_ts < timestamp_range.first) {
+        ++start_row;
+    }
+    if (end_row == last_row && last_ts <= timestamp_range.second) {
+        ++end_row;
+    }
     return get_truncate_range_from_rows(slice_range, start_row, end_row);
 }
 
-ColumnTruncation get_truncate_range(
-        const SegmentInMemory& frame, const PipelineContextRow& context, const ReadOptions& read_options,
-        const ReadQuery& read_query, EncodingVersion encoding_version, const EncodedFieldImpl& index_field,
-        const uint8_t* index_field_offset
+FrameTruncation get_truncate_range(
+        const SegmentInMemory& frame, const PipelineContextRow& context, const ReadQuery& read_query,
+        EncodingVersion encoding_version, const EncodedFieldImpl& index_field, const uint8_t* index_field_offset
 ) {
-    ColumnTruncation truncate_rows;
+    FrameTruncation truncate_rows;
     const auto& row_range = context.slice_and_key().slice().row_range;
     const auto& first_row_offset = frame.offset();
     auto adjusted_row_range = RowRange(row_range.first - first_row_offset, row_range.second - first_row_offset);
-    if (read_options.output_format() == OutputFormat::ARROW) {
-        util::variant_match(
-                read_query.row_filter,
-                [&truncate_rows,
-                 &adjusted_row_range,
-                 &frame,
-                 &context,
-                 &index_field,
-                 index_field_offset,
-                 encoding_version](const IndexRange& index_filter) {
-                    // Time filter is inclusive of both end points
-                    const auto& time_filter = static_cast<const TimestampRange&>(index_filter);
-                    // We have historically had some bugs where the start and end index values in the atom key do not
-                    // exactly reflect the first and last timestamps in the index of the corresponding data keys, so use
-                    // the index column as a definitive source of truth
-                    auto [index_column, first_ts, last_ts] = [&]() {
-                        std::shared_ptr<Column> _index_column;
-                        timestamp _first_ts;
-                        timestamp _last_ts;
-                        if (context.fetch_index()) {
-                            _index_column = frame.column_ptr(0);
-                            _first_ts = *_index_column->scalar_at<timestamp>(adjusted_row_range.first);
-                            _last_ts = *_index_column->scalar_at<timestamp>(adjusted_row_range.second - 1);
-                        } else {
-                            const auto& index_type = frame.descriptor().fields(0UL).type();
-                            _index_column = std::make_shared<Column>(index_type);
-                            std::optional<util::BitMagic> bv;
-                            (void)decode_field(
-                                    index_type, index_field, index_field_offset, *_index_column, bv, encoding_version
-                            );
-                            _index_column->set_row_data(_index_column->row_count() - 1);
-                            _first_ts = *_index_column->scalar_at<timestamp>(0);
-                            _last_ts = *_index_column->scalar_at<timestamp>(_index_column->row_count() - 1);
-                        }
-                        return std::make_tuple(_index_column, _first_ts, _last_ts);
-                    }();
-                    // The `get_truncate_range_from_index` is O(logn). This check serves to avoid the expensive O(logn)
-                    // check for blocks in the middle of the range
-                    // Note that this is slightly stricter than entity::contains, as if a time filter boundary exactly
-                    // matches the segment index boundary, we would keep the whole segment and no log-complexity search
-                    // is required
-                    if ((time_filter.first > first_ts && time_filter.first <= last_ts) ||
-                        (time_filter.second >= first_ts && time_filter.second < last_ts)) {
-                        if (context.fetch_index()) {
-                            truncate_rows =
-                                    get_truncate_range_from_index(*index_column, adjusted_row_range, time_filter);
-                        } else {
-                            truncate_rows = get_truncate_range_from_index(
-                                    *index_column, {0, index_column->row_count()}, time_filter
-                            );
-                            if (truncate_rows.start_.has_value()) {
-                                truncate_rows.start_ = *truncate_rows.start_ + adjusted_row_range.first;
-                            }
-                            if (truncate_rows.end_.has_value()) {
-                                truncate_rows.end_ = *truncate_rows.end_ + adjusted_row_range.first;
-                            }
-                        }
-                    }
-                    // Because of an old bug where end_index values in the index key could be larger than the last_ts+1,
-                    // we need to handle the case where we need to drop the entire first block.
-                    if (time_filter.first > last_ts) {
-                        truncate_rows.start_ = adjusted_row_range.second;
-                    }
-                },
-                [&truncate_rows, &adjusted_row_range, &first_row_offset](const RowRange& row_filter) {
-                    // The row_filter is with respect to global offset. Column truncation works on column row indices.
-                    auto row_filter_start = row_filter.first - first_row_offset;
-                    auto row_filter_end = row_filter.second - first_row_offset;
-                    truncate_rows = get_truncate_range_from_rows(adjusted_row_range, row_filter_start, row_filter_end);
-                },
-                [](const auto&) {
-                    // Do nothing
-                }
-        );
+    if (read_query.index_range.has_value()) {
+        const auto& index_filter = *read_query.index_range;
+        // Time filter is inclusive of both end points
+        const auto& time_filter = static_cast<const TimestampRange&>(index_filter);
+        // We have historically had some bugs where the start and end index values in the atom key do not
+        // exactly reflect the first and last timestamps in the index of the corresponding data keys, so use
+        // the index column as a definitive source of truth
+        auto [index_column, first_ts, last_ts] = [&]() {
+            std::shared_ptr<Column> _index_column;
+            timestamp _first_ts;
+            timestamp _last_ts;
+            if (context.fetch_index()) {
+                _index_column = frame.column_ptr(0u);
+                _first_ts = *_index_column->scalar_at<timestamp>(adjusted_row_range.first);
+                _last_ts = *_index_column->scalar_at<timestamp>(adjusted_row_range.second - 1);
+            } else {
+                const auto& index_type = frame.descriptor().fields(0UL).type();
+                _index_column = std::make_shared<Column>(index_type);
+                std::optional<util::BitMagic> bv;
+                (void)decode_field(index_type, index_field, index_field_offset, *_index_column, bv, encoding_version);
+                _index_column->set_row_data(_index_column->row_count() - 1);
+                _first_ts = *_index_column->scalar_at<timestamp>(0);
+                _last_ts = *_index_column->scalar_at<timestamp>(_index_column->row_count() - 1);
+            }
+            return std::make_tuple(_index_column, _first_ts, _last_ts);
+        }();
+        // The index searches below are O(logn). This check serves to avoid the expensive O(logn)
+        // check for blocks in the middle of the range
+        // Note that this is slightly stricter than entity::contains, as if a time filter boundary exactly
+        // matches the segment index boundary, we would keep the whole segment and no log-complexity search
+        // is required
+        if ((time_filter.first > first_ts && time_filter.first <= last_ts) ||
+            (time_filter.second >= first_ts && time_filter.second < last_ts)) {
+            if (context.fetch_index()) {
+                truncate_rows = get_frame_truncation_from_frame_index(*index_column, adjusted_row_range, time_filter);
+            } else {
+                const auto segment_truncate = get_segment_truncation_from_segment_index(*index_column, time_filter);
+                auto to_frame_row = [&](std::optional<size_t> row) -> std::optional<size_t> {
+                    return row ? std::optional{*row + adjusted_row_range.first} : std::nullopt;
+                };
+                truncate_rows =
+                        FrameTruncation{to_frame_row(segment_truncate.start_), to_frame_row(segment_truncate.end_)};
+            }
+        }
+        // Because of an old bug where end_index values in the index key could be larger than the last_ts+1,
+        // we need to handle the case where we need to drop the entire first block.
+        if (time_filter.first > last_ts) {
+            truncate_rows.start_ = adjusted_row_range.second;
+        }
+    } else if (std::holds_alternative<RowRange>(read_query.row_range)) {
+        const auto& row_filter = std::get<RowRange>(read_query.row_range);
+        // The row_filter is with respect to global offset. Column truncation works on column row indices.
+        auto row_filter_start = row_filter.first - first_row_offset;
+        auto row_filter_end = row_filter.second - first_row_offset;
+        truncate_rows = get_truncate_range_from_rows(adjusted_row_range, row_filter_start, row_filter_end);
     }
     return truncate_rows;
-};
+}
+} // namespace
 
-size_t get_field_range_compressed_size(
+static size_t get_field_range_compressed_size(
         size_t start_idx, size_t num_fields, const SegmentHeader& hdr, const EncodedFieldCollection& fields
 ) {
     size_t total = 0ULL;
@@ -568,12 +550,12 @@ size_t get_field_range_compressed_size(
     return total;
 }
 
-void advance_field_size(const EncodedFieldImpl& field, const uint8_t*& data, bool has_magic_numbers) {
+static void advance_field_size(const EncodedFieldImpl& field, const uint8_t*& data, bool has_magic_numbers) {
     const size_t magic_num_size = has_magic_numbers ? sizeof(ColumnMagic) : 0ULL;
     data += encoding_sizes::ndarray_field_compressed_size(field.ndarray()) + magic_num_size;
 }
 
-void advance_skipped_cols(
+static void advance_skipped_cols(
         const uint8_t*& data, const StaticColumnMappingIterator& it, const EncodedFieldCollection& fields,
         const SegmentHeader& hdr
 ) {
@@ -587,7 +569,7 @@ void advance_skipped_cols(
     }
 }
 
-void advance_to_end(
+static void advance_to_end(
         const uint8_t*& data, const StaticColumnMappingIterator& it, const EncodedFieldCollection& fields,
         const SegmentHeader& hdr
 ) {
@@ -602,7 +584,7 @@ void advance_to_end(
 }
 
 template<typename IteratorType>
-bool remaining_fields_empty(IteratorType it, const PipelineContextRow& context) {
+static bool remaining_fields_empty(IteratorType it, const PipelineContextRow& context) {
     while (it.has_next()) {
         const StreamDescriptor& stream_desc = context.descriptor();
         const Field& field = stream_desc.fields(it.source_field_pos());
@@ -614,7 +596,9 @@ bool remaining_fields_empty(IteratorType it, const PipelineContextRow& context) 
     return true;
 }
 
-void check_type_compatibility(const ColumnMapping& m, std::string_view field_name, size_t source_col, size_t dest_col) {
+static void check_type_compatibility(
+        const ColumnMapping& m, std::string_view field_name, size_t source_col, size_t dest_col
+) {
 
     const bool types_trivially_compatible = trivially_compatible_types(m.source_type_desc_, m.dest_type_desc_);
     const bool any_type_is_empty =
@@ -631,7 +615,7 @@ void check_type_compatibility(const ColumnMapping& m, std::string_view field_nam
     );
 }
 
-void check_data_left_for_subsequent_fields(
+static void check_data_left_for_subsequent_fields(
         const uint8_t* data, const uint8_t* end, const StaticColumnMappingIterator& it,
         const PipelineContextRow& context
 ) {
@@ -673,19 +657,22 @@ void decode_into_frame_static( // with or without filters, row range or date ran
         auto& index_field = fields.at(0u);
         const auto index_field_offset = data;
         decode_index_field(frame, index_field, data, begin, end, context, encoding_version);
-        auto truncate_range = get_truncate_range( // arrow specific, if we have filters finds the index start and end
-                frame,
-                context,
-                read_options,
-                read_query,
-                encoding_version,
-                index_field,
-                index_field_offset
-        );
-        if (context.fetch_index() && get_index_field_count(frame)) {
-            handle_truncation(
-                    frame.column(0), truncate_range
-            ); // truncates the index column if we have an index and we need to truncate based on the filte
+        // Truncation applies only to columns that decode via the arrow path. Computed lazily
+        std::optional<FrameTruncation> truncate_range;
+        const FrameTruncation no_truncation;
+        auto truncate_range_for = [&](const TypeDescriptor& type) -> const FrameTruncation& {
+            if (read_options.output_format_for_column_type(type) != OutputFormat::ARROW)
+                return no_truncation;
+            if (!truncate_range) {
+                truncate_range = get_truncate_range(
+                        frame, context, read_query, encoding_version, index_field, index_field_offset
+                );
+            }
+            return *truncate_range;
+        };
+
+        if (context.fetch_index() && index_fieldcount > 0) {
+            handle_truncation(frame.column(0u), truncate_range_for(frame.column(0u).type()));
         }
 
         StaticColumnMappingIterator it(context, index_fieldcount);
@@ -693,7 +680,7 @@ void decode_into_frame_static( // with or without filters, row range or date ran
             return;
 
         while (it.has_next()) {
-            advance_skipped_cols(data, it, fields, hdr); // if we have colum filter
+            advance_skipped_cols(data, it, fields, hdr); // if we have column filter
             if (has_magic_nums)
                 util::check_magic_in_place<ColumnMagic>(data);
 
@@ -705,11 +692,12 @@ void decode_into_frame_static( // with or without filters, row range or date ran
                     fields.size()
             );
             auto field_name = context.descriptor().fields(it.source_field_pos()).name();
-            auto& column = frame.column(static_cast<ssize_t>(it.dest_col()));
+            auto& column = frame.column(it.dest_col());
             ColumnMapping mapping{
                     frame, it.dest_col(), it.source_field_pos(), context
             }; // where to write in the output frame
-            mapping.set_truncate(truncate_range);
+
+            mapping.set_truncate(truncate_range_for(mapping.dest_type_desc_));
 
             check_type_compatibility(mapping, field_name, it.source_col(), it.dest_col());
             check_data_left_for_subsequent_fields(data, end, it, context);
@@ -742,7 +730,7 @@ void decode_into_frame_static( // with or without filters, row range or date ran
     ARCTICDB_TRACE(log::codec(), "Frame decoded into static schema");
 }
 
-void check_mapping_type_compatibility(const ColumnMapping& m) {
+static void check_mapping_type_compatibility(const ColumnMapping& m) {
     util::check(
             is_valid_type_promotion_to_target(m.source_type_desc_, m.dest_type_desc_),
             "Can't promote type {} to type {} in field {}",
@@ -752,7 +740,7 @@ void check_mapping_type_compatibility(const ColumnMapping& m) {
     );
 }
 
-void decode_into_frame_dynamic(
+static void decode_into_frame_dynamic(
         SegmentInMemory& frame, PipelineContextRow& context, const storage::KeySegmentPair& key_seg,
         const DecodePathData& shared_data, std::any& handler_data, const ReadQuery& read_query,
         const ReadOptions& read_options
@@ -780,13 +768,25 @@ void decode_into_frame_dynamic(
         auto& index_field = fields.at(0u);
         auto index_field_offset = data;
         decode_index_field(frame, index_field, data, begin, end, context, encoding_version);
-        auto truncate_range = get_truncate_range(
-                frame, context, read_options, read_query, encoding_version, index_field, index_field_offset
-        );
-        if (get_index_field_count(frame)) {
-            handle_truncation(frame.column(0), truncate_range);
+        // Truncation applies only to columns that decode via the arrow path. Computed lazily
+        std::optional<FrameTruncation> truncate_range;
+        const FrameTruncation no_truncation;
+        auto truncate_range_for = [&](const TypeDescriptor& type) -> const FrameTruncation& {
+            if (read_options.output_format_for_column_type(type) != OutputFormat::ARROW) {
+                return no_truncation;
+            }
+            if (!truncate_range) {
+                truncate_range = get_truncate_range(
+                        frame, context, read_query, encoding_version, index_field, index_field_offset
+                );
+            }
+            return *truncate_range;
+        };
+
+        // Index-only frames have no columns
+        if (index_fieldcount > 0) {
+            handle_truncation(frame.column(0u), truncate_range_for(frame.column(0u).type()));
         }
-        auto requires_truncation = truncate_range.start_.has_value() || truncate_range.end_.has_value();
         auto truncated_column_indices = std::unordered_set<size_t>{};
 
         auto field_count = context.slice_and_key().slice_.col_range.diff() + index_fieldcount;
@@ -800,11 +800,13 @@ void decode_into_frame_dynamic(
             }
 
             auto dst_col = *column_output_destination;
-            auto& column = frame.column(static_cast<position_t>(dst_col));
+            auto& column = frame.column(dst_col);
             ColumnMapping mapping{frame, dst_col, field_col, context};
             check_mapping_type_compatibility(mapping);
-            mapping.set_truncate(truncate_range);
-            if (requires_truncation) {
+            const auto& column_truncation = truncate_range_for(mapping.dest_type_desc_);
+            mapping.set_truncate(column_truncation);
+
+            if (column_truncation.requires_truncation()) {
                 truncated_column_indices.insert(dst_col);
             }
             util::check(
@@ -832,13 +834,13 @@ void decode_into_frame_dynamic(
             );
         }
 
-        if (requires_truncation) {
-            // We decode only the columns in `seg` and they are truncated during decoding. We need to truncate the
-            // remaining columns in `frame` that were not present in `seg`.
+        // We decode only the columns in `seg` and they are truncated during decoding. We need to truncate the
+        // remaining columns in `frame` that were not present in `seg`.
+        if (read_query.has_row_filtering()) {
             for (auto frame_col = index_fieldcount; frame_col < frame.descriptor().field_count(); ++frame_col) {
                 if (!truncated_column_indices.contains(frame_col)) {
-                    auto& column = frame.column(static_cast<position_t>(frame_col));
-                    handle_truncation(column, truncate_range);
+                    auto& column = frame.column(frame_col);
+                    handle_truncation(column, truncate_range_for(column.type()));
                 }
             }
         }
@@ -865,13 +867,14 @@ class NullValueReducer {
     DecodePathData shared_data_;
     std::shared_ptr<std::any> handler_data_;
     const OutputFormat output_format_;
+    ReadOptions read_options_;
     std::optional<Value> default_value_;
 
   public:
     NullValueReducer(
             Column& column, std::shared_ptr<PipelineContext>& context, SegmentInMemory frame,
             DecodePathData shared_data, std::shared_ptr<std::any> handler_data, OutputFormat output_format,
-            std::optional<Value> default_value = {}
+            std::optional<Value> default_value = {}, const ReadOptions& read_options = {}
     ) :
         column_(column),
         type_bytes_(column_.type().get_type_bytes()),
@@ -881,6 +884,7 @@ class NullValueReducer {
         shared_data_(std::move(shared_data)),
         handler_data_(handler_data),
         output_format_(output_format),
+        read_options_(read_options),
         default_value_(default_value) {
         if (column_.data().buffer().allocation_type() != AllocationType::DETACHABLE) {
             // Non-detachable buffers are never truncated, so we can just set the first and last positions to the frame
@@ -932,7 +936,12 @@ class NullValueReducer {
                 handler) {
                 auto type_size = data_type_size(column_.type());
                 handler->default_initialize(
-                        column_.buffer(), start_row * type_size, num_rows * type_size, shared_data_, *handler_data_
+                        column_.buffer(),
+                        start_row * type_size,
+                        num_rows * type_size,
+                        shared_data_,
+                        *handler_data_,
+                        read_options_
                 );
             } else if (output_format_ != OutputFormat::ARROW || default_value_.has_value()) {
                 // Arrow does not care what values are in the main buffer where the validity bitmap is zero
@@ -987,17 +996,19 @@ struct ReduceColumnTask : async::BaseTask {
     folly::Unit operator()() {
         const auto& frame_field = frame_.field(column_index_);
         const auto field_type = frame_field.type().data_type();
-        auto& column = frame_.column(static_cast<position_t>(column_index_));
+        auto& column = frame_.column(column_index_);
         const auto dynamic_schema = read_options_.dynamic_schema().value_or(false);
         const auto column_data = slice_map_->columns_.find(frame_field.name());
         const auto& name = frame_field.name();
         const std::optional<Value> default_value = [&]() -> std::optional<Value> {
-            if (auto it = context_->default_values_.find(std::string(name)); it != context_->default_values_.end()) {
+            const auto& default_values = context_->output_default_values();
+            if (auto it = default_values.find(std::string(name)); it != default_values.end()) {
                 return it->second;
             }
             return {};
         }();
 
+        auto output_format_for_column = read_options_.output_format_for_column_type(column.type());
         if (dynamic_schema && column_data == slice_map_->columns_.end()) {
             if (is_fixed_string_type(field_type)) {
                 // Special case where we have a fixed-width string column that is all null (e.g. dynamic schema
@@ -1019,8 +1030,9 @@ struct ReduceColumnTask : async::BaseTask {
                         frame_,
                         shared_data_,
                         handler_data_,
-                        read_options_.output_format(),
-                        default_value
+                        output_format_for_column,
+                        default_value,
+                        read_options_
                 };
                 null_reducer.finalize();
             }
@@ -1032,8 +1044,9 @@ struct ReduceColumnTask : async::BaseTask {
                         frame_,
                         shared_data_,
                         handler_data_,
-                        read_options_.output_format(),
-                        default_value
+                        output_format_for_column,
+                        default_value,
+                        read_options_
                 };
                 for (const auto& row : column_data->second) {
                     PipelineContextRow context_row{context_, row.second.context_index_};

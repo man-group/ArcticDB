@@ -49,6 +49,7 @@
 #include <azure/storage/blobs.hpp>
 
 #include <arcticdb/storage/azure/azure_client_impl.hpp>
+#include <arcticdb/util/configs_map.hpp>
 #include <arcticdb/storage/azure/azure_client_interface.hpp>
 #include <arcticdb/storage/object_store_utils.hpp>
 #include <arcticdb/util/error_code.hpp>
@@ -59,7 +60,7 @@ namespace azure {
 using namespace Azure::Storage;
 using namespace Azure::Storage::Blobs;
 
-Azure::Core::Context get_context(unsigned int request_timeout) {
+static Azure::Core::Context get_context(unsigned int request_timeout) {
     Azure::Core::Context requestContext; // TODO: Maybe can be static but need to be careful with its shared_ptr and
                                          // ContextSharedState
     return requestContext.WithDeadline(std::chrono::system_clock::now() + std::chrono::milliseconds(request_timeout));
@@ -111,6 +112,9 @@ Azure::Storage::Blobs::BlobClientOptions RealAzureClient::get_client_options(con
     // On Linux, use libcurl with CA cert configuration
     ARCTICDB_RUNTIME_DEBUG(log::storage(), "Using libcurl transport");
     Azure::Core::Http::CurlTransportOptions curl_transport_options;
+    // Reusing a pooled connection that the server has already closed makes the next request hang for ~2 minutes
+    // before it is retried. Azurite (node) closes idle connections after 5s, so tests hit this regularly.
+    curl_transport_options.HttpKeepAlive = ConfigsMap::instance()->get_int("AzureStorage.HttpKeepAlive", 1) != 0;
     if (!conf.ca_cert_path().empty()) {
         curl_transport_options.CAInfo = conf.ca_cert_path();
     }

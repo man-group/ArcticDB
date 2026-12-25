@@ -6,14 +6,19 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import base64
+import hashlib
 import logging
 import multiprocessing
+import multiprocessing.connection
 import json
 import os
 import re
-import sys
+import socket
+import socketserver
 import platform
 import pprint
+from io import BytesIO
 from tempfile import mkdtemp
 import boto3
 import time
@@ -23,16 +28,18 @@ from datetime import datetime
 import requests
 from typing import Optional, Any, Dict, Type
 
-import werkzeug
+from werkzeug.serving import DechunkedInput, ThreadedWSGIServer, WSGIRequestHandler
+from werkzeug.exceptions import ClientDisconnected
+from werkzeug.wsgi import LimitedStream
 import botocore.exceptions
 from moto.server import DomainDispatcherApplication, create_backend_app
 
 from arcticdb.storage_fixtures.azure import AzureStorageFixtureFactory
 from arcticdb.util.logger import get_logger
+from arcticdb.util.utils import strtobool
 
 from .api import *
 from .utils import (
-    get_ephemeral_port,
     GracefulProcessUtils,
     wait_for_server_to_come_up,
     safer_rmtree,
@@ -54,6 +61,17 @@ _PermissionCapableFactory: Type["MotoS3StorageFixtureFactory"] = None  # To be s
 
 logging.getLogger("botocore").setLevel(logging.INFO)
 logger = logging.getLogger("S3 Storage Fixture")
+
+
+def _configure_moto_server_logging() -> None:
+    """Drop the simulators' per-request log unless ARCTICDB_MOTO_VERBOSE is set."""
+    if strtobool(os.getenv("ARCTICDB_MOTO_VERBOSE", "")):
+        return
+
+    werkzeug_logger = logging.getLogger("werkzeug")
+    # In the server process werkzeug then adds its own stderr handler, so errors stay visible
+    werkzeug_logger.propagate = False
+    werkzeug_logger.setLevel(logging.ERROR)
 
 
 class Key:
@@ -687,6 +705,36 @@ class HostDispatcherApplication(DomainDispatcherApplication):
     _reqs_till_rate_limit = -1
     # When set to an access key id, any S3 request not signed with that key is rejected with 403. None disables.
     _enforced_access_key = None
+    # When True, mimic a backend (e.g. Scality) that only accepts the legacy Content-MD5 digest on batch delete:
+    # reject the flexible-checksum header the SDK forces by default, and require a correct Content-MD5 instead.
+    _require_md5_checksum_on_delete_objs_request = False
+    # When True, mimic a backend that does not implement response checksums at all, by rejecting any request
+    # asking for them. Turn off to let requests through to moto, which does support them.
+    _reject_checksum_mode = True
+    # Number of upcoming checksum-validated GET responses whose body is corrupted in transit, keeping its length, so
+    # the SDK sees a response checksum mismatch.
+    _get_responses_to_corrupt = 0
+
+    @staticmethod
+    def _is_delete_objects(environ):
+        query = environ.get("QUERY_STRING", "")
+        if isinstance(query, bytes):
+            query = query.decode("ascii", "replace")
+        return environ.get("REQUEST_METHOD") == "POST" and "delete" in query.split("&")
+
+    @staticmethod
+    def _md5_checksum_error(environ):
+        if environ.get("HTTP_X_AMZ_CHECKSUM_CRC64NVME"):
+            return "BadDigest", "The CRC64NVME checksum is not supported by this backend."
+        supplied = environ.get("HTTP_CONTENT_MD5")
+        if not supplied:
+            return "InvalidRequest", "Missing required header for this request: Content-MD5."
+        body = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
+        environ["wsgi.input"] = BytesIO(body)
+        expected = base64.b64encode(hashlib.md5(body).digest()).decode("ascii")
+        if supplied != expected:
+            return "BadDigest", "The Content-MD5 you specified did not match what we received."
+        return None
 
     @staticmethod
     def _request_access_key(environ):
@@ -696,13 +744,15 @@ class HostDispatcherApplication(DomainDispatcherApplication):
         return match.group(1) if match else None
 
     def get_backend_for_host(self, host):
-        """The stand-alone server needs a way to distinguish between S3 and IAM. We use the host for that"""
+        """Maps a request's host to the moto app instance that serves it."""
         if host is None:
             return None
-        if "s3" in host or host == "localhost":
+        # Both the S3 and the IAM endpoint map here, so they share one moto app instance and therefore one set of
+        # data: /moto-api/reset is posted to the IAM endpoint and must reset the S3 backend. Fixtures address the
+        # server by IPv4 literal, never by name, because on Windows "localhost" resolves to ::1 first and the
+        # server binds IPv4 only, so every connection wastes ~2s failing over.
+        if "s3" in host or host in ("localhost", "127.0.0.1"):
             return "s3"
-        elif host == "127.0.0.1":
-            return "iam"
         elif host == "moto_api":
             return "moto_api"
         else:
@@ -713,7 +763,7 @@ class HostDispatcherApplication(DomainDispatcherApplication):
 
         with self.lock:
             # Check for x-amz-checksum-mode header
-            if environ.get("HTTP_X_AMZ_CHECKSUM_MODE") == "enabled":
+            if self._reject_checksum_mode and environ.get("HTTP_X_AMZ_CHECKSUM_MODE") == "enabled":
                 response_body = (
                     b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                     b"<Error><Code>MissingContentLength</Code>"
@@ -723,6 +773,25 @@ class HostDispatcherApplication(DomainDispatcherApplication):
                     "411 Length Required", [("Content-Type", "text/xml"), ("Content-Length", str(len(response_body)))]
                 )
                 return [response_body]
+
+            # Mimic a backend that only accepts the legacy Content-MD5 digest on batch delete. The check is scoped
+            # to DeleteObjects (POST ?delete) because that is the only request the SDK requires a checksum header to
+            # by default
+            if self._require_md5_checksum_on_delete_objs_request and self._is_delete_objects(environ):
+                error = self._md5_checksum_error(environ)
+                if error:
+                    code, message = error
+                    response_body = (
+                        b'<?xml version="1.0" encoding="UTF-8"?><Error><Code>'
+                        + code.encode()
+                        + b"</Code><Message>"
+                        + message.encode()
+                        + b"</Message></Error>"
+                    )
+                    start_response(
+                        "400 Bad Request", [("Content-Type", "text/xml"), ("Content-Length", str(len(response_body)))]
+                    )
+                    return [response_body]
             # Mock ec2 imds responses for testing
             if path_info in (
                 "/latest/dynamic/instance-identity/document",
@@ -746,6 +815,33 @@ class HostDispatcherApplication(DomainDispatcherApplication):
                 self._enforced_access_key = body or None
                 start_response("200 OK", [("Content-Type", "text/plain")])
                 return [b"Access key enforcement set"]
+
+            # Allow toggling the Content-MD5-only batch delete behaviour (body "1" to enable, "0" to disable)
+            if path_info in (
+                "/require_md5_checksum_on_delete_objs_request",
+                b"/require_md5_checksum_on_delete_objs_request",
+            ):
+                length = int(environ["CONTENT_LENGTH"])
+                body = environ["wsgi.input"].read(length).decode("ascii")
+                self._require_md5_checksum_on_delete_objs_request = bool(int(body))
+                start_response("200 OK", [("Content-Type", "text/plain")])
+                return [b"md5 checksum requirement set"]
+
+            # Corrupt the body of the next N checksum-validated GET responses
+            if path_info in ("/corrupt_get_responses", b"/corrupt_get_responses"):
+                length = int(environ["CONTENT_LENGTH"])
+                body = environ["wsgi.input"].read(length).decode("ascii")
+                self._get_responses_to_corrupt = int(body)
+                start_response("200 OK", [("Content-Type", "text/plain")])
+                return [b"get response corruption set"]
+
+            # Allow toggling the rejection of response checksum requests (body "1" to reject, "0" to allow)
+            if path_info in ("/reject_checksum_mode", b"/reject_checksum_mode"):
+                length = int(environ["CONTENT_LENGTH"])
+                body = environ["wsgi.input"].read(length).decode("ascii")
+                self._reject_checksum_mode = bool(int(body))
+                start_response("200 OK", [("Content-Type", "text/plain")])
+                return [b"checksum mode rejection set"]
 
             if self._reqs_till_rate_limit == 0:
                 response_body = (
@@ -774,7 +870,27 @@ class HostDispatcherApplication(DomainDispatcherApplication):
                 )
                 return [response_body]
 
-        return super().__call__(environ, start_response)
+            # The C++ SDK names the checksum it sends in the body trailer through x-amz-trailer, while moto only stores
+            # one when the request carries botocore's x-amz-sdk-checksum-algorithm.
+            trailer = environ.get("HTTP_X_AMZ_TRAILER", "")
+            if trailer.startswith("x-amz-checksum-") and "HTTP_X_AMZ_SDK_CHECKSUM_ALGORITHM" not in environ:
+                environ["HTTP_X_AMZ_SDK_CHECKSUM_ALGORITHM"] = trailer[len("x-amz-checksum-") :].upper()
+
+            checksum_mode = environ.get("HTTP_X_AMZ_CHECKSUM_MODE")
+            corrupt = False
+            if checksum_mode is not None:
+                environ["HTTP_X_AMZ_CHECKSUM_MODE"] = checksum_mode.upper()
+                if environ.get("REQUEST_METHOD") == "GET" and self._get_responses_to_corrupt > 0:
+                    self._get_responses_to_corrupt -= 1
+                    corrupt = True
+
+        if not corrupt:
+            return super().__call__(environ, start_response)
+        else:
+            body = bytearray(b"".join(super().__call__(environ, start_response)))
+            if body:
+                body[len(body) // 2] ^= 0xFF
+            return [bytes(body)]
 
 
 class GcpHostDispatcherApplication(HostDispatcherApplication):
@@ -805,24 +921,143 @@ class GcpHostDispatcherApplication(HostDispatcherApplication):
         return super().__call__(environ, start_response)
 
 
-def run_s3_server(port, key_file, cert_file):
-    werkzeug.run_simple(
-        "0.0.0.0",
+class _DiscardingWriter:
+    def write(self, data):
+        return len(data)
+
+    def flush(self):
+        pass
+
+
+class KeepAliveRequestHandler(WSGIRequestHandler):
+    """werkzeug's dev server closes the connection after every response, so every S3 request opens a new connection
+    and leaves a TIME_WAIT entry behind. Across a test run that exhausts the loopback ports on Windows, and connects
+    then fail with WinError 10048. Keep connections open so that clients reuse them.
+
+    werkzeug closes because http.server does not skip a request body the application left unread, so do that here.
+    After each response werkzeug also reads whatever is waiting on the socket, which on a kept-alive connection would
+    swallow the next request, so it is shown a socket at EOF and an empty stream instead.
+    """
+
+    # Headers and body go out in separate sends, and with Nagle on the body then waits for the client's delayed ACK,
+    # which is 40ms on Linux
+    disable_nagle_algorithm = True
+    # Free the thread of an idle connection. This also bounds each blocking read or write. Longer than clients' idle
+    # limits (libcurl's CURLOPT_MAXAGE_CONN default is 118s; Windows uses WinHTTP), so a reuse rarely races the close
+    timeout = 300
+    _eof_socket = None
+    _in_wsgi = False
+
+    def make_environ(self):
+        # Runs while run_wsgi has swapped the socket and stream out, so give the app the real ones
+        environ = super().make_environ()
+        environ["werkzeug.socket"] = self._connection
+        if environ.get("wsgi.input_terminated"):
+            environ["wsgi.input"] = DechunkedInput(self._rfile)
+        else:
+            environ["wsgi.input"] = LimitedStream(self._rfile, int(environ.get("CONTENT_LENGTH") or 0))
+        self._request_body = environ["wsgi.input"]
+        return environ
+
+    def send_header(self, keyword, value):
+        # Only drop the header werkzeug forces on app responses: http.server's own error responses still close
+        forced_close = keyword.lower() == "connection" and value.lower() == "close"
+        keeping_alive = self._in_wsgi and self.request_version == "HTTP/1.1"
+        if not (forced_close and keeping_alive):
+            super().send_header(keyword, value)
+
+    def end_headers(self):
+        super().end_headers()
+        # werkzeug sends whatever body the app returns, even for HEAD (HostDispatcherApplication's own responses have
+        # one), and the client would read it as the start of the next response
+        if self._in_wsgi and self.command == "HEAD":
+            self.wfile = _DiscardingWriter()
+
+    def run_wsgi(self):
+        if KeepAliveRequestHandler._eof_socket is None:
+            eof_socket, peer = socket.socketpair()
+            peer.close()
+            KeepAliveRequestHandler._eof_socket = eof_socket
+        self._request_body = None
+        # end_headers swaps wfile for HEAD responses
+        self._connection, self._rfile, self._wfile = self.connection, self.rfile, self.wfile
+        self.connection, self.rfile = KeepAliveRequestHandler._eof_socket, BytesIO()
+        self._in_wsgi = True
+        try:
+            super().run_wsgi()
+        finally:
+            self._in_wsgi = False
+            self.connection, self.rfile, self.wfile = self._connection, self._rfile, self._wfile
+        if self.close_connection or self._request_body is None:
+            return
+        try:
+            while self._request_body.read(1 << 16):
+                pass
+        except (OSError, ValueError, ClientDisconnected):
+            self.close_connection = True
+
+
+class _NoFqdnThreadedWSGIServer(ThreadedWSGIServer):
+    """ThreadedWSGIServer that skips HTTPServer's socket.getfqdn() reverse-DNS lookup during bind.
+
+    Stop-gap alongside KeepAliveRequestHandler (#3561) while Moto stays on Werkzeug (<4 pinned in setup.cfg);
+    verified against BaseWSGIServer.server_bind (TCPServer.server_bind + getfqdn + server_name/port).
+    Replace both classes when moving off Werkzeug's dev server.
+    """
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
+def _create_moto_server(app, port, key_file, cert_file, host="127.0.0.1"):
+    return _NoFqdnThreadedWSGIServer(
+        host,
         port,
-        HostDispatcherApplication(create_backend_app),
-        threaded=True,
+        app,
+        handler=KeepAliveRequestHandler,
         ssl_context=(cert_file, key_file) if cert_file and key_file else None,
     )
 
 
-def run_gcp_server(port, key_file, cert_file):
-    werkzeug.run_simple(
-        "0.0.0.0",
-        port,
-        GcpHostDispatcherApplication(create_backend_app),
-        threaded=True,
-        ssl_context=(cert_file, key_file) if cert_file and key_file else None,
-    )
+def _run_moto_server(app, port, key_file, cert_file, port_conn=None):
+    _configure_moto_server_logging()
+    server = _create_moto_server(app, port, key_file, cert_file)
+    server.log_startup()
+    if port_conn is not None:
+        with port_conn:
+            try:
+                port_conn.send(server.server_port)
+            except Exception:
+                server.server_close()
+                raise
+    server.serve_forever()
+
+
+def run_s3_server(port, key_file, cert_file, port_conn=None):
+    _run_moto_server(HostDispatcherApplication(create_backend_app), port, key_file, cert_file, port_conn=port_conn)
+
+
+def run_gcp_server(port, key_file, cert_file, port_conn=None):
+    _run_moto_server(GcpHostDispatcherApplication(create_backend_app), port, key_file, cert_file, port_conn=port_conn)
+
+
+def _wait_for_bound_port(
+    parent_conn: multiprocessing.connection.Connection,
+    process: multiprocessing.Process,
+    *,
+    service_name: str = "moto",
+    timeout: float = 120,
+) -> int:
+    ready = multiprocessing.connection.wait([parent_conn, process.sentinel], timeout=timeout)
+    assert ready, f"Timed out waiting for {service_name} process to bind a port"
+    assert parent_conn in ready, f"{service_name} process died before reporting its bound port"
+    try:
+        return parent_conn.recv()
+    except (EOFError, BrokenPipeError) as e:
+        raise AssertionError(f"{service_name} process died before reporting its bound port") from e
 
 
 def is_server_type(url: str, server_type: str):
@@ -835,6 +1070,7 @@ def is_server_type(url: str, server_type: str):
             return True
     except Exception as e:
         logger.error(f"Error during server type check: {e}")
+        return False
     logger.error(f"Was not of expected type: status code {response.status_code}, text: {response.text}")
     return False
 
@@ -858,17 +1094,21 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
     default_key = Key(id="awd", secret="awd", user_name="dummy")
     _RO_POLICY: str
     _RW_POLICY: str
-    host = "localhost"
+    # An IPv4 literal, not "localhost": see get_backend_for_host
+    host = "127.0.0.1"
     region = "us-east-1"
     port: int
     endpoint: str
     _enforcing_permissions = False
     _iam_endpoint: str
-    _p: multiprocessing.Process
+    _p: Optional[multiprocessing.Process] = None
+    working_dir: Optional[str] = None
     _s3_admin: Any
     _iam_admin: Any = None
     _bucket_id = 0
     _live_buckets: List[S3Bucket] = []
+    _server_target = staticmethod(run_s3_server)
+    _server_type = "S3"
 
     def __init__(
         self,
@@ -881,6 +1121,7 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         use_internal_client_wrapper_for_testing: bool = False,
         native_config: Optional[NativeVariantStorage] = None,
         _test_only_is_nfs_layout: bool = False,
+        port: int = 0,
     ):
         super().__init__(native_config)
         self.http_protocol = "https" if use_ssl else "http"
@@ -891,6 +1132,12 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         self.use_mock_storage_for_testing = use_mock_storage_for_testing
         self.use_internal_client_wrapper_for_testing = use_internal_client_wrapper_for_testing
         self._test_only_is_nfs_layout = _test_only_is_nfs_layout
+        self._requested_port = port
+        self.port = port
+        self.endpoint = f"{self.http_protocol}://{self.host}:{port}" if port else ""
+        self._iam_endpoint = self.endpoint
+        self._p = None
+        self.working_dir = None
         # This is needed because we might have multiple factory instances in the same test run
         # and we need to make sure the bucket names are unique
         # set the unique_id to the current UNIX timestamp to avoid conflicts
@@ -913,12 +1160,8 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
             pass
         return False
 
-    def _start_server(self, seed=2):
-        port = self.port = get_ephemeral_port(seed)
-        self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
-        self.working_dir = mkdtemp(suffix="MotoS3StorageFixtureFactory")
-        self._iam_endpoint = f"{self.http_protocol}://localhost:{port}"
-
+    def _start_server(self):
+        self.working_dir = mkdtemp(suffix=type(self).__name__)
         self.ssl = (
             self.http_protocol == "https"
         )  # In real world, using https protocol doesn't necessarily mean ssl will be verified
@@ -934,39 +1177,63 @@ class MotoS3StorageFixtureFactory(BaseS3StorageFixtureFactory):
         spawn_context = multiprocessing.get_context(
             "spawn"
         )  # In py3.7, multiprocess with forking will lead to seg fault in moto, possibly due to the handling of file descriptors
-        self._p = spawn_context.Process(
-            target=run_s3_server,
-            args=(
-                port,
-                self.key_file if self.http_protocol == "https" else None,
-                self.cert_file if self.http_protocol == "https" else None,
-            ),
-        )
-        self._p.start()
-        # There is a problem with the performance of the socket module in the MacOS 15 GH runners - https://github.com/actions/runner-images/issues/12162
-        # Due to this, we need to wait for the server to come up for a longer time
-        wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=240)
-        assert is_server_type(self.endpoint + "/whoami", "S3"), "The server has not identified as S3"
+        parent_conn, child_conn = spawn_context.Pipe(duplex=False)
+        with parent_conn:
+            with child_conn:
+                process = spawn_context.Process(
+                    target=self._server_target,
+                    args=(
+                        self._requested_port,
+                        self.key_file if self.http_protocol == "https" else None,
+                        self.cert_file if self.http_protocol == "https" else None,
+                        child_conn,
+                    ),
+                )
+                process.start()
+                self._p = process
+
+            # Split the legacy 240s startup wait (macOS 15 actions/runner-images#12162) into 120s for child
+            # spawn + socket bind and 60s for the first HTTP response once bound.
+            port = _wait_for_bound_port(parent_conn, self._p, service_name="moto", timeout=120)
+
+        self.port = port
+        self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
+        self._iam_endpoint = self.endpoint
+
+        wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=60)
+        assert is_server_type(
+            self.endpoint + "/whoami", self._server_type
+        ), f"The server has not identified as {self._server_type}"
+
+    def _cleanup_server(self):
+        if self._p is not None:
+            GracefulProcessUtils.terminate(self._p)
+            self._p = None
+        if self.working_dir is not None:
+            safer_rmtree(self, self.working_dir)
+            self.working_dir = None
 
     def _safe_enter(self):
-        for i in range(5):  # For unknown reason, Moto, when running in pytest-xdist, will randomly fail to start
+        last_error = None
+        for i in range(5):  # Retry startup if the spawned moto process dies transiently under load
             try:
                 logger.info(f"Attempt to start server - {i}")
-                self._start_server(2 + i)
+                self._start_server()
                 self._s3_admin = self._boto(service="s3", key=self.default_key)
-                logger.info(f"Moto S3 STARTED!!! on port {self.port}")
-                break
-            except AssertionError as e:  # Thrown by wait_for_server_to_come_up
-                sys.stderr.write(repr(e))
-                GracefulProcessUtils.terminate(self._p)
+                logger.info(f"Moto {self._server_type} STARTED!!! on port {self.port}")
+                return self
             except Exception as e:
-                logger.error(f"Error during startup of Moto S3. Trying again. Error: {e}")
+                self._cleanup_server()
+                last_error = e
+                logger.error(f"Error during startup of Moto {self._server_type}. Trying again. Error: {e}")
+            except BaseException:
+                self._cleanup_server()
+                raise
 
-        return self
+        raise last_error
 
     def __exit__(self, exc_type, exc_value, traceback):
-        GracefulProcessUtils.terminate(self._p)
-        safer_rmtree(self, self.working_dir)
+        self._cleanup_server()
 
     def _create_user_get_key(self, user: str, iam=None):
         iam = iam or self._iam_admin
@@ -1066,44 +1333,11 @@ class MotoNfsBackedS3StorageFixtureFactory(MotoS3StorageFixtureFactory):
 
 
 class MotoGcpS3StorageFixtureFactory(MotoS3StorageFixtureFactory):
-    def _start_server(self, seed=20):
-        port = self.port = get_ephemeral_port(seed)
-        self.endpoint = f"{self.http_protocol}://{self.host}:{port}"
-        self.working_dir = mkdtemp(suffix="MotoGcpS3StorageFixtureFactory")
-        self._iam_endpoint = f"{self.http_protocol}://localhost:{port}"
-
-        self.ssl = (
-            self.http_protocol == "https"
-        )  # In real world, using https protocol doesn't necessarily mean ssl will be verified
-        if self.ssl_test_support:
-            self.ca, self.key_file, self.cert_file, self.client_cert_file = get_ca_cert_for_testing(self.working_dir)
-        else:
-            self.ca = ""
-            self.key_file = ""
-            self.cert_file = ""
-            self.client_cert_file = ""
-        self.client_cert_dir = self.working_dir
-
-        spawn_context = multiprocessing.get_context(
-            "spawn"
-        )  # In py3.7, multiprocess with forking will lead to seg fault in moto, possibly due to the handling of file descriptors
-        self._p = spawn_context.Process(
-            target=run_gcp_server,
-            args=(
-                port,
-                self.key_file if self.http_protocol == "https" else None,
-                self.cert_file if self.http_protocol == "https" else None,
-            ),
-        )
-        self._p.start()
-        # There is a problem with the performance of the socket module in the MacOS 15 GH runners - https://github.com/actions/runner-images/issues/12162
-        # Due to this, we need to wait for the server to come up for a longer time
-        wait_for_server_to_come_up(self.endpoint, "moto", self._p, timeout=240)
-        assert is_server_type(self.endpoint + "/whoami", "GCP"), "The server has not identified as GCP"
+    _server_target = staticmethod(run_gcp_server)
+    _server_type = "GCP"
 
     def create_fixture(self) -> GcpS3Bucket:
         bucket = self.bucket_name("gcp")
-        max_retries = 15
         create_bucket(self._s3_admin, bucket)
         out = GcpS3Bucket(self, bucket)
         self._live_buckets.append(out)

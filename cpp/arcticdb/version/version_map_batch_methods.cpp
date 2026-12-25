@@ -48,7 +48,7 @@ void StreamVersionData::do_react(const pipelines::SnapshotVersionQuery& snapshot
     snapshots_.push_back(snapshot_query.name_);
 }
 
-std::optional<AtomKey> get_specific_version_from_entry(
+static std::optional<AtomKey> get_specific_version_from_entry(
         const std::shared_ptr<VersionMapEntry>& version_map_entry,
         const pipelines::SpecificVersionQuery& specific_version, bool include_deleted = false
 ) {
@@ -60,7 +60,7 @@ std::optional<AtomKey> get_specific_version_from_entry(
     return find_index_key_for_version_id(*opt_version_id, version_map_entry, include_deleted);
 }
 
-std::optional<AtomKey> get_version_map_entry_by_timestamp(
+static std::optional<AtomKey> get_version_map_entry_by_timestamp(
         const std::shared_ptr<VersionMapEntry>& version_map_entry,
         const pipelines::TimestampVersionQuery& timestamp_version
 ) {
@@ -73,7 +73,7 @@ std::optional<AtomKey> get_version_map_entry_by_timestamp(
     }
 }
 
-inline std::optional<AtomKey> get_key_for_version_query(
+inline static std::optional<AtomKey> get_key_for_version_query(
         const std::shared_ptr<VersionMapEntry>& version_map_entry, const pipelines::VersionQuery& version_query
 ) {
     return util::variant_match(
@@ -125,7 +125,7 @@ using VersionEntryOrSnapshot = std::variant<std::shared_ptr<VersionMapEntry>, st
 using SplitterType = folly::FutureSplitter<VersionEntryOrSnapshot>;
 using SnapshotKeyMap = std::unordered_map<SnapshotId, std::optional<VariantKey>>;
 
-folly::Future<VersionEntryOrSnapshot> set_up_snapshot_future(
+static folly::Future<VersionEntryOrSnapshot> set_up_snapshot_future(
         ankerl::unordered_dense::map<StreamId, SplitterType>& snapshot_futures,
         const std::shared_ptr<SnapshotCountMap>& snapshot_count_map,
         const std::shared_ptr<SnapshotKeyMap>& snapshot_key_map, const pipelines::SnapshotVersionQuery& snapshot_query,
@@ -170,7 +170,7 @@ folly::Future<VersionEntryOrSnapshot> set_up_snapshot_future(
     }
 }
 
-folly::Future<VersionEntryOrSnapshot> set_up_version_future(
+static folly::Future<VersionEntryOrSnapshot> set_up_version_future(
         const StreamId& symbol, const StreamVersionData& version_data,
         ankerl::unordered_dense::map<StreamId, SplitterType>& version_futures, const std::shared_ptr<Store>& store,
         const std::shared_ptr<VersionMap>& version_map
@@ -202,7 +202,7 @@ folly::Future<VersionEntryOrSnapshot> set_up_version_future(
     }
 }
 
-std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
+std::vector<folly::Future<VersionQueryResult>> batch_get_versions_async(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
         const std::vector<StreamId>& symbols, const std::vector<pipelines::VersionQuery>& version_queries
 ) {
@@ -216,7 +216,16 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
 
     ankerl::unordered_dense::map<StreamId, StreamVersionData> version_data;
     for (const auto& symbol : folly::enumerate(symbols)) {
+        const auto& version_query = version_queries[symbol.index];
+
+        // Preloaded indexes need no version-map lookup.
+        // Do not include them in ordinary lookup strategies or counts
+        if (std::holds_alternative<std::shared_ptr<PreloadedIndexQuery>>(version_query.content_)) {
+            continue;
+        }
+
         auto it = version_data.find(*symbol);
+
         if (it == version_data.end()) {
             version_data.insert(std::make_pair<StreamId, StreamVersionData>(
                     std::forward<StreamId>(StreamId{*symbol}),
@@ -234,10 +243,24 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
     ankerl::unordered_dense::map<StreamId, SplitterType> snapshot_futures;
     ankerl::unordered_dense::map<StreamId, SplitterType> version_futures;
 
-    std::vector<folly::Future<std::optional<AtomKey>>> output;
+    std::vector<folly::Future<VersionQueryResult>> output;
     output.reserve(symbols.size());
     for (const auto& symbol : folly::enumerate(symbols)) {
         auto version_query = version_queries[symbol.index];
+
+        if (const auto* preloaded = std::get_if<std::shared_ptr<PreloadedIndexQuery>>(&version_query.content_)) {
+            util::check(*preloaded != nullptr, "Missing preloaded index for symbol {}", *symbol);
+            util::check(
+                    (*preloaded)->index_key_.id() == *symbol,
+                    "Preloaded index belongs to a different symbol than {}",
+                    *symbol
+            );
+
+            // The index is already loaded, so hand it back without IO
+            output.emplace_back(folly::makeFuture(VersionQueryResult{*preloaded}));
+            continue;
+        }
+
         auto version_entry_fut = folly::Future<VersionEntryOrSnapshot>::makeEmpty();
         util::variant_match(
                 version_query.content_,
@@ -285,6 +308,12 @@ std::vector<folly::Future<std::optional<AtomKey>>> batch_get_versions_async(
                                                                : std::nullopt;
                                              }
                                      );
+                                 })
+                                 .thenValueInline([](std::optional<AtomKey>&& opt_index_key) -> VersionQueryResult {
+                                     if (opt_index_key) {
+                                         return std::move(*opt_index_key);
+                                     }
+                                     return std::monostate{};
                                  }));
     }
     return output;

@@ -41,12 +41,21 @@ on:
     paths-ignore:
     - "**/*.md"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
 
+  detect_changes:
+    uses: ./.github/workflows/detect_docs_only.yml
+
   get_commits_to_benchmark:
-    name: Get tag commits  
+    name: Get tag commits
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-22.04
-    steps:  
+    steps:
       - name: Checkout code 
         uses: actions/checkout@v3.3.0
         with:
@@ -130,20 +139,18 @@ jobs:
           
   run-asv-check-script:
     name: Executes asv tests checks
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     timeout-minutes: 120
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     container:
       image: ghcr.io/man-group/arcticdb-dev:${{ inputs.dev_image_tag || 'latest' }}
       volumes:
         - /:/mnt
     env:
-        # 0 - uses S3 Cache, 1 - uses GHA cache
-        # this way the external PRs can use the GHA cache
-        SCCACHE_GHA_VERSION: ${{secrets.AWS_S3_ACCESS_KEY == null}}
-        SCCACHE_BUCKET: arcticdb-ci-sccache-bucket
-        SCCACHE_ENDPOINT: http://s3.eu-west-1.amazonaws.com
-        SCCACHE_REGION: eu-west-1
-        SCCACHE_S3_USE_SSL: false
         AWS_ACCESS_KEY_ID: ${{secrets.AWS_S3_ACCESS_KEY}}
         AWS_SECRET_ACCESS_KEY: ${{secrets.AWS_S3_SECRET_KEY}}
         VCPKG_NUGET_USER: ${{secrets.VCPKG_NUGET_USER || github.repository_owner}}
@@ -161,16 +168,18 @@ jobs:
           lfs: 'true'
           fetch-depth: 0
           submodules: recursive
-          token: ${{ secrets.ARCTICDB_TEST_PAT }}
+          token: ${{ secrets.ARCTICDB_TEST_PAT || github.token }}
+
+      - name: Select sccache backend
+        run: bash build_tooling/sccache_config.sh
+        env:
+          GHA_CACHE_VERSION: ${{ vars.SCCACHE_GHA_VERSION }}
 
       - name: Configure sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
           disable_annotations: 'true'  # supress noisy report that pollutes the summary page
                   
-      - name: Install AWS CLI
-        run: yum install -y awscli
-
       - name: Extra envs
         shell: bash -l {0}
         run: |
@@ -215,7 +224,7 @@ jobs:
         run: |
           git config --global --add safe.directory .
           python -m pip install --upgrade pip
-          pip install asv 
+          pip install asv asv-runner==0.3.1
           asv machine --yes
       
       - name: Build project for ASV
@@ -241,9 +250,30 @@ jobs:
         run: du -m . | sort -n | tail -n 50 || true; df -h
         continue-on-error: true
 
+  # ========================= clang-tidy ========================
+  # Not in the required status checks for master (those are can_merge, check_labels and
+  # "All conda jobs completed", all owned by build.yml), so a failure here is visible on
+  # the PR without blocking the merge.
+  clang-tidy:
+    needs: [detect_changes]
+    # Skipped on master pushes (merges): clang-tidy only runs when a pull request is opened
+    # or updated, on the nightly cron, and on a manual dispatch.
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' && github.event_name != 'push' }}
+    uses: ./.github/workflows/clang_tidy.yml
+    secrets: inherit
+    permissions: {contents: read, security-events: write, packages: write}
+    with:
+      # Pull requests are analysed on changed lines only; the nightly cron and a dispatch of
+      # this workflow analyse everything.
+      full_codebase: ${{ github.event_name != 'pull_request' }}
+      # Build and upload the HTML report on pull requests and on the nightly cron.
+      upload_artifacts: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' }}
+
   # ========================= Sanitizers ========================
   sanitizer-address-leak-undefined:
     name: Tests with ASan+LSan+UBSan
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
     permissions: {packages: write}

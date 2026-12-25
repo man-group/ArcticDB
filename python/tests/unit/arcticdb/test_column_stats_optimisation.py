@@ -1,15 +1,17 @@
 from datetime import datetime
 
 import numpy as np
+import polars as pl
+import pyarrow as pa
 import pytest
 from arcticdb_ext.storage import KeyType
 
-from arcticdb.util.test import assert_frame_equal, query_stats_operation_count
+from arcticdb.util.test import assert_frame_equal, config_context, query_stats_operation_count
 from arcticdb.version_store.processing import QueryBuilder
 import arcticdb.toolbox.query_stats as qs
 import pandas as pd
 
-from arcticdb_ext.exceptions import UserInputException
+from arcticdb.exceptions import SchemaException, UserInputException
 
 
 def get_table_data_read_count():
@@ -50,7 +52,56 @@ def test_create_column_stats_reads_index_key_once_and_writes_single_key(in_memor
     lib.create_column_stats_experimental(sym)
 
     assert get_table_index_read_count() == 1, qs.get_query_stats()
+    assert get_column_stats_read_count() == 0, qs.get_query_stats()
     assert get_column_stats_write_count() == 1, qs.get_query_stats()
+
+
+def test_create_column_stats_with_row_range_reads_and_writes_stats_key_once(in_memory_version_store, clear_query_stats):
+    lib = in_memory_version_store
+    df0 = pd.DataFrame({"col_1": [1, 2], "col_2": ["a", "b"]}, index=pd.date_range("2000-01-01", periods=2))
+    df1 = pd.DataFrame({"col_1": [3, 4], "col_2": ["c", "d"]}, index=pd.date_range("2000-01-03", periods=2))
+    lib.write(sym, df0)
+    lib.append(sym, df1)
+    lib.create_column_stats_experimental(sym)
+
+    qs.enable()
+    qs.reset_stats()
+    lib.create_column_stats_experimental(sym, row_range=(0, 2))
+
+    assert get_table_index_read_count() == 1, qs.get_query_stats()
+    assert get_column_stats_read_count() == 1, qs.get_query_stats()
+    assert get_column_stats_write_count() == 1, qs.get_query_stats()
+
+
+# Stats cover only the first of three row slices, so the other two must be read whatever the query:
+# a slice the stats say nothing about cannot be pruned.
+@pytest.mark.parametrize(
+    "threshold, expected_reads",
+    [
+        (-1, 3),  # the covered slice matches in full
+        (1, 3),  # the covered slice matches in part
+        (4, 2),  # the covered slice is pruned, max=2 < 4
+        (9, 2),  # nothing matches anywhere, but only the covered slice can be pruned
+    ],
+    ids=["gte_-1", "gte_1", "gte_4", "gte_9"],
+)
+def test_column_stats_partial_coverage_does_not_change_query_results(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled, threshold, expected_reads
+):
+    lib = in_memory_store_factory(segment_row_size=3)
+    df = pd.DataFrame({"col_1": np.arange(9)}, index=pd.date_range("2000-01-01", periods=9))
+    lib.write(sym, df)
+    lib.create_column_stats_experimental(sym, row_range=(0, 3))
+
+    qs.enable()
+    q = QueryBuilder()
+    q = q[q["col_1"] >= threshold]
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+    table_data_reads = get_table_data_read_count()
+
+    assert_frame_equal(df[df["col_1"] >= threshold], result, check_freq=False)
+    assert table_data_reads == expected_reads, f"Expected {expected_reads} TABLE_DATA read(s), got {table_data_reads}"
 
 
 @pytest.mark.parametrize(
@@ -141,12 +192,12 @@ def test_column_stats_query_optimisation_no_stats(
 
 
 def test_column_stats_query_optimisation_column_not_in_stats(
-    lmdb_version_store_tiny_segment, column_stats_filtering_enabled
+    in_memory_version_store_tiny_segment, column_stats_filtering_enabled
 ):
     """
     Test that queries work when column stats exist but not for the filtered column.
     """
-    lib = lmdb_version_store_tiny_segment
+    lib = in_memory_version_store_tiny_segment
 
     df0 = pd.DataFrame({"col_1": [1, 2], "col_2": [10, 20]}, index=pd.date_range("2000-01-01", periods=2))
     df1 = pd.DataFrame({"col_1": [3, 4], "col_2": [30, 40]}, index=pd.date_range("2000-01-03", periods=2))
@@ -162,6 +213,52 @@ def test_column_stats_query_optimisation_column_not_in_stats(
     q = q[q["col_1"] > 2]
     result = lib.read(sym, query_builder=q).data
     assert_frame_equal(df1, result)
+
+
+def test_column_stats_query_optimisation_duplicate_column_names(
+    in_memory_store_factory, encoding_version, clear_query_stats, column_stats_filtering_enabled
+):
+    lib = in_memory_store_factory(encoding_version=int(encoding_version))
+
+    df0 = pd.DataFrame([[1, 2], [3, 4]], columns=["col_1", "col_1"], index=pd.date_range("2000-01-01", periods=2))
+    df1 = pd.DataFrame([[5, 6], [7, 8]], columns=["col_1", "col_1"], index=pd.date_range("2000-01-03", periods=2))
+
+    lib.write(sym, df0)
+    lib.append(sym, df1)
+    lib.create_column_stats_experimental(sym)
+    assert lib.get_column_stats_info_experimental(sym) == {
+        "index": {"MINMAX"},
+        "__col_col_1__0": {"MINMAX"},
+        "__col_col_1__1": {"MINMAX"},
+    }
+
+    qs.enable()
+    q = QueryBuilder()
+    q = q[q["__col_col_1__1"] > 5]
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+    table_data_reads = get_table_data_read_count()
+
+    assert_frame_equal(df1, result)
+    assert table_data_reads == 1, f"Expected 1 TABLE_DATA read, got {table_data_reads}"
+
+
+def test_column_stats_query_optimisation_ambiguous_duplicate_column_name_raises(
+    in_memory_version_store, column_stats_filtering_enabled_and_disabled
+):
+    lib = in_memory_version_store
+
+    df0 = pd.DataFrame([[1, 2], [3, 4]], columns=["col_1", "col_1"], index=pd.date_range("2000-01-01", periods=2))
+    df1 = pd.DataFrame([[5, 6], [7, 8]], columns=["col_1", "col_1"], index=pd.date_range("2000-01-03", periods=2))
+    lib.write(sym, df0)
+    lib.append(sym, df1)
+
+    lib.create_column_stats_experimental(sym)
+
+    q = QueryBuilder()
+    q = q[q["col_1"] > 5]
+    with pytest.raises(SchemaException, match="E_COLUMN_DOESNT_EXIST"):
+        lib.read(sym, query_builder=q)
 
 
 def test_column_stats_query_optimisation_empty_segment(
@@ -633,10 +730,46 @@ def test_column_stats_all_null_slice_pruning(
     assert table_data_reads == expected_reads, f"Expected {expected_reads} TABLE_DATA reads but got {table_data_reads}"
 
 
-@pytest.mark.xfail(reason="Creating column stats on multi-indexed symbols is not supported yet")
-def test_column_stats_multiindex_index_col(in_memory_version_store):
-    """Test column stats creation and usage with a multi-index DataFrame, with column stats created
-    on part of the multi-index."""
+@pytest.mark.parametrize("arrow_type", [pa.int64(), pa.float64()], ids=["int64", "float64"])
+def test_column_stats_column_null_in_every_slice_prunes(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled_and_disabled, arrow_type
+):
+    lib = in_memory_store_factory(segment_row_size=2)
+    table = pa.table({"f": pa.array([None] * 8, arrow_type), "g": pa.array([float(i) for i in range(8)], pa.float64())})
+    lib.write(sym, table)
+    lib.create_column_stats_experimental(sym)
+
+    stats = lib.read_column_stats_experimental(sym)
+    assert "v1_MIN(f)" not in stats.column_names
+    assert stats.column("v1_NULL_COUNT(f)").to_pylist() == [2, 2, 2, 2]
+
+    qs.enable()
+    q = QueryBuilder()
+    q = q[q["f"] > 0]
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+
+    assert len(result) == 0
+    if column_stats_filtering_enabled_and_disabled:
+        assert get_table_data_read_count() == 0, "Every slice is null, so nothing can satisfy `> 0`"
+    else:
+        assert get_table_data_read_count() == 4, "Filtering is disabled, so all 4 slices should be read"
+
+    # A null does not satisfy `> 0` in pandas or polars either - the zero-row result above is the
+    # correct answer to the query, not an artifact of over-pruning.
+    pandas_result = table.to_pandas()
+    pandas_result = pandas_result[pandas_result["f"] > 0]
+    assert len(pandas_result) == 0
+
+    polars_result = pl.from_arrow(table).filter(pl.col("f") > 0)
+    assert len(polars_result) == 0
+
+
+def test_column_stats_multiindex_index_col(
+    in_memory_version_store, clear_query_stats, column_stats_filtering_enabled_and_disabled
+):
+    """Column stats on a multi-index DataFrame. The primary level gets stats under its own name; the
+    string inner level gets them under its stored name."""
     lib = in_memory_version_store
 
     index0 = pd.MultiIndex.from_tuples(
@@ -652,8 +785,24 @@ def test_column_stats_multiindex_index_col(in_memory_version_store):
     lib.write(sym, df0)
     lib.append(sym, df1)
 
-    column_stats_dict = {"category": {"MINMAX"}}
     lib.create_column_stats_experimental(sym)
+    assert lib.get_column_stats_info_experimental(sym) == {
+        "date": {"MINMAX"},
+        "__idx__category": {"MINMAX"},
+        "col_1": {"MINMAX"},
+        "col_2": {"MINMAX"},
+    }
+
+    qs.enable()
+    qs.reset_stats()
+    q = QueryBuilder()
+    q = q[q["date"] > pd.Timestamp("2000-01-01")]
+    result = lib.read(sym, query_builder=q).data
+    assert_frame_equal(df1, result)
+    if column_stats_filtering_enabled_and_disabled:
+        assert get_table_data_read_count() == 1, "Only the second segment holds dates after 2000-01-01"
+    else:
+        assert get_table_data_read_count() == 2, "Filtering is disabled, so both segments should be read"
 
 
 ROWCOUNT_INDEXES = [
@@ -1468,12 +1617,12 @@ def test_column_stats_empty_dataframe(in_memory_version_store, column_stats_filt
     assert len(result) == 0
 
 
-def test_column_stats_duplicate_timestamp_index_drops_ambiguous_stats(
+def test_column_stats_duplicate_timestamp_index_prunes(
     in_memory_version_store, clear_query_stats, column_stats_filtering_enabled
 ):
     """
-    When two row-slices share the same (start_index, end_index) the stats for that key are
-    ambiguous and we should not use them.
+    Two row-slices sharing the same (start_index, end_index) are still distinct row ranges, so both
+    keep usable stats and the non-matching one is pruned.
     """
     lib = in_memory_version_store
 
@@ -1492,20 +1641,17 @@ def test_column_stats_duplicate_timestamp_index_drops_ambiguous_stats(
     qs.reset_stats()
     result = lib.read(sym, query_builder=q).data
 
-    # Both segments are read (stats are ambiguous for the duplicate key) and the filter in the
-    # processing pipeline keeps only rows where col_1 < 3.
     expected = pd.DataFrame({"col_1": [1, 2]}, index=[ts, ts])
     assert_frame_equal(expected, result)
-    # Both segments must be read because their stats were dropped.
-    assert get_table_data_read_count() == 2
+    # Only the first segment is read; the second is pruned on min=5 > 3
+    assert get_table_data_read_count() == 1
 
 
-def test_column_stats_duplicate_timestamp_index_still_prunes_unique_keys(
+def test_column_stats_duplicate_timestamp_index_prunes_all_slices(
     in_memory_version_store, clear_query_stats, column_stats_filtering_enabled
 ):
     """
-    When some row-slices share the same (start_index, end_index) but others are unique, only the
-    ambiguous entries are dropped. The unique entries should still be used for pruning.
+    A mixture of shared and unique (start_index, end_index) pairs.
     """
     lib = in_memory_version_store
 
@@ -1529,8 +1675,8 @@ def test_column_stats_duplicate_timestamp_index_still_prunes_unique_keys(
 
     expected = pd.DataFrame({"col_1": [1, 2]}, index=[ts1, ts1])
     assert_frame_equal(expected, result)
-    # seg0 and seg1 read (duplicate key, no pruning), seg2 pruned (unique key, min=100 > 3)
-    assert get_table_data_read_count() == 2
+    # seg1 (min=10) and seg2 (min=100) are both pruned. seg1 could not be pruned before.
+    assert get_table_data_read_count() == 1
 
 
 @pytest.mark.parametrize(
@@ -2323,3 +2469,197 @@ def test_column_stats_still_prunes_when_nan_does_not_save_row(
     expected = full_df[pandas_expr(full_df)]
     assert_frame_equal(expected, result)
     assert table_data_reads == 0, "Both segments must still be pruned; NaN never satisfies a magnitude comparison"
+
+
+def test_column_stats_date_range_clause_still_prunes(
+    in_memory_version_store_tiny_segment, clear_query_stats, column_stats_filtering_enabled
+):
+    lib = in_memory_version_store_tiny_segment
+    # segment_row_size=2 splits this into six two-row segments, col_1 ascending in pairs
+    lib.write(sym, pd.DataFrame({"col_1": list(range(1, 13))}, index=pd.date_range("2000-01-01", periods=12)))
+    lib.create_column_stats_experimental(sym)
+
+    qs.enable()
+    # Segments 0-2 hold col_1 1..6; only segment 2 (col_1 in [5, 6]) matches col_1 > 4.
+    q = QueryBuilder()
+    q = q.date_range((pd.Timestamp("2000-01-01"), pd.Timestamp("2000-01-06")))
+    q = q[q["col_1"] > 4]
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+
+    expected = pd.DataFrame({"col_1": [5, 6]}, index=pd.date_range("2000-01-05", periods=2))
+    assert_frame_equal(expected, result)
+    assert get_table_data_read_count() == 1
+
+
+UNSORTED_INDEX = pd.DatetimeIndex(
+    [
+        pd.Timestamp("2000-01-10"),
+        pd.Timestamp("2000-01-11"),
+        pd.Timestamp("2000-01-01"),
+        pd.Timestamp("2000-01-02"),
+        pd.Timestamp("2000-01-03"),
+        pd.Timestamp("2000-01-04"),
+    ]
+)
+
+
+def test_column_stats_unsorted_index_column_prunes(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled_and_disabled
+):
+    lib = in_memory_store_factory(segment_row_size=2)
+    df = pd.DataFrame({"col_1": np.arange(6, dtype=np.int64)}, index=UNSORTED_INDEX)
+    lib.write(sym, df, validate_index=False)
+    lib.create_column_stats_experimental(sym)
+
+    q = QueryBuilder()
+    q = q[q["index"] > pd.Timestamp("2000-01-05")]
+
+    qs.enable()
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+
+    assert_frame_equal(df.iloc[:2], result)
+    if column_stats_filtering_enabled_and_disabled:
+        assert get_table_data_read_count() == 1, "Only row slice 0 holds timestamps after 2000-01-05"
+    else:
+        assert get_table_data_read_count() == 3, "Filtering is disabled, so all 3 slices should be read"
+
+
+def test_column_stats_sorted_index_column_prunes(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled_and_disabled
+):
+    lib = in_memory_store_factory(segment_row_size=2)
+    df = pd.DataFrame({"col_1": np.arange(6, dtype=np.int64)}, index=pd.date_range("2000-01-01", periods=6))
+    lib.write(sym, df)
+    lib.create_column_stats_experimental(sym)
+
+    q = QueryBuilder()
+    q = q[q["index"] > pd.Timestamp("2000-01-04")]
+
+    qs.enable()
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+
+    assert_frame_equal(df.iloc[4:], result)
+    if column_stats_filtering_enabled_and_disabled:
+        assert get_table_data_read_count() == 1, "Only row slice 2 holds timestamps after 2000-01-04"
+    else:
+        assert get_table_data_read_count() == 3, "Filtering is disabled, so all 3 slices should be read"
+
+
+def test_column_stats_index_column_prunes_with_column_selection(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled_and_disabled
+):
+    lib = in_memory_store_factory(segment_row_size=2)
+    df = pd.DataFrame(
+        {"col_1": np.arange(6, dtype=np.int64), "col_2": np.arange(10, 16, dtype=np.int64)},
+        index=UNSORTED_INDEX,
+    )
+    lib.write(sym, df, validate_index=False)
+    lib.create_column_stats_experimental(sym)
+
+    q = QueryBuilder()
+    q = q[q["index"] > pd.Timestamp("2000-01-05")]
+
+    qs.enable()
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q, columns=["col_1"]).data
+
+    assert_frame_equal(df[["col_1"]].iloc[:2], result)
+    if column_stats_filtering_enabled_and_disabled:
+        assert get_table_data_read_count() == 1, "Only row slice 0 holds timestamps after 2000-01-05"
+    else:
+        assert get_table_data_read_count() == 3, "Filtering is disabled, so all 3 slices should be read"
+
+
+def test_column_stats_row_slices_without_index_stats_are_not_pruned(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled_and_disabled
+):
+    lib = in_memory_store_factory(segment_row_size=2)
+    df = pd.DataFrame({"col_1": np.arange(6, dtype=np.int64)}, index=pd.date_range("2000-01-01", periods=6))
+    lib.write(sym, df)
+    lib.create_column_stats_experimental(sym, row_range=(0, 4))
+
+    q = QueryBuilder()
+    q = q[q["index"] < pd.Timestamp("2000-01-03")]
+
+    qs.enable()
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+
+    assert_frame_equal(df.iloc[:2], result)
+    if column_stats_filtering_enabled_and_disabled:
+        # Row slice 0 matches, row slice 1 is pruned by its stats, and row slice 2 has no stats so it
+        # cannot be pruned.
+        assert get_table_data_read_count() == 2
+    else:
+        assert get_table_data_read_count() == 3, "Filtering is disabled, so all 3 slices should be read"
+
+
+@pytest.mark.parametrize("dynamic_strings", [True, False], ids=["dynamic_strings", "fixed_strings"])
+def test_column_stats_string_filtering_matches_unfiltered(in_memory_store_factory, dynamic_strings):
+    """The correctness bar for string stats: for every predicate the engine supports on strings, the
+    result with stats enabled must equal the result with them disabled. Both string layouts are
+    covered because a fixed-width slice holds padded UTF-32 in its pool rather than UTF-8, so it
+    reaches the packed stat by a different route than a dynamic one.
+
+    The comparison is made inside a single test rather than via
+    column_stats_filtering_enabled_and_disabled, which parametrizes a test into two independent runs
+    and so cannot compare them."""
+    lib = in_memory_store_factory(segment_row_size=2)
+    # prefixed_one/prefixed_two share their first seven bytes, so they pack to the same stat and a
+    # row slice holding only one of them cannot be pruned for the other. é and Ā differ above the
+    # low byte, where little-endian UTF-32 order disagrees with codepoint order, and 日本語 is nine
+    # bytes so a stat holding it is truncated mid-codepoint.
+    values = ["prefixed_one", "prefixed_two", "apple", "é", "Ā", "日本語", "zzz", "apple"]
+    if dynamic_strings:
+        # Fixed-width columns cannot hold missing values.
+        values += [None, np.nan]
+    df = pd.DataFrame({"col_1": values}, index=pd.date_range("2000-01-01", periods=len(values)))
+    lib.write(sym, df, dynamic_strings=dynamic_strings)
+    lib.create_column_stats_experimental(sym)
+
+    predicates = []
+    for probe in ["prefixed_one", "prefixed_two", "apple", "é", "Ā", "日本語", "zzz", "prefixed", "absent"]:
+        predicates.append((f"col_1 == {probe!r}", lambda q, p=probe: q[q["col_1"] == p]))
+        predicates.append((f"col_1 != {probe!r}", lambda q, p=probe: q[q["col_1"] != p]))
+    for probes in [["apple"], ["é", "Ā"], ["absent"], ["prefixed_one", "日本語"], ["absent", "zzz"]]:
+        predicates.append((f"col_1 isin {probes}", lambda q, p=probes: q[q["col_1"].isin(p)]))
+        predicates.append((f"col_1 isnotin {probes}", lambda q, p=probes: q[q["col_1"].isnotin(p)]))
+
+    for description, apply_predicate in predicates:
+        results = {}
+        for use_for_queries in (0, 1):
+            with config_context("ColumnStats.UseForQueries", use_for_queries):
+                results[use_for_queries] = lib.read(sym, query_builder=apply_predicate(QueryBuilder())).data
+        try:
+            assert_frame_equal(results[0], results[1])
+        except AssertionError as exception:
+            pytest.fail(f"{description} returned different rows once stats were used: {exception}")
+
+
+def test_column_stats_index_is_only_prunable_stat_column(
+    in_memory_store_factory, clear_query_stats, column_stats_filtering_enabled_and_disabled
+):
+    """The only non-index column is a string, whose stats cannot prune anything. Pruning on the index
+    must be unaffected by their presence."""
+    lib = in_memory_store_factory(segment_row_size=2)
+    df = pd.DataFrame({"col_1": ["a", "b", "c", "d", "e", "f"]}, index=UNSORTED_INDEX)
+    lib.write(sym, df, validate_index=False)
+    lib.create_column_stats_experimental(sym)
+
+    assert lib.get_column_stats_info_experimental(sym) == {"index": {"MINMAX"}, "col_1": {"MINMAX"}}
+
+    q = QueryBuilder()
+    q = q[q["index"] > pd.Timestamp("2000-01-05")]
+
+    qs.enable()
+    qs.reset_stats()
+    result = lib.read(sym, query_builder=q).data
+
+    assert_frame_equal(df.iloc[:2], result)
+    if column_stats_filtering_enabled_and_disabled:
+        assert get_table_data_read_count() == 1, "Only row slice 0 holds timestamps after 2000-01-05"
+    else:
+        assert get_table_data_read_count() == 3, "Filtering is disabled, so all 3 slices should be read"

@@ -80,6 +80,14 @@ class TestBuildPayload:
         payload = build_payload(**self.BASE_ARGS)
         assert len(payload["blocks"]) == 2
 
+    def test_no_mention_by_default(self):
+        payload = build_payload(**self.BASE_ARGS)
+        assert "<@" not in str(payload)
+
+    def test_mention_is_the_last_block_and_keeps_the_rest(self):
+        payload = build_payload(**self.BASE_ARGS, mention="U0123ABC")
+        assert payload["blocks"][-1]["text"]["text"] == "<@U0123ABC> investigate"
+
     def test_special_characters_in_workflow_name(self):
         """Ensure special characters don't break the payload structure."""
         args = {**self.BASE_ARGS, "workflow_name": 'Build "with" quotes & <angles>'}

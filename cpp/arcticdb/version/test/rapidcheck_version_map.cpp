@@ -22,7 +22,7 @@
 #include <arcticdb/version/version_functions.hpp>
 
 template<typename Model>
-void check_latest_versions(const Model& s0, MapStorePair& sut, std::string symbol) {
+static void check_latest_versions(const Model& s0, MapStorePair& sut, std::string symbol) {
     using namespace arcticdb;
     auto prev = get_latest_version(sut.store_, sut.map_, symbol).first;
     auto sut_version_id = prev ? prev->version_id() : 0;
@@ -32,7 +32,7 @@ void check_latest_versions(const Model& s0, MapStorePair& sut, std::string symbo
 }
 
 template<typename Model>
-void check_latest_undeleted_versions(const Model& s0, MapStorePair& sut, std::string symbol) {
+static void check_latest_undeleted_versions(const Model& s0, MapStorePair& sut, std::string symbol) {
     using namespace arcticdb;
     auto prev = get_latest_undeleted_version(sut.store_, sut.map_, symbol);
     auto sut_version_id = prev ? prev->version_id() : 0;
@@ -137,27 +137,6 @@ struct Compact : rc::state::Command<Model, MapStorePair> {
 };
 
 template<typename Model>
-struct DeleteRefKey : rc::state::Command<Model, MapStorePair> {
-    std::string symbol_;
-
-    explicit DeleteRefKey(const Model& s0) : symbol_(*rc::gen::elementOf(s0.symbols_)) {}
-
-    void apply(Model&) const override {}
-
-    void run(const Model& s0, MapStorePair& sut) const override {
-        RefKey ref_key{symbol_, KeyType::VERSION_REF};
-        try {
-            sut.store_->remove_key_sync(ref_key, storage::RemoveOpts{});
-        } catch (const std::invalid_argument&) {
-            // Don't care
-        }
-        check_latest_versions(s0, sut, symbol_);
-    }
-
-    void show(std::ostream& os) const override { os << "Compact(" << symbol_ << ")"; }
-};
-
-template<typename Model>
 struct CompactAndRemoveDeleted : rc::state::Command<Model, MapStorePair> {
     std::string symbol_;
 
@@ -213,7 +192,6 @@ RC_GTEST_PROP(VersionMap, Rapidcheck, ()) {
                     GetLatestVersion<VersionMapModel>,
                     GetAllVersions<VersionMapModel>,
                     DeleteAllVersions<VersionMapModel>,
-                    //  DeleteRefKey<VersionMapModel>,
                     Compact<VersionMapModel>>()
     );
 }

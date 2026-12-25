@@ -12,6 +12,8 @@
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/util/hash.hpp>
+#include <compare>
+#include <tuple>
 #include <variant>
 #include <optional>
 #include <fmt/format.h>
@@ -80,25 +82,26 @@ class AtomKeyImpl {
         return out;
     }
 
+    void set_content_hash(ContentHash hash) {
+        content_hash_ = hash;
+        reset_cached();
+    }
+
     friend bool operator==(const AtomKeyImpl& l, const AtomKeyImpl& r) {
         return l.version_id() == r.version_id() && l.creation_ts() == r.creation_ts() &&
                l.content_hash() == r.content_hash() && l.start_index() == r.start_index() &&
                l.end_index() == r.end_index() && l.type() == r.type() && l.id() == r.id();
     }
 
-    friend bool operator!=(const AtomKeyImpl& l, const AtomKeyImpl& r) { return !(l == r); }
-
-    friend bool operator<(const AtomKeyImpl& l, const AtomKeyImpl& r) {
+    friend std::strong_ordering operator<=>(const AtomKeyImpl& l, const AtomKeyImpl& r) {
         const auto lt = std::tie(
                 l.id_, l.version_id_, l.index_start_, l.index_end_, l.creation_ts_, l.key_type_, l.content_hash_
         );
         const auto rt = std::tie(
                 r.id_, r.version_id_, r.index_start_, r.index_end_, r.creation_ts_, r.key_type_, r.content_hash_
         );
-        return lt < rt;
+        return lt <=> rt;
     }
-
-    friend bool operator>(const AtomKeyImpl& l, const AtomKeyImpl& r) { return r < l; }
 
     size_t get_cached_hash() const {
         if (!hash_) {
@@ -269,17 +272,13 @@ struct AtomKeyPacked {
                l.end_index() == r.end_index() && l.type() == r.type();
     }
 
-    friend bool operator!=(const AtomKeyPacked& l, const AtomKeyPacked& r) { return !(l == r); }
-
-    friend bool operator<(const AtomKeyPacked& l, const AtomKeyPacked& r) {
+    friend std::strong_ordering operator<=>(const AtomKeyPacked& l, const AtomKeyPacked& r) {
         const auto lt =
                 std::tie(l.version_id_, l.index_start_, l.index_end_, l.creation_ts_, l.key_type_, l.content_hash_);
         const auto rt =
                 std::tie(r.version_id_, r.index_start_, r.index_end_, r.creation_ts_, r.key_type_, r.content_hash_);
-        return lt < rt;
+        return lt <=> rt;
     }
-
-    friend bool operator>(const AtomKeyPacked& l, const AtomKeyPacked& r) { return r < l; }
 };
 constexpr size_t AtomKeyPackedSize = 40 + sizeof(int);
 static_assert(sizeof(AtomKeyPacked) == AtomKeyPackedSize);
@@ -315,7 +314,7 @@ struct formatter<FormattableRef<AtomKey, FormatTag>> {
     template<typename FormatContext>
     auto format(const FormattableRef<arcticdb::entity::AtomKey, FormatTag>& f, FormatContext& ctx) const {
         const auto& key = f.ref;
-        return format_to(
+        return fmt::format_to(
                 ctx.out(),
                 FMT_STRING(FormatTag::format),
                 key.type(),
@@ -371,7 +370,7 @@ struct formatter<arcticdb::entity::AtomKeyPacked> {
 namespace std {
 template<>
 struct hash<arcticdb::entity::AtomKeyImpl> {
-    inline arcticdb::HashedValue operator()(const arcticdb::entity::AtomKeyImpl& k) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::entity::AtomKeyImpl& k) const noexcept {
         return k.get_cached_hash();
     }
 };

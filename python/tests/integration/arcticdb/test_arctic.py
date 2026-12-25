@@ -6,14 +6,18 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import contextlib
 import logging
 import sys
 import time
 import psutil
 import pytz
 import math
+import os
 import pytest
+import requests
 import pandas as pd
+import polars as pl
 import numpy as np
 from datetime import datetime, timedelta
 from typing import List
@@ -21,29 +25,40 @@ from enum import Enum
 import multiprocessing
 
 from arcticdb_ext import get_config_int, set_config_int
-from arcticdb_ext.exceptions import InternalException, UnsortedDataException, UserInputException
-from arcticdb_ext.storage import NoDataFoundException, KeyType, AWSAuthMethod
-from arcticdb.exceptions import ArcticDbNotYetImplemented, NoSuchVersionException
+from arcticdb_ext.storage import KeyType, AWSAuthMethod
+from arcticdb.exceptions import (
+    ArcticDbNotYetImplemented,
+    NoSuchVersionException,
+    InternalException,
+    StorageException,
+    UnsortedDataException,
+    UserInputException,
+    NoDataFoundException,
+    ArcticUnsupportedDataTypeException,
+    ArcticInvalidApiUsageException,
+    ArcticException,
+)
 from arcticdb.adapters.mongo_library_adapter import MongoLibraryAdapter
 from arcticdb.arctic import Arctic
+from arcticdb.dependencies import pyarrow as pa
+import arcticdb.toolbox.query_stats as qs
 from arcticdb.options import LibraryOptions
 from arcticdb import QueryBuilder
 from arcticdb.storage_fixtures.api import StorageFixture, ArcticUriFields, StorageFixtureFactory
 from arcticdb.storage_fixtures.mongo import MongoDatabase
 from arcticdb.storage_fixtures.utils import GracefulProcessUtils
-from arcticdb.util.test import assert_frame_equal, sample_dataframe, config_context
+from arcticdb.util.test import (
+    assert_frame_equal,
+    sample_dataframe,
+    config_context,
+    config_context_multi,
+    config_context_string,
+)
 from arcticdb.storage_fixtures.s3 import S3Bucket
 from arcticdb.config import Defaults
-from arcticdb.version_store.library import (
-    WritePayload,
-    ArcticUnsupportedDataTypeException,
-    ReadRequest,
-    StagedDataFinalizeMethod,
-    DeleteRequest,
-)
+from arcticdb.version_store.library import WritePayload, ReadRequest, StagedDataFinalizeMethod, DeleteRequest
 from arcticdb.authorization.permissions import OpenMode
 from arcticdb.version_store._store import NativeVersionStore
-from arcticdb.version_store.library import ArcticInvalidApiUsageException
 from tests.conftest import Marks
 from tests.util.marking import marks
 from tests.util.storage_test import get_s3_storage_config
@@ -55,7 +70,6 @@ from ...util.mark import (
     SSL_TESTS_MARK,
     SSL_TEST_SUPPORTED,
     FORK_SUPPORTED,
-    ARCTICDB_USING_CONDA,
     xfail_azure_chars,
 )
 
@@ -377,6 +391,23 @@ def test_staged_data_bad_mode(arctic_library, sort):
         fn("sym", mode="bad_mode")
 
 
+def test_delete_staged_data_by_stage_result(lmdb_library):
+    lib = lmdb_library
+    sym = "test_delete_staged_data_by_stage_result"
+
+    df1 = pd.DataFrame({"col": [0, 1]}, index=pd.date_range("2024-01-01", periods=2))
+    df2 = pd.DataFrame({"col": [2, 3]}, index=pd.date_range("2024-01-03", periods=2))
+
+    stage_result_1 = lib.stage(sym, df1)
+    stage_result_2 = lib.stage(sym, df2)
+
+    lib.delete_staged_data(stage_result_1)
+
+    lib_tool = lib._nvs.library_tool()
+    remaining = {str(k) for k in lib_tool.find_keys_for_symbol(KeyType.APPEND_DATA, sym)}
+    assert remaining == {str(k) for k in stage_result_2.staged_segments}
+
+
 @pytest.mark.parametrize(
     "finalize_method", (StagedDataFinalizeMethod.WRITE, StagedDataFinalizeMethod.APPEND, "write", "wRite")
 )
@@ -392,19 +423,19 @@ def test_staged_data(arctic_library, finalize_method):
     expected = pd.concat([df_0, df_1, df_2])
 
     if finalize_method == StagedDataFinalizeMethod.APPEND:
-        lib.write(sym_with_metadata, df_0, staged=False)
-        lib.write(sym_without_metadata, df_0, staged=False)
+        lib.write(sym_with_metadata, df_0)
+        lib.write(sym_without_metadata, df_0)
     else:
-        lib.write(sym_with_metadata, df_0, staged=True)
-        lib.write(sym_without_metadata, df_0, staged=True)
-        lib.write(sym_unfinalized, df_0, staged=True)
+        lib.stage(sym_with_metadata, df_0)
+        lib.stage(sym_without_metadata, df_0)
+        lib.stage(sym_unfinalized, df_0)
 
-    lib.write(sym_with_metadata, df_1, staged=True)
-    lib.write(sym_with_metadata, df_2, staged=True)
-    lib.write(sym_without_metadata, df_1, staged=True)
-    lib.write(sym_without_metadata, df_2, staged=True)
-    lib.write(sym_unfinalized, df_1, staged=True)
-    lib.write(sym_unfinalized, df_2, staged=True)
+    lib.stage(sym_with_metadata, df_1)
+    lib.stage(sym_with_metadata, df_2)
+    lib.stage(sym_without_metadata, df_1)
+    lib.stage(sym_without_metadata, df_2)
+    lib.stage(sym_unfinalized, df_1)
+    lib.stage(sym_unfinalized, df_2)
 
     metadata = {"hello": "world"}
     finalize_result_meta = lib.finalize_staged_data(sym_with_metadata, finalize_method, metadata=metadata)
@@ -437,8 +468,8 @@ def test_parallel_writes_and_appends_index_validation(arctic_library, finalize_m
         lib.write(sym, df_0)
     df_1 = pd.DataFrame({"col": [3, 4]}, index=[pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-04")])
     df_2 = pd.DataFrame({"col": [5, 6]}, index=[pd.Timestamp("2024-01-03T12"), pd.Timestamp("2024-01-05")])
-    lib.write(sym, df_2, staged=True)
-    lib.write(sym, df_1, staged=True)
+    lib.stage(sym, df_2)
+    lib.stage(sym, df_1)
     if validate_index is None:
         # Test default behaviour when arg isn't provided
         with pytest.raises(UnsortedDataException):
@@ -475,7 +506,7 @@ class TestAppendStagedData:
         )
         lib.write("sym", initial_df)
         df1 = pd.DataFrame({"col": [2]}, index=pd.DatetimeIndex([np.datetime64("2023-01-02")], dtype="datetime64[ns]"))
-        lib.write("sym", df1, staged=True)
+        lib.stage("sym", df1)
         with pytest.raises(UnsortedDataException) as exception_info:
             lib.finalize_staged_data("sym", mode=StagedDataFinalizeMethod.APPEND)
         assert "append" in str(exception_info.value)
@@ -499,7 +530,7 @@ class TestAppendStagedData:
                 dtype="datetime64[ns]",
             ),
         )
-        lib.write("sym", df_to_append, staged=True)
+        lib.stage("sym", df_to_append)
         lib.finalize_staged_data("sym", mode=mode)
         res = lib.read("sym").data
         expected_df = pd.concat([df, df_to_append])
@@ -834,7 +865,6 @@ def test_default_library_config(mem_storage, lib_name):
     assert write_options.use_tombstones == True
     assert write_options.fast_tombstone_all == True
     assert write_options.prune_previous_version == False
-    assert write_options.pickle_on_failure == False
     assert write_options.snapshot_dedup == False
     assert write_options.delayed_deletes == False
 
@@ -970,6 +1000,15 @@ def test_append_prune_previous_versions(arctic_library):
     symbols = lib.list_versions("symbol")
     assert len(symbols) == 1
     assert ("symbol", 1) in symbols
+
+
+@pytest.mark.storage
+def test_append_missing_symbol_creates(arctic_library):
+    lib = arctic_library
+    df = pd.DataFrame({"a": [1, 2]}, index=pd.date_range("2024-01-01", periods=2))
+    lib.append("new_symbol", df)
+    assert "new_symbol" in lib.list_symbols()
+    assert_frame_equal(lib.read("new_symbol").data, df)
 
 
 @pytest.mark.storage
@@ -1151,8 +1190,9 @@ def test_update_with_daterange_restrictive(arctic_library):
 @pytest.mark.storage
 def test_update_with_upsert(arctic_library):
     lib = arctic_library
-    with pytest.raises(Exception):
+    with pytest.raises(NoSuchVersionException) as ex_info:
         lib.update("symbol", pd.DataFrame())
+    assert all(s in str(ex_info.value) for s in ["upsert", "Cannot update", "symbol"])
     assert not lib.list_symbols()
     lib.update("symbol", pd.DataFrame(), upsert=True)
     assert "symbol" in lib.list_symbols()
@@ -1249,6 +1289,50 @@ def test_get_description_multiindex(lmdb_library, names):
     assert len(index_info) == 2
     assert index_info[0].name == (names[0] if names is not None else None)
     assert index_info[1].name == (names[1] if names is not None else None)
+
+
+@pytest.mark.parametrize(
+    "input, expected_format",
+    [
+        (pd.DataFrame({"column": [1, 2, 3]}, index=pd.date_range(start="1/1/2018", periods=3)), "DATAFRAME"),
+        (pd.Series([1, 2, 3], name="column", index=pd.date_range(start="1/1/2018", periods=3)), "SERIES"),
+        (np.arange(5), "NDARRAY"),
+        (pa.table({"column": pa.array([1, 2, 3], type=pa.int64())}), "ARROW_DATAFRAME"),
+        (pa.chunked_array([[1, 2, 3]], type=pa.int64()), "ARROW_SERIES"),
+    ],
+)
+def test_get_description_input_format(arrow_library, input, expected_format):
+    lib = arrow_library
+    sym = "test_get_description_input_format"
+    lib.write(sym, input)
+    assert lib.get_description(sym).input_format == expected_format
+
+
+def test_get_description_input_format_pickled(lmdb_library):
+    lib = lmdb_library
+    sym = "test_get_description_input_format_pickled"
+    lib.write_pickle(sym, {"not": "normalizable"})
+    desc = lib.get_description(sym)
+    assert desc.input_format == "PICKLED"
+    assert desc.row_count is None
+
+
+def test_get_description_input_format_normalizable_data_written_with_write_pickle(lmdb_library):
+    # write_pickle only pickles as a fallback, so normalizable input is still reported as its normalized format
+    lib = lmdb_library
+    sym = "test_get_description_input_format_normalizable_data_written_with_write_pickle"
+    lib.write_pickle(sym, pd.DataFrame({"column": [1, 2, 3]}))
+    assert lib.get_description(sym).input_format == "DATAFRAME"
+
+
+def test_get_description_input_format_recursive_normalized(lmdb_library):
+    # Recursively normalized data has no input_type of its own - it is a tree of independently normalized
+    # sub-objects stored under a single MULTI_KEY, which is what input_format is derived from instead
+    lib = lmdb_library
+    sym = "test_get_description_input_format_recursive_normalized"
+    data = {"a": np.arange(5), "b": pd.DataFrame({"column": [1, 2, 3]})}
+    lib.write(sym, data, recursive_normalizers=True)
+    assert lib.get_description(sym).input_format == "RECURSIVE_NORMALIZED"
 
 
 # See test_write_tz in test_normalization.py for the V1 API equivalent
@@ -1486,17 +1570,213 @@ def test_s3_checksum_off_by_env_var(s3_storage, lib_name, multiprocess):
         p.join()
 
 
-@pytest.mark.skipif(
-    not ARCTICDB_USING_CONDA,
-    reason="aws sdk on pypi is pinned at version which doesn't turn on checksumming by default",
-)
-@pytest.mark.skip(
-    reason="aws sdk is stuck at 1.11.449 on conda CI due to libarrow pin, which doesn't run checksumming by default"
-)
-def test_s3_checksum_on_by_env_var(s3_storage, lib_name, monkeypatch):
-    monkeypatch.setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_supported")
-    with pytest.raises(Exception):
+# Setting either variable makes configure_s3_checksum_validation leave both alone, and the SDK defaults
+# the unset one to when_supported too, so either one on its own turns response validation on.
+@pytest.mark.parametrize("env_var", ["AWS_RESPONSE_CHECKSUM_VALIDATION", "AWS_REQUEST_CHECKSUM_CALCULATION"])
+def test_s3_checksum_on_by_env_var(s3_storage, lib_name, monkeypatch, route_env_to_extension, env_var):
+    monkeypatch.setenv(env_var, "when_supported")
+    with pytest.raises(StorageException):  # moto is set to reject checksum header
         create_library(s3_storage.arctic_uri, lib_name)
+
+
+@pytest.mark.parametrize("checksum", [None, "crc64nvme", "md5"])
+def test_s3_delete_survives_md5_only_backend(s3_storage, lib_name, checksum):
+    # moto is set to reject the CRC64-NVME digest the SDK sends by default and to require a correct
+    # Content-MD5 instead, so only the MD5 opt-in should be able to delete.
+    endpoint = s3_storage.factory.endpoint
+    verify = s3_storage.factory.client_cert_file or False
+    requests.post(endpoint + "/require_md5_checksum_on_delete_objs_request", b"1", verify=verify).raise_for_status()
+    try:
+        create_library(s3_storage.arctic_uri, lib_name)
+        lib = Arctic(s3_storage.arctic_uri)[lib_name]
+        for i in range(3):
+            lib._nvs.write("test", i)
+        lt = lib._nvs.library_tool()
+        assert len(lib.list_versions(symbol="test")) == 3
+        if checksum is None:
+            config = contextlib.nullcontext()
+        else:
+            config = config_context_string("S3Storage.DeleteObjectsChecksum", checksum)
+        with config:
+            # Deleting named versions routes through delete_tree, which removes the index keys of both
+            # versions in a single DeleteObjects request and propagates storage errors. lib.delete(symbol)
+            # cannot be used here because it catches StorageException and only logs it.
+            with qs.query_stats():
+                if checksum == "md5":
+                    lib.delete("test", versions=[0, 1])
+                else:
+                    with pytest.raises(StorageException):
+                        lib.delete("test", versions=[0, 1])
+                stats = qs.get_query_stats()
+        assert "S3_DeleteObjects" in stats["storage_operations"], stats
+        assert len(lt.find_keys(KeyType.TABLE_INDEX)) == (1 if checksum == "md5" else 3)
+    finally:
+        requests.post(endpoint + "/require_md5_checksum_on_delete_objs_request", b"0", verify=verify).raise_for_status()
+
+
+@pytest.mark.parametrize("checksum_setting", [("when_supported", None), (None, "when_supported")])
+def test_s3_delete_objects_checksum_no_effect_in_when_supported_mode(
+    s3_storage, lib_name, monkeypatch, route_env_to_extension, checksum_setting
+):
+    # In when_supported mode the SDK attaches its crc64nvme digest to DeleteObjects whatever
+    # ChecksumConfigurableDeleteObjectsRequest::RequestChecksumRequired() returns, so the md5 opt-in cannot
+    # rescue an md5-only backend. Setting either variable is enough: configure_s3_checksum_validation leaves
+    # both alone once one is when_supported, and the SDK defaults the other to when_supported too. The vars
+    # must be set before the client is built because the SDK reads them into ClientConfiguration once at
+    # construction, unlike S3Storage.DeleteObjectsChecksum which is read from ConfigsMap per request.
+    request_checksum, response_checksum = checksum_setting
+    if request_checksum:
+        monkeypatch.setenv("AWS_REQUEST_CHECKSUM_CALCULATION", request_checksum)
+    if response_checksum:
+        monkeypatch.setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", response_checksum)
+    endpoint = s3_storage.factory.endpoint
+    verify = s3_storage.factory.client_cert_file or False
+    try:
+        # Response checksums are on in both cases here, so the mock has to answer them rather than 411
+        requests.post(endpoint + "/reject_checksum_mode", b"0", verify=verify).raise_for_status()
+        requests.post(endpoint + "/require_md5_checksum_on_delete_objs_request", b"1", verify=verify).raise_for_status()
+        create_library(s3_storage.arctic_uri, lib_name)
+        lib = Arctic(s3_storage.arctic_uri)[lib_name]
+        lt = lib._nvs.library_tool()
+        for i in range(3):
+            lib._nvs.write("test", i)
+        with config_context_string("S3Storage.DeleteObjectsChecksum", "md5"), qs.query_stats():
+            with pytest.raises(StorageException, match="CRC64NVME"):
+                lib.delete("test", versions=[0, 1])
+            stats = qs.get_query_stats()
+        assert "S3_DeleteObjects" in stats["storage_operations"], stats
+        assert len(lt.find_keys(KeyType.TABLE_INDEX)) == 3
+    finally:
+        requests.post(endpoint + "/require_md5_checksum_on_delete_objs_request", b"0", verify=verify).raise_for_status()
+        requests.post(endpoint + "/reject_checksum_mode", b"1", verify=verify).raise_for_status()
+
+
+@contextlib.contextmanager
+def _corrupting_get_responses(s3_storage):
+    endpoint = s3_storage.factory.endpoint
+    verify = s3_storage.factory.client_cert_file or False
+
+    def corrupt(count):
+        requests.post(endpoint + "/corrupt_get_responses", str(count).encode(), verify=verify).raise_for_status()
+
+    requests.post(endpoint + "/reject_checksum_mode", b"0", verify=verify).raise_for_status()
+    try:
+        yield corrupt
+    finally:
+        corrupt(0)
+        requests.post(endpoint + "/reject_checksum_mode", b"1", verify=verify).raise_for_status()
+
+
+def _assert_checksum_mismatch_retried(lib, corrupt, df, max_retries):
+    # Every attempt fails while the mock corrupts responses, so max_retries + 1 bad responses exhaust the retries.
+    # Keep the version map cached, so that each read only fetches the index key, rather than the version ref key, whose
+    # failure is caught and retried through other keys.
+    with config_context("VersionMap.ReloadInterval", 3_600_000_000_000):
+        assert_frame_equal(lib.read("sym").data, df)
+        corrupt(max_retries)
+        assert_frame_equal(lib.read("sym").data, df)
+        corrupt(max_retries + 1)
+        with pytest.raises(ArcticException, match="E_S3_RETRYABLE.*Response checksums mismatch"):
+            lib.read("sym")
+
+
+def _write_then_assert_checksum_mismatch_retried(s3_storage, lib_name, max_retries):
+    with _corrupting_get_responses(s3_storage) as corrupt:
+        create_library(s3_storage.arctic_uri, lib_name)
+        lib = Arctic(s3_storage.arctic_uri)[lib_name]
+        df = pd.DataFrame({"col": np.arange(1000)})
+        lib.write("sym", df)
+        _assert_checksum_mismatch_retried(lib, corrupt, df, max_retries)
+
+
+def test_s3_response_checksum_mismatch_is_retried_once_by_default(
+    s3_storage, lib_name, monkeypatch, route_env_to_extension
+):
+    monkeypatch.setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_supported")
+    _write_then_assert_checksum_mismatch_retried(s3_storage, lib_name, max_retries=1)
+
+
+@pytest.fixture
+def s3_library_opened_without_checksum_env_vars(s3_storage, lib_name):
+    # Stands in for an earlier test in the same worker: with neither variable set, opening an S3 library makes the
+    # extension set both to when_required in the process environment, where os.environ cannot see them.
+    for name in ("AWS_RESPONSE_CHECKSUM_VALIDATION", "AWS_REQUEST_CHECKSUM_CALCULATION"):
+        assert name not in os.environ, f"{name} is exported, so this test cannot reproduce the leak"
+    create_library(s3_storage.arctic_uri, f"{lib_name}_earlier")
+
+
+# s3_library_opened_without_checksum_env_vars must come before route_env_to_extension: pytest sets up same-scope
+# fixtures in argument order, and the leak has to happen before the fixture resyncs the environment.
+def test_s3_response_checksum_mismatch_not_affected_by_earlier_s3_library(
+    s3_library_opened_without_checksum_env_vars, s3_storage, lib_name, monkeypatch, route_env_to_extension
+):
+    # A leftover AWS_REQUEST_CHECKSUM_CALCULATION=when_required stops the write storing checksums, so the corrupted
+    # read would decode garbage instead of raising a checksum mismatch.
+    monkeypatch.setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_supported")
+    _write_then_assert_checksum_mismatch_retried(s3_storage, lib_name, max_retries=1)
+
+
+@pytest.mark.parametrize(
+    "aws_max_attempts, max_retries, expected_retries",
+    [
+        ("5", 3, 3),
+        ("2", 3, 1),  # Mismatch retries also count towards AWS_MAX_ATTEMPTS
+    ],
+)
+@pytest.mark.parametrize("retry_mode", ["adaptive", "standard"])
+def test_s3_response_checksum_mismatch_max_retries(
+    s3_storage,
+    lib_name,
+    monkeypatch,
+    route_env_to_extension,
+    retry_mode,
+    aws_max_attempts,
+    max_retries,
+    expected_retries,
+):
+    monkeypatch.setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_supported")
+    monkeypatch.setenv("AWS_RETRY_MODE", retry_mode)
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", aws_max_attempts)
+    with config_context("S3Storage.ChecksumMismatchMaxRetries", max_retries):
+        _write_then_assert_checksum_mismatch_retried(s3_storage, lib_name, max_retries=expected_retries)
+
+
+@pytest.mark.parametrize("checksum", ["MD5", "CRC64NVME", "crc32", "sha256"])
+def test_s3_delete_objects_checksum_invalid_value(s3_storage, lib_name, checksum):
+    create_library(s3_storage.arctic_uri, lib_name)
+    lib = Arctic(s3_storage.arctic_uri)[lib_name]
+    for i in range(3):
+        lib._nvs.write("test", i)
+    lt = lib._nvs.library_tool()
+    with config_context_string("S3Storage.DeleteObjectsChecksum", checksum):
+        with pytest.raises(UserInputException, match="DeleteObjectsChecksum"):
+            lib.delete("test", versions=[0, 1])
+    assert len(lt.find_keys(KeyType.TABLE_INDEX)) == 3
+
+
+@REAL_S3_TESTS_MARK
+@pytest.mark.storage
+@pytest.mark.parametrize("checksum", [None, "crc64nvme", "md5"])
+def test_s3_delete_objects_checksum_real_s3(real_s3_storage, lib_name, checksum):
+    # AWS accepts both the SDK's CRC64-NVME digest and the legacy Content-MD5 on multi-object DeleteObjects,
+    # so every mode must succeed
+    ac = Arctic(real_s3_storage.arctic_uri)
+    try:
+        lib = ac.create_library(lib_name)
+        for i in range(3):
+            lib._nvs.write("sym", i)
+        lt = lib._nvs.library_tool()
+        config = (
+            contextlib.nullcontext()
+            if checksum is None
+            else config_context_string("S3Storage.DeleteObjectsChecksum", checksum)
+        )
+        with config:
+            lib.delete("sym", versions=[0, 1])
+        assert len(lt.find_keys(KeyType.TABLE_INDEX)) == 1
+        assert lib.read("sym").data == 2
+    finally:
+        ac.delete_library(lib_name)
 
 
 @pytest.mark.parametrize("snap", [chr(0), chr(30), chr(127), chr(128), "", "l" * 255, "*<>"])
@@ -1536,7 +1816,18 @@ def test_empty_snapshot_name_never_ok(arctic_library_v1):
     assert not arctic_library.list_snapshots()
 
 
-@pytest.mark.parametrize("snap", [chr(32), chr(33), chr(125), chr(126), "fine", "l" * 254])
+# The file backend rejects some characters and cannot fit long names within NAME_MAX.
+@pytest.mark.parametrize(
+    "snap",
+    [
+        chr(32),
+        pytest.param(chr(33), marks=pytest.mark.skip_fixture_params(["file"])),
+        chr(125),
+        chr(126),
+        "fine",
+        pytest.param("l" * 254, marks=pytest.mark.skip_fixture_params(["file"])),
+    ],
+)
 def test_ok_chars_snapshots(arctic_library_v1, snap):
     arctic_library = arctic_library_v1
     df = sample_dataframe()
@@ -1586,7 +1877,12 @@ def test_backing_store(lmdb_version_store_v1, s3_version_store_v1):
 @SLOW_TESTS_MARK
 @MONGO_TESTS_MARK
 def test_mongo_retryable_network_error(mongo_server_fn_scope, sym):
-    with config_context("VersionMap.MaxReadRefTrials", 0):
+    # The server is killed below, so every operation waits for server selection on each retry. The defaults
+    # (120s selection timeout, backoff up to 2s) make this test take ~15 minutes; the error path is the same
+    # with short timeouts. Both settings are read when the Arctic instance creates the mongo client.
+    with config_context_multi(
+        {"VersionMap.MaxReadRefTrials": 0, "MongoClient.SelectionTimeoutMs": 500, "MongoClient.RetryWaitMaxMs": 200}
+    ):
         ac = Arctic(mongo_server_fn_scope.mongo_uri)
         lib = ac.get_library("test", create_if_missing=True)
         lt = lib._nvs.library_tool()
@@ -1606,10 +1902,13 @@ def test_mongo_retryable_network_error(mongo_server_fn_scope, sym):
             ("update", lambda: lt.overwrite_segment_in_memory(key, segment_in_memory)),
         ]
 
+        t0 = time.monotonic()
         for operation_name, operation_func in operations:
             with pytest.raises(InternalException) as exception_info:
                 operation_func()
             assert "E_MONGO_RETRYABLE" in str(exception_info.value), f"Failed for operation: {operation_name}"
+        elapsed = time.monotonic() - t0
+        assert elapsed < 60, f"Expected SelectionTimeoutMs=500 to fail quickly, took {elapsed:.1f}s"
 
 
 @pytest.mark.parametrize("rows_per_segment", [None, 20, 50])
@@ -1627,3 +1926,17 @@ def test_compact_data(lmdb_library, rows_per_segment, prune_previous_versions):
     assert len(lib._dev_tools.library_tool().read_index(sym)) == max(len(df) // rows_per_segment, 1)
     prune_previous_versions = False if prune_previous_versions is None else prune_previous_versions
     assert len(lib.list_versions(sym)) == (1 if prune_previous_versions else 11)
+
+
+def test_read_streaming(lmdb_library):
+    lib = lmdb_library
+    sym = "test_read_streaming"
+    df = pl.from_pandas(pd.DataFrame({"col": np.arange(100)}))
+    for i in range(10):
+        lib.append(sym, df.slice(i * 10, 10))
+    gen = lib.read_streaming_experimental(sym)
+    for i, slice in enumerate(gen):
+        assert slice.equals(df.slice(i * 10, 10))
+    expected_vit = lib.read(sym)
+    expected_vit.data = None
+    assert gen.versioned_item() == expected_vit

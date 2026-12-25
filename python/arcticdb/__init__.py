@@ -13,6 +13,8 @@ from arcticdb.options import (
     ArrowOutputStringFormat,
 )
 from arcticdb.version_store.processing import QueryBuilder, where
+
+# TODO 13346982120: Add ArcticReadGenerator to top-level imports
 from arcticdb.version_store._store import VersionedItem
 import arcticdb.version_store.library as library
 from arcticdb.tools import set_config_from_env_vars
@@ -31,6 +33,7 @@ from arcticdb.version_store.library import (
     concat,
     StagedDataFinalizeMethod,
     WriteMetadataPayload,
+    InputFormat,
 )
 from arcticdb.version_store.admin_tools import KeyType, Size
 

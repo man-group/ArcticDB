@@ -50,7 +50,7 @@ inline std::string binary_operation_column_name(
 }
 
 template<typename Func>
-inline std::string binary_operation_with_types_to_string(
+std::string binary_operation_with_types_to_string(
         std::string_view left, const TypeDescriptor& type_left, Func&& func, std::string_view right,
         const TypeDescriptor& type_right, bool arguments_reversed = false
 ) {
@@ -572,7 +572,6 @@ VariantData binary_operator(const ColumnWithStrings& col, const Value& val, Func
         details::visit_type(val.data_type(), [&](auto val_tag) {
             using val_type_info = ScalarTypeInfo<decltype(val_tag)>;
             if constexpr (!is_numeric_type(col_type_info::data_type) || !is_numeric_type(val_type_info::data_type)) {
-                std::string error_message;
                 user_input::raise<ErrorCode::E_INVALID_USER_ARGUMENT>(
                         "Non-numeric type provided to binary operation: {}",
                         binary_operation_with_types_to_string(

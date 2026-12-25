@@ -6,7 +6,7 @@ Usage:
     send_slack_notification.py --webhook-url <URL> --workflow-name <NAME> \
       --conclusion <CONCLUSION> --branch <BRANCH> --run-url <URL> \
       --repo <OWNER/REPO> --repo-url <URL> \
-      [--summary-file <FILE>] [--tracker-result <RESULT>]
+      [--summary-file <FILE>] [--tracker-result <RESULT>] [--mention <SLACK MEMBER ID>]
 
 Requirements: python3 (stdlib only — no third-party packages)
 """
@@ -26,6 +26,7 @@ def build_payload(
     repo_url: str,
     summary: str | None,
     tracker_result: str | None,
+    mention: str | None = None,
 ) -> dict:
     """Build a Slack Block Kit payload."""
     icon = ":hourglass:" if conclusion == "timed_out" else ":fire:"
@@ -68,6 +69,11 @@ def build_payload(
         ],
     })
 
+    if mention:
+        # No top-level "text": Slack builds the message's text from the blocks, and that text is what
+        # the tagged bot reads, so it must keep the summary and the run link.
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"<@{mention}> investigate"}})
+
     return {"blocks": blocks}
 
 
@@ -107,6 +113,7 @@ def main() -> None:
     parser.add_argument("--repo-url", required=True)
     parser.add_argument("--summary-file", default=None)
     parser.add_argument("--tracker-result", default=None)
+    parser.add_argument("--mention", default=None, help="Slack member id to tag on the post")
     args = parser.parse_args()
 
     summary = None
@@ -126,6 +133,7 @@ def main() -> None:
         repo_url=args.repo_url,
         summary=summary,
         tracker_result=args.tracker_result,
+        mention=args.mention,
     )
 
     send_to_slack(args.webhook_url, payload)

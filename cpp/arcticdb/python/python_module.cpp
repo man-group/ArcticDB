@@ -14,6 +14,7 @@
 #include <arcticdb/stream/python_bindings.hpp>
 #include <arcticdb/toolbox/python_bindings.hpp>
 #include <arcticdb/version/python_bindings.hpp>
+#include <arcticdb/version/schema_checks.hpp>
 #include <arcticdb/util/python_bindings.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/util/preconditions.hpp>
@@ -29,15 +30,23 @@
 #include <arcticdb/python/python_handlers_common.hpp>
 #include <arcticdb/python/python_bindings_common.hpp>
 #include <arcticdb/util/pybind_mutex.hpp>
+#include <arcticdb/util/perfetto_utils.hpp>
 
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 #include <mongocxx/exception/logic_error.hpp>
 
 #include <logger.pb.h>
 
+#include <atomic>
+
+// Python 3.12 raises its own DeprecationWarning when a multi-threaded process forks, but attributes it
+// to the caller of os.fork(), so for multiprocessing the default filters drop it. We warn instead.
+#define ARCTICDB_PY_FORK_DEPRECATED_HEX 0x030C0000
+
 namespace py = pybind11;
 
-void register_configs_map_api(py::module& m) {
+static void register_configs_map_api(py::module& m) {
     using namespace arcticdb;
 #define EXPOSE_TYPE(LABEL, TYPE)                                                                                       \
     m.def(                                                                                                             \
@@ -79,24 +88,7 @@ void register_configs_map_api(py::module& m) {
 #undef EXPOSE_TYPE
 }
 
-#ifdef WIN32
-__declspec(noinline)
-#else
-__attribute__((noinline))
-#endif
-int
-rec_call(int i) {
-    if (i < 0) {
-        throw std::invalid_argument("Explosion");
-    } else if (i == 0)
-        return 7;
-    if (i % 3 == 0)
-        return rec_call(i - 4);
-    else
-        return rec_call(i - 1);
-}
-
-void register_termination_handler() {
+static void register_termination_handler() {
     std::set_terminate([] {
         auto eptr = std::current_exception();
         try {
@@ -110,7 +102,7 @@ void register_termination_handler() {
     });
 }
 
-void register_error_code_ecosystem(py::module& m, py::exception<arcticdb::ArcticException>& base_exception) {
+static void register_error_code_ecosystem(py::module& m, py::exception<arcticdb::ArcticException>& base_exception) {
     using namespace arcticdb;
 
     auto cat_enum = py::enum_<ErrorCategory>(m, "ErrorCategory");
@@ -135,10 +127,22 @@ void register_error_code_ecosystem(py::module& m, py::exception<arcticdb::Arctic
             m, "_ArcticLegacyCompatibilityException", base_exception
     );
 
-    static py::exception<InternalException> internal_exception(m, "InternalException", compat_exception.ptr());
-    static py::exception<StorageException> storage_exception(m, "StorageException", compat_exception.ptr());
-    static py::exception<LMDBMapFullException> lmdb_map_full_exception(m, "LmdbMapFullError", storage_exception.ptr());
-    static py::exception<UserInputException> user_input_exception(m, "UserInputException", compat_exception.ptr());
+    PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> internal_exception;
+    internal_exception.call_once_and_store_result([&]() {
+        return py::exception<InternalException>(m, "InternalException", compat_exception.ptr());
+    });
+    PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> storage_exception;
+    storage_exception.call_once_and_store_result([&]() {
+        return py::exception<StorageException>(m, "StorageException", compat_exception.ptr());
+    });
+    PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> lmdb_map_full_exception;
+    lmdb_map_full_exception.call_once_and_store_result([&]() {
+        return py::exception<LMDBMapFullException>(m, "LmdbMapFullError", storage_exception.get_stored().ptr());
+    });
+    PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> user_input_exception;
+    user_input_exception.call_once_and_store_result([&]() {
+        return py::exception<UserInputException>(m, "UserInputException", compat_exception.ptr());
+    });
 
     // This has to be local. When it was global, it could cause import-order related exceptions, such as #2181
     py::register_local_exception_translator([](std::exception_ptr p) {
@@ -146,11 +150,11 @@ void register_error_code_ecosystem(py::module& m, py::exception<arcticdb::Arctic
             if (p)
                 std::rethrow_exception(p);
         } catch (const mongocxx::v_noabi::logic_error& e) {
-            py::set_error(user_input_exception, e.what());
+            py::set_error(user_input_exception.get_stored(), e.what());
         } catch (const UserInputException& e) {
-            py::set_error(user_input_exception, e.what());
+            py::set_error(user_input_exception.get_stored(), e.what());
         } catch (const arcticdb::InternalException& e) {
-            py::set_error(internal_exception, e.what());
+            py::set_error(internal_exception.get_stored(), e.what());
         } catch (const LMDBMapFullException& e) {
             std::string msg = fmt::format(
                     "E5003: LMDB map is full. Close and reopen your LMDB backed Arctic instance with a "
@@ -161,23 +165,28 @@ void register_error_code_ecosystem(py::module& m, py::exception<arcticdb::Arctic
                     "LMDB info: message=[{}]",
                     e.what()
             );
-            py::set_error(lmdb_map_full_exception, msg.c_str());
+            py::set_error(lmdb_map_full_exception.get_stored(), msg.c_str());
         } catch (const StorageException& e) {
-            py::set_error(storage_exception, e.what());
+            py::set_error(storage_exception.get_stored(), e.what());
         } catch (const py::stop_iteration& e) {
             // let stop iteration bubble up, since this is how python implements iteration termination
             std::rethrow_exception(p);
         } catch (const std::exception& e) {
             std::string msg = fmt::format("{}({})", arcticdb::get_type_name(typeid(e)), e.what());
-            py::set_error(internal_exception, msg.c_str());
+            py::set_error(internal_exception.get_stored(), msg.c_str());
         }
     });
 
-    py::register_local_exception<storage::DuplicateKeyException>(m, "DuplicateKeyException", storage_exception.ptr());
-    py::register_local_exception<storage::KeyNotFoundException>(m, "KeyNotFoundException", storage_exception.ptr());
-    py::register_local_exception<PermissionException>(m, "PermissionException", storage_exception.ptr());
+    py::register_local_exception<storage::DuplicateKeyException>(
+            m, "DuplicateKeyException", storage_exception.get_stored().ptr()
+    );
+    py::register_local_exception<storage::KeyNotFoundException>(
+            m, "KeyNotFoundException", storage_exception.get_stored().ptr()
+    );
+    py::register_local_exception<PermissionException>(m, "PermissionException", storage_exception.get_stored().ptr());
 
-    py::register_local_exception<SchemaException>(m, "SchemaException", compat_exception.ptr());
+    auto schema_exception = py::register_local_exception<SchemaException>(m, "SchemaException", compat_exception.ptr());
+    py::register_local_exception<StreamDescriptorMismatch>(m, "StreamDescriptorMismatch", schema_exception.ptr());
     py::register_local_exception<NormalizationException>(m, "NormalizationException", compat_exception.ptr());
     py::register_local_exception<MissingDataException>(m, "MissingDataException", compat_exception.ptr());
 
@@ -188,17 +197,57 @@ void register_error_code_ecosystem(py::module& m, py::exception<arcticdb::Arctic
     py::register_local_exception<CodecException>(m, "CodecException", compat_exception.ptr());
 }
 
-void reinit_scheduler() {
+static void reinit_scheduler() {
     ARCTICDB_DEBUG(arcticdb::log::version(), "Post-fork, reinitializing the task scheduler");
     arcticdb::async::TaskScheduler::reattach_instance();
 }
 
-void reinit_lmdb_warning() {
+static void reinit_lmdb_warning() {
     ARCTICDB_DEBUG(arcticdb::log::version(), "Post-fork in child, resetting LMDB warning counter");
     arcticdb::storage::lmdb::LmdbStorage::reset_warning_counter();
 }
 
-void register_instrumentation(py::module&& m) {
+// Windows has no fork(), so there is nothing to warn about there.
+//
+// macOS is excluded too: pthread_atfork handlers cannot tell a plain fork() from a fork() that is
+// immediately followed by exec() in the child, and on macOS CPython's subprocess/multiprocessing
+// routinely fork() for that fork+exec case (e.g. subprocess.run with a non-default env, or the
+// spawn/forkserver start methods)
+#if !defined(WIN32) && !defined(__APPLE__) && PY_VERSION_HEX >= ARCTICDB_PY_FORK_DEPRECATED_HEX
+
+static std::atomic_flag warned_about_fork;
+
+// Registered as a prepare handler so that it runs in the parent. Logging from a child handler can
+// hang: the sink's mutex may be inherited locked, and an async logger has no flusher thread there.
+static void warn_about_fork() {
+    using namespace arcticdb;
+    // Importing arcticdb, and even creating libraries, starts no pool threads, so there would be
+    // nothing to warn about. This also keeps a multiprocessing forkserver quiet: it forks every
+    // worker, but does no ArcticDB work itself.
+    if (!async::io_pool_thread_started.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (ConfigsMap::instance()->get_int("Fork.WarnOnFork", 1) == 0) {
+        return;
+    }
+    if (warned_about_fork.test_and_set(std::memory_order_relaxed)) {
+        return;
+    }
+    log::version().warn(
+            "fork() called in a process using ArcticDB. ArcticDB and the storage SDKs run background threads "
+            "which are not duplicated into the child, so Arctic, Library and NativeVersionStore objects created "
+            "before the fork must not be used in the child; doing so may deadlock or crash. Create a new Arctic "
+            "instance in the child, or use the 'spawn' multiprocessing start method. Later forks are not logged. "
+            "Set Fork.WarnOnFork to 0 to silence this warning."
+    );
+}
+
+static void register_fork_warning() { pthread_atfork(&warn_about_fork, nullptr, nullptr); }
+#else
+void register_fork_warning() {}
+#endif
+
+static void register_instrumentation(py::module&& m) {
     auto remotery = m.def_submodule("remotery");
 #if defined(USE_REMOTERY)
     py::class_<RemoteryInstance, std::shared_ptr<RemoteryInstance>>(remotery, "Instance");
@@ -210,6 +259,27 @@ void register_instrumentation(py::module&& m) {
     remotery.def("log", [](std::string s ARCTICDB_UNUSED) { ARCTICDB_SAMPLE_LOG(s.c_str()) });
 #endif
 }
+
+#ifdef ARCTICDB_PERFORMANCE_SAMPLING
+void register_tracing(py::module&& m) {
+    using namespace arcticdb::tracing;
+    py::class_<TracingSessionConfig>(m, "TracingSessionConfig")
+            .def(py::init<>())
+            .def_readwrite("disabled_categories", &TracingSessionConfig::disabled_categories)
+            .def_readwrite("enabled_categories", &TracingSessionConfig::enabled_categories)
+            .def_readwrite("buffer_size_kb", &TracingSessionConfig::buffer_size_kb);
+
+    py::class_<TracingSession>(m, "TracingSession")
+            .def(py::init<const TracingSessionConfig&>(), py::arg("config") = TracingSessionConfig{})
+            .def("start", &TracingSession::start, py::call_guard<py::gil_scoped_release>())
+            .def("stop", &TracingSession::stop, py::call_guard<py::gil_scoped_release>())
+            .def("flush", &TracingSession::flush, py::arg("file_dest"), py::call_guard<py::gil_scoped_release>())
+            .def("stop_and_flush",
+                 &TracingSession::stop_and_flush,
+                 py::arg("file_dest"),
+                 py::call_guard<py::gil_scoped_release>());
+}
+#endif
 
 PYBIND11_MODULE(arcticdb_ext, m) {
     m.doc() = R"pbdoc(
@@ -227,6 +297,7 @@ PYBIND11_MODULE(arcticdb_ext, m) {
     pthread_atfork(nullptr, nullptr, &reinit_lmdb_warning);
     pthread_atfork(nullptr, nullptr, &register_python_handler_data_factory);
 #endif
+    register_fork_warning();
     // Set up the global exception handlers first, so module-specific exception handler can override it:
     auto exceptions = m.def_submodule("exceptions");
     auto base_exception =
@@ -260,6 +331,10 @@ PYBIND11_MODULE(arcticdb_ext, m) {
     register_instrumentation(m.def_submodule("instrumentation"));
     register_metrics(m.def_submodule("metrics"), BindingScope::GLOBAL);
     register_type_handlers();
+#ifdef ARCTICDB_PERFORMANCE_SAMPLING
+    tracing::initialize();
+    register_tracing(m.def_submodule("tracing"));
+#endif
 
     register_termination_handler();
     Py_AtExit(shutdown_globals);

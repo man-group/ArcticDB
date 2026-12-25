@@ -11,6 +11,8 @@
 #include <arcticdb/processing/aggregation_utils.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/util/constants.hpp>
+#include <arcticdb/util/offset_string.hpp>
+#include <arcticdb/util/string_stat_encoding.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <column_stats.pb.h>
 
@@ -18,140 +20,104 @@
 
 namespace arcticdb {
 
-namespace ranges = std::ranges;
-
 void MinMaxAggregatorData::aggregate(const ColumnWithStrings& input_column) {
     details::visit_type(input_column.column_->type().data_type(), [&](auto col_tag) {
         using type_info = ScalarTypeInfo<decltype(col_tag)>;
         using RawType = typename type_info::RawType;
-        if constexpr (!is_sequence_type(type_info::data_type)) {
-            // null_count_ tracks rows that are genuinely absent (sparse-map gaps from Arrow
-            // validity bitmaps). nan_count_ tracks in-band sentinel values found while iterating
-            // the dense values (NaN for floats, NaT for time types) - see the for_each below.
-            if (input_column.column_->is_sparse()) {
-                const auto sparse_gap_count = input_column.column_->last_row() + 1 - input_column.column_->row_count();
-                null_count_ += static_cast<uint64_t>(sparse_gap_count);
+
+        static constexpr bool is_string_column = is_sequence_type(type_info::data_type);
+        if constexpr (is_string_column) {
+            string_column_ = true;
+        }
+
+        static constexpr auto stat_data_type = is_string_column ? DataType::UINT64 : type_info::data_type;
+        using StatType = std::conditional_t<is_string_column, uint64_t, RawType>;
+
+        if (input_column.column_->is_sparse()) {
+            const auto sparse_gap_count = input_column.column_->last_row() + 1 - input_column.column_->row_count();
+            null_count_ += static_cast<uint64_t>(sparse_gap_count);
+        }
+
+        auto is_nan = []([[maybe_unused]] RawType value_or_offset) {
+            if constexpr (is_string_column) {
+                // Nones count towards nan rather than null count with string columns
+                // Nulls exclusively refer to missing values from sparse data produced by tick streaming or Arrow input
+                return !is_a_string(value_or_offset);
+            } else if constexpr (is_floating_point_type(type_info::data_type)) {
+                return std::isnan(value_or_offset);
+            } else if constexpr (is_time_type(type_info::data_type)) {
+                return value_or_offset == NaT;
+            } else {
+                return false;
             }
-            auto is_nat_or_nan = []([[maybe_unused]] RawType v) {
-                if constexpr (is_floating_point_type(type_info::data_type)) {
-                    return std::isnan(v);
-                } else if constexpr (is_time_type(type_info::data_type)) {
-                    return v == NaT;
-                } else {
-                    return false;
-                }
-            };
-            auto missing_value = []() -> RawType {
-                if constexpr (is_floating_point_type(type_info::data_type)) {
-                    return std::numeric_limits<RawType>::quiet_NaN();
-                } else if constexpr (is_time_type(type_info::data_type)) {
-                    return static_cast<RawType>(NaT);
-                } else {
-                    return RawType{};
-                }
-            };
-            [[maybe_unused]] bool any_nan{false};
-            arcticdb::for_each<typename type_info::TDT>(*input_column.column_, [&](auto value) {
-                // In-band sentinel (NaN for floats, NaT for time types) - count it and skip the
-                // min/max update so those reflect only real values.
-                if constexpr (is_floating_point_type(type_info::data_type) || is_time_type(type_info::data_type)) {
-                    if (is_nat_or_nan(value)) {
-                        ++nan_count_;
-                        any_nan = true;
-                        return;
-                    }
-                }
-                if (ARCTICDB_UNLIKELY(!min_.has_value())) {
-                    min_ = Value{value, type_info::data_type};
-                    max_ = Value{value, type_info::data_type};
-                } else {
-                    min_->set(std::min(min_->get<RawType>(), value));
-                    max_->set(std::max(max_->get<RawType>(), value));
-                }
-            });
-            if constexpr (is_floating_point_type(type_info::data_type) || is_time_type(type_info::data_type)) {
-                if (any_nan && !min_) {
-                    // Everything in the block is NaN/NaT, reflect this in the stats
-                    min_ = Value{missing_value(), type_info::data_type};
-                    max_ = Value{missing_value(), type_info::data_type};
-                }
+        };
+
+        auto update_min_max = [&](StatType value) {
+            if (ARCTICDB_UNLIKELY(!min_.has_value())) {
+                min_ = Value{value, stat_data_type};
+                max_ = Value{value, stat_data_type};
+            } else {
+                min_->set(std::min(min_->get<StatType>(), value));
+                max_->set(std::max(max_->get<StatType>(), value));
             }
-        } else {
-            schema::raise<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(
-                    "Minmax column stat generation not supported with string types"
-            );
+        };
+
+        ankerl::unordered_dense::set<RawType> seen_offsets_in_pool;
+        [[maybe_unused]] bool column_has_nan{false};
+
+        arcticdb::for_each<typename type_info::TDT>(*input_column.column_, [&](auto value_or_offset) {
+            if (is_nan(value_or_offset)) {
+                ++nan_count_;
+                column_has_nan = true;
+                return;
+            }
+
+            if constexpr (is_string_column) {
+                if (!seen_offsets_in_pool.emplace(value_or_offset).second) {
+                    return;
+                }
+                // Dereference is safe as NaN/None sentinels are filtered out above by is_nan
+                const auto pool_str = *input_column.string_at_offset(value_or_offset);
+                const auto packed_string = pack_string(pool_str, input_column.column_->type().data_type());
+                update_min_max(packed_string);
+            } else {
+                update_min_max(value_or_offset);
+            }
+        });
+
+        if constexpr (is_floating_point_type(type_info::data_type) || is_time_type(type_info::data_type)) {
+            if (column_has_nan && !min_) {
+                constexpr auto missing_value = is_floating_point_type(type_info::data_type)
+                                                       ? std::numeric_limits<RawType>::quiet_NaN()
+                                                       : static_cast<RawType>(NaT);
+                // TODO: Handle all-nan string columns. Could use a sentinel value in the size byte of the stored stat?
+                min_ = Value{missing_value, type_info::data_type};
+                max_ = Value{missing_value, type_info::data_type};
+            }
         }
     });
 }
 
-SegmentInMemory MinMaxAggregatorData::finalize(const std::vector<ColumnName>& output_column_names) const {
-    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-            output_column_names.size() == 4,
-            "Expected 4 output column names in MinMaxAggregatorData::finalize, but got {}",
-            output_column_names.size()
-    );
-    SegmentInMemory seg;
-    arcticc::pb2::column_stats_pb2::ColumnStatsHeader header;
+std::vector<ColumnStatValue> MinMaxAggregatorData::finalize() const {
+    std::vector<ColumnStatValue> res;
     if (min_.has_value()) {
-        details::visit_type(min_->data_type(), [&output_column_names, &seg, &header, this](auto col_tag) {
-            using RawType = typename ScalarTypeInfo<decltype(col_tag)>::RawType;
-            auto min_col = std::make_shared<Column>(make_scalar_type(min_->data_type()), Sparsity::PERMITTED);
-            min_col->push_back<RawType>(min_->get<RawType>());
-
-            auto max_col = std::make_shared<Column>(make_scalar_type(max_->data_type()), Sparsity::PERMITTED);
-            max_col->push_back<RawType>(max_->get<RawType>());
-
-            auto nan_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
-            nan_count_col->push_back<uint64_t>(nan_count_);
-
-            auto null_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
-            null_count_col->push_back<uint64_t>(null_count_);
-
-            auto& entry_list = (*header.mutable_stats_by_column())[data_col_offset_];
-            auto* min_entry = entry_list.add_entries();
-            min_entry->set_stats_seg_offset(0);
-            min_entry->set_type(arcticc::pb2::column_stats_pb2::MIN_V1);
-            auto* max_entry = entry_list.add_entries();
-            max_entry->set_stats_seg_offset(1);
-            max_entry->set_type(arcticc::pb2::column_stats_pb2::MAX_V1);
-            auto* nan_entry = entry_list.add_entries();
-            nan_entry->set_stats_seg_offset(2);
-            nan_entry->set_type(arcticc::pb2::column_stats_pb2::NAN_COUNT_V1);
-            auto* null_entry = entry_list.add_entries();
-            null_entry->set_stats_seg_offset(3);
-            null_entry->set_type(arcticc::pb2::column_stats_pb2::NULL_COUNT_V1);
-
-            seg.add_column(scalar_field(min_col->type().data_type(), output_column_names[0].value), min_col);
-            seg.add_column(scalar_field(max_col->type().data_type(), output_column_names[1].value), max_col);
-            seg.add_column(scalar_field(DataType::UINT64, output_column_names[2].value), nan_count_col);
-            seg.add_column(scalar_field(DataType::UINT64, output_column_names[3].value), null_count_col);
-        });
-    } else if (null_count_ > 0) { // The whole col in the slice is null
-        auto nan_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
-        nan_count_col->push_back<uint64_t>(nan_count_);
-
-        auto null_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
-        null_count_col->push_back<uint64_t>(null_count_);
-
-        auto& entry_list = (*header.mutable_stats_by_column())[data_col_offset_];
-
-        auto* nan_entry = entry_list.add_entries();
-        nan_entry->set_stats_seg_offset(0);
-        nan_entry->set_type(arcticc::pb2::column_stats_pb2::NAN_COUNT_V1);
-
-        auto* null_entry = entry_list.add_entries();
-        null_entry->set_stats_seg_offset(1);
-        null_entry->set_type(arcticc::pb2::column_stats_pb2::NULL_COUNT_V1);
-
-        seg.add_column(scalar_field(DataType::UINT64, output_column_names[2].value), nan_count_col);
-        seg.add_column(scalar_field(DataType::UINT64, output_column_names[3].value), null_count_col);
+        const auto min_type = string_column_ ? ColumnStatTypeInternal::MIN_STR_V1 : ColumnStatTypeInternal::MIN_V1;
+        const auto max_type = string_column_ ? ColumnStatTypeInternal::MAX_STR_V1 : ColumnStatTypeInternal::MAX_V1;
+        res.reserve(4);
+        res.emplace_back(ColumnStatValue{min_type, data_col_offset_, *min_});
+        res.emplace_back(ColumnStatValue{max_type, data_col_offset_, *max_});
+    } else if (null_count_ == 0 && nan_count_ == 0) {
+        // The column is absent from this slice entirely, so there is nothing to record. Both counts
+        // must be checked: a slice of only NaN strings leaves min_ unset but has counts to record.
+        return res;
     }
-
-    google::protobuf::Any any;
-    bool packed = any.PackFrom(header);
-    util::check(packed, "Failed to pack header in to Any?");
-    seg.set_metadata(std::move(any));
-    return seg;
+    res.emplace_back(
+            ColumnStatValue{ColumnStatTypeInternal::NAN_COUNT_V1, data_col_offset_, Value{nan_count_, DataType::UINT64}}
+    );
+    res.emplace_back(ColumnStatValue{
+            ColumnStatTypeInternal::NULL_COUNT_V1, data_col_offset_, Value{null_count_, DataType::UINT64}
+    });
+    return res;
 }
 
 namespace {
@@ -250,7 +216,8 @@ DataType SumAggregatorData::get_output_data_type() {
     // the input columns This may be too small to hold the result, as summing 2 values of the same type cannot
     // necessarily be represented by that type For safety, use the widest type available for the 3 numeric flavours
     // (unsigned int, signed int, float) to have the best chance of avoiding overflow
-    if (!common_input_type_.has_value() || *common_input_type_ == DataType::EMPTYVAL) {
+    if (!common_input_type_.has_value() || *common_input_type_ == DataType::EMPTYVAL ||
+        is_floating_point_type(*common_input_type_)) {
         // If data_type_ has no value or is empty type, it means there is no data for this aggregation
         // For sums, we want this to display as zero rather than NaN
         output_type_ = DataType::FLOAT64;
@@ -258,8 +225,6 @@ DataType SumAggregatorData::get_output_data_type() {
         output_type_ = DataType::UINT64;
     } else if (is_signed_type(*common_input_type_)) {
         output_type_ = DataType::INT64;
-    } else if (is_floating_point_type(*common_input_type_)) {
-        output_type_ = DataType::FLOAT64;
     } else {
         // Unsupported data type
         schema::raise<ErrorCode::E_UNSUPPORTED_COLUMN_TYPE>(

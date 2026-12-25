@@ -9,6 +9,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Must precede project(), which is where the vcpkg toolchain reads VCPKG_MANIFEST_FEATURES
+option(ARCTICDB_ENABLE_PERFORMANCE_SAMPLING "Build with Perfetto instrumented tracing" OFF)
+if(ARCTICDB_ENABLE_PERFORMANCE_SAMPLING)
+    list(APPEND VCPKG_MANIFEST_FEATURES perfetto)
+endif()
+
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMake" ${CMAKE_MODULE_PATH})
 project(arcticdb VERSION 0.0.1)
 
@@ -16,6 +22,10 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/compiler_cache.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/pdb_generation.cmake)
 
 enable_testing()
+
+if(ARCTICDB_ENABLE_PERFORMANCE_SAMPLING)
+    add_compile_definitions(ARCTICDB_PERFORMANCE_SAMPLING)
+endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(ARCTICDB_MSVC_OMIT_RUNTIME_CHECKS OFF CACHE BOOL "")
@@ -30,6 +40,10 @@ option(ARCTICDB_USING_THREAD_SANITIZER "Enable thread sanitizer." OFF)
 option(ARCTICDB_USING_UB_SANITIZER "Enable undefined behavior sanitizer." OFF)
 option(ARCTICDB_LOG_PERFORMANCE "Whether to log performance timings." OFF)
 option(ARCTICDB_COUNT_ALLOCATION "Override new and delete to count allocations." OFF)
+option(ARCTICDB_USE_MIMALLOC "Use the mimalloc allocator on Windows." ON)
+set(ARCTICDB_PYBIND11_INTERNALS_KIND "_arcticdb_mimalloc" CACHE STRING
+    "pybind11 PYBIND11_INTERNALS_KIND suffix used when mimalloc is enabled so arcticdb_ext gets isolated pybind11 internals."
+)
 option(ARCTICDB_KEEP_DEBUG_SYMBOLS "Whether to keep debug symbols in RelWithDebInfo builds." OFF)
 option(ARCTICDB_ENABLE_SEGMENT_PRETTY_PRINT "Enables pretty printing of segments. The printing can affect runtime" OFF)
 set(ARCTICDB_PDB_GENERATION_MODE "TARGET" CACHE STRING
@@ -80,6 +94,28 @@ if(${ARCTICDB_COUNT_ALLOCATIONS})
             GIT_TAG        v0.7.3
     )
     FetchContent_MakeAvailable(cpptrace)
+endif()
+
+# On Windows, mimalloc serves arcticdb::Allocator and the detachable (numpy and Arrow) buffers.
+# - Static (/MT) builds link every C++ dependency into arcticdb_ext.pyd, so operator new/delete are routed through
+#   mimalloc as well.
+# - Conda builds link the C++ dependencies as DLLs on the dynamic CRT (/MD). Objects cross those DLL boundaries, so
+#   overriding operator new/delete inside arcticdb_ext alone would free them on the wrong heap. Their mimalloc comes
+#   from the cpp/third_party/mimalloc submodule; without it they build without mimalloc.
+set(ARCTICDB_MIMALLOC_ENABLED OFF)
+set(ARCTICDB_MIMALLOC_NEW_DELETE OFF)
+if(ARCTICDB_USE_MIMALLOC AND PROJECT_IS_TOP_LEVEL AND WIN32 AND ARCTICDB_USING_CONDA
+        AND NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mimalloc/CMakeLists.txt)
+    message(WARNING "cpp/third_party/mimalloc is empty, so ArcticDB is built without mimalloc. "
+                    "Run `git submodule update --init cpp/third_party/mimalloc` to use it.")
+elseif(ARCTICDB_USE_MIMALLOC AND PROJECT_IS_TOP_LEVEL AND WIN32 AND NOT ARCTICDB_COUNT_ALLOCATIONS)
+    set(ARCTICDB_MIMALLOC_ENABLED ON)
+    add_compile_definitions(ARCTICDB_USE_MIMALLOC)
+    if(NOT ARCTICDB_USING_CONDA)
+        set(ARCTICDB_MIMALLOC_NEW_DELETE ON)
+        add_compile_definitions(ARCTICDB_MIMALLOC_NEW_DELETE)
+    endif()
+    message(STATUS "Building ArcticDB with mimalloc allocator (operator new/delete: ${ARCTICDB_MIMALLOC_NEW_DELETE})")
 endif()
 
 if(ARCTICDB_SANITIZER_FLAGS)
@@ -147,6 +183,14 @@ if(${ARCTICDB_USING_CONDA})
     # Required to be able to include headers from glog since glog 0.7
     # See: https://github.com/google/glog/pull/1030
     add_compile_definitions(GLOG_USE_GLOG_EXPORT)
+
+    # Keep macOS lookups (e.g. OpenSSL, LZ4) out of Homebrew, or the extension fails to load on machines without
+    # those exact formulae. pkg-config is isolated too, as its HINTS bypass CMAKE_IGNORE_PREFIX_PATH.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND DEFINED ENV{CONDA_PREFIX} AND NOT DEFINED ENV{CONDA_BUILD})
+        list(PREPEND CMAKE_PREFIX_PATH "$ENV{CONDA_PREFIX}")
+        list(APPEND CMAKE_IGNORE_PREFIX_PATH /opt/homebrew)
+        set(ENV{PKG_CONFIG_LIBDIR} "$ENV{CONDA_PREFIX}/lib/pkgconfig")
+    endif()
 endif()
 
 if(WIN32)

@@ -12,6 +12,7 @@
 #include <arcticdb/storage/storage_options.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/storage/storage_exceptions.hpp>
+#include <arcticdb/storage/s3/s3_retry_strategy.hpp>
 #include <arcticdb/storage/s3/s3_client_interface.hpp>
 #include <arcticdb/entity/serialized_key.hpp>
 #include <arcticdb/util/exponential_backoff.hpp>
@@ -32,6 +33,7 @@
 
 #include <boost/interprocess/streams/bufferstream.hpp>
 
+#include <algorithm>
 #include <optional>
 
 #undef GetMessage
@@ -117,7 +119,7 @@ inline bool is_not_found_error(const Aws::S3::S3Errors& error) {
     }
 
     log::storage().error(error_message);
-    if (err.ShouldRetry()) {
+    if (err.ShouldRetry() || is_response_checksum_mismatch(err)) {
         raise<ErrorCode::E_S3_RETRYABLE>(fmt::format("Retry-able error: {}", error_message));
     }
     raise<ErrorCode::E_UNEXPECTED_S3_ERROR>(error_message);
@@ -278,18 +280,68 @@ struct FailedDelete {
 
 inline void raise_if_failed_deletes(const boost::container::small_vector<FailedDelete, 1>& failed_deletes) {
     if (!failed_deletes.empty()) {
-        auto failed_deletes_message = std::ostringstream();
-        for (auto i = 0u; i < failed_deletes.size(); ++i) {
-            auto& failed = failed_deletes[i];
-            failed_deletes_message << fmt::format(
-                    "'{}' failed with '{}'", failed.failed_key_name, failed.error_message
-            );
-            if (i != failed_deletes.size()) {
-                failed_deletes_message << ", ";
-            }
+        raise<ErrorCode::E_UNEXPECTED_S3_ERROR>(fmt::format(
+                "Failed to delete some of the objects: {}.",
+                summarise_objects(
+                        failed_deletes,
+                        [](const FailedDelete& failed) {
+                            return fmt::format("'{}' failed with '{}'", failed.failed_key_name, failed.error_message);
+                        }
+                )
+        ));
+    }
+}
+
+// Per-object error codes that S3 can return inside a successful DeleteObjects response which are transient, so the
+// object can be deleted again. See https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
+inline bool is_retryable_failed_delete(const std::string& error_code) {
+    return error_code == "InternalError" || error_code == "SlowDown" || error_code == "ServiceUnavailable" ||
+           error_code == "RequestTimeout";
+}
+
+// Maximum number of DeleteObjects calls for one batch, i.e. the first call plus up to 4 retries
+inline constexpr size_t DELETE_OBJECTS_MAX_ATTEMPTS = 5;
+
+// S3 can accept the DeleteObjects request but reject some of the objects with a transient error (e.g. InternalError).
+// Deletes these objects again, with a bounded exponential backoff. Returns the objects that could not be deleted.
+// Raises if a DeleteObjects request fails as a whole.
+inline std::vector<s3::FailedDelete> delete_objects_with_retry(
+        std::vector<std::string> to_delete, const std::string& bucket_name, S3ClientInterface& s3_client
+) {
+    // Only used for its jittered wait, so the exception type is irrelevant
+    ExponentialBackoff<S3RetryableException> backoff(100, 2000);
+    for (size_t attempt = 1;; ++attempt) {
+        auto delete_object_result = s3_client.delete_objects(to_delete, bucket_name);
+        if (!delete_object_result.is_success()) {
+            ARCTICDB_RUNTIME_DEBUG(log::storage(), "DeleteObjects failed for objects: {}", fmt::join(to_delete, ", "));
+            raise_s3_exception(delete_object_result.get_error(), summarise_objects(to_delete));
         }
-        auto error_message = fmt::format("Failed to delete some of the objects: {}.", failed_deletes_message.str());
-        raise<ErrorCode::E_UNEXPECTED_S3_ERROR>(error_message);
+
+        ARCTICDB_RUNTIME_DEBUG(log::storage(), "Deleted {} objects", to_delete.size());
+        auto& failed_deletes = delete_object_result.get_output().failed_deletes;
+        // There is no point retrying if any failure is not retryable, as we are going to raise anyway
+        const bool all_retryable = std::ranges::all_of(failed_deletes, [](const s3::FailedDelete& failed) {
+            return is_retryable_failed_delete(failed.error_code);
+        });
+        if (failed_deletes.empty() || !all_retryable || attempt == DELETE_OBJECTS_MAX_ATTEMPTS) {
+            return std::move(failed_deletes);
+        }
+
+        const auto& first_failure = failed_deletes.front();
+        log::storage().warn(
+                "S3 failed to delete {} of {} objects with a retryable error, retrying. First failure: '{}' failed "
+                "with '{}: {}'",
+                failed_deletes.size(),
+                to_delete.size(),
+                first_failure.s3_object_name,
+                first_failure.error_code,
+                first_failure.error_message
+        );
+        backoff.wait();
+        to_delete.clear();
+        for (auto& failed : failed_deletes) {
+            to_delete.emplace_back(std::move(failed.s3_object_name));
+        }
     }
 }
 
@@ -325,18 +377,9 @@ void do_remove_impl(
         }
     }
 
-    auto delete_object_result = s3_client.delete_objects(to_delete, bucket_name);
-    if (delete_object_result.is_success()) {
-        ARCTICDB_RUNTIME_DEBUG(log::storage(), "Deleted {} objects", to_delete.size());
-        for (auto& bad_key : delete_object_result.get_output().failed_deletes) {
-            failed_deletes.emplace_back(std::move(bad_key.s3_object_name), std::move(bad_key.error_message));
-        }
-    } else {
-        auto& error = delete_object_result.get_error();
-        std::string failed_objects = fmt::format("{}", fmt::join(to_delete, ", "));
-        raise_s3_exception(error, failed_objects);
+    for (auto& bad_key : delete_objects_with_retry(std::move(to_delete), bucket_name, s3_client)) {
+        failed_deletes.emplace_back(std::move(bad_key.s3_object_name), std::move(bad_key.error_message));
     }
-
     raise_if_failed_deletes(failed_deletes);
 }
 
@@ -475,9 +518,7 @@ inline PathInfo calculate_path_info(
 }
 
 inline bool visit_if_prefix_matches(const IterateTypePredicate& visitor, const std::string& prefix, VariantKey&& key) {
-    if (prefix.empty()) {
-        return visitor(std::move(key));
-    } else if (variant_key_id_starts_with(key, prefix)) {
+    if (prefix.empty() || variant_key_id_starts_with(key, prefix)) {
         return visitor(std::move(key));
     } else {
         return false;
@@ -487,9 +528,7 @@ inline bool visit_if_prefix_matches(const IterateTypePredicate& visitor, const s
 inline void object_sizes_visit_if_prefix_matches(
         const ObjectSizesVisitor& visitor, const std::string& prefix, const VariantKey& key, CompressedSize size
 ) {
-    if (prefix.empty()) {
-        visitor(key, size);
-    } else if (variant_key_id_starts_with(key, prefix)) {
+    if (prefix.empty() || variant_key_id_starts_with(key, prefix)) {
         visitor(key, size);
     }
 }

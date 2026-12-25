@@ -18,8 +18,10 @@
 #include <arcticdb/util/regex_filter.hpp>
 #include <arcticdb/storage/storage_options.hpp>
 #include <arcticdb/util/constructors.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
 #include <arcticdb/pipeline/index_utils.hpp>
+#include <arcticdb/util/lossless_cast.hpp>
 
 #include <folly/gen/Base.h>
 #include <folly/Function.h>
@@ -119,29 +121,30 @@ inline entity::KeyType key_type_compat(uint8_t kt) {
 
 template<typename FieldType>
 inline KeyType key_type_from_segment(const SegmentInMemory& seg, ssize_t row) {
-    auto key_type_val = seg.scalar_at<uint8_t>(row, int(FieldType::key_type)).value();
+    auto key_type_val = seg.scalar_at<uint8_t>(row, util::lossless_cast<size_t>(FieldType::key_type)).value();
     return key_type_compat(key_type_val);
 }
 
 template<typename FieldType>
 inline StreamId stream_id_from_segment(const SegmentInMemory& seg, ssize_t row) {
-    if (const auto& fd = seg.descriptor()[int(FieldType::stream_id)]; is_sequence_type(fd.type().data_type()))
-        return std::string(seg.string_at(row, int(FieldType::stream_id)).value());
+    if (const auto& fd = seg.descriptor()[util::lossless_cast<size_t>(FieldType::stream_id)];
+        is_sequence_type(fd.type().data_type()))
+        return std::string(seg.string_at(row, util::lossless_cast<size_t>(FieldType::stream_id)).value());
     else
-        return seg.scalar_at<timestamp>(row, int(FieldType::stream_id)).value();
+        return seg.scalar_at<timestamp>(row, util::lossless_cast<size_t>(FieldType::stream_id)).value();
 }
 
 template<typename FieldType>
 inline VersionId version_id_from_segment(const SegmentInMemory& seg, ssize_t row) {
-    return seg.scalar_at<VersionId>(row, int(FieldType::version_id)).value();
+    return seg.scalar_at<VersionId>(row, util::lossless_cast<size_t>(FieldType::version_id)).value();
 }
 
 template<typename FieldType>
 auto read_key_row_into_builder(const SegmentInMemory& seg, ssize_t i) {
     return atom_key_builder()
-            .gen_id(seg.scalar_at<VersionId>(i, int(FieldType::version_id)).value())
-            .creation_ts(seg.scalar_at<timestamp>(i, int(FieldType::creation_ts)).value())
-            .content_hash(seg.scalar_at<uint64_t>(i, int(FieldType::content_hash)).value())
+            .gen_id(seg.scalar_at<VersionId>(i, util::lossless_cast<size_t>(FieldType::version_id)).value())
+            .creation_ts(seg.scalar_at<timestamp>(i, util::lossless_cast<size_t>(FieldType::creation_ts)).value())
+            .content_hash(seg.scalar_at<uint64_t>(i, util::lossless_cast<size_t>(FieldType::content_hash)).value())
             .start_index(pipelines::index::index_start_from_segment<SegmentInMemory, FieldType>(seg, i))
             .end_index(pipelines::index::index_end_from_segment<SegmentInMemory, FieldType>(seg, i));
 }
@@ -394,44 +397,14 @@ R filter_by_regex(const R& results, const std::optional<std::string>& opt_regex)
     return filtered_results;
 }
 
-inline std::vector<std::string> get_index_columns_from_descriptor(const TimeseriesDescriptor& tsd) {
-    const auto& norm_info = tsd.proto().normalization();
-    const auto& stream_descriptor = tsd.as_stream_descriptor();
-    // For explicit integer indexes, the index is actually present in the first column even though the field_count
-    // is 0.
-    ssize_t index_till;
-    if (norm_info.has_experimental_arrow()) {
-        // Data written as arrow can optionally specify a single index column. If a `has_index==true` the index is
-        // physically stored.
-        index_till = norm_info.experimental_arrow().has_index() ? 1 : 0;
-    } else {
-        const auto& common = norm_info.has_df() ? norm_info.df().common() : norm_info.series().common();
-        if (auto idx_type = common.index_type_case();
-            idx_type == arcticdb::proto::descriptors::NormalizationMetadata_Pandas::kIndex) {
-            index_till = common.index().is_physically_stored() ? 1 : stream_descriptor.index().field_count();
-        } else {
-            index_till = 1 + common.multi_index().field_count(); // # The value of field_count is len(index) - 1
-        }
-    }
+inline std::vector<std::string> get_index_columns_from_descriptor(const FrameSchema& schema) {
+    const auto index_till = pipelines::index::required_fields_info(schema).num_physical_indices;
 
-    std::vector<std::string> index_columns;
-    for (auto field_idx = 0; field_idx < index_till; ++field_idx)
-        index_columns.emplace_back(std::string{stream_descriptor.fields(field_idx).name()});
+    auto index_columns = util::reserve_vector<std::string>(index_till);
+    for (size_t field_idx = 0; field_idx < index_till; ++field_idx)
+        index_columns.emplace_back(std::string{schema.stream_descriptor().fields(field_idx).name()});
 
     return index_columns;
-}
-
-inline IndexRange get_range_from_segment(const Index& index, const SegmentInMemory& segment) {
-    return util::variant_match(
-            index,
-            [](const EmptyIndex&) { return IndexRange{}; },
-            [&segment](auto index_type) {
-                using IndexType = decltype(index_type);
-                auto start = IndexType::start_value_for_segment(segment);
-                auto end = IndexType::end_value_for_segment(segment);
-                return IndexRange{start, end};
-            }
-    );
 }
 
 template<typename ClockType>

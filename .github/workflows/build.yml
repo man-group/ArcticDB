@@ -59,6 +59,9 @@ concurrency:
 
 jobs:
 
+  detect_changes:
+    uses: ./.github/workflows/detect_docs_only.yml
+
   storage_type:
     runs-on: ubuntu-latest
     env:
@@ -117,6 +120,8 @@ jobs:
           done
 
   cibw_docker_image:
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/cibw_docker_image.yml
     permissions: {packages: write}
     with:
@@ -314,14 +319,19 @@ jobs:
         python3: ${{fromJson( !inputs.run_full_matrix_of_persistent_tests && (needs.storage_type.outputs.storage != 'no') && '[11]' || '[9, 10, 11, 12, 13, 14]')}}
         include:
           - python_deps_ids: [""]
+            infer_string_ids: [""]
             matrix_override: ${{fromJson(needs.common_config.outputs.linux_matrix)}}
             pytest_xdist_mode: "-n logical --dist worksteal"
           - python3: 11
             python_deps_ids: ["", -compat311]
+            infer_string_ids: ${{ needs.storage_type.outputs.storage == 'no' && fromJSON('["", "-inferstr"]') || fromJSON('[""]') }}
             matrix_override:
               - ${{fromJson(needs.common_config.outputs.linux_matrix)[0]}}
               - python_deps_id: -compat311
                 python_deps: requirements-compatibility-py311.txt
+          # Only the normal run (and not the storage one gets the infer_string=True variant, and we dont need to create a 14 variant for the storage case
+          - python3: ${{ needs.storage_type.outputs.storage == 'no' && 14 || 11 }}
+            infer_string_ids: ${{ needs.storage_type.outputs.storage == 'no' && fromJSON('["", "-inferstr"]') || fromJSON('[""]') }}
     name: 3.${{matrix.python3}} Linux
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
@@ -334,12 +344,14 @@ jobs:
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{toJson(matrix.matrix_override)}}
       python_deps_ids: ${{toJson(matrix.python_deps_ids)}}
+      infer_string_ids: ${{toJson(matrix.infer_string_ids)}}
       # When scheduled job persistence storage will be AWS
       # When not triggered via workflow_dispatch always assume local tests to run only
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
       pytest_xdist_mode: ${{matrix.pytest_xdist_mode}}
       pytest_args: ${{inputs.pytest_args || ''}}
       version_cache_full_test: ${{inputs.version_cache_full_test || false}}
+      serial_admission_test: true
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
 
 
@@ -373,7 +385,15 @@ jobs:
         # For storage runs that are not full matrix will have only one Python version
         python3: ${{fromJson( !inputs.run_full_matrix_of_persistent_tests && (needs.storage_type.outputs.storage != 'no') && '[11]' || '[9, 10, 11, 12, 13, 14]')}}
         include:
-          - matrix_override: ${{fromJson(needs.common_config.outputs.windows_matrix)}}
+          - python_deps_ids: [""]
+            infer_string_ids: [""]
+            matrix_override: ${{fromJson(needs.common_config.outputs.windows_matrix)}}
+          # infer_string is a Python/format-layer flag with no OS-specific behaviour, so the -inferstr variants
+          # run on Linux only (they cost 20 jobs / ~286 job-min across Windows and macOS).
+          - python3: 11
+            python_deps_ids: [""]
+            infer_string_ids: [""]
+            matrix_override: ${{fromJson(needs.common_config.outputs.windows_matrix)}}
     name: 3.${{matrix.python3}} Windows
     uses: ./.github/workflows/build_steps.yml
     secrets: inherit
@@ -384,12 +404,16 @@ jobs:
       cibw_version: ${{needs.common_config.outputs.cibuildwheel_ver}}
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{toJson(matrix.matrix_override)}}
+      python_deps_ids: ${{toJson(matrix.python_deps_ids)}}
+      infer_string_ids: ${{toJson(matrix.infer_string_ids)}}
       # When scheduled job persistence storage will be AWS
       # When not triggered via workflow_dispatch always assume local tests to run only
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
       pytest_xdist_mode: "-n logical --dist worksteal"
       pytest_args: ${{inputs.pytest_args || ''}}
       version_cache_full_test: ${{github.event_name == 'schedule' || inputs.version_cache_full_test || false}}
+      # The version cache reload interval is OS independent, so the cp311 NoCache variant runs on Linux only
+      version_cache_test: false
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
 
   persistent_storage_verify_linux:
@@ -449,6 +473,13 @@ jobs:
         python3: ${{ fromJson( !inputs.run_full_matrix_of_persistent_tests && (needs.storage_type.outputs.storage != 'no') && '[11]' || '[9, 10, 11, 12, 13, 14]' ) }}
         include:
           - python_deps_ids: [""]
+            infer_string_ids: [""]
+            matrix_override: ${{fromJson(needs.common_config.outputs.macos_matrix)}}
+            pytest_xdist_mode: "-n logical --dist worksteal"
+          # See the Windows matrix: -inferstr runs on Linux only
+          - python3: 11
+            python_deps_ids: [""]
+            infer_string_ids: [""]
             matrix_override: ${{fromJson(needs.common_config.outputs.macos_matrix)}}
             pytest_xdist_mode: "-n logical --dist worksteal"
     name: 3.${{matrix.python3}} macOS
@@ -462,10 +493,13 @@ jobs:
       cmake_preset_type: ${{needs.common_config.outputs.cmake_preset_type_resolved}}
       matrix: ${{toJson(matrix.matrix_override)}}
       python_deps_ids: ${{toJson(matrix.python_deps_ids)}}
+      infer_string_ids: ${{toJson(matrix.infer_string_ids)}}
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
       pytest_xdist_mode: ${{matrix.pytest_xdist_mode}}
       pytest_args: ${{inputs.pytest_args}}
       DEBUG_LOGGING_ENABLED: ${{ needs.storage_type.outputs.DEBUG_LOGGING_ENABLED }}
+      # The version cache reload interval is OS independent, so the cp311 NoCache variant runs on Linux only
+      version_cache_test: false
 
   persistent_storage_verify_macos:
     needs: [common_config, build-python-wheels-macos, storage_type]
@@ -502,10 +536,11 @@ jobs:
       persistent_storage: ${{ needs.storage_type.outputs.storage }}
 
   publish_pytest_data:
-    needs: [build-python-wheels-linux, build-python-wheels-windows, build-python-wheels-macos]
+    needs: [detect_changes, build-python-wheels-linux, build-python-wheels-windows, build-python-wheels-macos]
     if: |
       always() &&
-      !cancelled()
+      !cancelled() &&
+      needs.detect_changes.outputs.docs_only != 'true'
     uses: ./.github/workflows/publish_pytest_data.yml
     secrets: inherit
     permissions: {contents: write}
@@ -520,6 +555,22 @@ jobs:
     steps:
       - run: echo Dummy job to simplify PR merge checks configuration
       # FUTURE: add some test stats/reporting
+
+  # Wall time is the longest chain of jobs, not the sum of the work, so this reports which chain it was. It runs
+  # even when the build failed, since a run that fails slowly is worth seeing too.
+  critical_path:
+    needs: [cpp-test-linux, cpp-test-windows, cpp-test-macos, build-python-wheels-linux, build-python-wheels-windows, build-python-wheels-macos]
+    if: always() && !cancelled()
+    runs-on: ubuntu-22.04
+    permissions: {actions: read}
+    steps:
+      # checkout v3 has no sparse-checkout inputs, and the repo is small enough that a full checkout is cheap
+      - uses: actions/checkout@v3.3.0
+      - name: Report what set the wall-clock time
+        env:
+          GH_TOKEN: ${{github.token}}
+        run: python3 build_tooling/ci_critical_path.py >> $GITHUB_STEP_SUMMARY
+        continue-on-error: true
 
   publish:
     needs: [common_config, can_merge]

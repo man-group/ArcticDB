@@ -9,16 +9,21 @@ As of the Change Date specified in that file, in accordance with the Business So
 import pytz
 from arcticdb_ext.exceptions import ErrorCode, ErrorCategory
 
-from arcticdb.version_store import VersionedItem as PythonVersionedItem
 from arcticdb_ext.storage import KeyType
 from arcticdb_ext.version_store import VersionRequestType
 
+from arcticdb.dependencies import pyarrow as pa
+
 from arcticdb.options import LibraryOptions
-from arcticdb import QueryBuilder, DataError
+from arcticdb import QueryBuilder, VersionedItem, DataError
+from arcticdb.exceptions import (
+    ArcticDuplicateSymbolsInBatchException,
+    ArcticUnsupportedDataTypeException,
+    ArcticInvalidApiUsageException,
+)
 from arcticdb_ext.version_store import AtomKey, RefKey
 from arcticdb.toolbox.library_tool import LibraryTool
 
-import time
 import pytest
 import pandas as pd
 from datetime import datetime, date, timedelta
@@ -36,12 +41,10 @@ import random
 from arcticdb.version_store.library import (
     WritePayload,
     WriteMetadataPayload,
-    ArcticDuplicateSymbolsInBatchException,
-    ArcticUnsupportedDataTypeException,
     ReadRequest,
     ReadInfoRequest,
-    ArcticInvalidApiUsageException,
     DeleteRequest,
+    UpdatePayload,
 )
 from tests.conftest import Marks
 from tests.util.marking import marks
@@ -312,33 +315,28 @@ def test_write_object_in_batch_without_pickle_mode_many_symbols(arctic_library):
     assert "(and more)... 10 data in total have bad types." in message
 
 
-@pytest.mark.storage
-def test_write_batch_duplicate_symbols(arctic_library):
-    """Should throw and not write if duplicate symbols are provided."""
-    lib = arctic_library
-    with pytest.raises(ArcticDuplicateSymbolsInBatchException):
-        lib.write_batch(
-            [
-                WritePayload("symbol_1", pd.DataFrame()),
-                WritePayload("symbol_1", pd.DataFrame(), metadata="great_metadata"),
-            ]
-        )
-
-    assert not lib.list_symbols()
-
-
-@pytest.mark.storage
-def test_write_pickle_batch_duplicate_symbols(arctic_library):
-    """Should throw and not write if duplicate symbols are provided."""
-    lib = arctic_library
-    with pytest.raises(ArcticDuplicateSymbolsInBatchException):
-        lib.write_pickle_batch(
-            [
-                WritePayload("symbol_1", pd.DataFrame()),
-                WritePayload("symbol_1", pd.DataFrame(), metadata="great_metadata"),
-            ]
-        )
-
+# Equivalent V1 API test in test_basic_version_store.py
+@pytest.mark.parametrize(
+    "method",
+    ["write_batch", "write_pickle_batch", "append_batch", "update_batch", "write_metadata_batch", "compact_data_batch"],
+)
+def test_duplicate_symbols_in_modification_methods(in_memory_library, method):
+    lib = in_memory_library
+    syms = ["sym1", "sym2", "sym1", "sym2", "sym3"]
+    if method == "update_batch":
+        payloads = [UpdatePayload(sym, pd.DataFrame({"col": [0]}, index=[pd.Timestamp(0)])) for sym in syms]
+    elif method == "write_metadata_batch":
+        payloads = [WriteMetadataPayload(sym, "metadata") for sym in syms]
+    elif method == "compact_data_batch":
+        payloads = syms
+    else:  # write_batch/write_pickle_batch/append_batch
+        payloads = [WritePayload(sym, pd.DataFrame({"col": [0]})) for sym in syms]
+    with pytest.raises(ArcticDuplicateSymbolsInBatchException) as e:
+        getattr(lib, method)(payloads)
+    msg = str(e.value)
+    assert "sym1" in msg
+    assert "sym2" in msg
+    assert "sym3" not in msg
     assert not lib.list_symbols()
 
 
@@ -400,7 +398,7 @@ def test_write_batch(library_factory):
         list_dataframes[sym] = df
 
     write_batch_result = lib.write_batch(write_requests)
-    assert all(type(w) == PythonVersionedItem for w in write_batch_result)
+    assert all(type(w) == VersionedItem for w in write_batch_result)
 
     read_batch_result = lib.read_batch(read_requests)
     for sym in range(num_symbols):
@@ -433,7 +431,7 @@ def test_write_batch_dedup(library_factory):
             read_requests.append("symbol_" + str(sym))
             list_dataframes[sym] = df
         write_batch_result = lib.write_batch(write_requests)
-        assert all(type(w) == PythonVersionedItem for w in write_batch_result)
+        assert all(type(w) == VersionedItem for w in write_batch_result)
 
     read_batch_result = lib.read_batch(read_requests)
     for sym in range(num_symbols):
@@ -661,7 +659,7 @@ def test_append_batch(library_factory, compact_data):
 
     # When a symbol doesn't exist, we expect it to be created. In effect, append_batch functions as write_batch
     batch = lib.append_batch(list_append_requests, compact_data=compact_data)
-    assert all(type(w) == PythonVersionedItem for w in batch)
+    assert all(type(w) == VersionedItem for w in batch)
 
     # Then
     for sym in range(num_symbols):
@@ -680,7 +678,7 @@ def test_append_batch(library_factory, compact_data):
 
     # When the symbol already exists, we expect the current dataframe to be appended to the previous dataframe
     batch = lib.append_batch(list_append_requests, compact_data=compact_data)
-    assert all(type(w) == PythonVersionedItem for w in batch)
+    assert all(type(w) == VersionedItem for w in batch)
 
     # Then
     for sym in range(num_symbols):
@@ -752,7 +750,11 @@ def test_append_batch_empty_dataframe_increases_version(lmdb_library, compact_da
     assert len(lib_tool.find_keys(KeyType.SYMBOL_LIST)) == 2
 
     append_result = lib.append_batch(
-        [WritePayload("sym1", pd.DataFrame({"a": [5, 6, 7]})), WritePayload("sym2", pd.DataFrame({"b": []}))],
+        [
+            WritePayload("sym1", pd.DataFrame({"a": [5, 6, 7]})),
+            # An empty column's dtype counts as much as any other's, and a bare [] is a float one.
+            WritePayload("sym2", pd.DataFrame({"b": np.array([], dtype=np.int64)})),
+        ],
         compact_data=compact_data,
     )
     assert append_result[0].version == 1
@@ -895,7 +897,7 @@ def test_read_batch_as_of(arctic_library):
     # Then
     assert batch[0].data.empty
     assert not batch[1].data.empty
-    assert type(batch[1]) == PythonVersionedItem
+    assert type(batch[1]) == VersionedItem
 
 
 @pytest.mark.storage
@@ -1080,7 +1082,9 @@ def test_read_batch_missing_keys(arctic_library):
     lib_tool.remove(s2_data_key)
     lib_tool.remove(s3_key_to_delete)
     # When
-    batch = lib.read_batch(["s1", "s2", ReadRequest("s3", as_of=0)])
+    # Disable version map cache so the read hits storage and sees the missing keys
+    with config_context("VersionMap.ReloadInterval", 0):
+        batch = lib.read_batch(["s1", "s2", ReadRequest("s3", as_of=0)])
     # Then
     assert isinstance(batch[0], DataError)
     assert batch[0].symbol == "s1"
@@ -1219,7 +1223,9 @@ def test_get_description_batch_missing_keys(arctic_library):
     lib_tool.remove(s2_key_to_delete)
 
     # When
-    batch = lib.get_description_batch(["s1", ReadInfoRequest("s2", as_of=0), "s3"])
+    # Disable version map cache so the read hits storage and sees the missing keys
+    with config_context("VersionMap.ReloadInterval", 0):
+        batch = lib.get_description_batch(["s1", ReadInfoRequest("s2", as_of=0), "s3"])
 
     # Then
     assert isinstance(batch[0], DataError)
@@ -1560,6 +1566,35 @@ def test_get_description_batch_empty_nat(arctic_library):
         assert np.isnat(results_list[sym].date_range[1])
 
 
+def test_get_description_batch_input_format(arrow_library):
+    lib = arrow_library
+    index = pd.date_range(start="1/1/2018", periods=3)
+    lib.write("batch_frame", pd.DataFrame({"column": [1, 2, 3]}, index=index))
+    lib.write("batch_series", pd.Series([1, 2, 3], name="column", index=index))
+    lib.write("batch_ndarray", np.arange(5))
+    lib.write("batch_recursive_normalized", {"a": np.arange(5)}, recursive_normalizers=True)
+    lib.write("batch_arrow_dataframe", pa.table({"column": pa.array([1, 2, 3], type=pa.int64())}))
+    lib.write("batch_arrow_series", pa.chunked_array([[1, 2, 3]], type=pa.int64()))
+    descs = lib.get_description_batch(
+        [
+            "batch_frame",
+            "batch_series",
+            "batch_ndarray",
+            "batch_recursive_normalized",
+            "batch_arrow_dataframe",
+            "batch_arrow_series",
+        ]
+    )
+    assert [desc.input_format for desc in descs] == [
+        "DATAFRAME",
+        "SERIES",
+        "NDARRAY",
+        "RECURSIVE_NORMALIZED",
+        "ARROW_DATAFRAME",
+        "ARROW_SERIES",
+    ]
+
+
 @pytest.mark.storage
 def test_read_batch_mixed_with_snapshots(arctic_library):
     num_symbols = 10
@@ -1575,11 +1610,8 @@ def test_read_batch_mixed_with_snapshots(arctic_library):
         return symbol_name, dataframe
 
     lib = arctic_library
-    version_write_times = []
 
     for version in range(num_versions):
-        version_write_times.append(pd.Timestamp.now())
-        time.sleep(1)
         for sym in range(num_symbols):
             symbol, df = dataframe_and_symbol(version, sym)
             lib.write(symbol, df)
@@ -1680,3 +1712,59 @@ def test_read_batch_mixed_with_snapshots(arctic_library):
     assert_frame_equal(vits[4].data, expected)
     expected = dataframe_for_offset(4, 6)
     assert_frame_equal(vits[5].data, expected)
+
+
+# V1 API equivalent tested in test_nonreg_specifc.py::test_prune_previous_general
+@pytest.mark.parametrize("prune_previous_versions", [True, False])
+def test_compact_data_batch_prune_previous(lmdb_library, prune_previous_versions):
+    lib = lmdb_library
+    syms = [f"test_compact_data_batch_prune_previous_{i}" for i in range(3)]
+    lib.write_batch([WritePayload(sym, pd.DataFrame({"col": [0]})) for sym in syms])
+    lib.append_batch([WritePayload(sym, pd.DataFrame({"col": [1]})) for sym in syms])
+    lib_tool = lib._nvs.library_tool()
+    # 2 per symbol
+    assert len(lib_tool.find_keys(KeyType.TABLE_INDEX)) == 6
+    lib.compact_data_batch(syms, prune_previous_versions=prune_previous_versions)
+    assert len(lib_tool.find_keys(KeyType.TABLE_INDEX)) == (3 if prune_previous_versions else 9)
+
+
+# These compact_data_batch tests have equivalents in test_compact_data.py for the V1 API. This tests the V1 vs V2 API
+# differences, namely DataError objects returned when one symbol fails, rather than the whole method raising
+def test_compact_data_batch_one_symbol_doesnt_exist(lmdb_library):
+    lib = lmdb_library
+    num_symbols = 3
+    syms = [f"test_compact_data_batch_one_symbol_doesnt_exist_{i}" for i in range(num_symbols)]
+    lib.write_batch([WritePayload(sym, pd.DataFrame({"col": [0]})) for sym in syms[:2]])
+    lib.append_batch([WritePayload(sym, pd.DataFrame({"col": [1]})) for sym in syms[:2]])
+    res = lib.compact_data_batch(syms)
+    for idx in range(2):
+        assert isinstance(res[idx], VersionedItem)
+        assert_frame_equal(lib.read(syms[idx]).data, pd.DataFrame({"col": [0, 1]}))
+        assert len(lib._nvs.read_index(syms[idx])) == 1
+    assert isinstance(res[2], DataError)
+    assert res[2].symbol == "test_compact_data_batch_one_symbol_doesnt_exist_2"
+    assert res[2].version_request_type is None
+    assert res[2].version_request_data is None
+    assert res[2].error_code == ErrorCode.E_NO_SUCH_VERSION
+    assert res[2].error_category == ErrorCategory.MISSING_DATA
+
+
+def test_compact_data_batch_one_symbol_recursively_normalized(lmdb_library):
+    lib = lmdb_library
+    num_symbols = 3
+    syms = [f"test_compact_data_batch_one_symbol_recursively_normalized_{i}" for i in range(num_symbols)]
+    lib.write_batch([WritePayload(sym, pd.DataFrame({"col": [0]})) for sym in syms[:2]])
+    lib.append_batch([WritePayload(sym, pd.DataFrame({"col": [1]})) for sym in syms[:2]])
+    data = {"a": pd.DataFrame({"col": [42]})}
+    lib.write(syms[2], data, recursive_normalizers=True)
+    res = lib.compact_data_batch(syms)
+    for idx in range(2):
+        assert isinstance(res[idx], VersionedItem)
+        assert_frame_equal(lib.read(syms[idx]).data, pd.DataFrame({"col": [0, 1]}))
+        assert len(lib._nvs.read_index(syms[idx])) == 1
+    assert isinstance(res[2], DataError)
+    assert res[2].symbol == "test_compact_data_batch_one_symbol_recursively_normalized_2"
+    assert res[2].version_request_type is None
+    assert res[2].version_request_data is None
+    assert res[2].error_code == ErrorCode.E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA
+    assert res[2].error_category == ErrorCategory.SCHEMA

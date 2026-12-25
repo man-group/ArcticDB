@@ -45,6 +45,17 @@ find_package(azure-identity-cpp CONFIG REQUIRED)
 find_package(azure-storage-blobs-cpp CONFIG REQUIRED)
 find_package(PCRE2 REQUIRED COMPONENTS 8BIT 32BIT)
 
+if(ARCTICDB_MIMALLOC_ENABLED)
+    if(NOT ARCTICDB_USING_CONDA)
+        find_package(mimalloc CONFIG REQUIRED)
+    endif()
+    set(ARCTICDB_MIMALLOC_TARGET $<IF:$<TARGET_EXISTS:mimalloc-static>,mimalloc-static,mimalloc>)
+endif()
+
+if(${ARCTICDB_ENABLE_PERFORMANCE_SAMPLING})
+    find_package(unofficial-perfetto CONFIG REQUIRED)
+endif()
+
 if(${BUILD_WITH_REMOTERY})
     add_compile_definitions(USE_REMOTERY)
 endif()
@@ -165,6 +176,21 @@ ENDIF()
 
 set(CMAKE_INSTALL_RPATH "\\$ORIGIN/lib")
 
+# conda-forge's compiler activation puts -Wl,-rpath,$PREFIX/lib in LDFLAGS; building in-tree does not go
+# through it, so arcticdb_ext and the test binaries would resolve libstdc++, libssl and libcrypto through the
+# system paths rather than the environment they were compiled against. Skipped under conda-build, which has the
+# activation and where CONDA_PREFIX is the build-tools prefix - relocation only rewrites RPATHs inside $PREFIX,
+# so that path would ship as a dangling absolute RPATH.
+if(ARCTICDB_USING_CONDA AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DEFINED ENV{CONDA_BUILD})
+    if(NOT DEFINED ENV{CONDA_PREFIX})
+        message(FATAL_ERROR "ARCTICDB_USING_CONDA is set but no conda environment is active. Activate the "
+                "environment before configuring, or the built objects will load the host's libstdc++ and "
+                "OpenSSL and fail at import with missing GLIBCXX/OPENSSL symbol versions.")
+    endif()
+    list(APPEND CMAKE_BUILD_RPATH "$ENV{CONDA_PREFIX}/lib")
+    list(APPEND CMAKE_INSTALL_RPATH "$ENV{CONDA_PREFIX}/lib")
+endif()
+
 if (NOT MSVC)
     if(NOT ${ARCTICDB_USING_CONDA})
         # Compilers on conda-forge are relatively strict.
@@ -199,7 +225,7 @@ set(arcticdb_srcs
         # header files
         arrow/arrow_handlers.hpp
         arrow/arrow_c_interface.hpp
-        arrow/arrow_output_options.hpp
+        arrow/arrow_schema_utils.hpp
         arrow/arrow_utils.hpp
         async/async_store.hpp
         async/batch_read_args.hpp
@@ -241,9 +267,11 @@ set(arcticdb_srcs
         entity/index_range.hpp
         entity/key.hpp
         entity/metrics.hpp
+        entity/arrow_pandas_norm.hpp
         entity/data_error.hpp
         entity/descriptors.hpp
         entity/native_tensor.hpp
+        entity/normalization_utils.hpp
         entity/output_format.hpp
         entity/performance_tracing.hpp
         entity/protobuf_mappings.hpp
@@ -264,9 +292,10 @@ set(arcticdb_srcs
         entity/field_collection_proto.hpp
         entity/python_bindings_common.hpp
         log/log.hpp
+        log/console_sink.hpp
         log/trace.hpp
         pipeline/column_mapping.hpp
-        pipeline/column_name_resolution.hpp
+        pipeline/column_stats_types.hpp
         pipeline/column_stats.hpp
         pipeline/column_stats_filter.hpp
         pipeline/column_stats_dispatch.hpp
@@ -278,18 +307,19 @@ set(arcticdb_srcs
         pipeline/index_writer.hpp
         pipeline/input_frame.hpp
         pipeline/pandas_output_frame.hpp
+        pipeline/output_config.hpp
         pipeline/pipeline_common.hpp
         pipeline/pipeline_utils.hpp
         pipeline/query.hpp
         pipeline/read_options.hpp
         pipeline/read_pipeline.hpp
         pipeline/slicing.hpp
+        pipeline/streaming_read_generator.hpp
         pipeline/string_pool_utils.hpp
         pipeline/value.hpp
         pipeline/value_set.hpp
         pipeline/write_frame.hpp
         pipeline/write_options.hpp
-        python/normalization_utils.hpp
         python/numpy_buffer_holder.hpp
         python/python_strings.hpp
         python/python_handler_data.hpp
@@ -297,6 +327,7 @@ set(arcticdb_srcs
         python/python_utils.hpp
         python/python_handlers.hpp
         python/python_handlers_common.hpp
+        python/tensor_to_py_array.hpp
         pipeline/string_reducers.hpp
         processing/aggregation_utils.hpp
         processing/component_manager.hpp
@@ -310,6 +341,10 @@ set(arcticdb_srcs
         processing/bucketizer.hpp
         processing/clause.hpp
         processing/clause_utils.hpp
+        processing/clause_merge_update.hpp
+        processing/clause_resample.hpp
+        processing/named_aggregator.hpp
+        processing/schema_combine.hpp
         processing/expression_context.hpp
         processing/expression_node.hpp
         processing/query_planner.hpp
@@ -335,6 +370,7 @@ set(arcticdb_srcs
         storage/lmdb/lmdb_client_interface.hpp
         storage/mock/lmdb_mock_client.hpp
         storage/lmdb/lmdb_client_impl.hpp
+        storage/lmdb/lmdb_error_handling.hpp
         storage/lmdb/lmdb_storage.hpp
         storage/memory/memory_storage.hpp
         storage/memory/memory_storage.cpp
@@ -347,11 +383,15 @@ set(arcticdb_srcs
         storage/file/file_store.hpp
         storage/file/mapped_file_storage.hpp
         storage/file/file_store.hpp
+        storage/file_backed/file_backed_storage.hpp
+        storage/file_backed/posix_interface.hpp
+        storage/file_backed/real_posix.hpp
         storage/single_file_storage.hpp
         storage/s3/nfs_backed_storage.hpp
         storage/s3/s3_client_interface.hpp
         storage/s3/s3_storage_tool.hpp
         storage/s3/s3_settings.hpp
+        storage/s3/s3_retry_strategy.hpp
         storage/mock/s3_mock_client.hpp
         storage/python_bindings_common.hpp
         storage/storage_factory.hpp
@@ -397,6 +437,7 @@ set(arcticdb_srcs
         util/cursor.hpp
         util/decimal.hpp
         util/encoding_conversion.hpp
+        util/exception_utils.hpp
         util/exponential_backoff.hpp
         util/flatten_utils.hpp
         util/format_bytes.hpp
@@ -405,6 +446,7 @@ set(arcticdb_srcs
         util/spinlock.hpp
         util/key_utils.hpp
         util/lock_table.hpp
+        util/lossless_cast.hpp
         util/lru_cache.hpp
         util/magic_num.hpp
         util/movable_priority_queue.hpp
@@ -415,16 +457,19 @@ set(arcticdb_srcs
         util/offset_string.hpp
         util/optional_defaults.hpp
         util/pb_util.hpp
+        util/perfetto_utils.hpp
         util/preconditions.hpp
         util/preprocess.hpp
         util/ranges_from_future.hpp
         util/regex_filter.hpp
+        util/segment_residency_tracker.hpp
         util/simple_string_hash.hpp
         util/slab_allocator.hpp
         util/sparse_utils.hpp
         util/storage_lock.hpp
         util/reliable_storage_lock.hpp
         util/reliable_storage_lock-inl.hpp
+        util/string_stat_encoding.hpp
         util/string_utils.hpp
         util/thread_cached_int.hpp
         util/timeouts.hpp
@@ -433,6 +478,7 @@ set(arcticdb_srcs
         util/lazy.hpp
         util/type_traits.hpp
         util/variant.hpp
+        version/admission_handler.hpp
         version/de_dup_map.hpp
         version/op_log.hpp
         version/merge_options.hpp
@@ -454,6 +500,7 @@ set(arcticdb_srcs
         # CPP files
         arrow/arrow_handlers.cpp
         arrow/arrow_c_interface.cpp
+        arrow/arrow_schema_utils.cpp
         arrow/arrow_utils.cpp
         async/async_store.cpp
         async/bit_rate_stats.cpp
@@ -484,10 +531,11 @@ set(arcticdb_srcs
         entity/compact_data_info.cpp
         entity/data_error.cpp
         entity/field_collection.cpp
+        entity/arrow_pandas_norm.cpp
         entity/field_collection_proto.cpp
         entity/key.cpp
-        entity/merge_descriptors.cpp
         entity/metrics.cpp
+        entity/normalization_utils.cpp
         entity/performance_tracing.cpp
         entity/protobuf_mappings.cpp
         entity/python_bindings_common.cpp
@@ -496,7 +544,6 @@ set(arcticdb_srcs
         entity/types_proto.cpp
         log/log.cpp
         pipeline/column_mapping.cpp
-        pipeline/column_name_resolution.cpp
         pipeline/column_stats.cpp
         pipeline/column_stats_filter.cpp
         pipeline/column_stats_dispatch.cpp
@@ -506,17 +553,18 @@ set(arcticdb_srcs
         pipeline/index_utils.cpp
         pipeline/input_frame.cpp
         pipeline/pipeline_context.cpp
+        pipeline/pipeline_utils.cpp
         pipeline/query.cpp
         pipeline/read_frame.cpp
         pipeline/read_pipeline.cpp
         pipeline/read_query.hpp
         pipeline/read_query.cpp
         pipeline/slicing.cpp
+        pipeline/streaming_read_generator.cpp
         pipeline/string_pool_utils.cpp
         pipeline/value_set.cpp
         pipeline/write_frame.cpp
         python/python_bindings_common.cpp
-        python/normalization_utils.cpp
         python/python_strings.cpp
         python/python_utils.cpp
         python/numpy_buffer_holder.cpp
@@ -525,8 +573,10 @@ set(arcticdb_srcs
         processing/clause.cpp
         processing/clause_compact_data.cpp
         processing/clause_merge_update.cpp
+        processing/clause_rename_columns.cpp
         processing/clause_resample.cpp
         processing/clause_utils.cpp
+        processing/schema_combine.cpp
         processing/component_manager.cpp
         processing/expression_node.cpp
         processing/operation_dispatch.cpp
@@ -556,8 +606,12 @@ set(arcticdb_srcs
         storage/mock/azure_mock_client.cpp
         storage/mock/lmdb_mock_client.cpp
         storage/lmdb/lmdb_client_impl.cpp
+        storage/lmdb/lmdb_error_handling.cpp
         storage/lmdb/lmdb_storage.cpp
         storage/file/mapped_file_storage.cpp
+        storage/file_backed/file_backed_storage.cpp
+        storage/file_backed/posix_interface.cpp
+        storage/file_backed/real_posix.cpp
         storage/mongo/mongo_client.cpp
         storage/mongo/mongo_instance.cpp
         storage/mock/mongo_mock_client.cpp
@@ -565,6 +619,7 @@ set(arcticdb_srcs
         storage/s3/nfs_backed_storage.cpp
         storage/s3/ec2_utils.cpp
         storage/s3/s3_api.cpp
+        storage/s3/s3_retry_strategy.cpp
         storage/s3/s3_client_impl.cpp
         storage/mock/s3_mock_client.cpp
         storage/s3/s3_storage.cpp
@@ -593,11 +648,14 @@ set(arcticdb_srcs
         util/memory_mapped_file.hpp
         util/name_validation.cpp
         util/offset_string.cpp
+        util/perfetto_utils.cpp
         util/sparse_utils.cpp
+        util/string_stat_encoding.cpp
         util/string_utils.cpp
         util/trace.cpp
         util/type_handler.cpp
         util/format_date.cpp
+        version/admission_handler.cpp
         version/key_block.hpp
         version/key_block.cpp
         version/local_versioned_engine.cpp
@@ -615,6 +673,9 @@ set(arcticdb_srcs
         version/python_bindings_common.cpp
         storage/s3/ec2_utils.cpp
 )
+if (WIN32)
+    list(APPEND arcticdb_srcs log/console_sink.cpp)
+endif()
 strip_fd_from_compile_object()
 set_pdb_name_per_translation_unit(${arcticdb_srcs})
 
@@ -784,10 +845,19 @@ set (arcticdb_core_libraries
         PCRE2::32BIT
 )
 
+if(${ARCTICDB_ENABLE_PERFORMANCE_SAMPLING})
+    message(STATUS "ArcticDB performance sampling enabled. Linking against perfetto.")
+    list(APPEND arcticdb_core_libraries unofficial::perfetto::perfetto)
+endif()
+
 if(${ARCTICDB_COUNT_ALLOCATIONS})
     list(APPEND arcticdb_core_libraries
             cpptrace::cpptrace
     )
+endif()
+
+if(ARCTICDB_MIMALLOC_ENABLED)
+    list(APPEND arcticdb_core_libraries ${ARCTICDB_MIMALLOC_TARGET})
 endif()
 
 if(${ARCTICDB_PYTHON_EXPLICIT_LINK})
@@ -875,7 +945,7 @@ target_include_directories(arcticdb_core_object
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../proto/arcticc/pb2/proto/>
         # For IDE resolution
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
         ${arcticdb_core_includes}
         )
 
@@ -925,6 +995,30 @@ target_link_libraries(arcticdb_core PRIVATE
         )
 
 target_compile_definitions(arcticdb_core PUBLIC PCRE2_CODE_UNIT_WIDTH=0 ENTT_ID_TYPE=std::uint64_t)
+
+if(ARCTICDB_MIMALLOC_ENABLED)
+    if("${ARCTICDB_PYBIND11_INTERNALS_KIND}" STREQUAL "")
+        message(FATAL_ERROR
+            "ARCTICDB_PYBIND11_INTERNALS_KIND must be non-empty when mimalloc is enabled "
+            "(to build without mimalloc, pass -DARCTICDB_USE_MIMALLOC=OFF)."
+        )
+    endif()
+    # pybind11 shares its internals with every module that has the same internals ID, and those modules
+    # free each other's allocations, so arcticdb_ext gets an ID of its own. Propagated via
+    # arcticdb_core_static and arcticdb_core so every pybind11 TU in the module shares the same ID.
+    target_compile_definitions(
+        arcticdb_core_object
+        PRIVATE "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+    target_compile_definitions(
+        arcticdb_core_static
+        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+    target_compile_definitions(
+        arcticdb_core
+        PUBLIC "PYBIND11_INTERNALS_KIND=\"${ARCTICDB_PYBIND11_INTERNALS_KIND}\""
+    )
+endif()
 
 GENERATE_EXPORT_HEADER(arcticdb_core)
 
@@ -979,6 +1073,15 @@ if (NOT WIN32)
     endif()
 endif ()
 
+if(ARCTICDB_MIMALLOC_NEW_DELETE)
+    set_pdb_name_per_translation_unit(util/mimalloc_override.cpp)
+    # OBJECT library linked only into final targets (arcticdb_ext, test_unit_arcticdb), not arcticdb_core_static:
+    # MSVC skips unused static-lib archive members so global operator new/delete overrides can be dropped, and
+    # static-lib consumers shouldn't inherit global allocator overrides.
+    add_library(arcticdb_mimalloc_override OBJECT util/mimalloc_override.cpp)
+    target_link_libraries(arcticdb_mimalloc_override PRIVATE ${ARCTICDB_MIMALLOC_TARGET})
+endif()
+
 ## arcticdb_ext python module
 # This configures: linking to Python::Module + pybind, output pre-/suf-fix, -fvisibility=hidden, strip release build
 set(arcticdb_pybind_module_src
@@ -988,6 +1091,9 @@ set(arcticdb_pybind_module_src
 set(arcticdb_pybind_module_headers python/arctic_version.hpp)
 pybind11_add_module(arcticdb_ext MODULE ${arcticdb_pybind_module_src} ${arcticdb_pybind_module_headers})
 set_pdb_name_per_translation_unit(${arcticdb_pybind_module_src})
+if(ARCTICDB_MIMALLOC_NEW_DELETE)
+    target_sources(arcticdb_ext PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
+endif()
 
 if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
@@ -995,10 +1101,10 @@ if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
         # symbol so statically-linked deps (AWS SDK, folly, ...) are localized and
         # cannot be coalesced/preempted by another extension's copy — e.g. pyarrow's
         # bundled AWS SDK in libarrow, which otherwise causes an aws_fatal_assert
-        # abort when libarrow is loaded first. 
+        # abort when libarrow is loaded first.
         set(_arcticdb_exported_symbols "${CMAKE_CURRENT_BINARY_DIR}/exported_symbols.txt")
         file(WRITE "${_arcticdb_exported_symbols}" "_PyInit_arcticdb_ext\n")
-        
+
         # -dead_strip == --gc-sections.
         target_link_options(arcticdb_ext PRIVATE
             -Wl,-dead_strip
@@ -1056,7 +1162,19 @@ if(${TEST})
     unset(Python_USE_STATIC_LIBS)
     find_package(Python 3 COMPONENTS Interpreter Development REQUIRED)
     find_package(Arrow REQUIRED)
-    find_package(rapidcheck REQUIRED)
+    if(WIN32 AND ARCTICDB_USING_CONDA)
+        # conda-forge's rapidcheck is a DLL on Windows. Its headers use static data members defined in the library,
+        # which cannot be imported from a DLL without dllimport annotations, so it is built statically from the submodule.
+        block()
+            set(BUILD_SHARED_LIBS OFF)
+            set(RC_ENABLE_GTEST ON CACHE BOOL "" FORCE)
+            # /Zi would write every object's debug info to one .pdb, which breaks parallel and sccache builds
+            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/rapidcheck ${CMAKE_BINARY_DIR}/third_party/rapidcheck EXCLUDE_FROM_ALL)
+        endblock()
+    else()
+        find_package(rapidcheck REQUIRED)
+    endif()
     find_package(benchmark REQUIRED)
 
     python_utils_dump_vars_if_enabled("Python for test compilation")
@@ -1066,6 +1184,7 @@ if(${TEST})
             arrow/test/arrow_test_utils.cpp
             arrow/test/test_arrow_read.cpp
             arrow/test/test_arrow_write.cpp
+            arrow/test/test_arrow_schema_utils.cpp
             async/test/test_async.cpp
             codec/test/test_codec.cpp
             codec/test/test_encode_field_collection.cpp
@@ -1080,24 +1199,29 @@ if(${TEST})
             column_store/test/test_memory_segment.cpp
             column_store/test/test_statistics.cpp
             entity/test/test_atom_key.cpp
+            entity/test/test_field_collection.cpp
             entity/test/test_key_serialization.cpp
             entity/test/test_metrics.cpp
             entity/test/test_ref_key.cpp
+            entity/test/test_stream_descriptor.cpp
             entity/test/test_variant_key.cpp
             entity/test/test_tensor.cpp
             log/test/test_log.cpp
             pipeline/test/test_container.hpp
             pipeline/test/test_pipeline.cpp
+            pipeline/test/test_index_segment_iterator.cpp
             pipeline/test/test_slicing.cpp
             pipeline/test/test_query.cpp
             pipeline/test/test_frame_allocation.cpp
             pipeline/test/test_rollback.cpp
             pipeline/test/test_value.cpp
+            pipeline/test/test_column_stats_build_segment.cpp
             pipeline/test/test_column_stats_data.cpp
             pipeline/test/test_column_stats_dispatch.cpp
             pipeline/test/test_column_stats_dispatch_range_vs_range.cpp
             pipeline/test/test_column_stats_isin.cpp
             pipeline/test/test_column_stats_query_metadata.cpp
+            pipeline/test/test_column_stats_string_columns.cpp
             util/test/test_regex.cpp
             processing/test/ast_test_helpers.hpp
             processing/test/test_arithmetic_type_promotion.cpp
@@ -1106,13 +1230,14 @@ if(${TEST})
             processing/test/test_component_manager.cpp
             processing/test/test_expression.cpp
             processing/test/test_filter_and_project_sparse.cpp
-            processing/test/test_join_schemas.cpp
+            processing/test/test_schema_combine.cpp
+            processing/test/test_min_max_aggregator_strings.cpp
             processing/test/test_type_promotion.cpp
             processing/test/test_operation_dispatch.cpp
-            processing/test/test_output_schema_aggregator_types.cpp
-            processing/test/test_output_schema_ast_validity.cpp
+            processing/test/test_modify_schema_aggregator_types.cpp
+            processing/test/test_modify_schema_ast_validity.cpp
             processing/test/test_query_planner.cpp
-            processing/test/test_output_schema_basic.cpp
+            processing/test/test_modify_schema_basic.cpp
             processing/test/test_parallel_processing.cpp
             processing/test/test_resample.cpp
             processing/test/test_set_membership.cpp
@@ -1120,19 +1245,26 @@ if(${TEST})
             processing/test/test_type_comparison.cpp
             processing/test/test_unsorted_aggregation.cpp
             processing/test/test_merge_update.cpp
-            storage/test/test_lmdb_cve.cpp
             processing/test/test_structure_by_time_slice.cpp
+            storage/test/faulty_posix.cpp
+            storage/test/test_lmdb_cve.cpp
+            storage/test/test_lmdb_flags.cpp
             storage/test/test_local_storages.cpp
             storage/test/test_memory_storage.cpp
             storage/test/test_s3_storage.cpp
+            storage/test/test_s3_api.cpp
+            storage/test/test_s3_retry_strategy.cpp
             storage/test/test_storage_factory.cpp
             storage/test/common.hpp
             storage/test/test_storage_exceptions.cpp
             storage/test/test_azure_storage.cpp
+            storage/test/test_azure_transport.cpp
+            storage/test/test_mongo_client.cpp
             storage/test/test_path_validation.cpp
             storage/test/common.hpp
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
+            storage/test/test_file_backed_storage.cpp
             stream/test/stream_test_common.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
@@ -1149,26 +1281,35 @@ if(${TEST})
             util/test/test_composite.cpp
             util/test/test_cursor.cpp
             util/test/test_decimal.cpp
+            util/test/test_error_code.cpp
             util/test/test_exponential_backoff.cpp
             util/test/test_folly.cpp
             util/test/test_format_date.cpp
+            util/test/test_gtest_custom_formatters.cpp
             util/test/test_hash.cpp
             util/test/test_id_transformation.cpp
             util/test/test_key_utils.cpp
+            util/test/test_lossless_cast.cpp
             util/test/test_ranges_from_future.cpp
             util/test/test_reliable_storage_lock.cpp
             util/test/test_slab_allocator.cpp
             util/test/test_storage_lock.cpp
             util/test/test_string_pool.cpp
+            util/test/test_string_stat_encoding.cpp
             util/test/test_string_utils.cpp
             util/test/test_tracing_allocator.cpp
+            util/test/test_utils.cpp
             util/test/gtest_custom_formatters.hpp
+            util/test/gtest_custom_formatters.cpp
             util/test/gtest_utils.hpp
             util/test/input_frame_utils.hpp
             util/test/segment_generation_utils.hpp
+            util/test/string_stat_test_utils.hpp
             util/test/segment_generation_utils.cpp
+            version/test/test_admission_handler.cpp
             version/test/test_append.cpp
             version/test/test_key_block.cpp
+            version/test/test_object_sizes.cpp
             version/test/test_sort_index.cpp
             version/test/test_sorting_info_state_machine.cpp
             version/test/test_sparse.cpp
@@ -1179,12 +1320,16 @@ if(${TEST})
             version/test/test_version_store.cpp
             version/test/version_map_model.hpp
             python/python_handlers.cpp
+            python/test/test_python_handler_data.cpp
     )
     set_pdb_name_per_translation_unit(${unit_test_srcs})
 
     set(EXECUTABLE_PERMS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE) # 755
 
     add_executable(test_unit_arcticdb ${unit_test_srcs})
+    if(ARCTICDB_MIMALLOC_NEW_DELETE)
+        target_sources(test_unit_arcticdb PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
+    endif()
 
     install(TARGETS test_unit_arcticdb RUNTIME
                 DESTINATION .
@@ -1212,12 +1357,16 @@ if(${TEST})
         # 2. Copy all required DLLs to the folder with the exe
         # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
         # The same approach is used for rapidcheck tests
-        add_custom_command(
-	        TARGET test_unit_arcticdb POST_BUILD
-	        COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
-	        COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
-	        COMMAND_EXPAND_LISTS
-        )
+        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+        # under Library/lib, where they are not
+        if(NOT ARCTICDB_USING_CONDA)
+            add_custom_command(
+                TARGET test_unit_arcticdb POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:test_unit_arcticdb>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:test_unit_arcticdb>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:test_unit_arcticdb> $<TARGET_FILE_DIR:test_unit_arcticdb>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
     else()
         set(COMMON_PUBLIC_TEST_LIBRARIES
                 arcticdb_core_static
@@ -1281,6 +1430,7 @@ if(${TEST})
             processing/test/benchmark_binary.cpp
             processing/test/benchmark_clause.cpp
             processing/test/benchmark_common.cpp
+            processing/test/benchmark_projection.cpp
             processing/test/benchmark_resample.cpp
             processing/test/benchmark_ternary.cpp
             util/test/benchmark_bitset.cpp
@@ -1359,12 +1509,16 @@ if(${TEST})
         # 2. Copy all required DLLs to the folder with the exe
         # Option 2 is used. Although it defeats the purpose of a DLL it works without extra configuration steps
         # The same approach is used for unit tests
-        add_custom_command(
-	        TARGET arcticdb_rapidcheck_tests POST_BUILD
-	        COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>"
-	        COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests> $<TARGET_FILE_DIR:arcticdb_rapidcheck_tests>
-	        COMMAND_EXPAND_LISTS
-        )
+        # An activated conda environment has its DLLs on PATH already, and its Boost package reports DLL paths
+        # under Library/lib, where they are not
+        if(NOT ARCTICDB_USING_CONDA)
+            add_custom_command(
+                TARGET arcticdb_rapidcheck_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E echo "Copy required DLLs: $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>"
+                COMMAND ${CMAKE_COMMAND} -E $<$<NOT:$<BOOL:$<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests>>>:true> copy_if_different $<TARGET_RUNTIME_DLLS:arcticdb_rapidcheck_tests> $<TARGET_FILE_DIR:arcticdb_rapidcheck_tests>
+                COMMAND_EXPAND_LISTS
+            )
+        endif()
         target_compile_options(arcticdb_rapidcheck_tests PRIVATE /FI "util/test/gtest.hpp")
     else()
         target_link_libraries(arcticdb_rapidcheck_tests

@@ -1,3 +1,5 @@
+import datetime
+
 import pandas as pd
 import numpy as np
 import pytest
@@ -23,6 +25,7 @@ from arcticdb.util.test import get_sample_dataframe, make_dynamic
 from arcticdb.util._versions import IS_PANDAS_ONE
 from arcticdb_ext.storage import KeyType
 from tests.util.mark import WINDOWS
+from tests.util.arrow import arrow_output_string_format_to_pa_type, create_1d_arrow_structure
 
 
 def test_basic(lmdb_version_store_arrow):
@@ -247,7 +250,6 @@ def test_datetime_col_with_nats_and_sparse(lmdb_version_store_arrow):
     # sparse data, we write the sentinel as a valid (non-null) timestamp value.
     # On read, the handler must detect both sparse gaps AND NaT sentinels as nulls.
     lib = lmdb_version_store_arrow
-    lib.set_output_format(OutputFormat.PYARROW)
     nat_sentinel = np.iinfo(np.int64).min
     timestamps = pa.array(
         [pd.Timestamp("2025-01-01").value, nat_sentinel, None, nat_sentinel, pd.Timestamp("2025-01-02").value, None],
@@ -279,12 +281,7 @@ def test_strings_in_multi_index(in_memory_version_store_arrow, any_arrow_string_
     }
     lib.write("arrow", df, dynamic_strings=True)
     table = lib.read("arrow", arrow_string_format_per_column=arrow_string_format_per_column).data
-    if any_arrow_string_format == ArrowOutputStringFormat.LARGE_STRING:
-        expected_type = pa.large_string()
-    elif any_arrow_string_format == ArrowOutputStringFormat.SMALL_STRING:
-        expected_type = pa.string()
-    else:
-        expected_type = pa.dictionary(pa.int32(), pa.large_string())
+    expected_type = arrow_output_string_format_to_pa_type(any_arrow_string_format)
     assert table.field("index1").type == expected_type
     assert table.field("index2").type == expected_type
     assert table.field("x").type == expected_type
@@ -1327,4 +1324,185 @@ def test_arrow_read_all_empty_strings(in_memory_version_store_arrow, any_arrow_s
 
     result = lib.read(sym, arrow_string_format_default=any_arrow_string_format).data
     expected = lib.read(sym, output_format=OutputFormat.PANDAS).data
+    assert_frame_equal_with_arrow(result, expected)
+
+
+# See test with the same name in test_arrow_api.py for V2 API equivalent
+def test_arrow_written_data_get_info_non_timeseries(in_memory_version_store_arrow):
+    lib = in_memory_version_store_arrow
+    sym = "test_arrow_written_data_get_info_non_timeseries"
+    table = pa.table({"col": pa.array(np.arange(10), type=pa.int64())})
+    lib.write(sym, table)
+    info = lib.get_info(sym)
+    assert info["col_names"]["columns"] == ["col"]
+    assert len(info["dtype"]) == 1
+    assert "INT64" in str(info["dtype"][0])
+    assert len(info["col_names"]["index"]) == 0
+    assert len(info["col_names"]["index_dtype"]) == 0
+    assert info["rows"] == 10
+    assert info["input_type"] == "arrow"
+    assert info["index_type"] == "NA"
+    assert info["type"] == "arrow_dataframe"
+    assert np.isnat(info["date_range"][0]) and np.isnat(info["date_range"][1])
+    assert info["sorted"] == "UNKNOWN"
+
+
+# See test with the same name in test_arrow_api.py for V2 API equivalent
+@pytest.mark.parametrize(
+    "table",
+    [
+        pytest.param(
+            pa.table(
+                {
+                    "ts": pa.Array.from_pandas(
+                        pd.date_range("2025-01-01", periods=20),
+                        type=pa.timestamp("ns"),
+                    ),
+                    "col": pa.array(np.arange(20), type=pa.uint8()),
+                }
+            ),
+            id="sorted",
+        ),
+        pytest.param(
+            pa.table(
+                {
+                    "ts": pa.Array.from_pandas(
+                        reversed(pd.date_range("2025-01-01", periods=20)),
+                        type=pa.timestamp("ns"),
+                    ),
+                    "col": pa.array(np.arange(20), type=pa.uint8()),
+                }
+            ),
+            id="unsorted",
+        ),
+    ],
+)
+@pytest.mark.parametrize("tz", [None, "UTC", "Europe/Brussels"])
+@pytest.mark.parametrize("has_index", [False, True])
+@pytest.mark.parametrize("validate_index", [False, True])
+def test_arrow_written_data_get_info_timeseries(in_memory_version_store_arrow, table, tz, has_index, validate_index):
+    lib = in_memory_version_store_arrow
+    sym = "test_arrow_written_data_get_info_timeseries"
+    if tz is not None:
+        table = table.set_column(0, "ts", table.column(0).cast(pa.timestamp("ns", tz=tz)))
+    sorted = (pc.sort_indices(table.column(0)).to_numpy() == np.arange(20, dtype=np.uint64)).all()
+    if has_index and validate_index and not sorted:
+        pytest.skip("Write will fail")
+    lib.write(sym, table, validate_index=validate_index, index_column=has_index)
+    info = lib.get_info(sym)
+    assert info["col_names"]["columns"] == (["col"] if has_index else ["ts", "col"])
+    assert len(info["dtype"]) == (1 if has_index else 2)
+    if not has_index:
+        assert "NANOSECONDS_UTC64" in str(info["dtype"][0])
+    assert "UINT8" in str(info["dtype"][-1])
+    assert info["col_names"]["index"] == (["ts"] if has_index else [])
+    assert len(info["col_names"]["index_dtype"]) == (1 if has_index else 0)
+    if has_index:
+        assert "NANOSECONDS_UTC64" in str(info["col_names"]["index_dtype"][0])
+    assert info["rows"] == 20
+    assert info["input_type"] == "arrow"
+    assert info["index_type"] == "NA"
+    assert info["type"] == "arrow_dataframe"
+    if has_index:
+        assert info["date_range"] == (table.to_pandas()["ts"][0], table.to_pandas()["ts"][19])
+    else:
+        assert np.isnat(info["date_range"][0]) and np.isnat(info["date_range"][1])
+    # With Arrow and validate_index enabled, it is impossible to write sorted-descending data
+    if has_index and validate_index and sorted:
+        assert info["sorted"] == "ASCENDING"
+    else:
+        assert info["sorted"] == "UNKNOWN"
+
+
+# See test with the same name in test_arrow_api.py for V2 API equivalent
+@pytest.mark.parametrize("timeseries", [False, True])
+@pytest.mark.parametrize("input_type", ["Array", "ChunkedArray", "UnnamedSeries", "NamedSeries"])
+def test_arrow_written_1d_data_get_info(in_memory_version_store_arrow, timeseries, input_type):
+    lib = in_memory_version_store_arrow
+    sym = "test_arrow_written_1d_data_get_info"
+    data = (
+        pa.Array.from_pandas(pd.date_range("2026-01-01", periods=10), type=pa.timestamp("ns"))
+        if timeseries
+        else pa.array(np.arange(10), pa.int64())
+    )
+    input = create_1d_arrow_structure(input_type, data)
+    lib.write(sym, input, validate_index=True, index_column=timeseries)
+    info = lib.get_info(sym)
+    assert info["col_names"]["columns"] == (
+        [] if timeseries else ["series_name" if input_type == "NamedSeries" else ""]
+    )
+    assert len(info["dtype"]) == (0 if timeseries else 1)
+    if not timeseries:
+        assert "INT64" in str(info["dtype"][0])
+    assert len(info["col_names"]["index"]) == (1 if timeseries else 0)
+    assert len(info["col_names"]["index_dtype"]) == (1 if timeseries else 0)
+    assert info["rows"] == 10
+    assert info["input_type"] == "arrow"
+    assert info["index_type"] == "NA"
+    assert info["type"] == "arrow_series"
+    if timeseries:
+        assert info["date_range"] == (data.to_pandas()[0], data.to_pandas()[9])
+    else:
+        assert np.isnat(info["date_range"][0]) and np.isnat(info["date_range"][1])
+    assert info["sorted"] == ("ASCENDING" if timeseries else "UNKNOWN")
+
+
+def test_binary_op_trailing_nulls_mixed_types(in_memory_version_store_arrow):
+    """Regression test. This used to crash due to the type mismatch between c0 and c1."""
+    lib = in_memory_version_store_arrow
+    sym = "sym_0"
+    table = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([1, 2], pa.uint8()),
+            "c1": pa.array([3, None], pa.uint16()),
+        }
+    )
+    lib.write(sym, table, index_column=True)
+
+    q = QueryBuilder()
+    q = q.apply("new_column", q["c0"] * (q["c0"] * q["c1"]))
+    result = lib.read(sym, query_builder=q).data
+    expected = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([1, 2], pa.uint8()),
+            "c1": pa.array([3, None], pa.uint16()),
+            "new_column": pa.array([3, None], pa.uint64()),
+        }
+    )
+    assert_frame_equal_with_arrow(result, expected)
+
+
+def test_binary_op_trailing_nulls_no_swapped_operands(in_memory_version_store_arrow):
+    """
+    Regression test. Nullable columns which only have trailing null values are interpreted as dense but
+    with shorter row count. In a querybuilder expression, a binary operation between a dense and
+    sparse column can then be computed as a binary operation over two dense columns with
+    mismatched lengths.
+    In an earlier version, the C++ implementation ended up computing (b OP a) instead of (a OP b)
+    by incident.
+    """
+    lib = in_memory_version_store_arrow
+    sym = "sym_0"
+    table = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([10.0, 20.0], pa.float64()),
+            "c1": pa.array([3, None], pa.uint16()),
+        }
+    )
+    lib.write(sym, table, index_column=True)
+
+    q = QueryBuilder()
+    q = q.apply("new_column", q["c0"] - (q["c0"] * q["c1"]))
+    result = lib.read(sym, query_builder=q).data
+    expected = pa.table(
+        {
+            "ts": pa.array([0, 10**9], pa.timestamp("ns")),
+            "c0": pa.array([10.0, 20.0], pa.float64()),
+            "c1": pa.array([3, None], pa.uint16()),
+            "new_column": pa.array([-20.0, None]),
+        }
+    )
     assert_frame_equal_with_arrow(result, expected)

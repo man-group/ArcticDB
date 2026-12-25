@@ -1,15 +1,18 @@
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import polars as pl
+from polars.testing import assert_series_equal as polars_assert_series_equal
 import pytest
 
 from arcticdb import LazyDataFrame, DataError, concat
 from arcticdb.exceptions import ArcticNativeException
 from arcticdb.options import OutputFormat, ArrowOutputStringFormat, LibraryOptions
-from arcticdb.util.test import assert_frame_equal_with_arrow, sample_dataframe
+from arcticdb.util.test import assert_frame_equal, assert_frame_equal_with_arrow, sample_dataframe
 
-from arcticdb.version_store.library import ArcticUnsupportedDataTypeException, WritePayload, UpdatePayload, ReadRequest
+from arcticdb.version_store.library import WritePayload, UpdatePayload, ReadRequest
+from tests.util.arrow import create_1d_arrow_structure
 
 all_output_format_args = [
     None,
@@ -56,6 +59,28 @@ def test_read_arctic(mem_storage, lib_name, arctic_output_format, library_output
     result = lib.read(sym, output_format=output_format_override).data
     assert isinstance(result, expected_output_type(arctic_output_format, library_output_format, output_format_override))
     assert_frame_equal_with_arrow(df, result)
+
+
+@pytest.mark.parametrize("library_option", ["output_format", "arrow_string_format_default"])
+def test_library_runtime_options_do_not_change_arctic_defaults(mem_storage, lib_name, library_option):
+    ac = mem_storage.create_arctic(output_format=OutputFormat.PYARROW)
+    overrides = {
+        "output_format": OutputFormat.PANDAS,
+        "arrow_string_format_default": ArrowOutputStringFormat.CATEGORICAL,
+    }
+    ac.create_library(f"{lib_name}_other", **{library_option: overrides[library_option]})
+    lib = ac.create_library(lib_name)
+    lib.write("sym", pd.DataFrame({"s": ["a", "b"]}))
+    assert lib.read("sym").data.schema.field("s").type == pa.large_string()
+
+
+def test_set_output_format_does_not_change_other_libraries(mem_storage, lib_name):
+    ac = mem_storage.create_arctic(output_format=OutputFormat.PANDAS)
+    lib = ac.create_library(lib_name)
+    other_lib = ac.create_library(f"{lib_name}_other")
+    other_lib._nvs.set_output_format(OutputFormat.PYARROW)
+    lib.write("sym", pd.DataFrame({"a": [1]}))
+    assert isinstance(lib.read("sym").data, pd.DataFrame)
 
 
 @pytest.mark.parametrize("arctic_output_format", no_str_output_format_args)
@@ -149,12 +174,9 @@ def test_read_batch_and_join(mem_storage, lib_name, arctic_output_format, output
     assert_frame_equal_with_arrow(expected_df, result)
 
 
-@pytest.mark.parametrize("allow_arrow_input", [None, False, True])
-def test_basic_modifications(lmdb_library, allow_arrow_input):
+def test_basic_modifications(lmdb_library):
     lib = lmdb_library
     sym = "test_basic_modifications"
-    if allow_arrow_input is not None:
-        lib._nvs._set_allow_arrow_input(allow_arrow_input)
     write_table = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=2), type=pa.timestamp("ns")),
@@ -173,33 +195,22 @@ def test_basic_modifications(lmdb_library, allow_arrow_input):
             "col": pa.array([5, 6], pa.int64()),
         }
     )
-    if allow_arrow_input:
-        lib.write(sym, write_table, index_column=True)
-        lib.append(sym, append_table, index_column=True)
-        lib.update(sym, update_table, index_column=True)
-        received = lib.read(sym, output_format=OutputFormat.PYARROW).data
-        expected = pa.table(
-            {
-                "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
-                "col": pa.array([1, 5, 6, 4], pa.int64()),
-            }
-        )
-        assert expected.equals(received)
-    else:
-        with pytest.raises(ArcticUnsupportedDataTypeException):
-            lib.write(sym, write_table, index_column=True)
-        with pytest.raises(Exception):
-            lib.append(sym, append_table, index_column=True)
-        with pytest.raises(Exception):
-            lib.update(sym, update_table, upsert=True, index_column=True)
+    lib.write(sym, write_table, index_column=True)
+    lib.append(sym, append_table, index_column=True)
+    lib.update(sym, update_table)
+    received = lib.read(sym).data
+    expected = pa.table(
+        {
+            "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
+            "col": pa.array([1, 5, 6, 4], pa.int64()),
+        }
+    )
+    assert expected.equals(received)
 
 
-@pytest.mark.parametrize("allow_arrow_input", [None, False, True])
-def test_batch_modifications(mem_library, allow_arrow_input):
+def test_batch_modifications(mem_library):
     lib = mem_library
     sym = "test_batch_modifications"
-    if allow_arrow_input is not None:
-        lib._nvs._set_allow_arrow_input(allow_arrow_input)
     write_table = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=2), type=pa.timestamp("ns")),
@@ -218,34 +229,33 @@ def test_batch_modifications(mem_library, allow_arrow_input):
             "col": pa.array([5, 6], pa.int64()),
         }
     )
-    if allow_arrow_input:
-        lib.write_batch([WritePayload(sym, write_table, index_column=True)])
-        lib.append_batch([WritePayload(sym, append_table, index_column=True)])
-        lib.update_batch([UpdatePayload(sym, update_table, index_column=True)])
-        received = lib.read(sym, output_format=OutputFormat.PYARROW).data
-        expected = pa.table(
-            {
-                "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
-                "col": pa.array([1, 5, 6, 4], pa.int64()),
-            }
-        )
-        assert expected.equals(received)
-    else:
-        with pytest.raises(ArcticUnsupportedDataTypeException):
-            lib.write_batch([WritePayload(sym, write_table, index_column=True)])
-        with pytest.raises(Exception):
-            lib.append_batch([WritePayload(sym, append_table, index_column=True)])
-        with pytest.raises(Exception):
-            lib.update_batch([WritePayload(sym, update_table, index_column=True)], upsert=True)
+    lib.write_batch([WritePayload(sym, write_table, index_column=True)])
+    lib.append_batch([WritePayload(sym, append_table, index_column=True)])
+    lib.update_batch([UpdatePayload(sym, update_table)])
+    received = lib.read(sym).data
+    expected = pa.table(
+        {
+            "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
+            "col": pa.array([1, 5, 6, 4], pa.int64()),
+        }
+    )
+    assert expected.equals(received)
+
+
+def test_update_has_no_index_column_kwarg(mem_library):
+    table = pa.table(
+        {"ts": pa.array([pd.Timestamp("2025-01-01")], pa.timestamp("ns")), "col": pa.array([1], pa.int64())}
+    )
+    with pytest.raises(TypeError):
+        mem_library.update("sym", table, upsert=True, index_column=True)
+    with pytest.raises(TypeError):
+        UpdatePayload("sym", table, index_column=True)
 
 
 @pytest.mark.parametrize("batch", [False, True])
-@pytest.mark.parametrize("allow_arrow_input", [None, False, True])
-def test_write_pickle(mem_library, batch, allow_arrow_input):
+def test_write_pickle(mem_library, batch):
     lib = mem_library
     sym = "test_write_pickle"
-    if allow_arrow_input is not None:
-        lib._nvs._set_allow_arrow_input(allow_arrow_input)
     table = pa.table(
         {
             "col": pa.array([1, 2], pa.int64()),
@@ -256,22 +266,14 @@ def test_write_pickle(mem_library, batch, allow_arrow_input):
         lib.write_pickle_batch([WritePayload(sym, table)])
     else:
         lib.write_pickle(sym, table)
-    if allow_arrow_input:
-        assert not lib._nvs.is_symbol_pickled(sym)
-        received = lib.read(sym, output_format=OutputFormat.PYARROW).data
-        assert table.equals(received)
-    else:
-        assert lib._nvs.is_symbol_pickled(sym)
-        received = lib.read(sym).data
-        assert table.equals(received)
+    assert not lib._nvs.is_symbol_pickled(sym)
+    received = lib.read(sym).data
+    assert table.equals(received)
 
 
-@pytest.mark.parametrize("allow_arrow_input", [None, False, True])
-def test_stage(mem_library, allow_arrow_input):
+def test_stage(mem_library):
     lib = mem_library
     sym = "test_stage"
-    if allow_arrow_input is not None:
-        lib._nvs._set_allow_arrow_input(allow_arrow_input)
     table_0 = pa.table(
         {
             "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=2), type=pa.timestamp("ns")),
@@ -284,21 +286,17 @@ def test_stage(mem_library, allow_arrow_input):
             "col": pa.array([3, 4], pa.int64()),
         }
     )
-    if allow_arrow_input:
-        lib.stage(sym, table_0, index_column=True)
-        lib.stage(sym, table_1, index_column=True)
-        lib.finalize_staged_data(sym)
-        received = lib.read(sym, output_format=OutputFormat.PYARROW).data
-        expected = pa.table(
-            {
-                "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
-                "col": pa.array([1, 2, 3, 4], pa.int64()),
-            }
-        )
-        assert expected.equals(received)
-    else:
-        with pytest.raises(ArcticUnsupportedDataTypeException):
-            lib.stage(sym, table_0, index_column=True)
+    lib.stage(sym, table_0, index_column=True)
+    lib.stage(sym, table_1, index_column=True)
+    lib.finalize_staged_data(sym)
+    received = lib.read(sym).data
+    expected = pa.table(
+        {
+            "ts": pa.Array.from_pandas(pd.date_range("2025-01-01", periods=4), type=pa.timestamp("ns")),
+            "col": pa.array([1, 2, 3, 4], pa.int64()),
+        }
+    )
+    assert expected.equals(received)
 
 
 arrow_string_formats = list(ArrowOutputStringFormat)
@@ -400,3 +398,154 @@ def test_read_batch_and_join_strings(mem_storage, lib_name, default, per_column)
     assert result.schema.field(2).type == per_column or default or pa.large_string()
     expected_df = pd.concat([df_1, df_2]).reset_index(drop=True)
     assert_frame_equal_with_arrow(expected_df, result)
+
+
+# See test with the same name in test_arrow_read.py for V1 API equivalent
+def test_arrow_written_data_get_info_non_timeseries(mem_library):
+    lib = mem_library
+    sym = "test_arrow_written_data_get_info_non_timeseries"
+    table = pa.table({"col": pa.array(np.arange(10), type=pa.int64())})
+    lib.write(sym, table)
+    desc = lib.get_description(sym)
+    assert len(desc.columns) == 1
+    assert desc.columns[0].name == "col"
+    assert len(desc.index) == 0
+    assert "INT64" in str(desc.columns[0].dtype)
+    assert np.isnat(desc.date_range[0]) and np.isnat(desc.date_range[1])
+    assert desc.index_type == "NA"
+    assert desc.row_count == 10
+    assert desc.sorted == "UNKNOWN"
+
+
+# See test with the same name in test_arrow_read.py for V1 API equivalent
+@pytest.mark.parametrize(
+    "table",
+    [
+        pytest.param(
+            pa.table(
+                {
+                    "ts": pa.Array.from_pandas(
+                        pd.date_range("2025-01-01", periods=20),
+                        type=pa.timestamp("ns"),
+                    ),
+                    "col": pa.array(np.arange(20), type=pa.uint8()),
+                }
+            ),
+            id="sorted",
+        ),
+        pytest.param(
+            pa.table(
+                {
+                    "ts": pa.Array.from_pandas(
+                        reversed(pd.date_range("2025-01-01", periods=20)),
+                        type=pa.timestamp("ns"),
+                    ),
+                    "col": pa.array(np.arange(20), type=pa.uint8()),
+                }
+            ),
+            id="unsorted",
+        ),
+    ],
+)
+@pytest.mark.parametrize("tz", [None, "UTC", "Europe/Brussels"])
+@pytest.mark.parametrize("has_index", [False, True])
+@pytest.mark.parametrize("validate_index", [False, True])
+def test_arrow_written_data_get_info_timeseries(mem_library, table, tz, has_index, validate_index):
+    lib = mem_library
+    sym = "test_arrow_written_data_get_info_timeseries"
+    if tz is not None:
+        table = table.set_column(0, "ts", table.column(0).cast(pa.timestamp("ns", tz=tz)))
+    sorted = (pc.sort_indices(table.column(0)).to_numpy() == np.arange(20, dtype=np.uint64)).all()
+    if has_index and validate_index and not sorted:
+        pytest.skip("Write will fail")
+    lib.write(sym, table, validate_index=validate_index, index_column=has_index)
+    desc = lib.get_description(sym)
+    assert len(desc.columns) == (1 if has_index else 2)
+    assert desc.columns[-1].name == "col"
+    assert "UINT8" in str(desc.columns[-1].dtype)
+    if not has_index:
+        assert desc.columns[0].name == "ts"
+        assert "NANOSECONDS_UTC64" in str(desc.columns[0].dtype)
+    assert len(desc.index) == (1 if has_index else 0)
+    if has_index:
+        assert desc.index[0].name == "ts"
+        assert "NANOSECONDS_UTC64" in str(desc.index[0].dtype)
+    if has_index:
+        assert desc.date_range == (table.to_pandas()["ts"][0], table.to_pandas()["ts"][19])
+    else:
+        assert np.isnat(desc.date_range[0]) and np.isnat(desc.date_range[1])
+    assert desc.index_type == "NA"
+    assert desc.row_count == 20
+    # # With Arrow and validate_index enabled, it is impossible to write sorted-descending data
+    if has_index and validate_index and sorted:
+        assert desc.sorted == "ASCENDING"
+    else:
+        assert desc.sorted == "UNKNOWN"
+
+
+# See test with the same name in test_arrow_read.py for V1 API equivalent
+@pytest.mark.parametrize("timeseries", [False, True])
+@pytest.mark.parametrize("input_type", ["Array", "ChunkedArray", "UnnamedSeries", "NamedSeries"])
+def test_arrow_written_1d_data_get_info(mem_library, timeseries, input_type):
+    lib = mem_library
+    sym = "test_arrow_written_1d_data_get_info"
+    data = (
+        pa.Array.from_pandas(pd.date_range("2026-01-01", periods=10), type=pa.timestamp("ns"))
+        if timeseries
+        else pa.array(np.arange(10), pa.int64())
+    )
+    input = create_1d_arrow_structure(input_type, data)
+    lib.write(sym, input, index_column=timeseries)
+    desc = lib.get_description(sym)
+    assert len(desc.columns) == (0 if timeseries else 1)
+    if not timeseries:
+        assert desc.columns[0].name == ("series_name" if input_type == "NamedSeries" else "")
+    assert len(desc.index) == (1 if timeseries else 0)
+    if timeseries:
+        assert desc.index[0].name == ("series_name" if input_type == "NamedSeries" else "")
+    if timeseries:
+        assert "NANOSECONDS_UTC64" in str(desc.index[0].dtype)
+    else:
+        assert "INT64" in str(desc.columns[0].dtype)
+    if timeseries:
+        assert desc.date_range == (data.to_pandas()[0], data.to_pandas()[9])
+    else:
+        assert np.isnat(desc.date_range[0]) and np.isnat(desc.date_range[1])
+    assert desc.index_type == "NA"
+    assert desc.row_count == 10
+    assert desc.sorted == ("ASCENDING" if timeseries else "UNKNOWN")
+
+
+# Main tests for this are in test_arrow_writes.py, this is mainly to test that the additional type validation present in
+# the V2 API allows these structures through
+@pytest.mark.parametrize(
+    "input_output",
+    [
+        (pa.array([0], pa.int64()), pa.chunked_array([[0]], pa.int64())),
+        (pa.chunked_array([[0], [1]], pa.int64()), pa.chunked_array([[0, 1]], pa.int64())),
+        (pa.record_batch({"col": pa.array([0], pa.int64())}), pa.table({"col": pa.array([0], pa.int64())})),
+        (pl.Series(values=[0], dtype=pl.Int64), pl.Series(values=[0], dtype=pl.Int64)),
+    ],
+)
+def test_roundtrip_lower_level_arrow_primitives(mem_library, input_output):
+    input, output = input_output
+    lib = mem_library
+    sym = "test_roundtrip_lower_level_arrow_primitives"
+    lib.write(sym, input)
+    assert not lib._nvs.is_symbol_pickled(sym)
+    received = lib.read(sym).data
+    if isinstance(input, pl.Series):
+        polars_assert_series_equal(received, output)
+    else:
+        assert received.equals(output)
+
+
+def test_rename_columns_arrow_compat(mem_library):
+    lib = mem_library
+    sym = "test_rename_columns_arrow_compat"
+    input = pd.DataFrame({10: [0]})
+    lib.write(sym, input)
+    lib.rename_columns_arrow_compat(sym)
+    received = lib.read(sym).data
+    expected = pd.DataFrame({"10": [0]})
+    assert_frame_equal(received, expected)

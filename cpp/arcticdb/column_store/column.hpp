@@ -22,6 +22,8 @@
 #include <arcticdb/util/sparse_utils.hpp>
 #include <arcticdb/util/type_traits.hpp>
 
+#include <boost/container/small_vector.hpp>
+
 // Compilation fails on Mac if cstdio is not included prior to folly/Function.h due to a missing definition of memalign
 // in folly/Memory.h
 #ifdef __APPLE__
@@ -31,6 +33,7 @@
 #include <concepts>
 #include <numeric>
 #include <optional>
+#include <shared_mutex>
 
 namespace py = pybind11;
 
@@ -318,7 +321,8 @@ class Column {
         set_scalar(last_logical_row_ + 1, val);
     }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_dense_block(ssize_t row_offset, T* val, size_t size, CopyMode copy_mode = CopyMode::IF_NEEDED) {
         util::check_arg(
                 last_logical_row_ + 1 == row_offset,
@@ -340,7 +344,8 @@ class Column {
         last_physical_row_ = last_logical_row_;
     }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_sparse_block(ssize_t row_offset, T* ptr, size_t rows_to_write) {
         util::check(row_offset == 0, "Cannot write sparse column with existing data");
         auto new_buffer = util::scan_floating_point_to_sparse(ptr, rows_to_write, sparse_map());
@@ -439,11 +444,13 @@ class Column {
 
     void set_row_data(size_t row_id);
 
-    size_t get_physical_offset(size_t row) const;
+    size_t get_physical_offset(size_t row, const bm::bvector<>::rs_index_type* sparse_map_index = nullptr) const;
 
     void set_sparse_map(util::BitSet&& bitset);
 
-    std::optional<position_t> get_physical_row(position_t row) const;
+    std::optional<position_t> get_physical_row(
+            position_t row, const bm::bvector<>::rs_index_type* sparse_map_index = nullptr
+    ) const;
 
     bool has_value_at(position_t row) const;
 
@@ -517,9 +524,16 @@ class Column {
 
     void allocate_and_advance_by(std::size_t bytes);
 
+    /// @param sparse_map_index Index to use for sparse map searches in case of sparse data
+    ///     This method only circumvents the issue that scalar_at<T>(row) builds a sparse index on
+    ///     each call. Ideally the sparse index will be cached in the column, but this requires a major refactor to
+    ///     track each place the sparse index becomes dirty. This methods allows for efficient lookup given the caller
+    ///     has the sparse index cached and the sparse map does not change between calls. In general
+    ///     ColumnDataRandomAccessors should be prefered but they are class templates and cannot be stored in
+    ///     homogeneous containers
     template<typename T>
-    std::optional<T> scalar_at(position_t row) const {
-        auto physical_row = get_physical_row(row);
+    std::optional<T> scalar_at(position_t row, const bm::bvector<>::rs_index_type* sparse_map_index = nullptr) const {
+        auto physical_row = get_physical_row(row, sparse_map_index);
         if (!physical_row)
             return std::nullopt;
 

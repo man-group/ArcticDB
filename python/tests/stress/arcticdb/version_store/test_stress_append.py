@@ -9,6 +9,7 @@ As of the Change Date specified in that file, in accordance with the Business So
 import datetime
 import random
 import pandas as pd
+import pytest
 
 from arcticdb.util.test import (
     assert_frame_equal,
@@ -17,6 +18,7 @@ from arcticdb.util.test import (
     random_floats,
     random_strings_of_length_with_nan,
 )
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 
 
 def test_append_stress(object_version_store):

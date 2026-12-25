@@ -43,7 +43,7 @@ struct CursoredBuffer {
         return output;
     }
 
-    friend void swap(CursoredBuffer& left, CursoredBuffer& right) {
+    friend void swap(CursoredBuffer& left, CursoredBuffer& right) noexcept {
         using std::swap;
         swap(left.buffer_, right.buffer_);
         swap(left.cursor_, right.cursor_);

@@ -6,6 +6,8 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
+#include <functional>
 #include <arcticdb/stream/incompletes.hpp>
 #include <arcticdb/stream/schema.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
@@ -23,7 +25,9 @@
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/pipeline/read_query.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <iterator>
+#include <ranges>
 
 namespace arcticdb {
 
@@ -38,6 +42,8 @@ static std::pair<TimeseriesDescriptor, std::optional<SegmentInMemory>> get_descr
         return std::make_pair(seg.index_descriptor(), std::make_optional<SegmentInMemory>(seg));
     } else {
         auto seg_ptr = store->read_compressed_sync(k, opts).segment_ptr();
+        // The substitution below means this is the real schema even for the placeholder append_incomplete_segment
+        // writes. See Append.TickCollectorDescriptorComesFromSegmentHeader.
         auto tsd = decode_timeseries_descriptor_for_incompletes(*seg_ptr);
         internal::check<ErrorCode::E_ASSERTION_FAILURE>(tsd.has_value(), "Failed to decode timeseries descriptor");
         return std::make_pair(std::move(*tsd), std::nullopt);
@@ -61,6 +67,7 @@ AppendMapEntry append_map_entry_from_key(
     opts.dont_warn_about_missing_key = true;
     auto [tsd, seg] = get_descriptor_and_data(store, key, load_data, opts);
     auto entry = create_entry(tsd);
+    entry.norm_meta_.CopyFrom(tsd.proto().normalization());
     auto descriptor = std::make_shared<entity::StreamDescriptor>();
     auto desc = std::make_shared<entity::StreamDescriptor>(tsd.as_stream_descriptor());
     auto index_field_count = desc->index().field_count();
@@ -81,15 +88,13 @@ void fix_slice_rowcounts(std::vector<AppendMapEntry>& entries, size_t complete_r
     }
 }
 
-std::vector<AppendMapEntry> get_incomplete_append_slices_for_stream_id(
+static std::vector<AppendMapEntry> get_incomplete_append_slices_for_stream_id(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, bool via_iteration, bool load_data
 );
 
-inline std::vector<AppendMapEntry> load_via_iteration(
+inline static std::vector<AppendMapEntry> load_via_iteration(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, bool load_data
 ) {
-    auto prefix = std::holds_alternative<StringId>(stream_id) ? std::get<StringId>(stream_id) : std::string();
-
     std::vector<AppendMapEntry> output;
     store->iterate_type(KeyType::APPEND_DATA, [&store, load_data, &output, &stream_id](const auto& vk) {
         const auto& key = to_atom(vk);
@@ -130,7 +135,7 @@ std::set<StreamId> get_active_incomplete_refs(const std::shared_ptr<Store>& stor
     return output;
 }
 
-TimeseriesDescriptor pack_timeseries_descriptor(
+static TimeseriesDescriptor pack_timeseries_descriptor(
         const StreamDescriptor& descriptor, size_t total_rows, std::optional<AtomKey>&& next_key,
         const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta
 ) {
@@ -188,7 +193,7 @@ SegmentInMemory incomplete_segment_from_frame(
     return output;
 }
 
-void do_sort(SegmentInMemory& mutable_seg, const std::vector<std::string> sort_columns) {
+static void do_sort(SegmentInMemory& mutable_seg, const std::vector<std::string> sort_columns) {
     if (sort_columns.size() == 1)
         mutable_seg.sort(sort_columns.at(0));
     else
@@ -210,7 +215,7 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
             .thenValueInline([](VariantKey&& res) { return std::vector<AtomKey>{to_atom(std::move(res))}; });
 }
 
-[[nodiscard]] folly::Future<std::vector<arcticdb::entity::AtomKey>> write_incomplete_frame_with_sorting(
+[[nodiscard]] static folly::Future<std::vector<arcticdb::entity::AtomKey>> write_incomplete_frame_with_sorting(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame,
         const WriteIncompleteOptions& options
 ) {
@@ -242,13 +247,13 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
     auto segment = incomplete_segment_from_frame(frame, std::nullopt, /*sparsify_floats=*/false, CopyMode::ALWAYS);
     if (options.sort_on_index) {
         util::check(frame->has_index(), "Sort requested on index but no index supplied");
-        std::vector<std::string> cols;
+        auto cols = util::reserve_vector<std::string>(frame->desc().index().field_count());
         for (auto i = 0UL; i < frame->desc().index().field_count(); ++i) {
             cols.emplace_back(frame->desc().fields(i).name());
         }
         if (options.sort_columns) {
             for (auto& extra_sort_col : *options.sort_columns) {
-                if (std::find(std::begin(cols), std::end(cols), extra_sort_col) == std::end(cols))
+                if (std::ranges::find(cols, extra_sort_col) == std::end(cols))
                     cols.emplace_back(extra_sort_col);
             }
         }
@@ -282,7 +287,8 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
                                 seg.descriptor().set_sorted(SortedValue::ASCENDING);
                             }
                             const auto local_index_start = IdxType::start_value_for_segment(seg);
-                            const auto local_index_end = IdxType::end_value_for_segment(seg);
+                            const auto local_index_end =
+                                    pipelines::end_index_generator(IdxType::end_value_for_segment(seg));
                             const PartialKey pk{KeyType::APPEND_DATA, 0, stream_id, local_index_start, local_index_end};
                             return store->write(pk, std::move(seg)).thenValueInline([](VariantKey&& res) {
                                 return to_atom(std::move(res));
@@ -297,7 +303,7 @@ static folly::Future<std::vector<AtomKey>> write_empty_incomplete_frame(
     return folly::collect(res).via(&async::io_executor());
 }
 
-[[nodiscard]] folly::Future<std::vector<arcticdb::entity::AtomKey>> write_incomplete_frame(
+[[nodiscard]] static folly::Future<std::vector<arcticdb::entity::AtomKey>> write_incomplete_frame(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame,
         const WriteIncompleteOptions& options
 ) {
@@ -407,34 +413,21 @@ std::vector<AtomKey> write_parallel_impl(
     return write_incomplete_func(store, stream_id, frame, options).get();
 }
 
-std::vector<SliceAndKey> get_incomplete(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id, const pipelines::FilterRange& range,
+std::vector<AppendMapEntry> get_incomplete(
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, const std::optional<IndexRange>& range,
         uint64_t last_row, bool via_iteration, bool load_data
 ) {
     using namespace arcticdb::pipelines;
 
     auto entries = get_incomplete_append_slices_for_stream_id(store, stream_id, via_iteration, load_data);
 
-    util::variant_match(
-            range,
-            [](const RowRange&) { util::raise_rte("Only timestamp based ranges supported for filtering."); },
-            [&entries](const IndexRange& index_range) {
-                std::erase_if(entries, [&](const auto& entry) {
-                    return !intersects(index_range, entry.slice_and_key_.key().index_range());
-                });
-            },
-            [](const auto&) {
-                // Don't know what to do with this index
-            }
-    );
-
+    if (range.has_value()) {
+        std::erase_if(entries, [&](const auto& entry) {
+            return !intersects(*range, entry.slice_and_key_.key().index_range());
+        });
+    }
     fix_slice_rowcounts(entries, last_row);
-    std::vector<SliceAndKey> output;
-    output.reserve(entries.size());
-    for (const auto& entry : entries)
-        output.push_back(entry.slice_and_key_);
-
-    return output;
+    return entries;
 }
 
 void write_head(const std::shared_ptr<Store>& store, const AtomKey& next_key, size_t total_rows) {
@@ -476,8 +469,11 @@ std::vector<AppendMapEntry> load_via_list(
             next_key = entry.next_key_;
             output.emplace_back(std::move(entry));
         }
-    } catch (const storage::KeyNotFoundException&) {
+    } catch (const storage::KeyNotFoundException& ex) {
         // Most likely compacted up to this point
+        ARCTICDB_RUNTIME_DEBUG(
+                log::version(), "Key not found while loading incompletes for {}: {}", stream_id, ex.what()
+        );
     }
     return output;
 }
@@ -599,10 +595,10 @@ std::vector<AppendMapEntry> get_incomplete_append_slices_for_stream_id(
         auto index_desc = entries[0].descriptor().index();
 
         if (index_desc.type() != IndexDescriptorImpl::Type::ROWCOUNT) {
-            std::sort(std::begin(entries), std::end(entries));
+            std::ranges::sort(entries, std::less<>{});
         } else {
             // Can't sensibly sort rowcount indexes, so you'd better have written them in the right order
-            std::reverse(std::begin(entries), std::end(entries));
+            std::ranges::reverse(entries);
         }
     }
     return entries;
@@ -615,13 +611,18 @@ std::vector<VariantKey> read_incomplete_keys_for_symbol(
             get_incomplete_append_slices_for_stream_id(store, stream_id, via_iteration, false);
     std::vector<VariantKey> slice_and_key;
     slice_and_key.reserve(entries.size());
-    std::transform(
-            entries.cbegin(),
-            entries.cend(),
-            std::back_inserter(slice_and_key),
-            [](const AppendMapEntry& entry) { return entry.slice_and_key_.key(); }
-    );
+    std::ranges::transform(entries, std::back_inserter(slice_and_key), [](const AppendMapEntry& entry) {
+        return entry.slice_and_key_.key();
+    });
     return slice_and_key;
+}
+
+void delete_incomplete_keys_for_stage_results(
+        const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results
+) {
+    auto keys_to_delete_view = stage_results | std::views::transform(&StageResult::staged_segments) | std::views::join;
+    std::vector<VariantKey> keys_to_delete(keys_to_delete_view.begin(), keys_to_delete_view.end());
+    store->remove_keys(keys_to_delete, storage::RemoveOpts{.ignores_missing_key_ = true}).get();
 }
 
 std::optional<int64_t> latest_incomplete_timestamp(const std::shared_ptr<Store>& store, const StreamId& stream_id) {
@@ -632,15 +633,14 @@ std::optional<int64_t> latest_incomplete_timestamp(const std::shared_ptr<Store>&
     return std::nullopt;
 }
 
-std::variant<std::vector<SliceAndKey>, CompactionError> get_incomplete_segments_using_stage_results(
+std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
         const std::vector<StageResult>& stage_results, const ReadQuery& read_query, const ReadIncompletesFlags& flags,
         bool load_data
 ) {
     util::check(
-            std::holds_alternative<std::monostate>(read_query.row_filter),
-            "read_incompletes_to_pipeline with keys_to_read specified "
-            "and a row filter is not supported"
+            !read_query.has_row_filtering(),
+            "read_incompletes_to_pipeline with keys_to_read specified and a row filter is not supported"
     );
     // via_iteration false walks a linked list structure of append data keys that is only written by the tick collector
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -670,16 +670,13 @@ std::variant<std::vector<SliceAndKey>, CompactionError> get_incomplete_segments_
         auto index_desc = entries[0].descriptor().index();
         // Can't sensibly sort non-timestamp indexes
         if (index_desc.type() == IndexDescriptorImpl::Type::TIMESTAMP) {
-            std::sort(std::begin(entries), std::end(entries));
+            // Preserve user input order of StageResults in case indices are identical.
+            std::ranges::stable_sort(entries, std::less<>{});
         }
     }
 
-    std::vector<SliceAndKey> incomplete_segments;
     fix_slice_rowcounts(entries, pipeline_context->last_row());
-    for (auto& entry : entries) {
-        incomplete_segments.emplace_back(std::move(entry.slice_and_key_));
-    }
-    return incomplete_segments;
+    return entries;
 }
 
 } // namespace arcticdb

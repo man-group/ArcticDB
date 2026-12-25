@@ -19,6 +19,7 @@
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
+#include <arcticdb/processing/schema_combine.hpp>
 #include <arcticdb/processing/sorted_aggregation.hpp>
 
 namespace arcticdb {
@@ -169,7 +170,7 @@ std::vector<std::vector<EntityId>> offsets_to_entity_ids(
 template<class... Args>
 ProcessingUnit gather_entities(ComponentManager& component_manager, const std::vector<EntityId>& entity_ids) {
     ProcessingUnit res;
-    auto components = component_manager.get_entities_and_decrement_refcount<Args...>(entity_ids);
+    auto components = component_manager.get_components_and_decrement_refcount<Args...>(entity_ids);
     (
             [&] {
                 auto component = std::move(std::get<std::vector<Args>>(components));
@@ -208,24 +209,8 @@ std::shared_ptr<std::vector<EntityFetchCount>> generate_segment_fetch_counts(
         std::span<const std::vector<size_t>> processing_unit_indexes, size_t num_segments
 );
 
-// Multi-symbol join utilities
-enum class JoinType : uint8_t { OUTER, INNER };
-
-std::pair<StreamDescriptor, proto::descriptors::NormalizationMetadata> join_indexes(
-        std::vector<OutputSchema>& input_schemas
-);
-
-IndexDescriptorImpl generate_index_descriptor(const std::vector<OutputSchema>& input_schemas);
-
-std::unordered_set<size_t> add_index_fields(StreamDescriptor& stream_desc, std::vector<OutputSchema>& input_schemas);
-
-void inner_join(StreamDescriptor& stream_desc, std::vector<OutputSchema>& input_schemas);
-
-void outer_join(StreamDescriptor& stream_desc, std::vector<OutputSchema>& input_schemas);
-
 void check_column_presence(
-        OutputSchema& output_schema, const std::unordered_set<std::string>& required_columns,
-        std::string_view clause_name
+        FrameSchema& schema, const std::unordered_set<std::string>& required_columns, std::string_view clause_name
 );
 
 void check_is_timeseries(const StreamDescriptor& stream_descriptor, std::string_view clause_name);

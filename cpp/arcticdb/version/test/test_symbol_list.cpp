@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock-matchers.h> // Included in gtest 1.10
 
+#include <algorithm>
 #include <arcticdb/version/symbol_list.hpp>
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
@@ -28,13 +29,8 @@ using namespace arcticdb::entity;
 using namespace arcticdb::action_factories;
 using namespace ::testing;
 
-MAKE_GTEST_FMT(FailureType, "{}")
-
 static const StorageFailureSimulator::ParamActionSequence RAISE_ONCE = {fault(), no_op};
 static const StorageFailureSimulator::ParamActionSequence RAISE_ON_2ND_CALL = {no_op, fault(), no_op};
-
-namespace aa = arcticdb::async;
-namespace as = arcticdb::storage;
 
 /* === Tests overview ===
  * Test each below for both the symbol list source and the version map source:
@@ -300,7 +296,7 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 template<typename T, typename U>
-std::optional<T> random_choice(const std::set<T>& set, U& gen) {
+static std::optional<T> random_choice(const std::set<T>& set, U& gen) {
     if (set.empty()) {
         return std::nullopt;
     }
@@ -412,9 +408,9 @@ TEST_F(SymbolListSuite, AddDeleteReadd) {
     state.do_list_symbols(symbol_list);
 }
 
-constexpr timestamp operator""_s(unsigned long long t) { return static_cast<timestamp>(t) * 1000'000'000; }
+constexpr static timestamp operator""_s(unsigned long long t) { return static_cast<timestamp>(t) * 1000'000'000; }
 
-bool result_equals(const ProblematicResult& got, const SymbolEntryData& expected) {
+static bool result_equals(const ProblematicResult& got, const SymbolEntryData& expected) {
     return got.reference_id() == expected.reference_id_ && got.action() == expected.action_ &&
            got.time() == expected.timestamp_;
 }
@@ -650,13 +646,15 @@ TEST(Problematic, RealTimestamps) {
     ASSERT_EQ(result_equals(result, expected), true);
 }
 
-bool is_compacted(const std::shared_ptr<Store>& store) {
+static bool is_compacted(const std::shared_ptr<Store>& store) {
     std::vector<AtomKey> symbol_keys;
     store->iterate_type(KeyType::SYMBOL_LIST, [&symbol_keys](const auto& key) { symbol_keys.push_back(to_atom(key)); });
     return symbol_keys.size() == 1 && symbol_keys[0].id() == StreamId{std::string{CompactionId}};
 }
 
-bool all_symbols_match(const std::shared_ptr<Store>& store, SymbolList& symbol_list, std::vector<StreamId>& expected) {
+static bool all_symbols_match(
+        const std::shared_ptr<Store>& store, SymbolList& symbol_list, std::vector<StreamId>& expected
+) {
     auto symbols = symbol_list.get_symbols(store, true);
     if (symbols != expected)
         return false;
@@ -756,7 +754,7 @@ TEST_F(SymbolListSuite, BackwardsCompat) {
         expected.emplace_back(fmt::format("symbol_{}", i + 1));
     }
 
-    std::sort(std::begin(expected), std::end(expected));
+    std::ranges::sort(expected);
     ASSERT_EQ(all_symbols_match(store, symbol_list, expected), true);
 
     auto old_keys = backwards_compat_get_all_symbol_list_keys(store);
@@ -1083,37 +1081,38 @@ TEST_F(SymbolListSuite, NoCompactionLoadMatchesCompactionPath) {
         version_map_->write_version(store_, key, std::nullopt);
     }
 
-    ConfigsMap::instance()->set_int("SymbolList.MaxDelta", 0);
-    SymbolList sl{version_map_};
-    sl.load<std::set<StreamId>>(version_map_, store_, false);
+    {
+        ScopedConfig max_delta("SymbolList.MaxDelta", 0);
+        SymbolList sl{version_map_};
+        sl.load<std::set<StreamId>>(version_map_, store_, false);
 
-    // Journal entries on top of the compaction key, split by scenario:
+        // Journal entries on top of the compaction key, split by scenario:
 
-    // sym_40..49 already exist at version 0 (from the setup above); write a genuine second
-    // version for them, so the reference_id on the new ADD entry is 1 (the version just written).
-    for (int i = 40; i < 50; ++i) {
-        auto symbol = fmt::format("sym_{}", i);
-        auto key = atom_key_builder().version_id(1).build(symbol, KeyType::TABLE_INDEX);
-        version_map_->write_version(store_, key, std::nullopt);
-        SymbolList::add_symbol(store_, StreamId{symbol}, 1);
+        // sym_40..49 already exist at version 0 (from the setup above); write a genuine second
+        // version for them, so the reference_id on the new ADD entry is 1 (the version just written).
+        for (int i = 40; i < 50; ++i) {
+            auto symbol = fmt::format("sym_{}", i);
+            auto key = atom_key_builder().version_id(1).build(symbol, KeyType::TABLE_INDEX);
+            version_map_->write_version(store_, key, std::nullopt);
+            SymbolList::add_symbol(store_, StreamId{symbol}, 1);
+        }
+        // sym_50..59 are brand new symbols; their first version is 0, so the reference_id matches that.
+        for (int i = 50; i < 60; ++i) {
+            auto symbol = fmt::format("sym_{}", i);
+            auto key = atom_key_builder().version_id(0).build(symbol, KeyType::TABLE_INDEX);
+            version_map_->write_version(store_, key, std::nullopt);
+            SymbolList::add_symbol(store_, StreamId{symbol}, 0);
+        }
+        // sym_0..9 are removed, but their only version (0) is left live in the version map below -
+        // the reference_id on the DELETE entry must match that still-live version, not a version that
+        // was never written.
+        for (int i = 0; i < 10; ++i) {
+            auto symbol = fmt::format("sym_{}", i);
+            SymbolList::remove_symbol(store_, StreamId{symbol}, 0);
+        }
     }
-    // sym_50..59 are brand new symbols; their first version is 0, so the reference_id matches that.
-    for (int i = 50; i < 60; ++i) {
-        auto symbol = fmt::format("sym_{}", i);
-        auto key = atom_key_builder().version_id(0).build(symbol, KeyType::TABLE_INDEX);
-        version_map_->write_version(store_, key, std::nullopt);
-        SymbolList::add_symbol(store_, StreamId{symbol}, 0);
-    }
-    // sym_0..9 are removed, but their only version (0) is left live in the version map below -
-    // the reference_id on the DELETE entry must match that still-live version, not a version that
-    // was never written.
-    for (int i = 0; i < 10; ++i) {
-        auto symbol = fmt::format("sym_{}", i);
-        SymbolList::remove_symbol(store_, StreamId{symbol}, 0);
-    }
 
-    ConfigsMap::instance()->unset_int("SymbolList.MaxDelta");
-
+    ScopedConfig::unset_int("SymbolList.MaxDelta");
     // Load via compaction-eligible path (will not actually compact since threshold is default)
     SymbolList sl1{version_map_};
     auto compaction_result = sl1.load<std::set<StreamId>>(version_map_, store_, false);
@@ -1143,28 +1142,29 @@ TEST_F(SymbolListSuite, NoCompactionLoadMatchesCompactionPathWithTrueDeletes) {
         version_map_->write_version(store_, key, std::nullopt);
     }
 
-    ConfigsMap::instance()->set_int("SymbolList.MaxDelta", 0);
-    SymbolList sl{version_map_};
-    sl.load<std::set<StreamId>>(version_map_, store_, false);
+    {
+        ScopedConfig max_delta("SymbolList.MaxDelta", 0);
+        SymbolList sl{version_map_};
+        sl.load<std::set<StreamId>>(version_map_, store_, false);
 
-    // Add new symbols; their first version is 0, so the reference_id matches that.
-    for (int i = 50; i < 60; ++i) {
-        auto symbol = fmt::format("sym_{}", i);
-        auto key = atom_key_builder().version_id(0).build(symbol, KeyType::TABLE_INDEX);
-        version_map_->write_version(store_, key, std::nullopt);
-        SymbolList::add_symbol(store_, StreamId{symbol}, 0);
+        // Add new symbols; their first version is 0, so the reference_id matches that.
+        for (int i = 50; i < 60; ++i) {
+            auto symbol = fmt::format("sym_{}", i);
+            auto key = atom_key_builder().version_id(0).build(symbol, KeyType::TABLE_INDEX);
+            version_map_->write_version(store_, key, std::nullopt);
+            SymbolList::add_symbol(store_, StreamId{symbol}, 0);
+        }
+
+        // Delete symbols 0-9 via both the symbol list journal AND the version map. Their only version
+        // is 0, so that's the version being tombstoned and the reference_id the DELETE entry must carry.
+        for (int i = 0; i < 10; ++i) {
+            auto symbol = fmt::format("sym_{}", i);
+            SymbolList::remove_symbol(store_, StreamId{symbol}, 0);
+            version_map_->tombstone_from_key_or_all(store_, StreamId{symbol});
+        }
     }
 
-    // Delete symbols 0-9 via both the symbol list journal AND the version map. Their only version
-    // is 0, so that's the version being tombstoned and the reference_id the DELETE entry must carry.
-    for (int i = 0; i < 10; ++i) {
-        auto symbol = fmt::format("sym_{}", i);
-        SymbolList::remove_symbol(store_, StreamId{symbol}, 0);
-        version_map_->tombstone_from_key_or_all(store_, StreamId{symbol});
-    }
-
-    ConfigsMap::instance()->unset_int("SymbolList.MaxDelta");
-
+    ScopedConfig::unset_int("SymbolList.MaxDelta");
     SymbolList sl1{version_map_};
     auto compaction_result = sl1.load<std::set<StreamId>>(version_map_, store_, false);
 

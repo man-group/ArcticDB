@@ -13,16 +13,17 @@
 #include <arcticdb/processing/expression_node.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
+#include <arcticdb/processing/named_aggregator.hpp>
 #include <arcticdb/processing/aggregation_interface.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
-#include <arcticdb/processing/sorted_aggregation.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <folly/Poly.h>
 #include <arcticdb/pipeline/pipeline_common.hpp>
 #include <arcticdb/version/merge_options.hpp>
 #include <arcticdb/util/string_utils.hpp>
-#include <arcticdb/pipeline/input_frame.hpp>
+#include <arcticdb/util/type_traits.hpp>
 
+#include <optional>
 #include <vector>
 #include <string>
 #include <variant>
@@ -30,8 +31,6 @@
 #include <ranges>
 
 namespace arcticdb {
-
-using ResampleOrigin = std::variant<std::string, timestamp>;
 
 using RangesAndKey = pipelines::RangesAndKey;
 using SliceAndKey = pipelines::SliceAndKey;
@@ -78,11 +77,9 @@ struct IClause {
             folly::poly_call<5>(*this, component_manager);
         }
 
-        OutputSchema modify_schema(OutputSchema&& output_schema) const {
-            return folly::poly_call<6>(*this, std::move(output_schema));
-        }
+        FrameSchema modify_schema(FrameSchema&& schema) const { return folly::poly_call<6>(*this, std::move(schema)); }
 
-        OutputSchema join_schemas(std::vector<OutputSchema>&& input_schemas) const {
+        FrameSchema join_schemas(std::vector<FrameSchema>&& input_schemas) const {
             return folly::poly_call<7>(*this, std::move(input_schemas));
         }
     };
@@ -104,12 +101,7 @@ bool is(const std::shared_ptr<Clause>& clause) {
     return folly::poly_type(*clause) == typeid(ClauseType);
 }
 
-void check_column_presence(
-        OutputSchema& output_schema, const std::unordered_set<std::string>& required_columns,
-        std::string_view clause_name
-);
-
-OutputSchema modify_schema(OutputSchema&& schema, const std::vector<std::shared_ptr<Clause>>& clauses);
+FrameSchema modify_schema(FrameSchema&& schema, const std::vector<std::shared_ptr<Clause>>& clauses);
 
 struct PassthroughClause {
     ClauseInfo clause_info_;
@@ -136,9 +128,9 @@ struct PassthroughClause {
 
     void set_component_manager(ARCTICDB_UNUSED std::shared_ptr<ComponentManager>) {}
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("PassThroughClause::join_schemas should never be called");
     }
 };
@@ -189,9 +181,9 @@ struct FilterClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("FilterClause::join_schemas should never be called");
     }
 
@@ -249,9 +241,9 @@ struct ProjectClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("ProjectClause::join_schemas should never be called");
     }
 
@@ -313,30 +305,16 @@ struct PartitionClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const {
-        check_column_presence(output_schema, clause_info_.input_columns_, "GroupBy");
-        return output_schema;
+    FrameSchema modify_schema(FrameSchema&& schema) const {
+        check_column_presence(schema, clause_info_.input_columns_, "GroupBy");
+        return schema;
     }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("GroupByClause::join_schemas should never be called");
     }
 
     [[nodiscard]] std::string to_string() const { return fmt::format("GROUPBY Column[\"{}\"]", grouping_column_); }
-};
-
-struct NamedAggregator {
-    NamedAggregator(
-            const std::string& aggregation_operator, const std::string& input_column_name,
-            const std::string& output_column_name
-    ) :
-        aggregation_operator_(aggregation_operator),
-        input_column_name_(input_column_name),
-        output_column_name_(output_column_name) {}
-
-    std::string aggregation_operator_;
-    std::string input_column_name_;
-    std::string output_column_name_;
 };
 
 struct AggregationClause {
@@ -371,84 +349,14 @@ struct AggregationClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("AggregationClause::join_schemas should never be called");
     }
 
     [[nodiscard]] std::string to_string() const;
 };
-
-template<ResampleBoundary closed_boundary>
-struct ResampleClause {
-    using BucketGeneratorT = std::function<std::vector<
-            timestamp>(timestamp, timestamp, std::string_view, ResampleBoundary, timestamp, const ResampleOrigin&)>;
-    ClauseInfo clause_info_;
-    std::shared_ptr<ComponentManager> component_manager_;
-    ProcessingConfig processing_config_;
-    std::string rule_;
-    ResampleBoundary label_boundary_;
-    // This will contain the data range specified by the user (if any) intersected with the range of timestamps for the
-    // symbol
-    std::optional<TimestampRange> date_range_;
-    // Inject this as a callback in the ctor to avoid language-specific dependencies this low down in the codebase
-    BucketGeneratorT generate_bucket_boundaries_;
-    std::vector<timestamp> bucket_boundaries_;
-    std::vector<SortedAggregatorInterface> aggregators_;
-    std::string str_;
-    timestamp offset_;
-    ResampleOrigin origin_;
-
-    ResampleClause() = delete;
-
-    ARCTICDB_MOVE_COPY_DEFAULT(ResampleClause)
-
-    ResampleClause(
-            std::string rule, ResampleBoundary label_boundary, BucketGeneratorT&& generate_bucket_boundaries,
-            timestamp offset, ResampleOrigin origin
-    );
-
-    [[nodiscard]] std::vector<std::vector<size_t>> structure_for_processing(std::vector<RangesAndKey>& ranges_and_keys);
-
-    [[nodiscard]] std::vector<std::vector<EntityId>> structure_for_processing(
-            std::vector<std::vector<EntityId>>&& entity_ids_vec
-    );
-
-    [[nodiscard]] std::vector<EntityId> process(std::vector<EntityId>&& entity_ids) const;
-
-    [[nodiscard]] const ClauseInfo& clause_info() const;
-
-    void set_processing_config(const ProcessingConfig& processing_config);
-
-    void set_component_manager(std::shared_ptr<ComponentManager> component_manager);
-
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
-
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
-        util::raise_rte("ResampleClause::join_schemas should never be called");
-    }
-
-    [[nodiscard]] std::string to_string() const;
-
-    [[nodiscard]] std::string rule() const;
-
-    void set_aggregations(const std::vector<NamedAggregator>& named_aggregators);
-
-    void set_date_range(timestamp date_range_start, timestamp date_range_end);
-
-    void check_origin_supported_with_date_range() const;
-
-    std::vector<timestamp> generate_bucket_boundaries(
-            timestamp first_ts, timestamp last_ts, bool responsible_for_first_overlapping_bucket
-    ) const;
-};
-
-template<typename T>
-struct is_resample : std::false_type {};
-
-template<ResampleBoundary closed_boundary>
-struct is_resample<ResampleClause<closed_boundary>> : std::true_type {};
 
 struct RemoveColumnPartitioningClause {
     ClauseInfo clause_info_;
@@ -483,9 +391,9 @@ struct RemoveColumnPartitioningClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("RemoveColumnPartitioningClause::join_schemas should never be called");
     }
 };
@@ -518,9 +426,9 @@ struct SplitClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("SplitClause::join_schemas should never be called");
     }
 };
@@ -557,9 +465,9 @@ struct SortClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("SortClause::join_schemas should never be called");
     }
 };
@@ -596,9 +504,9 @@ struct MergeClause {
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager);
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("MergeClause::join_schemas should never be called");
     }
 };
@@ -641,12 +549,12 @@ struct ColumnStatsGenerationClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(ARCTICDB_UNUSED OutputSchema&& output_schema) const {
-        // This clause is not used at the moment. Returning empty output schema so that unit tests can succeed.
-        return OutputSchema{};
+    FrameSchema modify_schema(ARCTICDB_UNUSED FrameSchema&& schema) const {
+        // This clause is not used at the moment. Returning an empty FrameSchema so that unit tests can succeed.
+        return FrameSchema{};
     }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("ColumnStatsGenerationClause::join_schemas should never be called");
     }
 };
@@ -717,9 +625,9 @@ struct RowRangeClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("RowRangeClause::join_schemas should never be called");
     }
 
@@ -761,9 +669,9 @@ struct DateRangeClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const {
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const {
         util::raise_rte("DateRangeClause::join_schemas should never be called");
     }
 
@@ -801,9 +709,9 @@ struct ConcatClause {
         component_manager_ = component_manager;
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&& input_schemas) const;
+    FrameSchema join_schemas(std::vector<FrameSchema>&& input_schemas) const;
 
     [[nodiscard]] std::string to_string() const;
 };
@@ -814,10 +722,11 @@ struct WriteClause {
     IndexPartialKey index_partial_key_;
     std::shared_ptr<DeDupMap> dedup_map_;
     std::shared_ptr<Store> store_;
+    bool encode_;
 
     WriteClause(
             const IndexPartialKey& index_partial_key, std::shared_ptr<DeDupMap> dedup_map, std::shared_ptr<Store> store,
-            ProcessingStructure input_processing_structure
+            ProcessingStructure input_processing_structure, const bool encode
     );
     ARCTICDB_MOVE_COPY_DEFAULT(WriteClause)
 
@@ -835,129 +744,33 @@ struct WriteClause {
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager);
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const;
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const;
 
     [[nodiscard]] std::string to_string() const;
 
   private:
     stream::PartialKey create_partial_key(const SegmentInMemory& segment, const RowRange& row_range) const;
+    void process_uncompressed(const std::vector<EntityId>& entity_ids) const;
+    void process_compressed(const std::vector<EntityId>& entity_ids) const;
 };
 
-/// This clause will perform update values or insert values based on strategy_ in a segment. The source of new values is
-/// the source_ member. Source and target must have the same index type. There are two actions
-/// UPDATE: For a particular row in the segment if there's a row in source_ for which all values in the columns listed
-/// in on and the index (only in case if timeseries) match update will be performed.
-/// INSERT: Each row in source_ not matched by the target will be inserted
-struct MergeUpdateClause {
-    ClauseInfo clause_info_;
-    std::shared_ptr<ComponentManager> component_manager_;
-    /// Defines the order in which the columns will be iterated. Currently, it's the same as the order in which the user
-    /// passed it via the API. In future query optimization can reoder it. Does not contain duplicates.
-    std::vector<std::string> on_;
-    /// Used to check if a column is in on_ without performing a linear search.
-    ankerl::unordered_dense::set<std::string, util::TransparentStringHash, std::equal_to<>> on_set_;
-    MergeStrategy strategy_;
-    std::shared_ptr<InputFrame> source_;
-    bool fake_index_name_ = false;
-    MergeUpdateClause(std::vector<std::string>&& on, MergeStrategy strategy, std::shared_ptr<InputFrame> source);
-    ARCTICDB_MOVE_COPY_DEFAULT(MergeUpdateClause)
-
-    /// Row range indexes require full table scan
-    /// In case of timestamp index this will filter out only the ranges and keys whose index span contains at least one
-    /// value from the source index. This does not mean that there's a match only that a match is possible. A crucial
-    /// assumption is that the source is ordered. This means that after ranges_and_keys are ordered by row slice we can
-    /// perform only forward iteration over the source index to find matches (except the edge of one segment starting
-    /// with the same value as the previous ends, see below)
-    [[nodiscard]] std::vector<std::vector<size_t>> structure_for_processing(std::vector<RangesAndKey>&);
-
-    [[nodiscard]] std::vector<std::vector<EntityId>> structure_for_processing(
-            std::vector<std::vector<EntityId>>&& entity_ids_vec
-    );
-
-    [[nodiscard]] std::vector<EntityId> process(std::vector<EntityId>&& entity_ids) const;
-
-    [[nodiscard]] const ClauseInfo& clause_info() const;
-
-    void set_processing_config(const ProcessingConfig&);
-
-    void set_component_manager(std::shared_ptr<ComponentManager> component_manager);
-
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
-
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const;
-
-    [[nodiscard]] std::string to_string() const;
-    class MatchRecord {
-      public:
-        MatchRecord(std::span<ProcessingUnit> row_slices, size_t num_source_rows);
-        void add_match(size_t source_row, size_t target_row_slice, size_t target_row);
-        void add_match(size_t source_row, size_t target_row_slice, std::span<size_t> target_rows);
-        void filter_matching_rows(
-                std::string_view column_name, DataType source_type, DataType target_type, size_t source_offset,
-                std::span<const std::byte> source_data_bytes
-        );
-        void clone_source_match(size_t source_row_src, size_t source_row_dst, size_t row_slice);
-        void validate_rows_to_update(const MergeStrategy& strategy) const;
-        [[nodiscard]] size_t total_unmatched_source_rows() const;
-        [[nodiscard]] const std::vector<std::vector<size_t>>& matched_rows(size_t target_row_slice) const;
-        [[nodiscard]] bool is_source_row_matched(size_t source_row) const;
-        [[nodiscard]] bool has_matched_target_rows() const;
-
-      private:
-        /// For each row slice, for each source row, store all target rows that match it
-        std::vector<std::vector<std::vector<size_t>>> matched_target_rows_;
-        std::span<ProcessingUnit> row_slices_;
-        std::vector<size_t> source_row_matched_count_;
-        size_t total_matched_target_rows_count_ = 0;
-    };
-
-  private:
-    std::vector<ProcessingUnit> update_and_insert(
-            const MatchRecord& match_record, const StreamDescriptor& target_descriptor,
-            std::vector<ProcessingUnit>&& row_slices, std::pair<size_t, size_t> source_start_end
-    ) const;
-
-    std::vector<ProcessingUnit> update(
-            const MatchRecord& match_record, std::vector<ProcessingUnit>&& row_slices,
-            std::pair<size_t, size_t> source_start_end
-    ) const;
-
-    /// Filter segments which will be affected by the merge. The complexity is O(m * log(n)) where n is the number
-    /// of rows in the source data and m is the number of row slices in the library
-    std::vector<std::vector<size_t>> structure_for_processing_log(std::vector<RangesAndKey>& ranges_and_keys);
-
-    MatchRecord match(std::span<ProcessingUnit> row_slices, std::pair<size_t, size_t> source_start_end) const;
-
-    MatchRecord filter_on_additional_columns_match(
-            const StreamDescriptor& source_descriptor, const StreamDescriptor& target_descriptor,
-            std::span<ProcessingUnit> proc, std::optional<MatchRecord>&& match_record,
-            std::pair<size_t, size_t> source_start_end
-    ) const;
-
-    MatchRecord initialize_rows_to_update_for_row_range_indexed_data(
-            std::span<ProcessingUnit> row_slices, const StreamDescriptor& source_descriptor,
-            std::pair<size_t, size_t> source_start_end
-    ) const;
-
-    size_t field_index_for_matching_on_column(std::string_view name, const StreamDescriptor& descriptor) const;
-
-    bool is_update_only() const;
-
-    /// For each processing group, identified by its row range, stores the first and last row in the source that
-    /// overlaps with it. The interval is closed in the start and open in the end: [start, end). The key is the row
-    /// range rather than the timestamp range because overlapping-window groups can share a timestamp range when
-    /// boundary index values repeat.
-    ankerl::unordered_dense::map<RowRange, std::pair<size_t, size_t>> source_start_end_for_row_range_;
-    std::pair<size_t, size_t> get_source_start_end(std::span<const ProcessingUnit> row_slice) const;
-
-    [[nodiscard]] bool must_structure_by_time_slice() const;
-
-    std::span<const timestamp> get_source_index(std::pair<size_t, size_t> source_start_end) const;
-
-    std::span<const std::byte> get_source_data_bytes(size_t field_index, std::pair<size_t, size_t> range) const;
-};
+/// Whether value, one of the representations merge-update uses for a column of type TDT, denotes a missing entry.
+/// TDT is always the type of the column itself. value can be the raw type stored in the column or the MatchKeyType
+/// match key.
+template<util::scalar_type_descriptor_tag TDT>
+constexpr bool is_na(const typename TDT::RawType value) {
+    if constexpr (is_floating_point_type(TDT::data_type())) {
+        return std::isnan(value);
+    } else if constexpr (is_time_type(TDT::data_type())) {
+        return value == NaT;
+    } else if constexpr (is_sequence_type(TDT::data_type())) {
+        return !is_a_string(value);
+    } else {
+        return false;
+    }
+}
 
 struct CompactDataClause {
     /*
@@ -995,9 +808,9 @@ struct CompactDataClause {
 
     void set_component_manager(std::shared_ptr<ComponentManager> component_manager);
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const;
+    FrameSchema modify_schema(FrameSchema&& schema) const;
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const;
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const;
 
     [[nodiscard]] std::string to_string() const;
 
@@ -1009,5 +822,38 @@ struct CompactDataClause {
     void add_segment_from_frame(
             const ProcessingUnit& proc, size_t col_range_start, std::vector<SegmentInMemory>& segments
     ) const;
+};
+
+struct RenameColumnsClause {
+    ClauseInfo clause_info_;
+    std::shared_ptr<ComponentManager> component_manager_;
+    ankerl::unordered_dense::map<std::string, std::string, util::TransparentStringHash, std::equal_to<>>
+            column_renames_;
+
+    RenameColumnsClause(const ankerl::unordered_dense::map<
+                        std::string, std::string, util::TransparentStringHash, std::equal_to<>>& column_renames);
+    ARCTICDB_MOVE_COPY_DEFAULT(RenameColumnsClause)
+
+    [[nodiscard]] std::vector<std::vector<size_t>> structure_for_processing(std::vector<RangesAndKey>& ranges_and_keys);
+
+    [[nodiscard]] std::vector<std::vector<EntityId>> structure_for_processing(
+            std::vector<std::vector<EntityId>>&& entity_ids_vec
+    );
+
+    [[nodiscard]] std::vector<EntityId> process(std::vector<EntityId>&& entity_ids) const;
+
+    [[nodiscard]] const ClauseInfo& clause_info() const;
+
+    void set_processing_config(const ProcessingConfig& processing_config);
+
+    void set_component_manager(std::shared_ptr<ComponentManager> component_manager);
+
+    FrameSchema modify_schema(FrameSchema&& schema) const;
+
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const;
+
+    [[nodiscard]] std::string to_string() const;
+
+  private:
 };
 } // namespace arcticdb

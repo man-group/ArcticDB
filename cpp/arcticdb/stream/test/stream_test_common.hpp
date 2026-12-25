@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <arcticdb/util/test/gtest.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_writer.hpp>
@@ -69,38 +70,44 @@ uint64_t digit_mask() {
     return (uint64_t(1) << (std::numeric_limits<DataType>::digits - 1)) - 1;
 }
 
-template<typename DataType, std::enable_if_t<std::is_integral_v<DataType>, int> = 0>
+template<typename DataType>
+requires std::integral<DataType>
 DataType get_integral_value_for_offset(size_t start_val, size_t i) {
     return static_cast<DataType>((start_val + i) & digit_mask<DataType>());
 }
 
-template<typename DataType, std::enable_if_t<std::is_floating_point_v<DataType>, int> = 0>
+template<typename DataType>
+requires std::floating_point<DataType>
 DataType get_floating_point_value_for_offset(size_t start_val, size_t i) {
     return DataType(start_val) + i / (10 * digit_mask<DataType>());
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_integral_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::integral<DataType>
 void fill_test_index_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (size_t i = 0; i < num_rows; ++i) {
         container.push_back(static_cast<DataType>(start_val + i));
     }
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_integral_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::integral<DataType>
 void fill_test_value_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (size_t i = 0; i < num_rows; ++i) {
         container.push_back(get_integral_value_for_offset<DataType>(start_val, i));
     }
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_floating_point_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::floating_point<DataType>
 void fill_test_value_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (size_t i = 0; i < num_rows; ++i) {
         container.push_back(get_floating_point_value_for_offset<DataType>(start_val, i));
     }
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_floating_point_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::floating_point<DataType>
 void fill_test_index_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (auto i = start_val; i < start_val + num_rows; ++i) {
         container.push_back(DataType(i));
@@ -121,11 +128,8 @@ struct DefaultStringGenerator {
     }
 };
 
-template<
-        class ContainerType, typename DTT,
-        std::enable_if_t<
-                std::is_floating_point_v<typename DTT::raw_type> || std::is_integral_v<typename DTT::raw_type>, int> =
-                0>
+template<class ContainerType, typename DTT>
+requires std::floating_point<typename DTT::raw_type> || std::integral<typename DTT::raw_type>
 NativeTensor test_column(ContainerType& container, DTT, shape_t num_rows, size_t start_val, bool is_index) {
     using RawType = typename DTT::raw_type;
     constexpr auto dt = DTT::data_type;
@@ -215,29 +219,26 @@ inline void fill_test_frame(
     auto field = segment.descriptor().begin();
     auto desc = frame.desc().clone();
     std::vector<entity::NativeTensor> field_tensors;
-    std::optional<entity::NativeTensor> index_tensor;
+    size_t col = 0;
 
     if (frame.has_index()) {
         visit_field(*field, [&](auto type_desc_tag) {
             using DTT = typename decltype(type_desc_tag)::DataTypeTag;
-            index_tensor = fill_test_column(segment.column(0), DTT{}, num_rows, start_val, true);
+            field_tensors.emplace_back(fill_test_column(segment.column(0u), DTT{}, num_rows, start_val, true));
         });
         std::advance(field, 1);
+        ++col;
     }
 
-    for (; field != segment.descriptor().end(); ++field) {
+    for (; field != segment.descriptor().end(); ++field, ++col) {
         visit_field(*field, [&](auto type_desc_tag) {
             using DTT = typename decltype(type_desc_tag)::DataTypeTag;
-            field_tensors.emplace_back(fill_test_column(
-                    segment.column(std::distance(segment.descriptor().begin(), field)),
-                    DTT{},
-                    num_rows,
-                    start_val + opt_row_offset,
-                    false
-            ));
+            field_tensors.emplace_back(
+                    fill_test_column(segment.column(col), DTT{}, num_rows, start_val + opt_row_offset, false)
+            );
         });
     }
-    frame.set_from_tensors(std::move(desc), std::move(field_tensors), std::move(index_tensor));
+    frame.set_from_tensors(std::move(desc), std::move(field_tensors));
     segment.set_row_data(num_rows - 1);
 }
 
@@ -307,7 +308,7 @@ inline std::pair<storage::LibraryPath, arcticdb::proto::storage::LibraryConfig> 
 inline std::shared_ptr<storage::Library> test_library_from_config(
         const storage::LibraryPath& lib_path, const arcticdb::proto::storage::LibraryConfig& lib_cfg
 ) {
-    auto storage_cfg = lib_cfg.storage_by_id();
+    const auto& storage_cfg = lib_cfg.storage_by_id();
     auto vs_cfg = lib_cfg.lib_desc().has_version()
                           ? storage::LibraryDescriptor::VariantStoreConfig{lib_cfg.lib_desc().version()}
                           : std::monostate{};

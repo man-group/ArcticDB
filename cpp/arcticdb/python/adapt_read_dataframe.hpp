@@ -17,7 +17,7 @@ namespace arcticdb {
 
 inline py::tuple adapt_read_df(ReadResult&& ret, std::any* const handler_data) {
     if (handler_data) {
-        apply_global_refcounts(*handler_data, ret.output_format);
+        apply_global_refcounts(*handler_data);
     }
     auto pynorm = python_util::pb_to_python(ret.norm_meta);
     auto pyuser_meta = util::variant_match(

@@ -6,16 +6,20 @@
  * will be governed by the Apache License, version 2.0.
  */
 #include <gtest/gtest.h>
-#include <arcticdb/processing/clause.hpp>
-#include <stream/test/stream_test_common.hpp>
+#include <arcticdb/processing/clause_merge_update.hpp>
+#include <arcticdb/processing/schema_combine.hpp>
+#include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
 #include <arcticdb/util/test/input_frame_utils.hpp>
+#include <arcticdb/pipeline/write_frame.hpp>
 
 using namespace arcticdb;
 using namespace std::ranges;
 
 namespace {
+constexpr size_t rows_per_segment = 100'000;
+
 constexpr MergeStrategy update_only_strategy{.matched = MergeAction::UPDATE};
 constexpr MergeStrategy update_and_insert_strategy{
         .matched = MergeAction::UPDATE,
@@ -57,8 +61,8 @@ std::vector<RangesAndKey> generate_ranges_and_keys(
             if (source_descriptor.index().type() == IndexDescriptor::Type::ROWCOUNT) {
                 return {0, 0};
             }
-            return {*segments[i].scalar_at<timestamp>(0, 0),
-                    *segments[i].scalar_at<timestamp>(segments[i].row_count() - 1, 0)};
+            return {*segments[i].scalar_at<timestamp>(0, 0u),
+                    *segments[i].scalar_at<timestamp>(segments[i].row_count() - 1, 0u)};
         }();
         ranges_and_keys.emplace_back(
                 row_ranges[i],
@@ -104,9 +108,20 @@ void sort_by_rowslice(std::span<RowRange> rows, std::span<ColRange> cols, Other&
 
 MergeUpdateClause create_clause(
         const MergeStrategy strategy, std::shared_ptr<ComponentManager> component_manager, InputFrame&& input_frame,
-        std::vector<std::string> on = {}
+        std::vector<std::string> on = {}, bool match_na = false
 ) {
-    MergeUpdateClause clause(std::move(on), strategy, std::make_shared<InputFrame>(std::move(input_frame)));
+    auto strat = strategy;
+    strat.match_na = match_na;
+    FrameSchema source_output_schema = schema_from_input_frame(input_frame);
+    auto frame = std::make_shared<InputFrame>(std::move(input_frame));
+    // Same conversion as merge_update_impl. WriteToSegmentTask adds the index column itself.
+    FrameSlice full_slice{
+            std::make_shared<StreamDescriptor>(frame->desc().clone()),
+            ColRange{frame->desc().index().field_count(), frame->desc().field_count()},
+            RowRange{0, frame->num_rows}
+    };
+    MergeUpdateClause clause(std::move(on), strat, std::move(source_output_schema), rows_per_segment);
+    clause.set_source(std::get<1>(WriteToSegmentTask(frame, std::move(full_slice))()), false);
     clause.set_component_manager(std::move(component_manager));
     return clause;
 }
@@ -203,7 +218,7 @@ struct MergeUpdateClauseUpdateStrategyTestBase {
     std::vector<ColRange> col_ranges_;
 };
 
-std::vector<std::vector<EntityId>> structure_entities(
+static std::vector<std::vector<EntityId>> structure_entities(
         const std::span<const std::vector<size_t>> structure_indices, const std::vector<EntityId>& entities
 ) {
     std::vector<std::vector<EntityId>> structured_entities;
@@ -1104,14 +1119,7 @@ TEST_F(MergeUpdateClauseUpdateStrategyRowRange, RequireNonEmptyOn) {
             std::array{timestamp{0}}
     );
     MergeUpdateClause clause = create_clause(std::move(input_frame));
-    const std::vector<std::vector<size_t>> structure_indices = clause.structure_for_processing(ranges_and_keys_);
-    const size_t row_slices_to_process = structure_indices.size();
-    ASSERT_EQ(row_slices_to_process, 3);
-    const size_t segments_to_process = row_slices_to_process * column_slices_per_row_slice();
-    ASSERT_EQ(segments_to_process, 6);
-    std::vector<EntityId> entities = push_entities(structure_indices);
-    auto structured = structure_entities(structure_indices, entities);
-    ASSERT_THROW((void)clause.process(std::move(structured[0])), UserInputException);
+    ASSERT_THROW((void)clause.structure_for_processing(ranges_and_keys_), UserInputException);
 }
 
 TEST_F(MergeUpdateClauseUpdateStrategyRowRange, NonExistingOnThrows) {
@@ -1123,16 +1131,7 @@ TEST_F(MergeUpdateClauseUpdateStrategyRowRange, NonExistingOnThrows) {
             std::array{1000.f, 1001.f},
             std::array<timestamp, 2>{2000, 2001}
     );
-    MergeUpdateClause clause = create_clause(std::move(input_frame), {"nonexisting"});
-    const std::vector<std::vector<size_t>> structure_indices = clause.structure_for_processing(ranges_and_keys_);
-    const size_t row_slices_to_process = structure_indices.size();
-    ASSERT_EQ(row_slices_to_process, 3);
-    const size_t segments_to_process = row_slices_to_process * column_slices_per_row_slice();
-    ASSERT_EQ(segments_to_process, 6);
-    assert_structure_for_processing_result(structure_indices);
-    const std::vector<EntityId> entities = push_entities(structure_indices);
-    std::vector<std::vector<EntityId>> structured = structure_entities(structure_indices, entities);
-    ASSERT_THROW((void)clause.process(std::move(structured[0])), UserInputException);
+    ASSERT_THROW((void)create_clause(std::move(input_frame), {"nonexisting"}), UserInputException);
 }
 
 TEST_F(MergeUpdateClauseUpdateStrategyRowRange, MatchOneColumn_Segment1) {
@@ -1375,7 +1374,8 @@ TEST_F(MergeUpdateClauseUpdateStrategyRowRange, MatchNaN) {
             std::array{std::numeric_limits<float>::quiet_NaN()},
             std::array<timestamp, 1>{2000}
     );
-    MergeUpdateClause clause = create_clause(std::move(input_frame), {"float32"});
+    MergeUpdateClause clause =
+            ::create_clause(strategy_, component_manager_, std::move(input_frame), {"float32"}, true);
     const std::vector<std::vector<size_t>> structure_indices = clause.structure_for_processing(ranges_and_keys_);
     const size_t row_slices_to_process = structure_indices.size();
     ASSERT_EQ(row_slices_to_process, 3);
@@ -1808,7 +1808,9 @@ TEST_P(MergeUpdateClauseInsertAndUpdate, InsertAfterLastRow) {
             std::array<timestamp, 3>{111, 222, 333}
     );
     sort_by_rowslice(row_ranges, col_ranges, segments);
-    std::span last_row_slice{segments.begin() + (row_slice_count - 1) * col_slice_count, segments.end()};
+    std::span last_row_slice{
+            segments.begin() + (row_slice_count - std::ptrdiff_t{1}) * col_slice_count, segments.end()
+    };
     ASSERT_EQ(last_row_slice.size(), new_data_segments.size());
     for (size_t i = 0; i < new_data_segments.size(); ++i) {
         last_row_slice[i].append(new_data_segments[i]);
@@ -2097,7 +2099,7 @@ TEST_P(MergeUpdateClauseUpdateOffByOne, UpdateOffByOne) {
     constexpr static std::array fields{
             FieldRef{{DataType::INT64, Dimension::Dim0}, "a"}, FieldRef{{DataType::INT32, Dimension::Dim0}, "b"}
     };
-    constexpr static int index_step = 5;
+    constexpr static timestamp index_step = 5;
     constexpr static int rows_per_segment = 5;
     constexpr static int cols_per_segment = 1;
     constexpr static int num_rows = 27;
@@ -2523,7 +2525,7 @@ TEST(MergeUpdateInsertIndexSpansMultipleSegments, TwoGroupsOfSegmentsWithMatchin
         ASSERT_TRUE(std::ranges::equal(structure_indices[0], std::array{0, 1, 2, 3, 4, 5}));
         ASSERT_EQ(structured_entities[0].size(), 6);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])),
                 std::array{1, 1, 1, 1, 2, 2}
         ));
         ASSERT_TRUE(std::ranges::equal(
@@ -2581,7 +2583,7 @@ TEST(MergeUpdateInsertIndexSpansMultipleSegments, TwoGroupsOfSegmentsWithMatchin
         ASSERT_TRUE(std::ranges::equal(structure_indices[1], std::array{4, 5, 6, 7}));
         ASSERT_EQ(structured_entities[1].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[1])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[1])),
                 std::array{2, 2, 2, 2}
         ));
         ASSERT_TRUE(std::ranges::equal(
@@ -2622,7 +2624,8 @@ TEST(MergeUpdateInsertIndexSpansMultipleSegments, TwoGroupsOfSegmentsWithMatchin
         ASSERT_TRUE(std::ranges::equal(structure_indices[2], std::array{6, 7}));
         ASSERT_EQ(structured_entities[2].size(), 2);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[2])), std::array{2, 2}
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[2])),
+                std::array{2, 2}
         ));
         ASSERT_TRUE(std::ranges::equal(
                 structure_indices[2] |
@@ -2662,7 +2665,8 @@ TEST(MergeUpdateInsertIndexSpansMultipleSegments, TwoGroupsOfSegmentsWithMatchin
         ASSERT_TRUE(std::ranges::equal(structure_indices[3], std::array{8, 9}));
         ASSERT_EQ(structured_entities[3].size(), 2);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[3])), std::array{1, 1}
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[3])),
+                std::array{1, 1}
         ));
         ASSERT_TRUE(std::ranges::equal(
                 structure_indices[3] |
@@ -2777,7 +2781,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice0) {
     ASSERT_EQ(structured_entities.size(), 1);
     ASSERT_EQ(structured_entities[0].size(), 2);
     ASSERT_TRUE(std::ranges::equal(
-            std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])), std::array{1, 1}
+            std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])), std::array{1, 1}
     ));
     auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
             desc,
@@ -2825,7 +2829,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice1ValueI
     ASSERT_EQ(structured_entities.size(), 1);
     ASSERT_EQ(structured_entities[0].size(), 6);
     ASSERT_TRUE(std::ranges::equal(
-            std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])),
+            std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])),
             std::array{1, 1, 1, 1, 1, 1}
     ));
     auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -2893,7 +2897,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice1ValueI
     {
         ASSERT_EQ(structured_entities[0].size(), 6);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])),
                 std::array{1, 1, 1, 1, 2, 2}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -2910,7 +2914,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice1ValueI
     {
         ASSERT_EQ(structured_entities[1].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[1])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[1])),
                 std::array{2, 2, 1, 1}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -2986,7 +2990,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice3) {
     {
         ASSERT_EQ(structured_entities[0].size(), 6);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])),
                 std::array{1, 1, 1, 1, 2, 2}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -3003,7 +3007,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice3) {
     {
         ASSERT_EQ(structured_entities[1].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[1])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[1])),
                 std::array{2, 2, 2, 2}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -3020,7 +3024,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice3) {
     {
         ASSERT_EQ(structured_entities[2].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[2])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[2])),
                 std::array{2, 2, 1, 1}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -3086,7 +3090,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice5) {
     {
         ASSERT_EQ(structured_entities[0].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])),
                 std::array{1, 1, 2, 2}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -3103,7 +3107,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice5) {
     {
         ASSERT_EQ(structured_entities[1].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[1])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[1])),
                 std::array{2, 2, 2, 2}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -3120,7 +3124,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain, SourceInRowSlice5) {
     {
         ASSERT_EQ(structured_entities[2].size(), 4);
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[2])),
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[2])),
                 std::array{2, 2, 1, 1}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
@@ -3165,7 +3169,7 @@ TEST_F(MergeUpdateInsertIndexSpansMultipleSegmentsChain,
     ASSERT_EQ(structured_entities.size(), 1);
     ASSERT_EQ(structured_entities[0].size(), 2);
     ASSERT_TRUE(std::ranges::equal(
-            std::get<0>(component_manager->get_entities<EntityFetchCount>(structured_entities[0])), std::array{1, 1}
+            std::get<0>(component_manager->get_components<EntityFetchCount>(structured_entities[0])), std::array{1, 1}
     ));
     auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
             desc,
@@ -3289,7 +3293,7 @@ TEST(MergeUpdateInsertOnlySharedSlice, InsertsIntoChainWithSharedBoundaries) {
     ASSERT_EQ(structured.size(), 2);
     {
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured[0])), std::array{1, 2}
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured[0])), std::array{1, 2}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
                 desc, 100'000, 1, std::array<timestamp, 3>{10, 20, 20}, std::array<int64_t, 3>{0, 1, 2}
@@ -3308,7 +3312,7 @@ TEST(MergeUpdateInsertOnlySharedSlice, InsertsIntoChainWithSharedBoundaries) {
     }
     {
         ASSERT_TRUE(std::ranges::equal(
-                std::get<0>(component_manager->get_entities<EntityFetchCount>(structured[1])), std::array{2, 1}
+                std::get<0>(component_manager->get_components<EntityFetchCount>(structured[1])), std::array{2, 1}
         ));
         auto [expected_segments, _r, _c] = slice_data_into_segments<TimeseriesIndex>(
                 desc, 100'000, 1, std::array<timestamp, 4>{25, 30, 30, 40}, std::array<int64_t, 4>{1000, 3, 4, 5}
@@ -3325,4 +3329,58 @@ TEST(MergeUpdateInsertOnlySharedSlice, InsertsIntoChainWithSharedBoundaries) {
                 (*proc.row_ranges_) | std::views::transform([](const auto& rr) { return *rr; }), expected_row_ranges
         ));
     }
+}
+
+namespace {
+/// Runs an update only merge on row range indexed data held in a single segment. Returns the segment emitted by the
+/// clause or std::nullopt if nothing was updated.
+std::optional<SegmentInMemory> merge_update_single_row_range_segment(
+        const StreamDescriptor& desc,
+        std::tuple<std::vector<SegmentInMemory>, std::vector<ColRange>, std::vector<RowRange>>&& target,
+        InputFrame&& source, std::vector<std::string> on
+) {
+    auto [segments, col_ranges, row_ranges] = std::move(target);
+    util::check(segments.size() == 1, "Expected a single target segment, got {}", segments.size());
+    std::vector<RangesAndKey> ranges_and_keys = generate_ranges_and_keys(desc, segments, col_ranges, row_ranges);
+    auto component_manager = std::make_shared<ComponentManager>();
+    MergeUpdateClause clause = create_clause(update_only_strategy, component_manager, std::move(source), std::move(on));
+    const std::vector<std::vector<size_t>> structure_indices = clause.structure_for_processing(ranges_and_keys);
+    const std::vector<EntityId> entities = push_selected_entities(
+            *component_manager,
+            structure_indices,
+            std::move(segments),
+            std::move(col_ranges),
+            std::move(row_ranges),
+            std::move(ranges_and_keys)
+    );
+    std::vector<std::vector<EntityId>> structured = structure_entities(structure_indices, entities);
+    const std::vector<EntityId> result = clause.process(std::move(structured.at(0)));
+    if (result.empty()) {
+        return std::nullopt;
+    }
+    auto proc = gather_entities<std::shared_ptr<SegmentInMemory>>(*component_manager, result);
+    return std::move(*proc.segments_->at(0));
+}
+} // namespace
+
+TEST(MergeUpdateRowRangeMatching, NegativeZeroMatchesPositiveZero) {
+    constexpr static std::array fields{
+            FieldRef{{DataType::FLOAT64, Dimension::Dim0}, "k"}, FieldRef{{DataType::INT64, Dimension::Dim0}, "v"}
+    };
+    const StreamDescriptor desc = RowCountIndex::default_index().create_stream_descriptor("TestStream", fields);
+    auto [source, source_data] =
+            input_frame_from_tensors<RowCountIndex>(desc, std::array{0.0}, std::array<int64_t, 1>{20});
+    const std::optional<SegmentInMemory> result = merge_update_single_row_range_segment(
+            desc,
+            slice_data_into_segments<RowCountIndex>(
+                    desc, 3, 2, std::array{1.0, -0.0, 3.0}, std::array<int64_t, 3>{1, 2, 3}
+            ),
+            std::move(source),
+            {"k"}
+    );
+    ASSERT_TRUE(result.has_value());
+    auto [expected, _c, _r] = slice_data_into_segments<RowCountIndex>(
+            desc, 3, 2, std::array{1.0, -0.0, 3.0}, std::array<int64_t, 3>{1, 20, 3}
+    );
+    ASSERT_EQ(*result, expected[0]);
 }

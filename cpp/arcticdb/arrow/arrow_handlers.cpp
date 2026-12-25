@@ -18,32 +18,6 @@
 #include <arcticdb/stream/index.hpp>
 
 namespace arcticdb {
-ArrowOutputStringFormat ArrowStringHandler::output_string_format(
-        std::string_view column_name, const ReadOptions& read_options
-) const {
-    const auto& arrow_config = read_options.arrow_output_config();
-    if (auto it = arrow_config.per_column_string_format_.find(std::string{column_name});
-        it != arrow_config.per_column_string_format_.end()) {
-        return it->second;
-    } else {
-        // This could give the incorrect return type if:
-        //  - The user has explicitly named a column "__idx__blah"
-        //  - The user has NOT specified a string return type for column "__idx__blah"
-        //  - The user HAS specified a string return type for column "blah"
-        // This seems vanishingly unlikely, and to fix would require pushing knowledge of Pandas multiindex field counts
-        // and fake field positions deep into the decoding pipeline, which is architecturally undesirable if it can be
-        // avoided.
-        // See test_explicit_string_format__idx__prefix and issue 10679807500
-        auto multiindex_column_name = stream::demangled_name(column_name);
-        if (multiindex_column_name.has_value()) {
-            if (auto multiindex_it = arrow_config.per_column_string_format_.find(std::string(*multiindex_column_name));
-                multiindex_it != arrow_config.per_column_string_format_.end()) {
-                return multiindex_it->second;
-            }
-        }
-    }
-    return arrow_config.default_string_format_;
-}
 
 void ArrowStringHandler::handle_type(
         const uint8_t*& data, Column& dest_column, const EncodedFieldImpl& field, const ColumnMapping& m,
@@ -86,40 +60,15 @@ void ArrowStringHandler::handle_type(
     convert_type(decoded_data, dest_column, m, shared_data, handler_data, string_pool, read_options);
 }
 
-struct PositionsAfterTruncation {
-    std::optional<size_t> first_idx_after_truncation;
-    std::optional<size_t> end_idx_after_truncation;
-    size_t extra_buffer_position;
-};
-
-PositionsAfterTruncation get_positions_after_truncation(const ColumnMapping& mapping) {
-    // If truncation is required, we need to calculate the starting index in the data we are writing after truncation.
-    // `truncate_.start_` and `truncate_.end_` are in terms of the full segment, so we need to adjust them to indices in
-    // the segment slice we are reading. For example, if we are reading rows 20-29 (mapping.offset_bytes_ = 20 *
-    // dest_size_) and truncate_.start_ = 22, we need to start writing from index 2 in our data (22 - 20 = 2).
-    std::optional<size_t> first_idx_after_truncation = std::nullopt;
-    if (mapping.truncate_.start_.has_value()) {
-        first_idx_after_truncation = mapping.truncate_.start_.value() - mapping.offset_bytes_ / mapping.dest_size_;
-    }
-    std::optional<size_t> end_idx_after_truncation = std::nullopt;
-    if (mapping.truncate_.end_.has_value()) {
-        end_idx_after_truncation = mapping.truncate_.end_.value() - mapping.offset_bytes_ / mapping.dest_size_;
-    }
-    // The extra buffer position needs to correspond to the byte offset of the first index after truncation with respect
-    // to the full segment.
-    auto extra_buffer_position = mapping.offset_bytes_ + first_idx_after_truncation.value_or(0) * mapping.dest_size_;
-    return {first_idx_after_truncation, end_idx_after_truncation, extra_buffer_position};
-}
-
 template<typename OffsetType>
-void encode_variable_length(
+static void encode_variable_length(
         const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
         const std::shared_ptr<StringPool>& string_pool
 ) {
     const auto positions = get_positions_after_truncation(mapping);
 
     int64_t bytes = 0u;
-    ssize_t last_idx = positions.first_idx_after_truncation.value_or(0);
+    auto last_idx = static_cast<ssize_t>(positions.segment_rows.start_.value_or(0));
 
     // `mapping.dest_bytes` does not count the extra offset value we need to store in the end.
     // Thus, we request one extra value to assert that the buffer has that extra value allocated.
@@ -156,8 +105,8 @@ void encode_variable_length(
                                         inserter = en.idx();
                                     }
                                 },
-                                positions.first_idx_after_truncation,
-                                positions.end_idx_after_truncation
+                                positions.segment_rows.start_,
+                                positions.segment_rows.end_
                         );
                         return strings;
                     } else { // fixed-width string type
@@ -182,8 +131,8 @@ void encode_variable_length(
                                         inserter = en.idx();
                                     }
                                 },
-                                positions.first_idx_after_truncation,
-                                positions.end_idx_after_truncation
+                                positions.segment_rows.start_,
+                                positions.segment_rows.end_
                         );
                         return strings;
                     }
@@ -192,7 +141,7 @@ void encode_variable_length(
                 }
             }
     );
-    while (last_idx <= static_cast<ssize_t>(positions.end_idx_after_truncation.value_or(mapping.num_rows_))) {
+    while (last_idx <= static_cast<ssize_t>(positions.segment_rows.end_.value_or(mapping.num_rows_))) {
         dest_ptr[last_idx++] = static_cast<OffsetType>(bytes);
     }
     // The below assertion can only break for `SMALL_STRING` because `OffsetType=int32_t` and we can have more than 2^32
@@ -213,8 +162,8 @@ void encode_variable_length(
     }
     dest_bitset.resize(mapping.num_rows_);
 
-    handle_truncation(dest_bitset, mapping.truncate_);
-    handle_truncation(dest_column, mapping.truncate_);
+    truncate_segment_bitset(dest_bitset, positions.segment_rows);
+    handle_truncation(dest_column, mapping);
 
     create_dense_bitmap_if_any_nulls(positions.extra_buffer_position, dest_bitset, dest_column);
 
@@ -232,7 +181,7 @@ void encode_variable_length(
     }
 }
 
-void encode_dictionary(
+static void encode_dictionary(
         const Column& source_column, Column& dest_column, const ColumnMapping& mapping,
         const std::shared_ptr<StringPool>& string_pool
 ) {
@@ -254,8 +203,8 @@ void encode_dictionary(
             unique_offsets;
 
     const auto positions = get_positions_after_truncation(mapping);
-    const auto row_count_after_truncation = positions.end_idx_after_truncation.value_or(mapping.num_rows_) -
-                                            positions.first_idx_after_truncation.value_or(0);
+    const auto row_count_after_truncation =
+            positions.segment_rows.end_.value_or(mapping.num_rows_) - positions.segment_rows.start_.value_or(0);
     // Trade some memory for more performance
     // TODO: Use unique count column stat in V2 encoding
     unique_offsets_in_order.reserve(row_count_after_truncation);
@@ -310,8 +259,8 @@ void encode_dictionary(
                                         inserter = en.idx();
                                     }
                                 },
-                                positions.first_idx_after_truncation,
-                                positions.end_idx_after_truncation
+                                positions.segment_rows.start_,
+                                positions.segment_rows.end_
                         );
                         return unique_offsets_view;
                     } else { // fixed-width string type
@@ -344,8 +293,8 @@ void encode_dictionary(
                                         inserter = en.idx();
                                     }
                                 },
-                                positions.first_idx_after_truncation,
-                                positions.end_idx_after_truncation
+                                positions.segment_rows.start_,
+                                positions.segment_rows.end_
                         );
                         return unique_offsets_owning;
                     }
@@ -362,7 +311,7 @@ void encode_dictionary(
     }
     dest_bitset.resize(mapping.num_rows_);
 
-    handle_truncation(dest_bitset, mapping.truncate_);
+    truncate_segment_bitset(dest_bitset, positions.segment_rows);
     handle_truncation(dest_column, mapping);
 
     create_dense_bitmap_if_any_nulls(positions.extra_buffer_position, dest_bitset, dest_column);
@@ -403,7 +352,7 @@ void ArrowStringHandler::convert_type(
         const Column& source_column, Column& dest_column, const ColumnMapping& mapping, const DecodePathData&,
         std::any&, const std::shared_ptr<StringPool>& string_pool, const ReadOptions& read_options
 ) const {
-    auto string_format = output_string_format(mapping.frame_field_descriptor_.name(), read_options);
+    auto string_format = read_options.arrow_string_format_for_column(mapping.frame_field_descriptor_.name());
     switch (string_format) {
     case ArrowOutputStringFormat::CATEGORICAL:
         encode_dictionary(source_column, dest_column, mapping, string_pool);
@@ -414,13 +363,15 @@ void ArrowStringHandler::convert_type(
     case ArrowOutputStringFormat::SMALL_STRING:
         encode_variable_length<int32_t>(source_column, dest_column, mapping, string_pool);
         break;
+    case ArrowOutputStringFormat::UNSPECIFIED:
+        util::raise_rte("ArrowStringHandler::convert_type should never be called with unspecified string format");
     }
 }
 
 std::pair<TypeDescriptor, DetachableBlockConfig> ArrowStringHandler::output_type_and_block_config(
         const TypeDescriptor&, std::string_view column_name, const ReadOptions& read_options
 ) const {
-    auto string_format = output_string_format(column_name, read_options);
+    auto string_format = read_options.arrow_string_format_for_column(column_name);
     switch (string_format) {
     case ArrowOutputStringFormat::CATEGORICAL:
         return {make_scalar_type(DataType::UTF_DYNAMIC32), detachable_block_config::Regular{0}};
@@ -428,15 +379,18 @@ std::pair<TypeDescriptor, DetachableBlockConfig> ArrowStringHandler::output_type
         return {make_scalar_type(DataType::UTF_DYNAMIC64), detachable_block_config::Regular{sizeof(int64_t)}};
     case ArrowOutputStringFormat::SMALL_STRING:
         return {make_scalar_type(DataType::UTF_DYNAMIC32), detachable_block_config::Regular{sizeof(int32_t)}};
-    default:
-        util::raise_rte("Unknown arrow string output format {}", static_cast<int32_t>(string_format));
+    case ArrowOutputStringFormat::UNSPECIFIED:
+        util::raise_rte(
+                "ArrowStringHandler::output_type_and_block_config should never be called with unspecified string format"
+        );
     }
+    // Avoid control reaches end of non-void function style compilation errors
+    return {};
 }
 
-void ArrowStringHandler::default_initialize(
-        ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& /*shared_data*/,
-        std::any& /*handler_data*/
-) const {
+void ArrowStringHandler::
+        default_initialize(ChunkedBuffer& buffer, size_t offset, size_t byte_size, const DecodePathData& /*shared_data*/, std::any& /*handler_data*/, const ReadOptions&)
+                const {
     if (!buffer.has_extra_bytes_per_block()) {
         // For categorical string columns the extra_bytes_per_block won't be set.
         // Categorical string columns can contain any values as long as they are marked as 0.
@@ -487,19 +441,19 @@ void ArrowBoolHandler::
         for_each_enumerated_flattened<BoolTypeTag>(
                 source_column,
                 [&] ARCTICDB_LAMBDA_INLINE(const auto& en) { set_bit_at(packed_dest, en.idx(), en.value()); },
-                positions.first_idx_after_truncation,
-                positions.end_idx_after_truncation
+                positions.segment_rows.start_,
+                positions.segment_rows.end_
         );
         const auto& sparse_map = *source_column.opt_sparse_map();
-        // Copy the sparse map, because handle_truncation modifies the bitset inplace.
+        // Copy the sparse map, because truncate_segment_bitset modifies the bitset inplace.
         auto validity_bitset = sparse_map;
-        auto bitmap_truncate = m.truncate_;
+        auto bitmap_truncate = positions.segment_rows;
         if (bitmap_truncate.start_.has_value()) {
             // Round down the bitmap truncation start to the nearest byte boundary so that the BITMAP buffer's
             // bit layout matches the packed data block's non-zero shift after handle_truncation(dest_column).
             *bitmap_truncate.start_ -= *bitmap_truncate.start_ % 8;
         }
-        handle_truncation(validity_bitset, bitmap_truncate);
+        truncate_segment_bitset(validity_bitset, bitmap_truncate);
 
         if (validity_bitset.count() != validity_bitset.size()) {
             create_dense_bitmap(
@@ -520,7 +474,8 @@ std::pair<TypeDescriptor, DetachableBlockConfig> ArrowBoolHandler::
     return {input_type, detachable_block_config::Packed{}};
 }
 
-void ArrowBoolHandler::default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&) const {
+void ArrowBoolHandler::
+        default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&, const ReadOptions&) const {
     // No-op: The validity bitmap extra buffer is populated with zeros upstream.
     // The packed data buffer does not need initialization since missing values are masked by the bitmap.
 }
@@ -563,8 +518,8 @@ void ArrowTimestampHandler::
     const auto positions = get_positions_after_truncation(m);
 
     const bool is_sparse = source_column.opt_sparse_map().has_value();
-    const auto first_idx = positions.first_idx_after_truncation.value_or(0);
-    const auto end_idx = positions.end_idx_after_truncation.value_or(m.num_rows_);
+    const auto first_idx = positions.segment_rows.start_.value_or(0);
+    const auto end_idx = positions.segment_rows.end_.value_or(m.num_rows_);
     using TimestampTag = ScalarTagType<DataTypeTag<DataType::NANOSECONDS_UTC64>>;
     util::BitSet validity;
     validity.resize(end_idx - first_idx);
@@ -620,7 +575,8 @@ std::pair<TypeDescriptor, DetachableBlockConfig> ArrowTimestampHandler::
     return {input_type, detachable_block_config::Regular{0}};
 }
 
-void ArrowTimestampHandler::default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&) const {
+void ArrowTimestampHandler::
+        default_initialize(ChunkedBuffer&, size_t, size_t, const DecodePathData&, std::any&, const ReadOptions&) const {
     // No-op: The validity bitmap extra buffer is populated with zeros upstream.
     // The data buffer does not need initialization since missing values are masked by the bitmap.
 }

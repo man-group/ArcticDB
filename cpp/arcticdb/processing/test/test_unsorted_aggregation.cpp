@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
 
@@ -111,15 +112,13 @@ class AggregationResult : public ::testing::TestWithParam<DataType> {
     requires util::instantiation_of<InputTypeTag, TypeDescriptorTag>
     static constexpr size_t get_group_count_mean() {
         constexpr DataType input_data_type = InputTypeTag::data_type();
-        if constexpr (is_unsigned_type(input_data_type)) {
+        if constexpr (is_unsigned_type(input_data_type) || is_empty_type(input_data_type)) {
             return 3;
         } else if constexpr (is_signed_type(input_data_type) || is_floating_point_type(input_data_type) ||
                              is_time_type(input_data_type)) {
             return 6;
         } else if constexpr (is_bool_type(InputTypeTag::data_type())) {
             return 4;
-        } else if constexpr (is_empty_type(input_data_type)) {
-            return 3;
         }
     }
 };
@@ -147,7 +146,7 @@ TEST_P(AggregationResult, Mean) {
             const SegmentInMemory result = aggregator_data.finalize(ColumnName{"output"}, false, group_count);
             ASSERT_EQ(result.field(0).type(), make_scalar_type(OutputDataTypeTag::data_type()));
             ASSERT_EQ(result.field(0).name(), "output");
-            const Column& aggregated_column = result.column(0);
+            const Column& aggregated_column = result.column(0u);
             if constexpr (!is_empty_type(TypeTag::data_type)) {
                 ASSERT_EQ(aggregated_column.row_count(), group_count);
             } else {

@@ -15,6 +15,7 @@
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/pipeline/read_options.hpp>
+#include <arcticdb/pipeline/streaming_read_generator.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/entity/read_result.hpp>
@@ -86,15 +87,14 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     void append_incomplete(
-            const StreamId& stream_id, const std::shared_ptr<convert::PandasData>& item, const py::object& norm,
+            const StreamId& stream_id, const convert::InputItem& item, const py::object& norm,
             const py::object& user_meta, bool validate_index
     ) const;
 
     std::variant<VersionedItem, CompactionError> compact_incomplete(
             const StreamId& stream_id, bool append, bool convert_int_to_float, bool via_iteration = true,
-            bool sparsify = false, const std::optional<py::object>& user_meta = std::nullopt,
-            bool prune_previous_versions = false, bool validate_index = false,
-            bool delete_staged_data_on_failure = false,
+            const std::optional<py::object>& user_meta = std::nullopt, bool prune_previous_versions = false,
+            bool validate_index = false, bool delete_staged_data_on_failure = false,
             const std::optional<std::vector<StageResult>>& stage_results = std::nullopt
     );
 
@@ -105,7 +105,9 @@ class PythonVersionStore : public LocalVersionedEngine {
 
     VersionedItem write_metadata(const StreamId& stream_id, const py::object& user_meta, bool prune_previous_versions);
 
-    void create_column_stats_version(const StreamId& stream_id, const VersionQuery& version_query);
+    void create_column_stats_version(
+            const StreamId& stream_id, const VersionQuery& version_query, const std::shared_ptr<ReadQuery>& read_query
+    );
 
     void drop_column_stats_version(const StreamId& stream_id, const VersionQuery& version_query);
 
@@ -120,6 +122,12 @@ class PythonVersionStore : public LocalVersionedEngine {
             const ReadOptions& read_options, std::shared_ptr<std::any> handler_data
     );
 
+    StreamingReadGenerator read_streaming(
+            const StreamId& stream_id, const VersionQuery& version_query, const std::shared_ptr<ReadQuery>& read_query,
+            const ReadOptions& read_options, std::optional<uint64_t> prefetch_rows,
+            const std::shared_ptr<std::any>& handler_data
+    );
+
     VersionedItem read_modify_write(
             const StreamId& stream_id, const StreamId& target_stream, const py::object& user_meta,
             const VersionQuery& version_query, const std::shared_ptr<ReadQuery>& read_query,
@@ -127,8 +135,8 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     std::variant<VersionedItem, CompactionError> sort_merge(
-            const StreamId& stream_id, const py::object& user_meta, bool append, bool convert_int_to_float,
-            bool via_iteration, bool sparsify, bool prune_previous_versions, bool delete_staged_data_on_failure,
+            const StreamId& stream_id, const py::object& user_meta, bool append, bool prune_previous_versions,
+            bool delete_staged_data_on_failure,
             const std::optional<std::vector<StageResult>>& stage_results = std::nullopt
     );
 
@@ -279,8 +287,6 @@ class PythonVersionStore : public LocalVersionedEngine {
     void _compact_version_map(const StreamId& id);
     void compact_library(size_t batch_size);
 
-    void fix_symbol_trees(const std::vector<StreamId>& symbols);
-
     std::unordered_map<VersionId, bool> get_all_tombstoned_versions(const StreamId& stream_id);
 
     std::vector<SliceAndKey> list_incompletes(const StreamId& stream_id);
@@ -288,15 +294,29 @@ class PythonVersionStore : public LocalVersionedEngine {
     std::vector<AtomKey> get_version_history(const StreamId& stream_id);
 
     VersionedItem merge(
-            const StreamId& stream_id, const std::shared_ptr<convert::PandasData>& source, const py::object& norm,
+            const StreamId& stream_id, const convert::InputItem& source, const py::object& norm,
             const py::object& user_meta, const bool prune_previous_versions, const bool upsert,
-            const py::tuple& py_strategy, std::vector<std::string> on
+            const py::tuple& py_strategy, std::vector<std::string> on, const bool match_na
     );
 
     CompactDataInfo compact_data_explain_plan(const StreamId& stream_id, std::optional<uint64_t> rows_per_segment);
 
     VersionedItem compact_data(
             const StreamId& stream_id, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions
+    );
+
+    std::vector<VersionedItemOrError> batch_compact_data(
+            const std::vector<StreamId>& stream_ids, std::optional<uint64_t> rows_per_segment,
+            bool prune_previous_versions, bool throw_on_error
+    );
+
+    VersionedItem rename_columns_arrow_compat(
+            const StreamId& stream_id, const std::optional<std::vector<std::string>>& index_columns,
+            const bool prune_previous_versions
+    );
+
+    std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> batch_dedup_ratios(
+            const std::vector<StreamId>& stream_ids
     );
 
   private:

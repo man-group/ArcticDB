@@ -12,8 +12,6 @@
 #include <arcticdb/pipeline/pandas_output_frame.hpp>
 #include <arcticdb/arrow/arrow_c_interface.hpp>
 
-namespace py = pybind11;
-
 namespace arcticdb::version_store {
 
 void register_version_store_common_bindings(py::module& version, BindingScope scope) {
@@ -24,13 +22,14 @@ void register_version_store_common_bindings(py::module& version, BindingScope sc
 
     using PandasOutputFrame = arcticdb::pipelines::PandasOutputFrame;
     py::class_<PandasOutputFrame>(version, "PandasOutputFrame", py::module_local(local_bindings))
-            .def("extract_numpy_arrays",
-                 [](PandasOutputFrame& self) { return python_util::extract_numpy_arrays(self); });
+            .def("extract_pandas_columns",
+                 [](PandasOutputFrame& self) { return python_util::extract_pandas_columns(self); });
 
     py::class_<ArrowOutputFrame, std::shared_ptr<ArrowOutputFrame>>(
             version, "ArrowOutputFrame", py::module_local(local_bindings)
     )
-            .def("extract_record_batches", &ArrowOutputFrame::extract_record_batches);
+            .def("extract_record_batches", &ArrowOutputFrame::extract_record_batches)
+            .def_readonly("output_format", &ArrowOutputFrame::output_format_);
 }
 
 } // namespace arcticdb::version_store

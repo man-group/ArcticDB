@@ -20,6 +20,7 @@ import dateutil as du
 import pytest
 import pytz
 from arcticdb_ext.types import IndexKind
+from arcticdb.version_store.library import Library
 
 if sys.version_info >= (3, 9):
     import zoneinfo
@@ -32,12 +33,15 @@ from arcticdb.exceptions import (
     ArcticException,
     NormalizationException,
     ArcticNativeException,
+    SchemaException,
 )
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 from arcticdb.version_store._custom_normalizers import (
     register_normalizer,
     get_custom_normalizer,
     clear_registered_normalizers,
     CompositeCustomNormalizer,
+    CustomNormalizer,
 )
 from arcticdb.version_store._normalization import (
     BlockManagerUnconsolidated,
@@ -51,14 +55,17 @@ from arcticdb.version_store._normalization import (
     DataFrameNormalizer,
     NdArrayNormalizer,
     PandasData,
+    get_sample_from_non_empty_arr,
     _accept_array_string,
 )
 from arcticdb.version_store._common import TimeFrame
 from arcticdb.util.test import (
     CustomThing,
     TestCustomNormalizer,
+    arrow_string_read,
     assert_frame_equal,
     assert_series_equal,
+    config_context,
 )
 from arcticdb.util._versions import IS_PANDAS_ZERO, IS_PANDAS_TWO
 import arcticc.pb2.descriptors_pb2 as descriptors_pb2
@@ -231,6 +238,19 @@ def test_warns_on_large_meta(log):
     assert "User defined metadata is above warning size" in log.warn.call_args[0][0]
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@patch("arcticdb.version_store._normalization.log")
+def test_log_all_null_column(log, enabled):
+    arr = np.array([None, np.nan, pd.NaT], dtype=object)
+    if enabled:
+        assert get_sample_from_non_empty_arr(arr, "col") is None
+        log.info.assert_called_once_with("Column {} does not have non null elements.", "col")
+    else:
+        with config_context("VersionStore.LogAllNullColumns", 0):
+            assert get_sample_from_non_empty_arr(arr, "col") is None
+        log.info.assert_not_called()
+
+
 def test_fails_humongous_meta():
     with pytest.raises(ArcticDbNotYetImplemented):
         from arcticdb.version_store._normalization import _MAX_USER_DEFINED_META as MAX
@@ -253,6 +273,181 @@ def test_empty_df():
         assert_equal(d.index.to_numpy(), D.index.to_numpy())
     D.index = d.index
     assert_frame_equal(d, D)
+
+
+@pytest.mark.parametrize("use_norm_failure_handler_known_types", [True, False])
+@pytest.mark.parametrize("api", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "df",
+    [
+        pd.DataFrame(),
+        pd.DataFrame({"a": []}),
+        pd.DataFrame(columns=[None]),
+        pd.DataFrame(columns=[pd.NaT]),
+        pd.DataFrame(columns=[np.nan]),
+    ],
+)
+def test_write_empty_df_is_not_pickled(in_memory_store_factory, use_norm_failure_handler_known_types, api, df):
+    lib = in_memory_store_factory(use_norm_failure_handler_known_types=use_norm_failure_handler_known_types)
+    lib = lib if api == "v1" else Library("test_write_empty_df_is_not_pickled", lib)
+    lib.write("test", df)
+    is_pickled = lib.is_symbol_pickled("test") if api == "v1" else lib._nvs.is_symbol_pickled("test")
+    assert is_pickled == False
+
+
+@pytest.mark.parametrize("use_norm_failure_handler_known_types", [True, False])
+@pytest.mark.parametrize("api", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "df",
+    [
+        pd.DataFrame(columns=[pd.Timestamp("2026-10-10")]),
+        pd.DataFrame([[1.0]], columns=[pd.Timestamp("2026-10-10")]),
+        pd.DataFrame(
+            np.arange(0, 9).reshape(3, 3),
+            index=pd.date_range("2025-01-01", "2025-01-3"),
+            columns=pd.date_range("2025-01-01", "2025-01-3"),
+        ),
+    ],
+    ids=["empty", "non-empty", "multiindex"],
+)
+def test_non_normalizable_column_names_require_pickling(
+    in_memory_store_factory, use_norm_failure_handler_known_types, api, df
+):
+    """
+    When the dataframe contains columns whose name is not normalizable (not a string, int or None) it must be pickled.
+    Make sure that if the global option is not set pickling does not happen. Older version of ArcticDB (pre v7) used
+    to unconditionally allow pickling of empty dataframes with non-normalizable names. V2 API's write allows only
+    msgpack and does not allow python pickling
+    """
+    lib = in_memory_store_factory(use_norm_failure_handler_known_types=use_norm_failure_handler_known_types)
+    assert lib.will_item_be_pickled(df)
+    lib = lib if api == "v1" else Library("test_non_normalizable_column_names_require_pickling", lib)
+    is_python_pickling_allowed_on_write = use_norm_failure_handler_known_types and api == "v1"
+    if is_python_pickling_allowed_on_write:
+        lib.write("test", df)
+    else:
+        with pytest.raises(ArcticException, match="normalizing"):
+            lib.write("test", df)
+
+
+@pytest.mark.parametrize("use_norm_failure_handler_known_types_lib_config", [True, False])
+@pytest.mark.parametrize("use_norm_failure_handler_known_types_env_var", ["1", "0", None])
+@pytest.mark.parametrize("pickle_on_failure_env_var", ["1", "0", None])
+@pytest.mark.parametrize("pickle_on_failure_kwarg", [True, False, None])
+@pytest.mark.parametrize("data_kind", ["dataframe", "recursive_leaf"])
+def test_pickle_on_failure_precedence(
+    in_memory_store_factory,
+    monkeypatch,
+    use_norm_failure_handler_known_types_lib_config,
+    use_norm_failure_handler_known_types_env_var,
+    pickle_on_failure_env_var,
+    pickle_on_failure_kwarg,
+    data_kind,
+):
+    """Precedence is kwarg > PICKLE_ON_FAILURE env var > library's use_norm_failure_handler_known_types."""
+    if use_norm_failure_handler_known_types_env_var is not None:
+        # There is no such env var, setting it must have no effect
+        monkeypatch.setenv("USE_NORM_FAILURE_HANDLER_KNOWN_TYPES", use_norm_failure_handler_known_types_env_var)
+    if pickle_on_failure_env_var is not None:
+        monkeypatch.setenv("PICKLE_ON_FAILURE", pickle_on_failure_env_var)
+    lib = in_memory_store_factory(use_norm_failure_handler_known_types=use_norm_failure_handler_known_types_lib_config)
+
+    if pickle_on_failure_kwarg is not None:
+        expect_pickling = pickle_on_failure_kwarg
+    elif pickle_on_failure_env_var is not None:
+        expect_pickling = pickle_on_failure_env_var == "1"
+    else:
+        expect_pickling = use_norm_failure_handler_known_types_lib_config
+
+    df = pd.DataFrame([[1.0]], columns=[pd.Timestamp("2026-10-10")])
+    if data_kind == "dataframe":
+        data, kwargs, expected_type = df, {}, "pickled"
+    else:
+        data, kwargs, expected_type = {"key": df}, {"recursive_normalizers": True}, "recursive_normalized"
+
+    if expect_pickling:
+        lib.write("sym", data, pickle_on_failure=pickle_on_failure_kwarg, **kwargs)
+        assert lib.get_info("sym")["type"] == expected_type
+    else:
+        with pytest.raises(ArcticException, match="normalizing"):
+            lib.write("sym", data, pickle_on_failure=pickle_on_failure_kwarg, **kwargs)
+        assert not lib.has_symbol("sym")
+
+
+class _UnnormalizableDfThing:
+    def __init__(self, value):
+        self.value = value
+
+
+class _UnnormalizableDfNormalizer(CustomNormalizer):
+    """Converts to a DataFrame which the native DataFrameNormalizer rejects (Timestamp column name)."""
+
+    def normalize(self, item, **kwargs):
+        if isinstance(item, _UnnormalizableDfThing):
+            df = pd.DataFrame([[item.value]], columns=[pd.Timestamp("2026-10-10")])
+            return df, descriptors_pb2.NormalizationMetadata.CustomNormalizerMeta()
+
+    def denormalize(self, item, norm_meta):
+        return _UnnormalizableDfThing(item.iloc[0, 0])
+
+
+@pytest.fixture
+def unnormalizable_df_custom_normalizer():
+    register_normalizer(_UnnormalizableDfNormalizer())
+    try:
+        yield
+    finally:
+        clear_registered_normalizers()
+
+
+@pytest.mark.parametrize("use_norm_failure_handler_known_types_lib_config", [True, False])
+@pytest.mark.parametrize("pickle_on_failure_env_var", ["1", "0", None])
+@pytest.mark.parametrize("pickle_on_failure_kwarg", [True, False, None])
+def test_custom_normalizer_pickle_on_failure_precedence(
+    unnormalizable_df_custom_normalizer,
+    in_memory_store_factory,
+    monkeypatch,
+    use_norm_failure_handler_known_types_lib_config,
+    pickle_on_failure_env_var,
+    pickle_on_failure_kwarg,
+):
+    """The output of a custom normalizer goes through the native normalizers, so it is subject to pickle_on_failure."""
+    if pickle_on_failure_env_var is not None:
+        monkeypatch.setenv("PICKLE_ON_FAILURE", pickle_on_failure_env_var)
+    lib = in_memory_store_factory(use_norm_failure_handler_known_types=use_norm_failure_handler_known_types_lib_config)
+
+    if pickle_on_failure_kwarg is not None:
+        expect_pickling = pickle_on_failure_kwarg
+    elif pickle_on_failure_env_var is not None:
+        expect_pickling = pickle_on_failure_env_var == "1"
+    else:
+        expect_pickling = use_norm_failure_handler_known_types_lib_config
+
+    if expect_pickling:
+        lib.write("sym", _UnnormalizableDfThing(1.0), pickle_on_failure=pickle_on_failure_kwarg)
+        assert lib.is_symbol_pickled("sym")
+    else:
+        with pytest.raises(ArcticException, match="normalizing"):
+            lib.write("sym", _UnnormalizableDfThing(1.0), pickle_on_failure=pickle_on_failure_kwarg)
+        assert not lib.has_symbol("sym")
+
+
+@pytest.mark.parametrize("enable_python_native_pickling", [True, False, None])
+def test_custom_normalizer_pickle_on_failure_respects_enable_python_native_pickling(
+    unnormalizable_df_custom_normalizer, in_memory_store_factory, enable_python_native_pickling
+):
+    lib = in_memory_store_factory()
+    kwargs = {}
+    if enable_python_native_pickling is not None:
+        kwargs["enable_python_native_pickling"] = enable_python_native_pickling
+    # A DataFrame is not msgpack serializable, so the MsgPack fallback needs Python native pickling
+    if enable_python_native_pickling is False:
+        with pytest.raises(ArcticException):
+            lib.write("sym", _UnnormalizableDfThing(1.0), pickle_on_failure=True, **kwargs)
+        assert not lib.has_symbol("sym")
+    else:
+        lib.write("sym", _UnnormalizableDfThing(1.0), pickle_on_failure=True, **kwargs)
+        assert lib.is_symbol_pickled("sym")
 
 
 timezone_params = [
@@ -293,73 +488,89 @@ def test_write_tz(lmdb_version_store, sym, tz):
     assert end_ts == index[-1]
 
 
+def multiindex_with_tz(tz, tz_level, offset):
+    """A multi-index whose level tz_level is a timestamp level in timezone tz. Level 0 is
+    always a timestamp"""
+    timestamps = pd.DatetimeIndex([pd.Timestamp(offset, tz=tz)])
+    if tz_level == 0:
+        return pd.MultiIndex.from_arrays([timestamps, [1]], names=["date", "value"])
+    return pd.MultiIndex.from_arrays(
+        [pd.DatetimeIndex([pd.Timestamp(offset)]), timestamps], names=["date", "other_date"]
+    )
+
+
 @pytest.mark.parametrize("action", [lambda lib, sym, df: lib.append(sym, df), lambda lib, sym, df: lib.update(sym, df)])
-class TestTimezoneIsOverwritten:
+class TestMismatchedTimezone:
     """
-    See Monday 12029540807
-    It's a known bug that with append/update the metadata will overwrite the timezone. It's a breaking change to fix it.
-    Wait for version 7 to be released.
+    Neither of two disagreeing timezones describes the combined data. Under dynamic schema both are dropped and the
+    result reads back naive; under static schema dropping one would silently change what the stored column means,
+    so it raises instead. Arrow-written data has always behaved this way. See Monday 12029540807.
     """
 
-    def test_dataframe_with_different_index_timezone(self, in_memory_store_factory, action):
-        lib = in_memory_store_factory()
-        sym = "test_append_with_different_index_timezone"
-        df1 = pd.DataFrame(
-            {"value": [1]},
-            index=pd.date_range(pd.Timestamp("2025-01-01"), periods=1, tz="America/New_York"),
-        )
-        lib.write(sym, df1)
-        df2 = pd.DataFrame(
-            {"value": [2]},
-            index=pd.date_range(pd.Timestamp("2025-01-02"), periods=1, tz="Europe/London"),
-        )
-        action(lib, sym, df2)
-        assert lib.read(sym).data.index.tz == df2.index.tz
+    @pytest.mark.parametrize("dynamic_schema", [True, False])
+    @pytest.mark.parametrize("frame_type", ["dataframe", "series"])
+    def test_mismatched_index_timezone(self, in_memory_store_factory, action, frame_type, dynamic_schema):
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
+        sym = "test_mismatched_index_timezone"
+        index_1 = pd.date_range(pd.Timestamp("2025-01-01"), periods=1, tz="America/New_York")
+        index_2 = pd.date_range(pd.Timestamp("2025-01-02"), periods=1, tz="Europe/London")
+        if frame_type == "dataframe":
+            first, second = pd.DataFrame({"value": [1]}, index=index_1), pd.DataFrame({"value": [2]}, index=index_2)
+        else:
+            first, second = pd.Series([1], index=index_1), pd.Series([2], index=index_2)
+        lib.write(sym, first)
+        if dynamic_schema:
+            action(lib, sym, second)
+            assert lib.read(sym).data.index.tz is None
+        else:
+            with pytest.raises(SchemaException):
+                action(lib, sym, second)
 
-    def test_series_with_different_index_timezone(self, in_memory_store_factory, action):
-        lib = in_memory_store_factory()
-        sym = "test_append_with_different_index_timezone"
-        series1 = pd.Series(
-            [1],
-            index=pd.date_range(pd.Timestamp("2025-01-01"), periods=1, tz="America/New_York"),
-        )
-        lib.write(sym, series1)
-        series2 = pd.Series(
-            [2],
-            index=pd.date_range(pd.Timestamp("2025-01-02"), periods=1, tz="Europe/London"),
-        )
-        action(lib, sym, series2)
-        assert lib.read(sym).data.index.tz == series2.index.tz
+    @pytest.mark.parametrize("dynamic_schema", [True, False])
+    def test_matching_index_timezone_is_preserved(self, in_memory_store_factory, action, dynamic_schema):
+        # The companion to the above: a shared timezone must survive under either schema.
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
+        sym = "test_matching_index_timezone_is_preserved"
+        first = pd.DataFrame({"value": [1]}, index=pd.date_range("2025-01-01", periods=1, tz="Europe/London"))
+        second = pd.DataFrame({"value": [2]}, index=pd.date_range("2025-01-02", periods=1, tz="Europe/London"))
+        lib.write(sym, first)
+        action(lib, sym, second)
+        assert str(lib.read(sym).data.index.tz) == "Europe/London"
 
-    def test_dataframe_multiindex_with_different_index_timezone(self, in_memory_store_factory, action):
-        lib = in_memory_store_factory()
+    @pytest.mark.parametrize("dynamic_schema", [True, False])
+    @pytest.mark.parametrize("frame_type", ["dataframe", "series"])
+    @pytest.mark.parametrize("tz_level", [0, 1])
+    def test_mismatched_multiindex_level_timezone(
+        self, in_memory_store_factory, action, frame_type, dynamic_schema, tz_level
+    ):
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
         sym = "multiindex_with_different_index_timezone"
-        df1 = pd.DataFrame(
-            {"a": [1]},
-            index=pd.MultiIndex.from_tuples([(pd.Timestamp(0, tz="America/New_York"), 1)], names=["date", "value"]),
-        )
-        lib.write(sym, df1)
-        df2 = pd.DataFrame(
-            {"a": [2]},
-            index=pd.MultiIndex.from_tuples([(pd.Timestamp(1, tz="Europe/London"), 2)], names=["date", "value"]),
-        )
-        action(lib, sym, df2)
-        assert lib.read(sym).data.index.levels[0].tz == df2.index.levels[0].tz
+        index_1 = multiindex_with_tz("America/New_York", tz_level, 0)
+        index_2 = multiindex_with_tz("Europe/London", tz_level, 1)
+        if frame_type == "dataframe":
+            first, second = pd.DataFrame({"a": [1]}, index=index_1), pd.DataFrame({"a": [2]}, index=index_2)
+        else:
+            first, second = pd.Series([1], index=index_1), pd.Series([2], index=index_2)
+        lib.write(sym, first)
+        if dynamic_schema:
+            action(lib, sym, second)
+            assert lib.read(sym).data.index.levels[tz_level].tz is None
+        else:
+            with pytest.raises(SchemaException):
+                action(lib, sym, second)
 
-    def test_series_multiindex_with_different_index_timezone(self, in_memory_store_factory, action):
-        lib = in_memory_store_factory()
-        sym = "multiindex_with_different_index_timezone"
-        series1 = pd.Series(
-            [1],
-            index=pd.MultiIndex.from_tuples([(pd.Timestamp(0, tz="America/New_York"), 1)], names=["date", "value"]),
-        )
-        lib.write(sym, series1)
-        series2 = pd.Series(
-            [2],
-            index=pd.MultiIndex.from_tuples([(pd.Timestamp(1, tz="Europe/London"), 2)], names=["date", "value"]),
-        )
-        action(lib, sym, series2)
-        assert lib.read(sym).data.index.levels[0].tz == series2.index.levels[0].tz
+    @pytest.mark.parametrize("dynamic_schema", [True, False])
+    @pytest.mark.parametrize("tz_level", [0, 1])
+    def test_matching_multiindex_level_timezone_is_preserved(
+        self, in_memory_store_factory, action, dynamic_schema, tz_level
+    ):
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
+        sym = "multiindex_with_matching_index_timezone"
+        first = pd.DataFrame({"a": [1]}, index=multiindex_with_tz("Europe/London", tz_level, 0))
+        second = pd.DataFrame({"a": [2]}, index=multiindex_with_tz("Europe/London", tz_level, 1))
+        lib.write(sym, first)
+        action(lib, sym, second)
+        assert str(lib.read(sym).data.index.levels[tz_level].tz) == "Europe/London"
 
 
 @pytest.mark.parametrize(
@@ -390,7 +601,7 @@ def get_multiindex_df_with_tz(tz):
 @pytest.mark.parametrize("tz", [pytz.timezone("America/New_York"), pytz.UTC])
 def test_multiindex_with_tz(tz):
     d = get_multiindex_df_with_tz(tz)
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=True, fallback_normalizer=test_msgpack_normalizer)
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
     df, norm_meta = norm.normalize(d)
     fd = FrameData.from_pandas_data(df)
     denorm = norm.denormalize(fd, norm_meta)
@@ -405,7 +616,7 @@ def test_multiindex_with_tz(tz):
 @pytest.mark.parametrize("tz", [pytz.timezone("America/New_York"), pytz.UTC])
 def test_empty_df_with_multiindex_with_tz(tz):
     orig_df = get_multiindex_df_with_tz(tz)
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=True, fallback_normalizer=test_msgpack_normalizer)
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
     norm_df, norm_meta = norm.normalize(orig_df)
 
     # Slice the normalized df to an empty df (this can happen after date range slicing)
@@ -504,8 +715,8 @@ NT = namedtuple("NT", ["X", "Y"])
 
 def test_namedtuple_inside_df():
     d = pd.DataFrame({"A": [NT(1, "b"), NT(2, "a")]})
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=True, fallback_normalizer=test_msgpack_normalizer)
-    df, norm_meta = norm.normalize(d)
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
+    df, norm_meta = norm.normalize(d, pickle_on_failure=True)
     fd = FrameData.from_pandas_data(df)
     denorm = norm.denormalize(fd, norm_meta)
     if pd.__version__.startswith("0"):
@@ -555,9 +766,8 @@ def test_serialize_custom_normalizer():
 def test_force_pickle_on_norm_failure():
     normal_df = pd.DataFrame({"a": [1, 2, 3]})
     mixed_type_df = pd.DataFrame({"a": [1, 2, "a"]})
-    # Turn off the global flag for the normalizer
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=False, fallback_normalizer=test_msgpack_normalizer)
-    # This should work as before
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
+    # This should always work
     _d, _meta = norm.normalize(normal_df)
 
     # This should fail as the df has mixed type
@@ -567,14 +777,9 @@ def test_force_pickle_on_norm_failure():
     # Explicitly passing in pickle settings without global pickle flag being set should work
     _d, _meta = norm.normalize(mixed_type_df, pickle_on_failure=True)
 
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=True, fallback_normalizer=test_msgpack_normalizer)
-
-    # Forcing it to pickle should work with the bool set.
-    _d, _meta = norm.normalize(mixed_type_df)
-
 
 def test_numpy_array_normalization_composite():
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=False, fallback_normalizer=test_msgpack_normalizer)
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
     arr = np.random.rand(10, 10, 10)
     df, norm_meta = norm.normalize(arr)
     fd = FrameData.from_pandas_data(df)
@@ -601,10 +806,44 @@ def test_ndarray_arbitrary_shape():
     assert np.array_equal(d, arr)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="SKIP_WIN Numpy strings not supported yet")
+def test_numpy_string_array_with_arrow_backed_pandas_strings(lmdb_version_store):
+    lib = lmdb_version_store
+    sym = "test_numpy_string_array_with_arrow_backed_pandas_strings"
+    arr = np.array(["ab", "cd", "efg"])
+    lib.write(sym, arr)
+    with arrow_string_read(True):
+        result = lib.read(sym).data
+    assert isinstance(result, np.ndarray)
+    np.testing.assert_array_equal(result, arr)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SKIP_WIN Numpy strings not supported yet")
+def test_batch_read_numpy_string_array_with_arrow_backed_pandas_strings(lmdb_version_store):
+    lib = lmdb_version_store
+    np_sym = "test_batch_read_numpy_string_array_with_arrow_backed_pandas_strings_np"
+    df_sym = "test_batch_read_numpy_string_array_with_arrow_backed_pandas_strings_df"
+    arr = np.array(["ab", "cd", "efg"])
+    df = pd.DataFrame({"x": ["a", "b", "c"]})
+    lib.write(np_sym, arr)
+    lib.write(df_sym, df)
+    with arrow_string_read(True):
+        expected_df = pd.DataFrame({"x": ["a", "b", "c"]})
+        results = lib.batch_read([np_sym, df_sym])
+    np_result = results[np_sym].data
+    assert isinstance(np_result, np.ndarray)
+    np.testing.assert_array_equal(np_result, arr)
+    df_result = results[df_sym].data
+    # The np-normalized symbol forces its own decode to object strings; the df symbol in the same
+    # batch must still get the arrow-backed str dtype it asked for.
+    assert str(df_result["x"].dtype) == "str"
+    assert_frame_equal(expected_df, df_result)
+
+
 def test_dict_with_tuples():
     # This has to be pickled because msgpack doesn't differentiate between tuples and lists
     data = {(1, 2): [1, 24, 55]}
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=False, fallback_normalizer=test_msgpack_normalizer)
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
     df, norm_meta = norm.normalize(data)
     fd = FrameData.from_pandas_data(df)
     denormalized_data = norm.denormalize(fd, norm_meta)
@@ -653,7 +892,7 @@ def test_will_item_pickled_msgpack(lmdb_version_store_v1):
 def test_numpy_ts_col_with_none(lmdb_version_store):
     df = pd.DataFrame(data={"a": [None, None]})
     df.loc[0, "a"] = pd.Timestamp(0)
-    norm = CompositeNormalizer(use_norm_failure_handler_known_types=False, fallback_normalizer=test_msgpack_normalizer)
+    norm = CompositeNormalizer(fallback_normalizer=test_msgpack_normalizer)
     df, norm_meta = norm.normalize(df)
     fd = FrameData.from_pandas_data(df)
     df_denormed = norm.denormalize(fd, norm_meta)
@@ -1550,7 +1789,18 @@ class TestNonStringColumnNameNormalization:
             expected.columns = expected_names if len(expected_names) else pd.RangeIndex(start=0, stop=0, step=1)
         return expected
 
+    @staticmethod
+    def _skip_if_none_column_under_infer_string(to_write, to_add):
+        # Under future.infer_string a None column label becomes NaN, and pandas' own concat/Index
+        # inference mishandles NaN column labels (nan != nan, so it drops the column's data and can't
+        # dedup), making this test's pd.concat-based expected unreliable. ArcticDB's read of such columns
+        # is verified correct elsewhere (see test_string.py::test_none_column_name_read_dtype), so skip
+        # these adversarial combos under the flag rather than assert against a degenerate expected.
+        if _use_pyarrow_strings_in_pandas() and any(pd.isna(c) for c in set(to_write.columns) | set(to_add.columns)):
+            pytest.skip("pandas concat mishandles NaN column labels under future.infer_string")
+
     def test_append_with_different_col_name_normalization(self, in_memory_store_factory, to_write, to_add):
+        self._skip_if_none_column_under_infer_string(to_write, to_add)
         lib = in_memory_store_factory(dynamic_schema=True)
         lib.write("sym", to_write)
         lib.append("sym", to_add)
@@ -1559,6 +1809,7 @@ class TestNonStringColumnNameNormalization:
         assert_frame_equal(result, expected)
 
     def test_update_with_different_col_name_normalization(self, in_memory_store_factory, to_write, to_add):
+        self._skip_if_none_column_under_infer_string(to_write, to_add)
         lib = in_memory_store_factory(dynamic_schema=True)
         lib.write("sym", to_write)
         lib.update("sym", to_add)
@@ -1567,6 +1818,7 @@ class TestNonStringColumnNameNormalization:
         assert_frame_equal(result, expected)
 
     def test_concat_with_different_col_name_normalization(self, lmdb_library_dynamic_schema, to_write, to_add):
+        self._skip_if_none_column_under_infer_string(to_write, to_add)
         lib = lmdb_library_dynamic_schema
         lib.write("sym0", to_write)
         lib.write("sym1", to_add)
@@ -1625,8 +1877,9 @@ def test_different_multiindex_fails_with_dynamic_schema(
     index_to_append,
 ):
     """
-    Tests for multiindex validation in check_normalization_index_match (schema_checks.cpp).
+    Tests for multiindex validation in combine_schema (schema_combine.cpp).
     With dynamic schema, multiindex field names must still match between writes and appends/updates.
+    Both a differing number of levels and differing level names raise SchemaException.
     """
     lib = in_memory_store_factory(dynamic_schema=True)
     symbols = ["df", "series"]
@@ -1646,10 +1899,14 @@ def test_different_multiindex_fails_with_dynamic_schema(
         # See Monday 12026895610
         to_write_index_names = [str(name) if type(name) == int else name for name in to_write.index.names]
         to_append_index_names = [str(name) if type(name) == int else name for name in to_append.index.names]
-        should_fail = to_write.index.nlevels != to_append.index.nlevels or to_write_index_names != to_append_index_names
+        levels_differ = to_write.index.nlevels != to_append.index.nlevels
+        names_differ = to_write_index_names != to_append_index_names
 
-        if should_fail:
-            with pytest.raises(NormalizationException):
+        if levels_differ:
+            with pytest.raises(SchemaException):
+                lib.append(sym, to_append)
+        elif names_differ:
+            with pytest.raises(SchemaException):
                 lib.append(sym, to_append)
         else:
             lib.append(sym, to_append)

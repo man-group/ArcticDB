@@ -13,10 +13,10 @@
 #include <google/protobuf/any.h>
 #include <google/protobuf/any.pb.h>
 #include <google/protobuf/util/message_differencer.h>
+#include <algorithm>
 #include <arcticdb/util/preconditions.hpp>
 #include <folly/Range.h>
 
-#include <exception>
 #include <optional>
 
 namespace arcticdb::util {
@@ -61,7 +61,7 @@ inline std::string format(const google::protobuf::Message& msg) {
 
 inline std::string newlines_to_spaces(const ::google::protobuf::Message& msg) {
     auto out = msg.DebugString();
-    std::replace(std::begin(out), std::end(out), '\n', ' ');
+    std::ranges::replace(out, '\n', ' ');
     return out;
 }
 

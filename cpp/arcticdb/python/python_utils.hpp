@@ -14,14 +14,17 @@
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/named_aggregator.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
+#include <arcticdb/python/tensor_to_py_array.hpp>
 #include <arcticdb/column_store/row_ref.hpp>
-
-namespace py = pybind11;
+#include <arcticdb/util/collection_utils.hpp>
 
 namespace arcticdb::python_util {
+
+namespace py = pybind11;
 
 class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
     PYBIND11_OBJECT_DEFAULT(PyRowRef, py::tuple, PyTuple_Check)
@@ -32,7 +35,7 @@ class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
         auto& segment = row_ref_.segment();
         segment.check_magic();
         auto row_pos = static_cast<position_t>(row_ref_.row_pos());
-        for (position_t col = 0; col < position_t(segment.num_columns()); ++col) {
+        for (size_t col = 0; col < segment.num_columns(); ++col) {
             visit_field(segment.column_descriptor(col), [this, &segment, &col, row_pos](auto impl) {
                 using T = std::decay_t<decltype(impl)>;
                 using RawType = typename T::DataTypeTag::raw_type;
@@ -50,7 +53,7 @@ class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
                         set_col(col, py::array(from_string_array(str_arr)));
                     } else if (T::DataTypeTag::data_type == DataType::ASCII_DYNAMIC64) {
                         auto string_refs = segment.tensor_at<entity::position_t>(row_pos, col).value();
-                        std::vector<std::string_view> output;
+                        auto output = util::reserve_vector<std::string_view>(string_refs.size());
                         for (ssize_t i = 0; i < string_refs.size(); ++i)
                             output.emplace_back(view_at(string_refs.at(i)));
 
@@ -92,12 +95,10 @@ class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
 
 enum class IncrementRefCount { ON, OFF };
 
-void prefill_with_none(
-        PyObject** ptr_dest, size_t num_rows, size_t sparse_count, PythonHandlerData& python_handler_data,
-        IncrementRefCount inc_ref_count = IncrementRefCount::ON
+PyObject** fill_with_none_or_nan(
+        PyObject** ptr_dest, size_t num_rows, PythonHandlerData& handler_data, PandasMissingValue value,
+        IncrementRefCount inc_ref_count = IncrementRefCount::ON, size_t sparse_count = 0
 );
-
-PyObject** fill_with_none(PyObject** ptr_dest, size_t count, PythonHandlerData& handler_data);
 
 template<typename Msg>
 py::object pb_to_python(const Msg& out) {
@@ -133,6 +134,28 @@ std::optional<Msg> maybe_pb_from_python(const py::object& py_msg) {
     out.ParseFromString(py_msg.attr("SerializeToString")().cast<std::string>());
     res = std::move(out);
     return res;
+}
+
+inline std::optional<google::protobuf::Any> py_metadata_to_any(const py::object& metadata) {
+    auto udm = maybe_pb_from_python<arcticdb::proto::descriptors::UserDefinedMetadata>(metadata);
+    if (!udm.has_value()) {
+        return std::nullopt;
+    }
+    google::protobuf::Any any;
+    any.PackFrom(*udm);
+    return any;
+}
+
+inline py::object any_metadata_to_py(const google::protobuf::Any* metadata) {
+    arcticdb::proto::descriptors::UserDefinedMetadata udm;
+    if (!metadata || !metadata->UnpackTo(&udm)) {
+        return py::none();
+    }
+    return pb_to_python(udm);
+}
+
+inline py::object any_metadata_to_py(const std::optional<google::protobuf::Any>& metadata) {
+    return any_metadata_to_py(metadata.has_value() ? &*metadata : nullptr);
 }
 
 /**
@@ -252,11 +275,10 @@ inline py::list node_results_to_python_list(std::vector<NodeReadResult>&& node_r
 inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&& r, std::any* const handler) {
     auto ret = std::move(r);
     py::list lst;
-    std::optional<OutputFormat> output_format = std::nullopt;
     for (auto& res : ret) {
         util::variant_match(
                 res,
-                [&lst, &output_format](ReadResult& read_result) {
+                [&lst](ReadResult& read_result) {
                     auto pynorm = pb_to_python(read_result.norm_meta);
                     util::check(
                             std::holds_alternative<proto::descriptors::UserDefinedMetadata>(read_result.user_meta),
@@ -275,17 +297,13 @@ inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&
                             std::move(node_results),
                             read_result.sorted
                     ));
-                    util::check(
-                            !output_format.has_value() || output_format.value() == read_result.output_format,
-                            "All results from a batch operation are expected to have the same output_format"
-                    );
-                    output_format = read_result.output_format;
                 },
                 [&lst](DataError& data_error) { lst.append(data_error); }
         );
     }
-    if (handler && output_format.has_value()) {
-        apply_global_refcounts(*handler, *output_format);
+    // The handler data is shared by every symbol in the batch, so its refcounts are applied once
+    if (handler) {
+        apply_global_refcounts(*handler);
     }
     return lst;
 }
@@ -329,6 +347,6 @@ inline auto pd_to_offset(std::string_view rule) {
     return imported_obj(rule).attr("nanos").cast<timestamp>();
 }
 
-py::tuple extract_numpy_arrays(PandasOutputFrame& pandas_output_frame);
+py::tuple extract_pandas_columns(PandasOutputFrame& pandas_output_frame);
 
 } // namespace arcticdb::python_util

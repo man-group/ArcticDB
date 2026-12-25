@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import collections
 import copy
 from dataclasses import dataclass
 import datetime
@@ -19,23 +20,32 @@ import pandas as pd
 import numpy as np
 import pytz
 import re
-import itertools
 import attr
 import warnings
-import difflib
 from datetime import datetime
 
-from arcticdb_ext.exceptions import UserInputException
+from arcticdb.exceptions import NormalizationException
+
 from numpy import datetime64
-from pandas import Timestamp, to_datetime, Timedelta
+from pandas import Timestamp, Timedelta
 from typing import Any, Optional, Union, List, Sequence, Tuple, Dict, Set, NamedTuple
-from contextlib import contextmanager
 import time
 
 from arcticdb.dependencies import pyarrow as pa
 from arcticdb.dependencies import polars as pl
+from arcticdb.dependencies import _POLARS_AVAILABLE
 from arcticc.pb2.descriptors_pb2 import IndexDescriptor, TypeDescriptor
-from arcticdb_ext.version_store import CompactDataInfo, RecordBatchData, SortedValue, StageResult
+from arcticdb_ext.version_store import (
+    ArrowOutputConfig,
+    CompactDataInfo,
+    InternalPandasStringFormat,
+    InternalArrowOutputFormat,
+    PandasOutputConfig,
+    RecordBatchData,
+    AutoOutputConfig,
+    SortedValue,
+    StageResult,
+)
 from arcticc.pb2.storage_pb2 import LibraryConfig, EnvironmentConfigsMap
 from arcticdb.preconditions import check
 from arcticdb.supported_types import DateRangeInput, ExplicitlySupportedDates
@@ -56,35 +66,46 @@ from arcticdb_ext.storage import (
     LibraryIndex as _LibraryIndex,
     Library as _Library,
     OpenMode as _OpenMode,
+    KeyType as _KeyType,
 )
 from arcticdb_ext.types import IndexKind
 from arcticdb.version_store.read_result import ReadResult
 from arcticdb_ext.version_store import IndexRange as _IndexRange
 from arcticdb_ext.version_store import RowRange as _RowRange
-from arcticdb_ext.version_store import SignedRowRange as _SignedRowRange
 from arcticdb_ext.version_store import PythonVersionStore as _PythonVersionStore
 from arcticdb_ext.version_store import PythonVersionStoreReadQuery as _PythonVersionStoreReadQuery
 from arcticdb_ext.version_store import PythonVersionStoreUpdateQuery as _PythonVersionStoreUpdateQuery
 from arcticdb_ext.version_store import PythonVersionStoreReadOptions as _PythonVersionStoreReadOptions
 from arcticdb_ext.version_store import PythonVersionStoreBatchReadOptions as _PythonVersionStoreBatchReadOptions
 from arcticdb_ext.version_store import PythonVersionStoreVersionQuery as _PythonVersionStoreVersionQuery
-from arcticdb_ext.version_store import StreamDescriptorMismatch
 from arcticdb_ext.version_store import DataError, KeyNotFoundInStageResultInfo
 from arcticdb_ext.version_store import sorted_value_name, PreloadedIndexQuery as _PreloadedIndexQuery
-from arcticdb_ext.version_store import ArrowOutputFrame, InternalOutputFormat, MergeAction, _modify_schema
+from arcticdb_ext.version_store import ArrowOutputFrame, MergeAction, _modify_schema
 from arcticdb.options import (
     RuntimeOptions,
     OutputFormat,
-    output_format_to_internal,
+    resolve_output_format,
     ArrowOutputStringFormat,
     arrow_output_string_format_to_internal,
 )
 from arcticdb_ext.log import LogLevel as _LogLevel
 from arcticdb.authorization.permissions import OpenMode
-from arcticdb.exceptions import ArcticDbNotYetImplemented, ArcticNativeException, MissingKeysInStageResultsError
+from arcticdb.exceptions import (
+    ArcticDbNotYetImplemented,
+    ArcticNativeException,
+    MissingKeysInStageResultsError,
+    ArcticDuplicateSymbolsInBatchException,
+    SchemaException,
+    UserInputException,
+)
 from arcticdb.flattener import Flattener
 from arcticdb.log import version as log
 from arcticdb.version_store._custom_normalizers import get_custom_normalizer, CompositeCustomNormalizer
+from arcticdb.version_store._string_dtype import (
+    _is_arrow_column,
+    _use_pyarrow_strings_in_pandas,
+    _use_python_strings_in_pandas,
+)
 from arcticdb.version_store._normalization import (
     PandasData,
     normalize_metadata,
@@ -99,7 +120,9 @@ from arcticdb.version_store._normalization import (
     _from_tz_timestamp,
     restrict_data_to_date_range_only,
     normalize_dt_range_to_ts,
+    polars_series_name,
     _denormalize_columns_names,
+    daterange_to_tuple,
 )
 
 TimeSeriesType = Union[pd.DataFrame, pd.Series]
@@ -107,7 +130,11 @@ from arcticdb.util._versions import PANDAS_VERSION
 from packaging.version import Version
 import arcticdb_ext as ae
 
-from arcticdb.util.arrow import convert_arrow_to_pandas_for_tests
+from arcticdb.util.arrow import (
+    convert_arrow_to_pandas_for_tests,
+    NORMALIZABLE_PYARROW_TYPES,
+    NORMALIZABLE_POLARS_TYPES,
+)
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -261,6 +288,56 @@ class VersionedItemWithJoin:
     data: Any
 
 
+class ArcticReadGenerator:
+    # TODO 13346982120: Is this pattern Pythonic? Or should a different object be returned by __iter__? The current
+    # implementation is destructive, but is reusing an object of this class useful?
+    # Also consider implementing __len__
+    # This also only works with "range-based" for loops, not indexing, although this is probably for the best with the
+    # read-ahead strategy
+    # Add a docstring once form is finalized
+    # TODO 13346982120: Consider returning pa.RecordBatchReader/pl.LazyFrame directly. See PR comments:
+    # https://github.com/man-group/ArcticDB/pull/3540/files#r4827924236
+    # https://github.com/man-group/ArcticDB/pull/3540/files#r4828034545
+    # https://github.com/man-group/ArcticDB/pull/3540/files#r4828088452
+    def __init__(self, nvs, generator_impl):
+        self._nvs = nvs
+        self._generator_impl = generator_impl
+        self._read_result = None
+        self._versioned_item = None
+
+    def _ensure_read_result(self):
+        if self._read_result is None:
+            self._read_result = ReadResult(*self._generator_impl.read_result())
+            self._versioned_item = VersionedItem(
+                symbol=self._read_result.version.symbol,
+                library=self._nvs._library.library_path,
+                data=None,
+                version=self._read_result.version.version,
+                metadata=denormalize_user_metadata(self._read_result.udm, self._nvs._normalizer),
+                host=self._nvs.env,
+                timestamp=self._read_result.version.timestamp,
+            )
+
+    def versioned_item(self):
+        self._ensure_read_result()
+        return self._versioned_item
+
+    def in_flight_rows(self):
+        return self._generator_impl.in_flight_rows()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        self._ensure_read_result()
+        res = self._generator_impl.next()
+        if res is None:
+            raise StopIteration
+        # TODO 13346982120: Generate the norm metadata once and reuse it across row-slices
+        data, norm = res
+        return self._nvs._adapt_frame_data(data, norm, self._read_result.sort_order)
+
+
 def _env_config_from_lib_config(lib_cfg, env):
     cfg = EnvironmentConfigsMap()
     e = cfg.env_by_id[env]
@@ -301,7 +378,6 @@ def _handle_categorical_columns(symbol, data, throw=True, operation_supports_cat
 
 
 _BATCH_BAD_ARGS: Dict[Any, Sequence[str]] = {}
-_STREAM_DESCRIPTOR_SPLIT = re.compile(r", (?=FD<)")
 
 
 def _check_batch_kwargs(batch_fun, non_batch_fun, kwargs: Dict):
@@ -313,28 +389,6 @@ def _check_batch_kwargs(batch_fun, non_batch_fun, kwargs: Dict):
     union = cached & kwargs.keys()
     if union:
         log.warning("Using non-batch arguments {} with {}", union, batch_fun.__name__)
-
-
-@contextmanager
-def _diff_long_stream_descriptor_mismatch(nvs):  # Diffing strings is easier done in Python than C++
-    try:
-        yield
-    except StreamDescriptorMismatch as sdm:
-        nvs.last_mismatch_msg = sdm.args[0]
-        # TODO: This is too hacky. Consider providing a useful exception in C++ instead of string munging in Python.
-        preamble, stream_id, existing, new_val = sdm.args[0].split("; ")
-        existing = _STREAM_DESCRIPTOR_SPLIT.split(existing[existing.find("=") + 1 :])
-        new_val = _STREAM_DESCRIPTOR_SPLIT.split(new_val[new_val.find("=") + 1 :])
-        diff = difflib.unified_diff(existing, new_val, n=0)
-        new_msg_lines = (
-            preamble,
-            stream_id,
-            "(Showing only the mismatch. Full col list saved in the `last_mismatch_msg` attribute of the lib instance.",
-            "'-' marks columns missing from the argument, '+' for unexpected.)",
-            *(x for x in itertools.islice(diff, 3, None) if not x.startswith("@@")),
-        )
-        sdm.args = ("\n".join(new_msg_lines),)
-        raise
 
 
 def _assume_true(name, kwargs):
@@ -353,8 +407,8 @@ def _assume_false(name, kwargs):
 
 def _has_physically_stored_index(norm):
     input_type = norm.WhichOneof("input_type")
-    if input_type == "experimental_arrow":
-        return norm.experimental_arrow.has_index
+    if input_type == "arrow":
+        return norm.arrow.has_index
     if input_type in ("df", "series"):
         common = norm.df.common if input_type == "df" else norm.series.common
         index_type = common.WhichOneof("index_type")
@@ -382,7 +436,6 @@ class NativeVersionStore:
         {
             "iterate_snapshots_if_tombstoned",
             "force_string_to_object",
-            "optimise_string_memory",
             "output_format",
             "dynamic_schema",
             "set_tz",
@@ -400,21 +453,28 @@ class NativeVersionStore:
         self._initialize(library, env, lib_cfg, custom_normalizer, open_mode, native_cfg, runtime_options)
 
     def _init_norm_failure_handler(self):
-        # init normalization failure handler
-        nfh = self._cfg.WhichOneof("norm_failure_handler") if self._cfg is not None else None
-        if nfh is None or nfh == "msg_pack":
-            if nfh is not None:
-                nfh = getattr(self._cfg, nfh, None)
+        self._normalizer = CompositeNormalizer(self._get_normalization_failure_handler())
 
-            use_norm_failure_handler_known_types = (
-                self._cfg.use_norm_failure_handler_known_types if self._cfg is not None else False
-            )
-
-            self._normalizer = CompositeNormalizer(
-                MsgPackNormalizer(nfh), use_norm_failure_handler_known_types=use_norm_failure_handler_known_types
-            )
-        else:
+    def _get_normalization_failure_handler(self):
+        selected_normalization_failure_handler_id = (
+            self._cfg.WhichOneof("norm_failure_handler") if self._cfg is not None else None
+        )
+        if not NativeVersionStore._is_normalization_failure_handler_allowed(selected_normalization_failure_handler_id):
             raise ArcticDbNotYetImplemented("No other normalization failure handler")
+        normalization_failure_handler_options = (
+            None
+            if selected_normalization_failure_handler_id is None
+            else getattr(self._cfg, selected_normalization_failure_handler_id, None)
+        )
+        return MsgPackNormalizer(normalization_failure_handler_options)
+
+    @staticmethod
+    def _is_normalization_failure_handler_allowed(normalization_failure_handler_id):
+        allowed_normalization_failure_handlers = ["msg_pack"]
+        return (
+            normalization_failure_handler_id is None
+            or normalization_failure_handler_id in allowed_normalization_failure_handlers
+        )
 
     def _initialize(self, library, env, lib_cfg, custom_normalizer, open_mode, native_cfg=None, runtime_options=None):
         self._library = library
@@ -427,8 +487,6 @@ class NativeVersionStore:
         self._open_mode = open_mode
         self._native_cfg = native_cfg
         self._runtime_options = runtime_options
-        # Do not make this a runtime option, as it is only temporary until Arrow writes are fully supported
-        self._allow_arrow_input = False
         # Testing configuration to read as ARROW but directly convert back to PANDAS.
         # This is useful to mass enable ARROW testing on existing PANDAS tests without much code changes
         self._test_convert_arrow_back_to_pandas = False
@@ -444,9 +502,6 @@ class NativeVersionStore:
         if self._runtime_options is None:
             self._runtime_options = RuntimeOptions()
         self._runtime_options.set_arrow_string_format_default(arrow_string_format_default)
-
-    def _set_allow_arrow_input(self, allow_arrow_input: bool = True):
-        self._allow_arrow_input = allow_arrow_input
 
     def _set_output_format_for_pipeline_tests(self, output_format):
         self.set_output_format(output_format)
@@ -564,6 +619,17 @@ class NativeVersionStore:
             log.error("Could not get primary backing store for lib due to: {}".format(e))
         return backing_store
 
+    @staticmethod
+    def _raise_if_duplicate_symbols_in_batch(symbols: List[str]):
+        symbol_counts = collections.defaultdict(int)
+        for sym in symbols:
+            symbol_counts[sym] += 1
+        duplicated_symbols = [sym for sym, count in symbol_counts.items() if count > 1]
+        if len(duplicated_symbols):
+            raise ArcticDuplicateSymbolsInBatchException(
+                f"Batch modification method received duplicate symbols {duplicated_symbols}"
+            )
+
     def _try_normalize(
         self,
         symbol,
@@ -574,7 +640,7 @@ class NativeVersionStore:
         coerce_columns,
         norm_failure_options_msg="",
         index_column=False,
-        recursive_normalize_msgpack_no_pickle_fallback=None,
+        enable_python_native_pickling=None,
         **kwargs,
     ):
         dynamic_schema = resolve_defaults(
@@ -586,7 +652,11 @@ class NativeVersionStore:
             opt_custom = self._custom_normalizer.normalize(dataframe)
             if opt_custom is not None:
                 item, custom_norm_meta = opt_custom
-                item, norm_meta = self._normalizer.normalize(item)
+                item, norm_meta = self._normalizer.normalize(
+                    item,
+                    pickle_on_failure=pickle_on_failure,
+                    enable_python_native_pickling=enable_python_native_pickling,
+                )
                 norm_meta.custom.CopyFrom(custom_norm_meta)
             else:
                 item, norm_meta = self._normalizer.normalize(
@@ -597,8 +667,7 @@ class NativeVersionStore:
                     dynamic_schema=dynamic_schema,
                     empty_types=empty_types,
                     index_column=index_column,
-                    allow_arrow_input=self._allow_arrow_input,
-                    disallow_pickle=recursive_normalize_msgpack_no_pickle_fallback,
+                    enable_python_native_pickling=enable_python_native_pickling,
                     **kwargs,
                 )
         except ArcticDbNotYetImplemented as ex:
@@ -635,7 +704,7 @@ class NativeVersionStore:
         pickle_on_failure,
         dynamic_strings,
         prune_previous,
-        recursive_normalize_msgpack_no_pickle_fallback,
+        enable_python_native_pickling,
     ):
         is_recursive_normalize_preferred, metastruct, to_write = self._try_flatten(data, symbol)
         if is_recursive_normalize_preferred:
@@ -649,7 +718,7 @@ class NativeVersionStore:
                     pickle_on_failure,
                     dynamic_strings,
                     None,
-                    recursive_normalize_msgpack_no_pickle_fallback=recursive_normalize_msgpack_no_pickle_fallback,
+                    enable_python_native_pickling=enable_python_native_pickling,
                 )
                 items.append(item)
                 norm_metas.append(norm_meta)
@@ -842,7 +911,7 @@ class NativeVersionStore:
                 "parallel",
                 "incomplete",
                 "recursive_normalizers",
-                "recursive_normalize_msgpack_no_pickle_fallback",
+                "enable_python_native_pickling",
                 "coerce_columns",
                 "sparsify_floats",
                 "norm_failure_options_msg",
@@ -853,8 +922,8 @@ class NativeVersionStore:
 
         dynamic_strings = self._resolve_dynamic_strings(kwargs)
 
-        pickle_on_failure = resolve_defaults(
-            "pickle_on_failure", proto_cfg, global_default=False, existing_value=pickle_on_failure, **kwargs
+        pickle_on_failure = self._resolve_pickle_on_failure(
+            self._cfg, global_default=False, existing_value=pickle_on_failure, **kwargs
         )
         prune_previous_version = resolve_defaults(
             "prune_previous_version", proto_cfg, global_default=False, existing_value=prune_previous_version, **kwargs
@@ -862,9 +931,7 @@ class NativeVersionStore:
         parallel = resolve_defaults("parallel", proto_cfg, global_default=False, uppercase=False, **kwargs)
         incomplete = resolve_defaults("incomplete", proto_cfg, global_default=False, uppercase=False, **kwargs)
         recursive_normalizers = self._is_recursive_normalizers_enabled(**kwargs)
-        recursive_normalize_msgpack_no_pickle_fallback = kwargs.get(
-            "recursive_normalize_msgpack_no_pickle_fallback", None
-        )
+        enable_python_native_pickling = kwargs.get("enable_python_native_pickling", None)
 
         # TODO remove me when dynamic strings is the default everywhere
         if parallel:
@@ -892,7 +959,7 @@ class NativeVersionStore:
                 pickle_on_failure,
                 dynamic_strings,
                 prune_previous_version,
-                recursive_normalize_msgpack_no_pickle_fallback,
+                enable_python_native_pickling,
             )
             if isinstance(vit, VersionedItem):
                 return vit
@@ -906,7 +973,7 @@ class NativeVersionStore:
             coerce_columns,
             norm_failure_options_msg,
             index_column,
-            recursive_normalize_msgpack_no_pickle_fallback,
+            enable_python_native_pickling,
         )
         if self._valid_item_type(item):
             if parallel or incomplete:
@@ -928,6 +995,26 @@ class NativeVersionStore:
         else:
             log.warning("The data could not be normalized to an ArcticDB format and has not been written")
 
+    @staticmethod
+    def _resolve_pickle_on_failure(proto_cfg, global_default, existing_value=None, uppercase=True, **kwargs):
+        if existing_value is not None:
+            return existing_value
+
+        param_value = kwargs.get("pickle_on_failure")
+        if param_value is not None:
+            return param_value
+
+        env_value = os.getenv("PICKLE_ON_FAILURE" if uppercase else "pickle_on_failure")
+        if env_value is not None:
+            return env_value not in ("", "0") and not env_value.lower().startswith("f")
+
+        # For legacy reasons there were two protobuf fields with different names. use_norm_failure_handler_known_types
+        # has a public API, so it is the correct one to check.
+        if proto_cfg is not None:
+            return proto_cfg.use_norm_failure_handler_known_types
+
+        return global_default
+
     def _resolve_dynamic_strings(self, kwargs):
         proto_cfg = self._lib_cfg.lib_desc.version.write_options
         dynamic_strings = resolve_defaults("dynamic_strings", proto_cfg, global_default=True, **kwargs)
@@ -943,8 +1030,6 @@ class NativeVersionStore:
             # pandas, we always use dynamic strings
             dynamic_strings = True
         return dynamic_strings
-
-    last_mismatch_msg: Optional[str] = None
 
     def append(
         self,
@@ -1068,37 +1153,36 @@ class NativeVersionStore:
         write_if_missing = kwargs.get("write_if_missing", True)
 
         if self._valid_item_type(item):
-            with _diff_long_stream_descriptor_mismatch(self):
-                if incomplete:
-                    # Note that the V2 API has never called append with the incomplete kwarg, so we don't need the
-                    # stacklevel switching behaviour
-                    warn(
-                        "Staging data with append() is deprecated. Use stage() instead.",
-                        DeprecationWarning,
-                        stacklevel=2,
-                    )
-                    self.version_store.write_parallel(symbol, item, norm_meta, validate_index, False, None)
-                else:
-                    call_time = time.time_ns()
-                    vit = self.version_store.append(
-                        symbol,
-                        item,
-                        norm_meta,
-                        udm,
-                        write_if_missing,
-                        prune_previous_version,
-                        validate_index,
-                        compact_data,
-                    )
-                    # This is a heuristic to check for the case of using append call to write an empty dataframe in that
-                    # case we want to warn users that the processing pipeline might not work as expected. There are two
-                    # cases when the version is 0 either a new symbol was created by this call or there was an existing
-                    # symbol with version 0 and the input dataframe was empty, which makes the append a noop. That is
-                    # why the call_time is used to check if the symbol creation time was after the call to append in the
-                    # C++ layer.
-                    if vit.version == 0 and write_if_missing and vit.timestamp >= call_time:
-                        _log_warning_on_writing_empty_dataframe(dataframe, symbol)
-                    return self._convert_thin_cxx_item_to_python(vit, metadata)
+            if incomplete:
+                # Note that the V2 API has never called append with the incomplete kwarg, so we don't need the
+                # stacklevel switching behaviour
+                warn(
+                    "Staging data with append() is deprecated. Use stage() instead.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                self.version_store.write_parallel(symbol, item, norm_meta, validate_index, False, None)
+            else:
+                call_time = time.time_ns()
+                vit = self.version_store.append(
+                    symbol,
+                    item,
+                    norm_meta,
+                    udm,
+                    write_if_missing,
+                    prune_previous_version,
+                    validate_index,
+                    compact_data,
+                )
+                # This is a heuristic to check for the case of using append call to write an empty dataframe in that
+                # case we want to warn users that the processing pipeline might not work as expected. There are two
+                # cases when the version is 0 either a new symbol was created by this call or there was an existing
+                # symbol with version 0 and the input dataframe was empty, which makes the append a noop. That is
+                # why the call_time is used to check if the symbol creation time was after the call to append in the
+                # C++ layer.
+                if vit.version == 0 and write_if_missing and vit.timestamp >= call_time:
+                    _log_warning_on_writing_empty_dataframe(dataframe, symbol)
+                return self._convert_thin_cxx_item_to_python(vit, metadata)
 
     def update(
         self,
@@ -1108,7 +1192,6 @@ class NativeVersionStore:
         date_range: Optional[DateRangeInput] = None,
         upsert: bool = False,
         prune_previous_version: Optional[bool] = None,
-        index_column: bool = False,
         **kwargs,
     ) -> VersionedItem:
         """
@@ -1117,7 +1200,8 @@ class NativeVersionStore:
         required. `update` only operates over the outermost index level - this means secondary index rows will be
         removed if not contained in `data`.
 
-        Both the existing symbol version and `data` must be timeseries-indexed.
+        Both the existing symbol version and `data` must be timeseries-indexed. The first column of PyArrow or Polars
+        `data` is used as its timeseries index.
 
         Update is idempotent.
 
@@ -1131,17 +1215,17 @@ class NativeVersionStore:
             Optional metadata to persist along with the new symbol version. Note that the metadata is
             not combined in any way with the metadata stored in the previous version.
         date_range: None, or one of the types in DateRangeInput
-            If a range is specified, it will clear/delete the data within the
-            range and overwrite it with the data in `data`. This allows the user
-            to update with data that might only be a subset of the
-            original data. Note date_range is end-inclusive.
+            If a range is specified, the existing data within that range is cleared and overwritten by data. This allows
+            the user to update a subset of the original data. Note that date_range is end-inclusive, and if either the
+            start or end is None, the range becomes open-ended on that side. If date_range is narrower than data, rows
+            of data outside date_range are ignored. If date_range is wider than data, index entries within date_range
+            not covered by data are removed as well. date_range and data must both be timezone-aware or both
+            timezone-naive; they can use different zones, since the comparison is against the underlying instants
+            rather than local time.
         upsert: bool, default=False
             If True, will write the data even if the symbol does not exist.
         prune_previous_version
             Removes previous (non-snapshotted) versions from the database.
-        index_column: bool, default=False
-            Only applicable when data is a PyArrow Table or Polars DataFrame. If True, the first column
-            is treated as the timeseries index.
 
         Returns
         -------
@@ -1192,7 +1276,7 @@ class NativeVersionStore:
             "prune_previous_version", proto_cfg, global_default=False, existing_value=prune_previous_version, **kwargs
         )
 
-        data = self._apply_date_range_to_update_query(data, date_range, update_query, index_column)
+        data = self._apply_date_range_to_update_query(data, date_range, update_query)
         _handle_categorical_columns(symbol, data)
 
         udm, item, norm_meta = self._try_normalize(
@@ -1203,22 +1287,21 @@ class NativeVersionStore:
             dynamic_strings,
             coerce_columns,
             self.norm_failure_options_msg_update,
-            index_column=index_column,
+            index_column=True,
         )
 
         if self._valid_item_type(item):
-            with _diff_long_stream_descriptor_mismatch(self):
-                call_time = time.time_ns()
-                vit = self.version_store.update(
-                    symbol, update_query, item, norm_meta, udm, upsert, dynamic_schema, prune_previous_version
-                )
-                # This is a heuristic to check for using update to write an empty dataframe in that case we want to warn
-                # users that the processing pipeline might not work as expected. There are two cases when the version is
-                # 0 either a new symbol was created by this call or there was an existing symbol with version 0 and the
-                # input dataframe was empty, which makes the update a noop. That is why the call_time is used to check
-                # if the symbol creation time was after the call to append in the C++ layer.
-                if vit.version == 0 and upsert and vit.timestamp >= call_time:
-                    _log_warning_on_writing_empty_dataframe(data, symbol)
+            call_time = time.time_ns()
+            vit = self.version_store.update(
+                symbol, update_query, item, norm_meta, udm, upsert, dynamic_schema, prune_previous_version
+            )
+            # This is a heuristic to check for using update to write an empty dataframe in that case we want to warn
+            # users that the processing pipeline might not work as expected. There are two cases when the version is
+            # 0 either a new symbol was created by this call or there was an existing symbol with version 0 and the
+            # input dataframe was empty, which makes the update a noop. That is why the call_time is used to check
+            # if the symbol creation time was after the call to append in the C++ layer.
+            if vit.version == 0 and upsert and vit.timestamp >= call_time:
+                _log_warning_on_writing_empty_dataframe(data, symbol)
             return self._convert_thin_cxx_item_to_python(vit, metadata)
 
     def _apply_date_range_to_update_query(
@@ -1226,7 +1309,6 @@ class NativeVersionStore:
         data: TimeSeriesType,
         date_range: Optional[DateRangeInput],
         update_query: _PythonVersionStoreUpdateQuery,
-        index_column: bool = False,
     ) -> TimeSeriesType:
         """
         Parameters
@@ -1243,9 +1325,28 @@ class NativeVersionStore:
         Data filtered by date_range if date_range is not None or unmodified data otherwise
         """
         if date_range is not None:
-            start, end = normalize_dt_range_to_ts(date_range)
-            update_query.row_filter = _IndexRange(start.value, end.value)
-            return restrict_data_to_date_range_only(data, start=start, end=end, index_column=index_column)
+            is_index_timezone_aware = is_dataframe_index_tz_aware(data)
+            start, end = daterange_to_tuple(date_range)
+            is_date_range_timezone_aware = False
+            if start and getattr(start, "tzinfo", None) is not None:
+                is_date_range_timezone_aware = True
+                if end and getattr(end, "tzinfo", None) is None:
+                    raise SchemaException(
+                        "Both date_range members must be timezone aware or both must be timezone naive."
+                    )
+            if end and getattr(end, "tzinfo", None) is not None:
+                is_date_range_timezone_aware = True
+                if start and getattr(start, "tzinfo", None) is None:
+                    raise SchemaException(
+                        "Both date_range members must be timezone aware or both must be timezone naive."
+                    )
+            if (start is not None or end is not None) and is_date_range_timezone_aware != is_index_timezone_aware:
+                raise SchemaException(
+                    "When passing date_range parameter to update either both the date_range and the index of the data must be timezone aware or both must be timezone naive."
+                )
+            normalized_start, normalized_end = normalize_dt_range_to_ts(date_range)
+            update_query.row_filter = _IndexRange(normalized_start.value, normalized_end.value)
+            return restrict_data_to_date_range_only(data, start=normalized_start, end=normalized_end)
         return data
 
     def _batch_update_internal(
@@ -1256,8 +1357,8 @@ class NativeVersionStore:
         date_range_vector: List[Optional[Tuple[Optional[Timestamp], Optional[Timestamp]]]],
         prune_previous_version: bool = None,
         upsert: bool = False,
-        index_column_vector: Optional[List[bool]] = None,
     ):
+        self._raise_if_duplicate_symbols_in_batch(symbols)
         update_queries = [_PythonVersionStoreUpdateQuery() for _ in range(len(symbols))]
         for i in range(len(data_vector)):
             data_vector[i] = self._apply_date_range_to_update_query(
@@ -1276,7 +1377,7 @@ class NativeVersionStore:
             dynamic_strings,
             False,
             self.norm_failure_options_msg_update,
-            index_column_vector=index_column_vector,
+            index_column_vector=len(symbols) * [True],
         )
         call_time = time.time_ns()
         cxx_versioned_items = self.version_store.batch_update(
@@ -1298,16 +1399,19 @@ class NativeVersionStore:
         self,
         symbol: str,
         as_of: Optional[VersionQueryInput] = None,
+        date_range: Optional[DateRangeInput] = None,
+        row_range: Optional[Tuple[Optional[int], Optional[int]]] = None,
     ) -> None:
         """
         Calculates MINMAX column statistics for each row-slice for the given symbol. In the future, these
         statistics will be used by `QueryBuilder` filtering operations to reduce the number of data segments read out
         of storage.
 
-        MINMAX stats are built for every data column and every inner multiindex index level whose dtype is numeric
-        (uint/int/float/bool) or a UTC nanosecond timestamp. The outer/primary index is excluded, as it is already
-        pruned by the index mechanism. Any pre-existing stats are merged with the newly computed ones
-        (read-modify-write).
+        MINMAX stats are built for every column whose dtype is numeric (uint/int/float/bool) or a UTC nanosecond
+        timestamp. This covers data columns, the primary index and every inner multiindex index level.
+
+        Stats for row slices that fall entirely outside `date_range`/`row_range` are preserved. Every row slice the
+        range intersects is recomputed. Omitting both `date_range` and `row_range` recomputes stats for the whole symbol.
 
         Parameters
         ----------
@@ -1315,13 +1419,21 @@ class NativeVersionStore:
             Symbol name.
         as_of : `Optional[VersionQueryInput]`, default=None
             See documentation of `read` method for more details.
+        date_range: `Optional[DateRangeInput]`, default=None
+            Only recompute stats for row slices intersecting this range. Requires a sorted timestamp index.
+            Only one of `date_range` or `row_range` can be provided.
+        row_range : `Optional[Tuple[Optional[int], Optional[int]]]`, default=None
+            Only recompute stats for row slices intersecting this range. Accepts negative indices, with the same
+            semantics as the `row_range` argument to `read`. Either end may be `None`, meaning the start or the end
+            of the symbol. Only one of `date_range` or `row_range` can be provided.
 
         Returns
         -------
         None
         """
         version_query = self._get_version_query(as_of)
-        self.version_store.create_column_stats_version(symbol, version_query)
+        read_query = self._get_read_query(date_range=date_range, row_range=row_range, columns=None, query_builder=None)
+        self.version_store.create_column_stats_version(symbol, version_query, read_query)
 
     def drop_column_stats_experimental(self, symbol: str, as_of: Optional[VersionQueryInput] = None) -> None:
         """
@@ -1510,7 +1622,7 @@ class NativeVersionStore:
         # Take a copy as _get_read_queries can modify the input argument, which makes reusing the input counter-intuitive
         query_builder = copy.deepcopy(query_builder)
         read_queries = self._get_read_queries(len(symbols), date_ranges, row_ranges, columns, query_builder)
-        batch_read_options, output_format = self._get_batch_read_options(
+        batch_read_options = self._get_batch_read_options(
             len(symbols),
             throw_on_error,
             arrow_string_format_default,
@@ -1527,10 +1639,7 @@ class NativeVersionStore:
             else:
                 read_result = ReadResult(*read_results[i])
                 read_query = read_queries[i]
-                read_options = batch_read_options.at(i)
-                vitem = self._post_process_dataframe(
-                    read_result, read_query, read_options, output_format, implement_read_index
-                )
+                vitem = self._post_process_dataframe(read_result, read_query, implement_read_index)
                 versioned_items.append(vitem)
         return versioned_items
 
@@ -1646,14 +1755,13 @@ class NativeVersionStore:
         read_queries = self._get_read_queries(
             len(symbols), date_ranges, row_ranges, columns, per_symbol_query_builders, force_ranges_to_queries
         )
-        read_options, output_format = self._get_read_options_and_output_format(**kwargs)
+        read_options = self._get_read_options(**kwargs)
         return self._adapt_read_res(
             ReadResult(
                 *self.version_store.batch_read_and_join(
                     symbols, version_queries, read_queries, read_options, query_builder.clauses
                 )
-            ),
-            output_format,
+            )
         )
 
     def batch_read_metadata(
@@ -1702,7 +1810,7 @@ class NativeVersionStore:
         # For historical reasons, NativeVersionStore.batch_read_metadata returns None if the requested version does not
         # exist, but should throw an exception for other errors. Library.read_metadata_batch should get DataError
         # objects if exceptions are thrown.
-        batch_read_options, _ = self._get_batch_read_options(len(symbols), not include_errors_and_none_meta, **kwargs)
+        batch_read_options = self._get_batch_read_options(len(symbols), not include_errors_and_none_meta, **kwargs)
         metadatas_or_errors = self.version_store.batch_read_metadata(symbols, version_queries, batch_read_options)
         meta_items = []
         for metadata in metadatas_or_errors:
@@ -1762,7 +1870,7 @@ class NativeVersionStore:
         _check_batch_kwargs(NativeVersionStore.batch_read_metadata, NativeVersionStore.read_metadata, kwargs)
         results_dict = {}
         version_queries = self._get_version_queries(len(symbols), as_ofs, **kwargs)
-        batch_read_options, _ = self._get_batch_read_options(len(symbols), True, **kwargs)
+        batch_read_options = self._get_batch_read_options(len(symbols), True, **kwargs)
         for result in self.version_store.batch_read_metadata(symbols, version_queries, batch_read_options):
             vitem, udm = result
             meta = denormalize_user_metadata(udm, self._normalizer) if udm else None
@@ -1932,13 +2040,14 @@ class NativeVersionStore:
         index_column_vector: Optional[List[bool]] = None,
         **kwargs,
     ) -> List[VersionedItem]:
+        self._raise_if_duplicate_symbols_in_batch(symbols)
         proto_cfg = self._lib_cfg.lib_desc.version.write_options
         prune_previous_version = resolve_defaults(
             "prune_previous_version", proto_cfg, global_default=False, existing_value=prune_previous_version
         )
         dynamic_strings = self._resolve_dynamic_strings(kwargs)
-        pickle_on_failure = resolve_defaults(
-            "pickle_on_failure", proto_cfg, global_default=False, existing_value=pickle_on_failure, **kwargs
+        pickle_on_failure = self._resolve_pickle_on_failure(
+            self._cfg, global_default=False, existing_value=pickle_on_failure, **kwargs
         )
         norm_failure_options_msg = kwargs.get("norm_failure_options_msg", self.norm_failure_options_msg_write)
 
@@ -1962,6 +2071,7 @@ class NativeVersionStore:
     def _batch_write_metadata_to_versioned_items(
         self, symbols: List[str], metadata_vector: List[Any], prune_previous_version, throw_on_error
     ):
+        self._raise_if_duplicate_symbols_in_batch(symbols)
         proto_cfg = self._lib_cfg.lib_desc.version.write_options
         prune_previous_version = resolve_defaults(
             "prune_previous_version", proto_cfg, global_default=False, existing_value=prune_previous_version
@@ -2103,6 +2213,7 @@ class NativeVersionStore:
         compact_data,
         **kwargs,
     ):
+        self._raise_if_duplicate_symbols_in_batch(symbols)
         proto_cfg = self._lib_cfg.lib_desc.version.write_options
         prune_previous_version = resolve_defaults(
             "prune_previous_version", proto_cfg, global_default=False, existing_value=prune_previous_version
@@ -2172,11 +2283,10 @@ class NativeVersionStore:
             i-th entry corresponds to i-th element of `symbols`.
         """
         self._validate_kwargs("batch_restore_version", self._valid_read_kwargs, kwargs)
-
+        self._raise_if_duplicate_symbols_in_batch(symbols)
         _check_batch_kwargs(NativeVersionStore.batch_restore_version, NativeVersionStore.restore_version, kwargs)
         version_queries = self._get_version_queries(len(symbols), as_ofs, **kwargs)
-        read_options, _ = self._get_read_options_and_output_format(**kwargs)
-        raw_results = self.version_store.batch_restore_version(symbols, version_queries, read_options)
+        raw_results = self.version_store.batch_restore_version(symbols, version_queries)
         read_results = [ReadResult(*r) for r in raw_results]
         metadatas = [denormalize_user_metadata(read_result.udm, self._normalizer) for read_result in read_results]
 
@@ -2228,6 +2338,7 @@ class NativeVersionStore:
         row_range: Tuple[int, int],
         columns: Optional[List[str]],
         query_builder: Optional[QueryBuilder],
+        streaming_read: bool = False,
     ):
         check(date_range is None or row_range is None, "Date range and row range both specified")
         read_query = _PythonVersionStoreReadQuery()
@@ -2239,13 +2350,13 @@ class NativeVersionStore:
             query_builder.prepend(QueryBuilder().row_range(row_range))
 
         if query_builder is not None:
-            read_query.add_clauses(query_builder.clauses)
+            read_query.add_clauses(query_builder.clauses, streaming_read)
 
         if row_range is not None:
-            read_query.row_range = _SignedRowRange(row_range[0], row_range[1])
+            read_query.set_row_range(row_range[0], row_range[1])
 
         if date_range is not None:
-            read_query.row_filter = _normalize_dt_range(date_range)
+            read_query.set_index_range(_normalize_dt_range(date_range))
 
         read_query.columns = columns
 
@@ -2319,42 +2430,67 @@ class NativeVersionStore:
 
         return read_queries
 
-    def _get_read_options_and_output_format(
-        self, **kwargs
-    ) -> Tuple[_PythonVersionStoreReadOptions, Union[OutputFormat, str]]:
+    def _get_read_options(self, streaming_read=False, **kwargs) -> _PythonVersionStoreReadOptions:
         proto_cfg = self._lib_cfg.lib_desc.version.write_options
         read_options = _PythonVersionStoreReadOptions()
         read_options.set_force_strings_to_object(_assume_false("force_string_to_object", kwargs))
-        read_options.set_optimise_string_memory(_assume_false("optimise_string_memory", kwargs))
-        output_format = self.resolve_runtime_defaults(
-            "output_format", proto_cfg, global_default=OutputFormat.PANDAS, **kwargs
-        )
-        read_options.set_output_format(output_format_to_internal(output_format))
+        output_format = self._resolve_output_format(streaming_read, **kwargs)
         read_options.set_dynamic_schema(resolve_defaults("dynamic_schema", proto_cfg, global_default=False, **kwargs))
         read_options.set_set_tz(resolve_defaults("set_tz", proto_cfg, global_default=False, **kwargs))
         read_options.set_allow_sparse(resolve_defaults("allow_sparse", proto_cfg, global_default=False, **kwargs))
         read_options.set_incompletes(resolve_defaults("incomplete", proto_cfg, global_default=False, **kwargs))
-        if read_options.output_format == InternalOutputFormat.ARROW:
-            read_options.set_arrow_output_default_string_format(
-                arrow_output_string_format_to_internal(
-                    self.resolve_runtime_defaults(
-                        "arrow_string_format_default",
-                        proto_cfg,
-                        global_default=ArrowOutputStringFormat.LARGE_STRING,
-                        **kwargs,
-                    ),
-                    output_format,
-                )
+        if output_format == OutputFormat.PANDAS:
+            output_config = self._pandas_output_config()
+        elif output_format == OutputFormat.AUTO:
+            output_config = AutoOutputConfig(
+                pandas=self._pandas_output_config(), arrow=self._arrow_output_config(output_format, proto_cfg, **kwargs)
             )
-            read_options.set_arrow_output_per_column_string_format(
-                {
-                    key: arrow_output_string_format_to_internal(value, output_format)
-                    for key, value in resolve_defaults(
-                        "arrow_string_format_per_column", proto_cfg, global_default={}, **kwargs
-                    ).items()
-                }
-            )
-        return read_options, output_format
+        else:
+            output_config = self._arrow_output_config(output_format, proto_cfg, **kwargs)
+        read_options.set_output_config(output_config)
+        return read_options
+
+    def _arrow_output_config(self, resolved_format: OutputFormat, proto_cfg, **kwargs) -> ArrowOutputConfig:
+        return ArrowOutputConfig(
+            (
+                InternalArrowOutputFormat.POLARS
+                if resolved_format == OutputFormat.POLARS
+                else InternalArrowOutputFormat.PYARROW
+            ),
+            arrow_output_string_format_to_internal(
+                self.resolve_runtime_defaults(
+                    "arrow_string_format_default",
+                    proto_cfg,
+                    global_default=ArrowOutputStringFormat.UNSPECIFIED,
+                    **kwargs,
+                ),
+                resolved_format,
+            ),
+            {
+                key: arrow_output_string_format_to_internal(value, resolved_format)
+                for key, value in resolve_defaults(
+                    "arrow_string_format_per_column", proto_cfg, global_default={}, **kwargs
+                ).items()
+            },
+        )
+
+    @staticmethod
+    def _pandas_output_config() -> PandasOutputConfig:
+        if _use_pyarrow_strings_in_pandas():
+            string_format = InternalPandasStringFormat.ARROW_LARGE_STRING
+        elif _use_python_strings_in_pandas():
+            string_format = InternalPandasStringFormat.OBJECT_WITH_NANS_ONLY
+        else:
+            string_format = InternalPandasStringFormat.OBJECT
+        return PandasOutputConfig(default_string_format=string_format)
+
+    def _resolve_output_format(self, streaming_read=False, **kwargs) -> OutputFormat:
+        library_output_format = None if self._runtime_options is None else self._runtime_options.output_format
+        output_format = resolve_output_format(kwargs.get("output_format"), library_output_format)
+        if streaming_read and output_format == OutputFormat.PANDAS:
+            output_format = OutputFormat.POLARS
+            log.info(f"read_streaming does not support Pandas output, defaulting to {output_format}")
+        return output_format
 
     def _get_batch_read_options(
         self,
@@ -2397,7 +2533,7 @@ class NativeVersionStore:
                     per_symbol_arrow_string_format_per_column[idx] or global_arrow_string_format_per_column
                 )
 
-            read_options, _ = self._get_read_options_and_output_format(
+            read_options = self._get_read_options(
                 arrow_string_format_default=arrow_string_format_default,
                 arrow_string_format_per_column=arrow_string_format_per_column,
                 **kwargs,
@@ -2405,19 +2541,22 @@ class NativeVersionStore:
             read_options_per_symbol.append(read_options)
 
         batch_read_options = _PythonVersionStoreBatchReadOptions(batch_throw_on_error)
-        batch_read_options.set_read_options_per_symbol(read_options_per_symbol)
-        # output_format is also a batch level setting, because we currently don't support mixed output formats
-        output_format = self.resolve_runtime_defaults("output_format", {}, global_default=OutputFormat.PANDAS, **kwargs)
-        batch_read_options.set_output_format(output_format_to_internal(output_format))
-        return batch_read_options, output_format
+        batch_read_options.set_read_options(read_options_per_symbol)
+        return batch_read_options
 
-    def _get_queries(self, as_of, date_range, row_range, columns=None, query_builder=None, **kwargs):
+    def _get_queries(
+        self, as_of, date_range, row_range, columns=None, query_builder=None, streaming_read=False, **kwargs
+    ):
         version_query = self._get_version_query(as_of, **kwargs)
-        read_options, output_format = self._get_read_options_and_output_format(**kwargs)
+        read_options = self._get_read_options(streaming_read, **kwargs)
         read_query = self._get_read_query(
-            date_range=date_range, row_range=row_range, columns=columns, query_builder=query_builder
+            date_range=date_range,
+            row_range=row_range,
+            columns=columns,
+            query_builder=query_builder,
+            streaming_read=streaming_read,
         )
-        return version_query, read_options, read_query, output_format
+        return version_query, read_options, read_query
 
     def _postprocess_df_with_only_rowcount_idx(self, read_result, row_range):
         index_meta = read_result.norm.df.common.index
@@ -2452,6 +2591,30 @@ class NativeVersionStore:
         if not implement_read_index and is_columns_empty:
             columns = None
         return columns
+
+    def _read_preamble(
+        self,
+        as_of: Optional[VersionQueryInput] = None,
+        date_range: Optional[DateRangeInput] = None,
+        row_range: Optional[Tuple[int, int]] = None,
+        columns: Optional[List[str]] = None,
+        query_builder: Optional[QueryBuilder] = None,
+        streaming_read: bool = False,
+        **kwargs,
+    ):
+        implement_read_index = kwargs.get("implement_read_index", False)
+        columns = self._resolve_empty_columns(columns, implement_read_index)
+        # Take a copy as _get_queries can modify the input argument, which makes reusing the input counter-intuitive
+        query_builder = copy.deepcopy(query_builder)
+        return (implement_read_index,) + self._get_queries(
+            as_of=as_of,
+            date_range=date_range,
+            row_range=row_range,
+            columns=columns,
+            query_builder=query_builder,
+            streaming_read=streaming_read,
+            **kwargs,
+        )
 
     def read(
         self,
@@ -2506,22 +2669,241 @@ class NativeVersionStore:
         self._validate_kwargs(
             "read", self._valid_read_kwargs.union({"implement_read_index", "allow_secondary"}), kwargs
         )
-
-        implement_read_index = kwargs.get("implement_read_index", False)
-        columns = self._resolve_empty_columns(columns, implement_read_index)
-        # Take a copy as _get_queries can modify the input argument, which makes reusing the input counter-intuitive
-        query_builder = copy.deepcopy(query_builder)
-        version_query, read_options, read_query, output_format = self._get_queries(
-            as_of=as_of,
-            date_range=date_range,
-            row_range=row_range,
-            columns=columns,
-            query_builder=query_builder,
-            **kwargs,
+        implement_read_index, version_query, read_options, read_query = self._read_preamble(
+            as_of, date_range, row_range, columns, query_builder, streaming_read=False, **kwargs
         )
 
         read_result = self._read_dataframe(symbol, version_query, read_query, read_options)
-        return self._post_process_dataframe(read_result, read_query, read_options, output_format, implement_read_index)
+        return self._post_process_dataframe(read_result, read_query, implement_read_index)
+
+    def read_streaming_experimental(
+        self,
+        symbol: str,
+        as_of: Optional[VersionQueryInput] = None,
+        date_range: Optional[DateRangeInput] = None,
+        row_range: Optional[Tuple[int, int]] = None,
+        columns: Optional[List[str]] = None,
+        query_builder: Optional[QueryBuilder] = None,
+        prefetch_rows: Optional[int] = None,
+        **kwargs,
+    ) -> ArcticReadGenerator:
+        """
+        Return a generator for iterating through the row-slices of a symbol.
+
+        This API is experimental, and subject to change at any time, not following semver. There is a major known issue
+        that if the loop over the returned generator does not complete (either due to an exception, or due to an
+        explicit `break` in calling code) then the memory of the row-slices that have been prefetched will leak. In
+        addition, if the exception from a `ArcticReadGenerator.__next__()` call is caught, and
+        `ArcticReadGenerator.__next__()` is called again, then the process could crash.
+
+        Parameters
+        ----------
+        symbol : `str`
+            Symbol name.
+        as_of : `Optional[VersionQueryInput]`, default=None
+            Return the data as it was as_of the point in time. Defaults to getting the latest version.
+            `int` : specific version number. Negative indexing is supported, with -1 representing the latest version, -2
+                    the version before that, etc.
+            `str` : snapshot name which contains the version
+            `datetime.datetime` : the version of the data that existed as_of the requested point in time
+        date_range: `Optional[DateRangeInput]`, default=None
+            DateRange to read data for. Inclusive both for lower and upper bounds. Applicable only for dataframes with
+            a DateTime index. Returns only the part of the data that falls within the given range.
+            Only one of date_range or row_range can be provided.
+        row_range : `Optional[Tuple[Optional[int], Optional[int]]]`, default=None
+            Row range to read data for. Inclusive of the lower bound, exclusive of the upper bound.
+            lib.read(symbol, row_range=(start, end)).data should behave the same as df.iloc[start:end], including in
+            the handling of negative start/end values.
+            Leaving either element as None leaves that side of the range open-ended. For example (5, None) would
+            include everything from the 5th row onwards.
+            Only one of date_range or row_range can be provided.
+        columns: `Optional[List[str]]`, default=None
+            Applicable only for dataframes. Determines which columns to return data for.
+        query_builder: 'Optional[QueryBuilder]', default=None
+            A QueryBuilder object to apply to the dataframe before it is returned.
+            For more information see the documentation for the QueryBuilder class.
+        prefetch_rows: `Optional[int]`, default=None
+            How many rows to read-ahead from disk
+
+        Returns
+        -------
+        ArcticReadGenerator
+            An object that can be iterated through to retrieve row-slices of the whole data.
+
+        Raises
+        ------
+        ArcticNativeException
+            If Pandas output format is explicitly requested. This API only supports the Polars and PyArrow output
+            formats.
+            If invalid kwargs are provided.
+        MissingDataException
+            If the symbol does not exist.
+        SchemaException
+            If the symbol is recursively normalized, pickled, or a numpy array.
+            If a date_range filter is provided, but the data is not a timeseries, or is an unsorted timeseries.
+        UserInputException
+            If prefetch_rows is negative.
+            If a QueryBuilder is provided with invalid clauses. Supported operations are filters, projections,
+            date_range, row_range, head, and tail.
+
+        Examples
+        --------
+
+        >>> df = pl.DataFrame({"col": pl.Series(values=list(range(50)), dtype=pl.Int64)})
+        >>> for idx in range(5):
+        >>>     lib.append("sym", df.slice(idx * 10, 10))
+        >>> gen = lib.read_streaming_experimental("sym")
+        >>> for idx, row_slice in enumerate(gen):
+        >>>     assert row_slice.equals(df.slice(idx * 10, 10))
+        >>> print(idx)
+        4
+        >>> gen.versioned_item().version
+        4
+        """
+
+        # The kwargs allowed by read but disallowed here are either legacy and scheduled for deprecation,
+        # Pandas-specific, or not supported with streaming reads (incomplete)
+        # Explicitly use self._valid_read_kwargs.union(...).difference(...) to future-proof against more kwargs being
+        # added to read that ARE needed here as well
+        self._validate_kwargs(
+            "read_streaming",
+            self._valid_read_kwargs.union({"implement_read_index"}).difference(
+                {"force_string_to_object", "dynamic_schema", "set_tz", "allow_sparse", "incomplete"}
+            ),
+            kwargs,
+        )
+        output_format_kwarg = kwargs.get("output_format", None)
+        if output_format_kwarg is not None:
+            check(
+                output_format_kwarg.lower() != OutputFormat.PANDAS.lower(),
+                "read_streaming does not support Pandas output format",
+            )
+        if (prefetch_rows is None) or prefetch_rows >= 0:
+            _, version_query, read_options, read_query = self._read_preamble(
+                as_of, date_range, row_range, columns, query_builder, streaming_read=True, **kwargs
+            )
+            generator = self.version_store._read_streaming(
+                symbol, version_query, read_query, read_options, prefetch_rows
+            )
+            return ArcticReadGenerator(self, generator)
+        else:
+            raise UserInputException(f"prefetch_rows must be None or a positive integer, received {prefetch_rows}")
+
+    def rename_columns_arrow_compat(
+        self,
+        symbol: str,
+        index_columns: Optional[Union[str, List[str]]] = None,
+        prune_previous_version: Optional[bool] = None,
+    ) -> VersionedItem:
+        """
+        Rename the index and column names of a symbol to be Arrow compatible.
+
+        After calling this method, all index and column names will be unique, non-empty strings, with no overlap allowed
+        between the index and column names. Note that the Arrow spec itself only requires that column names are strings.
+        However, libraries such as Polars and PyArrow require uniqueness, and many downstream processing engines do not
+        gracefully handle empty strings as column names.
+
+        This operation creates a new version, unless the index and column names are already unique, non-empty strings,
+        in which case it is a no-op.
+
+        The metadata from the version being renamed is maintained with the newly created version.
+
+        The renaming follows these principles:
+        - Integer index/column names `i` will be renamed to `str(i)`.
+        - Empty string `""` index/column names will be renamed to `"__empty__"`.
+        - Unnamed (i.e. `None`) index/column names behave differently depending on where they are encountered:
+            - Single level (i.e. non-MultiIndex) timeseries index: renamed to `"__index__"`.
+            - MultiIndex: renamed to `"__index_level_i__"`, where `i` is the index level.
+            - Remaining columns: renamed to the string `"None"`.
+        - If the columns were named using a `RangeIndex` (e.g. by `df = pd.DataFrame(np.zeros((10, 4)))`), then these
+          will be renamed to string representations of the integers corresponding to the column position (e.g.
+          `["0", "1", "2", "3"]` in the previous example).
+        - Duplicated column names, and clashes caused by renaming to existing column names, are handled by prepending
+          and appending `"_"` characters. e.g. `pd.DataFrame(np.zeros((10, 2)), columns=["col", "col"])` would become
+          `pd.DataFrame(np.zeros((10, 2)), columns=["col", "_col_"])`.
+        - If the `index_columns` argument is provided, the index column(s) will be renamed to these provided name(s).
+        - Rules about column names specified above apply to the `name` field of `pd.Series`.
+
+        Parameters
+        ----------
+        symbol : str
+            The symbol to perform the renaming on.
+        index_columns : Optional[Union[str, List[str]]], default=None
+            Explicit names for the index columns. If None, uses defaults specified above. If a `str`, the existing data
+            must have a single-level (non-MultiIndex) timeseries index. If `List[str]`, the length of the list must
+            equal the number of indexes of the existing data.
+        prune_previous_version : Optional[bool], default=None
+            If True, removes previous versions from the version list. If None, the value is taken from the
+            library configuration.
+
+        Returns
+        -------
+        VersionedItem
+            Structure containing information including the version number of the written symbol in the store. The data
+            and metadata attributes will not be populated. If no renaming occurs because the data is already
+            Arrow-compatible, the version field will be that of the latest live version for the symbol.
+
+        Raises
+        ------
+        NoSuchVersionException
+            If the symbol does not exist or has been deleted.
+        UserInputException
+            If the number of `index_columns` provided does not match the data on-disk.
+            If `index_columns` is specified, but there is an existing column name that clashes with at least one of the
+            specified index columns.
+        SchemaException
+            If the existing data is recursively normalized, pickled, or a numpy array.
+        InternalException
+            If the existing data contains multiple identical integer index/column names. This data is already corrupted
+            and cannot be read, and should be deleted and re-created without duplicate integer column names.
+
+        Examples
+        --------
+
+        >>> input_df = pd.DataFrame({None: [0], "": [1], 10: [2], "10": [3]}, index=pd.date_range("2026-06-06", periods=1))
+        >>> lib.write("sym", input_df)
+        >>> lib.rename_columns_arrow_compat("sym")
+        >>> output_df = lib.read("sym").data
+        >>> output_df.index.name
+        "__index__"
+        >>> output_df.columns.to_list()
+        ["None", "__empty__", "10", "_10_"]
+        >>> input_df = pd.DataFrame({"col": [0]}, index=pd.MultiIndex.from_arrays([[pd.Timestamp(0)], ["AAPL"]]))
+        >>> list(input_df.index.names)
+        [None, None]
+        >>> lib.write("sym", input_df)
+        >>> lib.rename_columns_arrow_compat("sym", index_columns=["ts", "ticker"])
+        >>> output_df = lib.read("sym").data
+        >>> list(output_df.index.names)
+        ["ts", "ticker"]
+        """
+        explicit_index_names = None
+        if isinstance(index_columns, str) and len(index_columns):
+            explicit_index_names = [index_columns]
+        elif (
+            isinstance(index_columns, list)
+            and len(index_columns) > 0
+            and all(isinstance(elem, str) for elem in index_columns)
+            and len(index_columns) == len(set(index_columns))
+            and "" not in index_columns
+        ):
+            explicit_index_names = index_columns
+        elif index_columns is not None:
+            raise UserInputException(
+                f"index_columns arg to rename_columns_arrow_compat must be a non-empty str or list of unique, non-empty str, received {index_columns!r}"
+            )
+
+        prune_previous_version = resolve_defaults(
+            "prune_previous_version",
+            self._lib_cfg.lib_desc.version.write_options,
+            global_default=False,
+            existing_value=prune_previous_version,
+        )
+
+        cxx_versioned_item = self.version_store._rename_columns_arrow_compat(
+            symbol, explicit_index_names, prune_previous_version
+        )
+        return self._convert_thin_cxx_item_to_python(cxx_versioned_item, None)
 
     def head(
         self,
@@ -2551,18 +2933,17 @@ class NativeVersionStore:
         VersionedItem
         """
         self._validate_kwargs("head", self._valid_read_kwargs.union({"implement_read_index"}), kwargs)
-
-        implement_read_index = kwargs.get("implement_read_index", False)
-        columns = self._resolve_empty_columns(columns, implement_read_index)
-        q = QueryBuilder()
-        q = q.head(n)
-        version_query, read_options, read_query, output_format = self._get_queries(
-            as_of=as_of, date_range=None, row_range=None, columns=columns, query_builder=q, **kwargs
+        implement_read_index, version_query, read_options, read_query = self._read_preamble(
+            as_of,
+            date_range=None,
+            row_range=None,
+            columns=columns,
+            query_builder=QueryBuilder().head(n),
+            streaming_read=False,
+            **kwargs,
         )
         read_result = self._read_dataframe(symbol, version_query, read_query, read_options)
-        return self._post_process_dataframe(
-            read_result, read_query, read_options, output_format, implement_read_index, head=n
-        )
+        return self._post_process_dataframe(read_result, read_query, implement_read_index, head=n)
 
     def tail(
         self, symbol: str, n: int = 5, as_of: VersionQueryInput = None, columns: Optional[List[str]] = None, **kwargs
@@ -2587,18 +2968,17 @@ class NativeVersionStore:
         VersionedItem
         """
         self._validate_kwargs("tail", self._valid_read_kwargs.union({"implement_read_index"}), kwargs)
-
-        implement_read_index = kwargs.get("implement_read_index", False)
-        columns = self._resolve_empty_columns(columns, implement_read_index)
-        q = QueryBuilder()
-        q = q.tail(n)
-        version_query, read_options, read_query, output_format = self._get_queries(
-            as_of=as_of, date_range=None, row_range=None, columns=columns, query_builder=q, **kwargs
+        implement_read_index, version_query, read_options, read_query = self._read_preamble(
+            as_of,
+            date_range=None,
+            row_range=None,
+            columns=columns,
+            query_builder=QueryBuilder().tail(n),
+            streaming_read=False,
+            **kwargs,
         )
         read_result = self._read_dataframe(symbol, version_query, read_query, read_options)
-        return self._post_process_dataframe(
-            read_result, read_query, read_options, output_format, implement_read_index, tail=n
-        )
+        return self._post_process_dataframe(read_result, read_query, implement_read_index, tail=n)
 
     def _read_dataframe(self, symbol, version_query, read_query, read_options):
         return ReadResult(*self.version_store.read_dataframe_version(symbol, version_query, read_query, read_options))
@@ -2620,7 +3000,7 @@ class NativeVersionStore:
             target_symbol = source_symbol
         udm = normalize_metadata(metadata)
         query_builder = copy.deepcopy(query_builder)
-        version_query, read_options, read_query, _ = self._get_queries(
+        version_query, read_options, read_query = self._get_queries(
             as_of=as_of,
             date_range=date_range,
             row_range=row_range,
@@ -2632,9 +3012,7 @@ class NativeVersionStore:
             source_symbol, target_symbol, udm, version_query, read_query, read_options, prune_previous_versions
         )
 
-    def _post_process_dataframe(
-        self, read_result, read_query, read_options, output_format, implement_read_index=False, head=None, tail=None
-    ):
+    def _post_process_dataframe(self, read_result, read_query, implement_read_index=False, head=None, tail=None):
         # Range filters for arrow are processed inside C++ layer. So we skip the post-processing in this case.
         if not isinstance(read_result.frame_data, ArrowOutputFrame):
             index_type = read_result.norm.df.common.WhichOneof("index_type")
@@ -2649,21 +3027,24 @@ class NativeVersionStore:
                     row_range = (0, head)
                 elif tail:
                     row_range = (-tail, None)
-                elif isinstance(read_query.row_filter, _RowRange):
-                    # Compute n_rows from the filter, clamped to the total symbol row count.
-                    # This helps us to match _denormalize_single_index.
-                    total_rows = read_result.frame_data.row_count
-                    n_rows = max(0, min(read_query.row_filter.end, total_rows) - read_query.row_filter.start)
-                    row_range = (0, n_rows)
+                else:
+                    post_processing_filter = read_query.post_processing_filter()
+                    if isinstance(post_processing_filter, _RowRange):
+                        # Compute n_rows from the filter, clamped to the total symbol row count.
+                        # This helps us to match _denormalize_single_index.
+                        total_rows = read_result.frame_data.row_count
+                        n_rows = max(0, min(post_processing_filter.end, total_rows) - post_processing_filter.start)
+                        row_range = (0, n_rows)
                 return self._postprocess_df_with_only_rowcount_idx(read_result, row_range)
 
-            if read_query.row_filter is not None and read_query.needs_post_processing:
+            if read_query.post_processing_filter() is not None and read_query.needs_post_processing:
                 # post filter
                 start_idx, end_idx = self._compute_filter_start_end_row(read_result, read_query)
+                row_count = end_idx - start_idx
                 data = []
                 for c in read_result.frame_data.data:
-                    data.append(c[start_idx:end_idx])
-                row_count = len(data[0]) if len(data) else 0
+                    # Arrow string columns are a list of RecordBatchData already truncated in C++ so only numpy columns are trimmed here.
+                    data.append(c if _is_arrow_column(c) else c[start_idx:end_idx])
                 read_result.frame_data = FrameData(
                     data,
                     read_result.frame_data.names,
@@ -2672,14 +3053,13 @@ class NativeVersionStore:
                     read_result.frame_data.offset,
                 )
 
-        vitem = self._adapt_read_res(read_result, output_format)
+        vitem = self._adapt_read_res(read_result)
 
         # Handle custom normalized data
         if len(read_result.node_read_results) > 0:
             meta_struct = denormalize_user_metadata(read_result.mmeta)
             key_map = {
-                v.sym: self._adapt_frame_data(v.frame_data, v.norm, output_format, v.sort_order)
-                for v in read_result.node_read_results
+                v.sym: self._adapt_frame_data(v.frame_data, v.norm, v.sort_order) for v in read_result.node_read_results
             }
             original_data = Flattener().create_original_obj_from_metastruct(meta_struct, key_map)
 
@@ -2697,17 +3077,20 @@ class NativeVersionStore:
 
     def _compute_filter_start_end_row(self, read_result, read_query):
         start_idx = end_idx = None
-        if isinstance(read_query.row_filter, _RowRange):
-            start_idx = read_query.row_filter.start - read_result.frame_data.offset
-            end_idx = read_query.row_filter.end - read_result.frame_data.offset
-        elif isinstance(read_query.row_filter, _IndexRange):
+        row_filter = read_query.post_processing_filter()
+        if isinstance(row_filter, _RowRange):
+            start_idx = row_filter.start - read_result.frame_data.offset
+            end_idx = row_filter.end - read_result.frame_data.offset
+        elif isinstance(row_filter, _IndexRange):
             index = read_result.frame_data.data[0]
             if len(index) != 0:
-                start_idx = index.searchsorted(datetime64(read_query.row_filter.start_ts, "ns"), side="left")
-                end_idx = index.searchsorted(datetime64(read_query.row_filter.end_ts, "ns"), side="right")
-        else:
-            raise ArcticNativeException("Unrecognised row_filter type: {}".format(type(read_query.row_filter)))
-        return (start_idx, end_idx)
+                start_idx = index.searchsorted(datetime64(row_filter.start_ts, "ns"), side="left")
+                end_idx = index.searchsorted(datetime64(row_filter.end_ts, "ns"), side="right")
+        elif row_filter is not None:
+            raise ArcticNativeException(f"Unrecognised index_range type: {type(row_filter)}")
+        # Resolve start_idx/end_idx (may be negative or beyond row_count) into valid bounds within [0, row_count].
+        start, stop, _ = slice(start_idx, end_idx).indices(read_result.frame_data.row_count)
+        return (start, stop)
 
     def _find_version(
         self, symbol: str, as_of: Optional[VersionQueryInput] = None, raise_on_missing: Optional[bool] = False, **kwargs
@@ -2767,8 +3150,7 @@ class NativeVersionStore:
         self._validate_kwargs("restore_version", self._valid_read_kwargs, kwargs)
 
         version_query = self._get_version_query(as_of, **kwargs)
-        read_options, _ = self._get_read_options_and_output_format(**kwargs)
-        read_result = ReadResult(*self.version_store.restore_version(symbol, version_query, read_options))
+        read_result = ReadResult(*self.version_store.restore_version(symbol, version_query))
         meta = denormalize_user_metadata(read_result.udm, self._normalizer)
 
         return VersionedItem(
@@ -2793,16 +3175,20 @@ class NativeVersionStore:
         """
         return list(self.version_store.get_incomplete_symbols())
 
-    def remove_incomplete(self, symbol: str):
+    def remove_incomplete(self, symbol: Union[str, StageResult, List[StageResult]]) -> None:
         """
         Remove previously written un-indexed chunks of data, produced by a tick collector or parallel
         writes/appends.
 
         Parameters
         ----------
-        symbol : `str`
-            Symbol name.
+        symbol : `str`, `StageResult`, or `List[StageResult]`
+            If a symbol name (`str`), removes all incomplete segments for that symbol.
+            If a `StageResult` or list of them, removes only the APPEND_DATA keys named by
+            those stage result(s). Missing keys are ignored.
         """
+        if isinstance(symbol, StageResult):
+            symbol = [symbol]
         self.version_store.remove_incomplete(symbol)
 
     def compact_incomplete(
@@ -2811,7 +3197,6 @@ class NativeVersionStore:
         append: bool,
         convert_int_to_float: bool,
         via_iteration: Optional[bool] = True,
-        sparsify: Optional[bool] = False,
         metadata: Optional[Any] = None,
         prune_previous_version: Optional[bool] = None,
         validate_index: bool = False,
@@ -2835,8 +3220,6 @@ class NativeVersionStore:
             Tick collectors can always write data in the correct order, so don't
             need to iterate the keys, which is faster. Everything else needs to
             set this to True.
-        sparsify : `Optional[bool]`, default=False
-            Convert data to sparse format (for tick data only)
         metadata : `Optional[Any]`, default=None
             Add user-defined metadata in the same way as write etc
         prune_previous_version
@@ -2872,7 +3255,6 @@ class NativeVersionStore:
             append,
             convert_int_to_float,
             via_iteration,
-            sparsify,
             udm,
             prune_previous_version,
             validate_index,
@@ -2926,7 +3308,7 @@ class NativeVersionStore:
             return pa.Table.from_arrays([])
         return pa.Table.from_batches(record_batches)
 
-    def _adapt_frame_data(self, frame_data, norm, output_format, sort_order):
+    def _adapt_frame_data(self, frame_data, norm, sort_order):
         if isinstance(frame_data, ArrowOutputFrame):
             table = self._arrow_output_frame_to_table(frame_data)
             data = self._normalizer.denormalize(table, norm)
@@ -2936,11 +3318,15 @@ class NativeVersionStore:
                 )
             if self._test_convert_arrow_back_to_pandas:
                 data = convert_arrow_to_pandas_for_tests(data)
+            # Without polars installed, data written by Polars is returned as PyArrow
             if (
-                output_format.lower() == OutputFormat.POLARS.lower()
+                frame_data.output_format == InternalArrowOutputFormat.POLARS
+                and _POLARS_AVAILABLE
                 and not norm.WhichOneof("input_type") == "msg_pack_frame"
             ):
                 data = pl.from_arrow(data, rechunk=False)
+                if isinstance(data, pl.Series):
+                    data = data.rename(polars_series_name(norm))
                 data = self._apply_polars_sorted_flag_to_index(data, sort_order, norm)
         else:
             data = self._normalizer.denormalize(frame_data, norm)
@@ -2956,14 +3342,19 @@ class NativeVersionStore:
         # safely tell Polars the column is sorted.
         if sort_order not in (SortedValue.ASCENDING, SortedValue.DESCENDING):
             return data
-        if not _has_physically_stored_index(norm) or len(data.columns) == 0:
+        if not _has_physically_stored_index(norm):
             return data
-        # The index column is always the first column.
-        index_col = data.columns[0]
-        return data.with_columns(pl.col(index_col).set_sorted(descending=(sort_order == SortedValue.DESCENDING)))
+        if isinstance(data, pl.DataFrame):
+            if len(data.columns) == 0:
+                return data
+            # The index column is always the first column.
+            index_col = data.columns[0]
+            return data.with_columns(pl.col(index_col).set_sorted(descending=(sort_order == SortedValue.DESCENDING)))
+        else:  # Series
+            return data.set_sorted(descending=(sort_order == SortedValue.DESCENDING))
 
-    def _adapt_read_res(self, read_result: ReadResult, output_format: OutputFormat) -> VersionedItem:
-        data = self._adapt_frame_data(read_result.frame_data, read_result.norm, output_format, read_result.sort_order)
+    def _adapt_read_res(self, read_result: ReadResult) -> VersionedItem:
+        data = self._adapt_frame_data(read_result.frame_data, read_result.norm, read_result.sort_order)
 
         if isinstance(read_result.version, list):
             versions = []
@@ -3055,15 +3446,23 @@ class NativeVersionStore:
             NativeVersionStore._warned_about_list_version_latest_only_and_snapshot = True
 
         result = self.version_store.list_versions(symbol, snapshot, latest_only, skip_snapshots)
+        # Scalar pd.to_datetime builds a throwaway one-element DatetimeIndex per call, so convert the whole
+        # column of epoch-nanosecond creation timestamps in one go instead of once per version.
+        dates = pd.DatetimeIndex(
+            np.fromiter((version_result[2] for version_result in result), dtype=np.int64, count=len(result)).view(
+                "M8[ns]"
+            ),
+            tz="UTC",
+        )
         return [
             {
                 "symbol": version_result[0],
                 "version": version_result[1],
-                "date": to_datetime(version_result[2], unit="ns", utc=True),
+                "date": date,
                 "deleted": version_result[4],
                 "snapshots": version_result[3],
             }
-            for version_result in result
+            for version_result, date in zip(result, dates)
         ]
 
     def list_symbols(
@@ -3594,11 +3993,11 @@ class NativeVersionStore:
                 dynamic_strings=False,  # TODO: Enable it when on by default.
                 coerce_columns=None,
             )
+            result = norm_meta.WhichOneof("input_type") == "msg_pack_frame"
         except Exception:
             # This will also log the exception inside composite normalizer's normalize
             result = True
 
-        result |= norm_meta.WhichOneof("input_type") == "msg_pack_frame"
         log_warning_message = get_config_int("VersionStore.WillItemBePickledWarningMsg") != 0 and log.is_active(
             _LogLevel.WARN
         )
@@ -3631,11 +4030,17 @@ class NativeVersionStore:
         return result
 
     @staticmethod
-    def get_arctic_style_type_info_for_norm(desc):
+    def get_arctic_style_type_info(dit):
         # Arctic used to have a type field in get_info which had info about the underlying store being used.
         # This is to provide some sort of compatibility to that notation
         # eg: https://github.com/manahl/arctic/blob/master/arctic/store/_pandas_ndarray_store.py#L177
-        input_type = desc.normalization.WhichOneof("input_type")
+
+        # Recursively normalized data has no input_type of its own (it is stored as a tree of independently
+        # normalized sub-objects under a single MULTI_KEY), so it is detected from the key type instead.
+        if dit.key.type == _KeyType.MULTI_KEY:
+            return "recursive_normalized"
+
+        input_type = dit.timeseries_descriptor.normalization.WhichOneof("input_type")
         if input_type == "df":
             return "pandasdf"
         elif input_type == "series":
@@ -3646,6 +4051,11 @@ class NativeVersionStore:
             return "pickled"
         elif input_type == "ts":
             return "normalized_timeseries"
+        elif input_type == "arrow":
+            # Arrow data does not distinguish DataFrame-like and Series-like inputs the way the other input
+            # types do, so the one_dimensional flag on the normalization metadata is used instead.
+            one_dimensional = dit.timeseries_descriptor.normalization.arrow.one_dimensional
+            return "arrow_series" if one_dimensional else "arrow_dataframe"
         else:
             return "missing_type_info"
 
@@ -3707,6 +4117,11 @@ class NativeVersionStore:
         if input_type == "df":
             index_metadata = desc.normalization.df.common
             tz = get_timezone_from_metadata(index_metadata)
+        elif input_type == "arrow":
+            index_column_name = desc.fields[0].name
+            index_column_meta = desc.normalization.arrow.columns.get(index_column_name, None)
+            if index_column_meta is not None:
+                tz = index_column_meta.timezone
         if date_range_ns_precision:
             # V2 API expects pandas timestamps with nanosecond precision
             min_ts_pd = pd.Timestamp(min_ts)
@@ -3819,7 +4234,10 @@ class NativeVersionStore:
             else:
                 index_metadata = timeseries_descriptor.normalization.df.common.multi_index
 
-            if index_type == "multi_index" or (index_type == "index" and index_metadata.is_physically_stored):
+            if index_type == "multi_index" or (
+                index_type == "index"
+                and (index_metadata.is_physically_stored or timeseries_descriptor.index.kind() == IndexKind.TIMESTAMP)
+            ):
                 index_name_from_store = columns.pop(0)
                 has_fake_name = (
                     0 in index_metadata.fake_field_pos if index_type == "multi_index" else index_metadata.fake_name
@@ -3851,6 +4269,15 @@ class NativeVersionStore:
                     index_dtype.append(dtypes.pop(0))
             if timeseries_descriptor.normalization.df.has_synthetic_columns:
                 columns = pd.RangeIndex(0, len(columns))
+        elif input_type == "arrow":
+            arrow_meta = timeseries_descriptor.normalization.arrow
+            if arrow_meta.one_dimensional:
+                # This correctly gives an empty string for Array/ChunkedArray written data as well as Series with empty
+                # names
+                columns[0] = arrow_meta.polars_series_name
+            if arrow_meta.has_index:
+                index = [columns.pop(0)]
+                index_dtype = [dtypes.pop(0)]
 
         date_range = self._get_time_range_from_ts(
             timeseries_descriptor, dit.start_index, dit.end_index, date_range_ns_precision
@@ -3864,7 +4291,7 @@ class NativeVersionStore:
             "input_type": input_type,
             "index_type": index_type,
             "normalization_metadata": timeseries_descriptor.normalization,
-            "type": self.get_arctic_style_type_info_for_norm(timeseries_descriptor),
+            "type": self.get_arctic_style_type_info(dit),
             "date_range": date_range,
             "sorted": sorted_value_name(timeseries_descriptor.sorted),
         }
@@ -3876,14 +4303,17 @@ class NativeVersionStore:
         query_builder: Optional[QueryBuilder] = None,
         **kwargs,
     ):
-        read_options = self._get_read_options_and_output_format(output_format=OutputFormat.POLARS, **kwargs)[0]
+        read_options = self._get_read_options(output_format=OutputFormat.POLARS, **kwargs)
         # Take a copy as _get_read_query can modify the input argument, which makes reusing the input counter-intuitive
         query_builder = copy.deepcopy(query_builder)
         read_query = self._get_read_query(date_range=None, row_range=None, columns=columns, query_builder=query_builder)
         record_batch, norm = _modify_schema(preloaded_index, read_query, read_options)
         record_batch = pa.RecordBatch._import_from_c(record_batch.array(), record_batch.schema())
-        data = self._normalizer.denormalize(pa.Table.from_batches([record_batch]), norm)
-        return pl.Schema(data.schema)
+        data = pl.from_arrow(self._normalizer.denormalize(pa.Table.from_batches([record_batch]), norm))
+        if isinstance(data, pl.DataFrame):
+            return data.schema
+        else:  # Series
+            return pl.Schema({polars_series_name(norm): data.dtype})
 
     def _get_info(self, symbol: str, version: Optional[VersionQueryInput] = None, **kwargs):
         version_query = self._get_version_query(version, **kwargs)
@@ -4146,6 +4576,93 @@ class NativeVersionStore:
         cxx_versioned_item = self.version_store._compact_data(symbol, rows_per_segment, prune_previous_version)
         return self._convert_thin_cxx_item_to_python(cxx_versioned_item, None)
 
+    def batch_compact_data(
+        self,
+        symbols: List[str],
+        rows_per_segment: Optional[int] = None,
+        prune_previous_version: Optional[bool] = None,
+    ) -> List[VersionedItem]:
+        """
+        Compact the data keys associated with the latest versions of a collection of symbols such that the number of
+        rows in each segment is close to rows_per_segment. After compaction, all segments will have a row count within
+        33% of rows_per_segment.
+
+        For each symbol, this operation creates a new version, unless the data for that symbol is already compacted.
+
+        The metadata from the versions being compacted are maintained with the newly created versions.
+
+        Note that any fixed-width string columns that are compacted by this method will be coerced to dynamic UTF-8.
+
+        Parameters
+        ----------
+        symbols : List[str]
+            The symbols to compact the data keys of.
+        rows_per_segment : Optional[int], default=None
+            The target number of rows for each segment after the compaction. If None, uses the library configuration
+            setting. Note that subsequent calls to write, append, and update will continue to use the library
+            configuration setting.
+        prune_previous_version : bool, default=None
+            Remove previous versions from version list. Uses library default if left as None.
+
+        Returns
+        -------
+        List[VersionedItem]
+            The i-th element of the returned list corresponds to the i-th entry of the input symbols argument. List of
+            structures containing information including the version number of the written symbol in the store. The data
+            and metadata attributes will not be populated.  If no compaction occurs because the data is already
+            compacted, the version field will be that of the latest live version for the symbol.
+
+        Raises
+        ------
+        StorageException
+            If any of the symbols don't exist
+        ArcticNativeException
+            If invalid rows_per_segment is provided
+        SchemaException
+            If the existing data for any of the symbols is recursively normalized
+
+        Examples
+        --------
+
+        >>> df1 = pd.DataFrame({"col": np.arange(100_000)})
+        >>> df2 = pd.DataFrame({"col": np.arange(200_000)})
+        >>> for i in range(100):
+        >>>     lib.batch_append(["sym1", "sym2"], [df1[i * 1_000: (i + 1) * 1_000], df2[i * 2_000: (i + 1) * 2_000]])
+        >>> len(lib.read_index("sym1"))
+        100
+        >>> len(lib.read_index("sym2"))
+        100
+        >>> lib.batch_compact_data(["sym1", "sym2"])
+        >>> len(lib.read_index("sym1"))
+        1
+        >>> len(lib.read_index("sym2"))
+        2
+        """
+        return self._batch_compact_data_internal(symbols, rows_per_segment, prune_previous_version, throw_on_error=True)
+
+    def _batch_compact_data_internal(
+        self,
+        symbols: List[str],
+        rows_per_segment: Optional[int],
+        prune_previous_version: Optional[bool],
+        throw_on_error: bool,
+    ) -> List[Union[VersionedItem, DataError]]:
+        self._raise_if_duplicate_symbols_in_batch(symbols)
+        check(
+            rows_per_segment is None or rows_per_segment > 0,
+            f"rows_per_segment must be >0, received {rows_per_segment}",
+        )
+        prune_previous_version = resolve_defaults(
+            "prune_previous_version",
+            self._lib_cfg.lib_desc.version.write_options,
+            global_default=False,
+            existing_value=prune_previous_version,
+        )
+        cxx_versioned_items = self.version_store._batch_compact_data(
+            symbols, rows_per_segment, prune_previous_version, throw_on_error
+        )
+        return self._convert_cxx_batch_results_to_python(cxx_versioned_items, len(cxx_versioned_items) * [None])
+
     def is_symbol_fragmented(self, symbol: str, segment_size: Optional[int] = None) -> bool:
         """
         This method has been deprecated and will be removed in a future release. Please use compact_data_explain_plan
@@ -4281,15 +4798,17 @@ class NativeVersionStore:
     def library_tool(self) -> LibraryTool:
         return LibraryTool(self._library, self)
 
-    def merge_experimental(
+    def merge(
         self,
         symbol: str,
         source: Any,
         strategy: MergeStrategy = MergeStrategy(),
         on: Optional[List[str]] = None,
         metadata: Any = None,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
         upsert: bool = False,
+        match_na: bool = False,
+        index_column: bool = False,
     ):
         """
         Merge new data into an existing symbol's DataFrame according to a specified strategy.
@@ -4297,21 +4816,15 @@ class NativeVersionStore:
         See [Merge Notebook](../notebooks/ArcticDB_merge.ipynb) for usage examples.
 
         !!! warning
-            This API is under development and is subject to change. The API is not subject to semver and can change in
-            minor or patch releases.
-
-            Only date time indexed symbols and sources are supported at the moment.
+            Dynamic schema is not supported. Fortran styled data is not supported.
 
         Parameters
         ----------
         symbol : str
             The symbol to merge data into.
-        source : pandas.DataFrame or pandas.Series
+        source : Union[pandas.DataFrame, pandas.Series, pyarrow.Table, polars.DataFrame]
             The new data to merge. In the case of timeseries, the index must be sorted.
         strategy : Optional[MergeStrategy], default=MergeStrategy(matched="update", not_matched_by_target="insert")
-            !!! warning
-                Strategies using insertion are implemented only for DatetimeIndex
-
             Determines how to handle matched and unmatched rows. Accepted strategies are:
                 - MergeStrategy(matched="update", not_matched_by_target="do_nothing"): Update matched rows, leave others unchanged.
                 - MergeStrategy(matched="do_nothing", not_matched_by_target="insert"): Insert unmatched rows from source.
@@ -4327,9 +4840,17 @@ class NativeVersionStore:
             IMPORTANT: For date-time indexed data, the index is always included in matching and cannot be excluded.
 
             Note on equality semantics:
+                By default (`match_na=False`), missing values (float NaN, string None/NaN, NaT in a datetime64
+                column, or a PyArrow/Polars null of any type) in an `on` column match nothing. Non-missing values
+                are compared by plain equality.
+
+                Set `match_na=True` for missing values to match each other instead:
                 - In float columns, NaN is considered equal to NaN.
                 - In string columns, None and NaN are indistinguishable. NaN == None, NaN == NaN, None == None,
                   and None == NaN all evaluate to True.
+                - In datetime64 `on` columns, NaT is considered equal to NaT.
+                - PyArrow/Polars nulls of any type, including integer and boolean columns, match each other and
+                  match NaN, None or NaT in the column.
 
             If a column name appears more than once in the source or the target it must not be added in the on
             parameter.
@@ -4338,13 +4859,23 @@ class NativeVersionStore:
             index.
         metadata : Any, optional
             Metadata to save alongside the new version.
-        prune_previous_versions : bool, default False
-            If True, removes previous versions from the version list.
+        prune_previous_versions : bool, default=None
+            If True, removes previous versions from the version list. Uses library default if left as None.
         upsert : bool, default False
-            !!! warning
-                Not yet implemented
+            If True and the symbol does not exist, create it by writing `source` to the store. Requires a strategy
+            with `not_matched_by_target="insert"`; combining it with an update-only strategy raises
+            `UserInputException` as the newly created symbol would be empty.
+        match_na : bool, default False
+            Controls whether a missing value (float NaN, string None/NaN, NaT in a datetime64 `on` column, or a
+            PyArrow/Polars null of any type) can match another missing value in the `on` columns. See "Note on
+            equality semantics" above.
 
-            If True and `not_matched_by_target="insert"`, creates the symbol if it does not exist.
+            PyArrow and Polars nulls are stored as missing values. A merge that writes a null into a column whose
+            values are all present makes the column sparse. Reading it back as pandas returns missing values as NaN
+            in float columns, None in string columns, 0 in integer columns and False in boolean columns.
+        index_column : bool, default False
+            Only applicable when source is a PyArrow Table or Polars DataFrame. If True, the first column
+            is treated as the timeseries index.
 
         Returns
         -------
@@ -4357,7 +4888,8 @@ class NativeVersionStore:
         StorageException
             If symbol doesn't exist and `upsert=False`
         UserInputException
-            If strategy is not one of the supported strategies listed above
+            If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
+            update-only strategy and the symbol doesn't exist
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
@@ -4367,7 +4899,7 @@ class NativeVersionStore:
         --------
 
         >>> lib.write("symbol", pd.DataFrame({'a': [1, 2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(2), pd.Timestamp(3)])))
-        >>> lib.merge_experimental("symbol", pd.DataFrame({"a": [100, 200]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4)])), strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"))))
+        >>> lib.merge("symbol", pd.DataFrame({"a": [100, 200]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4)])), strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"))))
         >>> lib.read("symbol").data
                                        a
         1970-01-01 00:00:00.000000001  1
@@ -4384,9 +4916,18 @@ class NativeVersionStore:
             dynamic_strings=True,
             coerce_columns=None,
             norm_failure_options_msg="Source data must be normalizable in order to merge it into existing dataframe",
+            index_column=index_column,
         )
         on = [] if on is None else on
-        vit = self.version_store.merge(symbol, item, norm_meta, udm, prune_previous_versions, upsert, strategy, on)
+        prune_previous_versions = resolve_defaults(
+            "prune_previous_version",
+            self._write_options(),
+            global_default=False,
+            existing_value=prune_previous_versions,
+        )
+        vit = self.version_store.merge(
+            symbol, item, norm_meta, udm, prune_previous_versions, upsert, strategy, on, match_na
+        )
         return self._convert_thin_cxx_item_to_python(vit, metadata)
 
 
@@ -4428,3 +4969,30 @@ def _log_warning_on_writing_empty_dataframe(dataframe, symbol):
             empty_column_type,
             current_dtypes,
         )
+
+
+def is_dataframe_index_tz_aware(data):
+    if hasattr(data, "loc"):
+        index = data.index.get_level_values(0)
+        return isinstance(index, pd.DatetimeIndex) and index.tz is not None
+    elif isinstance(data, NORMALIZABLE_POLARS_TYPES):
+        if isinstance(data, pl.Series):
+            dtype = data.dtype
+        elif isinstance(data, pl.DataFrame):
+            dtype = data.dtypes[0]
+        else:
+            raise ValueError(f"Unknown polars data type: {type(data)}")
+        return isinstance(dtype, pl.Datetime) and dtype.time_zone is not None
+    elif isinstance(data, NORMALIZABLE_PYARROW_TYPES):
+        if isinstance(data, (pa.Table, pa.RecordBatch)):
+            dtype = data.columns[0].type
+        elif isinstance(data, (pa.ChunkedArray, pa.Array)):
+            dtype = data.type
+        else:
+            raise ValueError(f"Unknown pyarrow data type: {type(data)}")
+        return pa.types.is_timestamp(dtype) and dtype.tz is not None
+    # This matches the tests in python/tests/integration/arcticdb/version_store/test_update_with_date_range.py which
+    # simulate timeseries classes that are not Pandas/Polars/Pyarrow but are custom and occasionally used inside Man.
+    # Data with no timezone attribute is timezone naive. Truthiness rather than "is not None" so that this agrees with
+    # restrict_data_to_date_range_only, which strips the timezone from the bounds on the same condition.
+    return bool(getattr(data, "timezone", None))

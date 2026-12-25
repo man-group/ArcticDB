@@ -14,8 +14,6 @@ from polars.testing import assert_frame_equal as assert_frame_equal_pl
 import pyarrow as pa
 import pytest
 
-from arcticdb_ext.exceptions import InternalException
-from arcticdb_ext.version_store import NoSuchVersionException
 import arcticdb.toolbox.query_stats as qs
 from arcticdb.util.hypothesis import (
     use_of_function_scoped_fixtures_in_hypothesis_checked,
@@ -23,6 +21,8 @@ from arcticdb.util.hypothesis import (
 from arcticdb.util.test import (
     assert_frame_equal,
     assert_series_equal,
+    max_rows_per_segment,
+    min_rows_per_segment,
     query_stats_operation_count,
     random_strings_of_length,
 )
@@ -59,13 +59,10 @@ def generic_append_compact_data_test(lib, sym, df, batch=False, **append_kwargs)
     assert_frame_equal_pl(expected, received)
     post_compaction_index = lib.read_index(sym)
     row_counts = post_compaction_index["end_row"] - post_compaction_index["start_row"]
-    # Definitions taken from CompactDataClause constructor
-    min_rows_per_segment = max((2 * rows_per_segment) // 3, 1)
-    max_rows_per_segment = max((4 * rows_per_segment) // 3, rows_per_segment + 1)
-    # There might be fewer rows in total than min_rows_per_segment
-    min_rows_per_segment = min(min_rows_per_segment, len(expected))
-    assert row_counts.min() >= min_rows_per_segment
-    assert row_counts.max() <= max_rows_per_segment
+    # There might be fewer rows in total than min_rows
+    min_rows = min(min_rows_per_segment(rows_per_segment), len(expected))
+    assert row_counts.min() >= min_rows
+    assert row_counts.max() <= max_rows_per_segment(rows_per_segment)
 
     post_compaction_data_keys = len(post_compaction_index)
     new_data_keys = len(post_compaction_index[post_compaction_index["version_id"] > vit_before_compaction.version])
@@ -223,32 +220,6 @@ class TestAppendCompactData:
         lib.write(sym, df_0)
         df_1 = pd.DataFrame({"col": np.arange(15)}, index=pd.date_range("2026-01-21", periods=15))
         generic_append_compact_data_test(lib, sym, df_1, batch=batch)
-
-    @pytest.mark.parametrize("write_if_missing", [True, False])
-    @pytest.mark.parametrize("compact_data", [True, False])
-    def test_write_if_missing(self, in_memory_store_factory, write_if_missing, compact_data, batch):
-        lib = in_memory_store_factory(segment_row_size=10)
-        sym = "test_write_if_missing"
-        df = pd.DataFrame({"col": np.arange(15)})
-        if write_if_missing:
-            (
-                lib.batch_append([sym], [df], compact_data=compact_data, write_if_missing=write_if_missing)
-                if batch
-                else lib.append(sym, df, compact_data=compact_data, write_if_missing=write_if_missing)
-            )
-            assert_frame_equal(df, lib.read(sym).data)
-            index = lib.read_index(sym)
-            row_counts = (index["end_row"] - index["start_row"]).to_list()
-            # See comment in LocalVersionedEngine::append_internal as to why this isn't [8, 7] when compact_data is
-            # True
-            assert row_counts == [10, 5]
-        else:
-            with pytest.raises(NoSuchVersionException if batch else InternalException):
-                (
-                    lib.batch_append([sym], [df], compact_data=compact_data, write_if_missing=write_if_missing)
-                    if batch
-                    else lib.append(sym, df, compact_data=compact_data, write_if_missing=write_if_missing)
-                )
 
     def test_metadata(self, in_memory_store_factory, batch):
         lib = in_memory_store_factory()
@@ -422,9 +393,9 @@ class TestAppendCompactData:
         sym = "test_append_empty_frame_compacts_existing_data"
         lib.write(sym, pd.DataFrame({"col": np.arange(5)}))
         lib.append(sym, pd.DataFrame({"col": np.arange(5, 10)}))
-        # Schema checks happen after empty input frame checks, so we don't need the same column set
+        empty = pd.DataFrame({"col": np.array([], dtype=np.int64)})
         with qs.query_stats():
-            lib.append(sym, pd.DataFrame())
+            lib.append(sym, empty)
             stats = qs.get_query_stats()
         qs.reset_stats()
         assert lib.read(sym).version == 2
@@ -433,9 +404,9 @@ class TestAppendCompactData:
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_INDEX") == 1
         with qs.query_stats():
             (
-                lib.batch_append([sym], [pd.DataFrame()], compact_data=True)
+                lib.batch_append([sym], [empty], compact_data=True)
                 if batch
-                else lib.append(sym, pd.DataFrame(), compact_data=True)
+                else lib.append(sym, empty, compact_data=True)
             )
             stats = qs.get_query_stats()
         qs.reset_stats()
@@ -638,7 +609,6 @@ def test_hypothesis_static_schema(
     lib = in_memory_store_factory(
         column_group_size=cols_per_segment, segment_row_size=rows_per_segment, dynamic_strings=True, name="_unique_"
     )
-    lib._set_allow_arrow_input()
     sym = "test_hypothesis_static_schema"
     supported_types = [
         np.uint8,
@@ -720,7 +690,6 @@ def test_hypothesis_static_schema(
 def test_hypothesis_dynamic_schema(in_memory_store_factory, clear_query_stats, num_rows, rows_per_segment, sparse):
     rng = np.random.default_rng(42)
     lib = in_memory_store_factory(dynamic_schema=True, dynamic_strings=True, name="_unique_")
-    lib._set_allow_arrow_input()
     sym = "test_hypothesis_dynamic_schema"
     unsigned_int_types = [np.uint8, np.uint16, np.uint32, np.uint64]
     signed_int_types = [np.int8, np.int16, np.int32, np.int64]

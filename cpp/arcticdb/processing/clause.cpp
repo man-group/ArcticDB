@@ -17,7 +17,6 @@
 
 #include <arcticdb/processing/clause.hpp>
 
-#include <arcticdb/pipeline/column_name_resolution.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/query.hpp>
@@ -99,7 +98,7 @@ struct SegmentWrapper {
     const StreamId& id() const { return id_; }
 };
 
-OutputSchema modify_schema(OutputSchema&& schema, const std::vector<std::shared_ptr<Clause>>& clauses) {
+FrameSchema modify_schema(FrameSchema&& schema, const std::vector<std::shared_ptr<Clause>>& clauses) {
     for (const auto& clause : clauses) {
         schema = clause->modify_schema(std::move(schema));
     }
@@ -141,13 +140,13 @@ std::vector<EntityId> FilterClause::process(std::vector<EntityId>&& entity_ids) 
     return output;
 }
 
-OutputSchema FilterClause::modify_schema(OutputSchema&& output_schema) const {
-    check_column_presence(output_schema, clause_info_.input_columns_, "Filter");
-    std::variant<BitSetTag, DataType> return_type = expression_context_->root_->compute(output_schema.column_types());
+FrameSchema FilterClause::modify_schema(FrameSchema&& schema) const {
+    check_column_presence(schema, clause_info_.input_columns_, "Filter");
+    std::variant<BitSetTag, DataType> return_type = expression_context_->root_->compute(schema.column_types());
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             std::holds_alternative<BitSetTag>(return_type), "FilterClause AST would produce a column, not a bitset"
     );
-    return output_schema;
+    return schema;
 }
 
 std::string FilterClause::to_string() const {
@@ -214,20 +213,20 @@ std::vector<EntityId> ProjectClause::process(std::vector<EntityId>&& entity_ids)
     return output;
 }
 
-OutputSchema ProjectClause::modify_schema(OutputSchema&& output_schema) const {
-    check_column_presence(output_schema, clause_info_.input_columns_, "Project");
+FrameSchema ProjectClause::modify_schema(FrameSchema&& schema) const {
+    check_column_presence(schema, clause_info_.input_columns_, "Project");
     const auto& root = *expression_context_->root_;
     if (root.is_value()) {
         const auto& value = std::get<std::shared_ptr<Value>>(std::get<ExpressionNode::Leaf>(root.kind_));
-        output_schema.add_field(output_column_, value->descriptor().data_type());
+        schema.add_field(output_column_, value->descriptor().data_type());
     } else {
-        std::variant<BitSetTag, DataType> return_type = root.compute(output_schema.column_types());
+        std::variant<BitSetTag, DataType> return_type = root.compute(schema.column_types());
         user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
                 std::holds_alternative<DataType>(return_type), "ProjectClause AST would produce a bitset, not a column"
         );
-        output_schema.add_field(output_column_, std::get<DataType>(return_type));
+        schema.add_field(output_column_, std::get<DataType>(return_type));
     }
-    return output_schema;
+    return schema;
 }
 
 [[nodiscard]] std::string ProjectClause::to_string() const {
@@ -318,7 +317,7 @@ std::vector<std::vector<EntityId>> AggregationClause::structure_for_processing(
     // Experimentation shows flattening the entities into a single vector and a single call to
     // component_manager_->get is faster than not flattening and making multiple calls
     auto entity_ids = util::flatten_vectors(std::move(entity_ids_vec));
-    auto [buckets] = component_manager_->get_entities<bucket_id>(entity_ids);
+    auto [buckets] = component_manager_->get_components<bucket_id>(entity_ids);
     for (auto [idx, entity_id] : folly::enumerate(entity_ids)) {
         res[buckets[idx]].emplace_back(entity_id);
     }
@@ -528,10 +527,10 @@ std::vector<EntityId> AggregationClause::process(std::vector<EntityId>&& entity_
     return push_entities(*component_manager_, ProcessingUnit(std::move(seg)));
 }
 
-OutputSchema AggregationClause::modify_schema(OutputSchema&& output_schema) const {
-    check_column_presence(output_schema, clause_info_.input_columns_, "Aggregation");
-    output_schema.clear_default_values();
-    const auto& input_stream_desc = output_schema.stream_descriptor();
+FrameSchema AggregationClause::modify_schema(FrameSchema&& schema) const {
+    check_column_presence(schema, clause_info_.input_columns_, "Aggregation");
+    schema.clear_default_values();
+    const auto& input_stream_desc = schema.stream_descriptor();
     StreamDescriptor stream_desc(input_stream_desc.id());
     stream_desc.add_field(input_stream_desc.field(*input_stream_desc.find_field(grouping_column_)));
     stream_desc.set_index({IndexDescriptorImpl::Type::ROWCOUNT, 0});
@@ -539,23 +538,35 @@ OutputSchema AggregationClause::modify_schema(OutputSchema&& output_schema) cons
     for (const auto& agg : aggregators_) {
         const auto& input_column_name = agg.get_input_column_name().value;
         const auto& output_column_name = agg.get_output_column_name().value;
-        const auto& input_column_type = output_schema.column_types()[input_column_name];
+        const auto& input_column_type = schema.column_types()[input_column_name];
         auto agg_data = agg.get_aggregator_data();
         agg_data.add_data_type(input_column_type);
         const DataType output_column_type = agg_data.get_output_data_type();
         stream_desc.add_scalar_field(output_column_type, output_column_name);
         const std::optional<Value>& default_value = agg_data.get_default_value();
         if (default_value) {
-            output_schema.set_default_value_for_column(output_column_name, *default_value);
+            schema.set_default_value_for_column(output_column_name, *default_value);
         }
     }
 
-    output_schema.set_stream_descriptor(std::move(stream_desc));
-    auto mutable_index = output_schema.norm_metadata_.mutable_df()->mutable_common()->mutable_index();
+    schema.set_stream_descriptor(std::move(stream_desc));
+    auto& norm_meta = schema.norm_metadata_;
+    proto::descriptors::NormalizationMetadata_Pandas* common;
+    if (norm_meta.has_arrow()) {
+        // The grouping column is a column rather than a timestamp index, and the output is always two-dimensional
+        auto& arrow = *norm_meta.mutable_arrow();
+        arrow.set_has_index(false);
+        arrow.set_one_dimensional(false);
+        arrow.clear_polars_series_name();
+        common = arrow.mutable_df()->mutable_common();
+    } else {
+        common = norm_meta.mutable_df()->mutable_common();
+    }
+    auto mutable_index = common->mutable_index();
     mutable_index->set_name(grouping_column_);
     mutable_index->clear_fake_name();
     mutable_index->set_is_physically_stored(true);
-    return output_schema;
+    return schema;
 }
 
 [[nodiscard]] std::string AggregationClause::to_string() const { return str_; }
@@ -641,7 +652,7 @@ std::vector<EntityId> SortClause::process(std::vector<EntityId>&& entity_ids) co
 }
 
 template<typename IndexType, typename DensityPolicy, typename QueueType, bool dynamic_schema>
-void merge_impl(
+static void merge_impl(
         std::shared_ptr<ComponentManager> component_manager, std::vector<std::vector<EntityId>>& ret,
         QueueType& input_streams, bool add_symbol_column, const RowRange& row_range, const ColRange& col_range,
         IndexType index, const StreamDescriptor& stream_descriptor
@@ -694,9 +705,9 @@ void MergeClause::set_component_manager(std::shared_ptr<ComponentManager> compon
 
 const ClauseInfo& MergeClause::clause_info() const { return clause_info_; }
 
-OutputSchema MergeClause::modify_schema(OutputSchema&& output_schema) const {
-    check_is_timeseries(output_schema.stream_descriptor(), "Merge");
-    return output_schema;
+FrameSchema MergeClause::modify_schema(FrameSchema&& schema) const {
+    check_is_timeseries(schema.stream_descriptor(), "Merge");
+    return schema;
 }
 
 std::vector<std::vector<EntityId>> MergeClause::structure_for_processing(
@@ -789,11 +800,9 @@ std::vector<EntityId> ColumnStatsGenerationClause::process(std::vector<EntityId>
     internal::check<ErrorCode::E_INVALID_ARGUMENT>(
             !entity_ids.empty(), "ColumnStatsGenerationClause::process does not make sense with no processing units"
     );
-    auto proc = gather_entities<
-            std::shared_ptr<SegmentInMemory>,
-            std::shared_ptr<RowRange>,
-            std::shared_ptr<ColRange>,
-            std::shared_ptr<AtomKey>>(*component_manager_, std::move(entity_ids));
+    auto proc = gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
+            *component_manager_, std::move(entity_ids)
+    );
     std::vector<ColumnStatsAggregatorData> aggregators_data;
     internal::check<ErrorCode::E_INVALID_ARGUMENT>(
             static_cast<bool>(column_stats_aggregators_),
@@ -803,13 +812,6 @@ std::vector<EntityId> ColumnStatsGenerationClause::process(std::vector<EntityId>
         aggregators_data.emplace_back(agg.get_aggregator_data());
     }
 
-    ankerl::unordered_dense::set<IndexValue> start_indexes;
-    ankerl::unordered_dense::set<IndexValue> end_indexes;
-
-    for (const auto& key : proc.atom_keys_.value()) {
-        start_indexes.insert(key->start_index());
-        end_indexes.insert(key->end_index());
-    }
     for (auto agg_data : folly::enumerate(aggregators_data)) {
         auto input_column_name = column_stats_aggregators_->at(agg_data.index).get_input_column_name();
         auto input_column = proc.get(input_column_name);
@@ -824,51 +826,24 @@ std::vector<EntityId> ColumnStatsGenerationClause::process(std::vector<EntityId>
         }
     }
 
-    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-            start_indexes.size() == 1 && end_indexes.size() == 1,
-            "Expected all data segments in one processing unit to have same start and end indexes"
-    );
-    auto start_index = *start_indexes.begin();
-    auto end_index = *end_indexes.begin();
-    schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
-            std::holds_alternative<NumericIndex>(start_index) && std::holds_alternative<NumericIndex>(end_index),
-            "Cannot build column stats over string-indexed symbol"
-    );
-    auto start_index_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
-    auto end_index_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
-    start_index_col->template push_back<NumericIndex>(std::get<NumericIndex>(start_index));
-    end_index_col->template push_back<NumericIndex>(std::get<NumericIndex>(end_index));
-    start_index_col->set_row_data(0);
-    end_index_col->set_row_data(0);
-
-    SegmentInMemory seg;
-    seg.descriptor().set_index(IndexDescriptorImpl(IndexDescriptorImpl::Type::ROWCOUNT, 0));
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, start_index_column_name), start_index_col);
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, end_index_column_name), end_index_col);
-    arcticc::pb2::column_stats_pb2::ColumnStatsHeader merged_header;
-    for (const auto& agg_data : folly::enumerate(aggregators_data)) {
-        auto finalized = agg_data->finalize(column_stats_aggregators_->at(agg_data.index).get_output_column_names());
-        auto offset_base = seg.descriptor().field_count();
-        util::check(finalized.metadata(), "Expect finalized to have metadata, ColumnStatsGenerationClause::process");
-        arcticc::pb2::column_stats_pb2::ColumnStatsHeader sub_header;
-        bool unpacked = finalized.metadata()->UnpackTo(&sub_header);
-        util::check(unpacked, "Could not unpack meta to a ColumnStatsHeader in ColumnStatsGenerationClause#process");
-        for (const auto& [data_col_offset, entry_list] : sub_header.stats_by_column()) {
-            auto& merged_entry_list = (*merged_header.mutable_stats_by_column())[data_col_offset];
-            for (const auto& entry : entry_list.entries()) {
-                auto* new_entry = merged_entry_list.add_entries();
-                new_entry->set_stats_seg_offset(entry.stats_seg_offset() + offset_base);
-                new_entry->set_type(entry.type());
-            }
-        }
-        seg.concatenate(std::move(finalized));
+    const auto& row_ranges = proc.row_ranges_.value();
+    const auto& row_range = *row_ranges.at(0);
+    for (const auto& other : row_ranges) {
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                other->first == row_range.first && other->second == row_range.second,
+                "Expected all data segments in one processing unit to have the same row range"
+        );
     }
-    google::protobuf::Any any;
-    bool packed = any.PackFrom(merged_header);
-    util::check(packed, "Failed to pack merged_header into Any in ColumnStatsGenerationClause#process");
-    seg.set_metadata(std::move(any));
-    seg.set_row_id(0);
-    return push_entities(*component_manager_, ProcessingUnit(std::move(seg)));
+    ColumnStatsRow column_stats_row{.row_range = row_range, .stats = {}};
+    for (const auto& agg_data : folly::enumerate(aggregators_data)) {
+        auto finalized = agg_data->finalize();
+        column_stats_row.stats.insert(
+                column_stats_row.stats.end(),
+                std::make_move_iterator(finalized.begin()),
+                std::make_move_iterator(finalized.end())
+        );
+    }
+    return component_manager_->add_entities(std::vector{std::move(column_stats_row)});
 }
 
 std::vector<std::vector<size_t>> RowRangeClause::structure_for_processing(std::vector<RangesAndKey>& ranges_and_keys) {
@@ -886,7 +861,7 @@ std::vector<std::vector<EntityId>> RowRangeClause::structure_for_processing(
     if (entity_ids.empty()) {
         return {};
     }
-    auto [segments, old_row_ranges, col_ranges] = component_manager_->get_entities<
+    auto [segments, old_row_ranges, col_ranges] = component_manager_->get_components<
             std::shared_ptr<SegmentInMemory>,
             std::shared_ptr<RowRange>,
             std::shared_ptr<ColRange>>(entity_ids);
@@ -1050,10 +1025,10 @@ std::vector<EntityId> DateRangeClause::process(std::vector<EntityId>&& entity_id
         size_t start_row{0};
         size_t end_row{row_range->diff()};
         if (start_ > start_index && start_ <= end_index) {
-            start_row = lower_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0), start_);
+            start_row = lower_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0u), start_);
         }
         if (end_ >= start_index && end_ <= end_index) {
-            end_row = upper_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0), end_);
+            end_row = upper_bound_idx<timestamp>(*proc.segments_->at(0)->column_ptr(0u), end_);
         }
         proc.truncate(start_row, end_row);
     } // else all rows in the processing unit are required, do nothing
@@ -1064,9 +1039,9 @@ void DateRangeClause::set_processing_config(const ProcessingConfig& processing_c
     processing_config_ = processing_config;
 }
 
-OutputSchema DateRangeClause::modify_schema(OutputSchema&& output_schema) const {
-    check_is_timeseries(output_schema.stream_descriptor(), "DateRange");
-    return output_schema;
+FrameSchema DateRangeClause::modify_schema(FrameSchema&& schema) const {
+    check_is_timeseries(schema.stream_descriptor(), "DateRange");
+    return schema;
 }
 
 std::string DateRangeClause::to_string() const { return fmt::format("DATE RANGE {} - {}", start_, end_); }
@@ -1088,7 +1063,7 @@ std::vector<std::vector<EntityId>> ConcatClause::structure_for_processing(
     size_t prev_range_end{0};
     for (const auto& entity_ids : entity_ids_vec) {
         auto [old_row_ranges, col_ranges] =
-                component_manager_->get_entities<std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(entity_ids);
+                component_manager_->get_components<std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(entity_ids);
         // Map from old row ranges WITHIN THIS SYMBOL to new ones
         std::map<RowRange, RowRange> row_range_mapping;
         for (const auto& row_range : old_row_ranges) {
@@ -1123,22 +1098,20 @@ std::vector<std::vector<EntityId>> ConcatClause::structure_for_processing(
 
 std::vector<EntityId> ConcatClause::process(std::vector<EntityId>&& entity_ids) const { return std::move(entity_ids); }
 
-OutputSchema ConcatClause::join_schemas(std::vector<OutputSchema>&& input_schemas) const {
-    util::check(!input_schemas.empty(), "Cannot join empty list of schemas");
-    auto [stream_desc, norm_meta] = join_indexes(input_schemas);
-    join_type_ == JoinType::INNER ? inner_join(stream_desc, input_schemas) : outer_join(stream_desc, input_schemas);
-    return {std::move(stream_desc), std::move(norm_meta)};
+FrameSchema ConcatClause::join_schemas(std::vector<FrameSchema>&& input_schemas) const {
+    return combine_schema(input_schemas, concat_options(join_type_));
 }
 
 std::string ConcatClause::to_string() const { return "CONCAT"; }
 
 WriteClause::WriteClause(
         const IndexPartialKey& index_partial_key, std::shared_ptr<DeDupMap> dedup_map, std::shared_ptr<Store> store,
-        ProcessingStructure input_processing_structure
+        ProcessingStructure input_processing_structure, const bool encode
 ) :
     index_partial_key_(index_partial_key),
     dedup_map_(std::move(dedup_map)),
-    store_(std::move(store)) {
+    store_(std::move(store)),
+    encode_(encode) {
     clause_info_.input_structure_ = input_processing_structure;
     clause_info_.output_structure_ = clause_info_.input_structure_;
     clause_info_.can_combine_with_column_selection_ = false;
@@ -1156,26 +1129,56 @@ std::vector<EntityId> WriteClause::process(std::vector<EntityId>&& entity_ids) c
     if (entity_ids.empty()) {
         return {};
     }
+    encode_ ? process_uncompressed(entity_ids) : process_compressed(entity_ids);
+    return entity_ids;
+}
+
+void WriteClause::process_uncompressed(const std::vector<EntityId>& entity_ids) const {
     const auto proc =
             gather_entities<std::shared_ptr<SegmentInMemory>, std::shared_ptr<RowRange>, std::shared_ptr<ColRange>>(
-                    *component_manager_, std::move(entity_ids)
+                    *component_manager_, entity_ids
             );
-
-    std::vector<std::shared_ptr<folly::Future<SliceAndKey>>> data_segments_to_write;
-    data_segments_to_write.reserve(proc.segments_->size());
-
     for (size_t i = 0; i < proc.segments_->size(); ++i) {
         const SegmentInMemory& segment = *(*proc.segments_)[i];
         const RowRange& row_range = *(*proc.row_ranges_)[i];
         const ColRange& col_range = *(*proc.col_ranges_)[i];
         stream::PartialKey partial_key = create_partial_key(segment, row_range);
-        data_segments_to_write.push_back(
+        component_manager_->add_components(
+                entity_ids[i],
                 std::make_shared<folly::Future<SliceAndKey>>(store_->compress_and_schedule_async_write(
                         std::make_tuple(std::move(partial_key), segment, FrameSlice(col_range, row_range)), dedup_map_
                 ))
         );
     }
-    return component_manager_->add_entities(std::move(data_segments_to_write));
+}
+
+void WriteClause::process_compressed(const std::vector<EntityId>& entity_ids) const {
+    auto [segments, row_ranges, col_ranges, atom_keys] = component_manager_->get_and_remove_components<
+            std::shared_ptr<Segment>,
+            std::shared_ptr<RowRange>,
+            std::shared_ptr<ColRange>,
+            std::shared_ptr<AtomKey>>(entity_ids);
+    for (size_t i = 0; i < segments.size(); ++i) {
+        // AtomKey expected to have correct start/end index, content hash, and type
+        // Stream id, version id, and creation ts set from index_partial_key_ and store clock
+        const auto& original_key = *atom_keys.at(i);
+        auto modified_key = AtomKeyBuilder()
+                                    .version_id(index_partial_key_.version_id)
+                                    .creation_ts(store_->current_timestamp())
+                                    .start_index(original_key.start_index())
+                                    .end_index(original_key.end_index())
+                                    .content_hash(original_key.content_hash())
+                                    .build(index_partial_key_.id, original_key.type());
+        storage::KeySegmentPair ks{modified_key, std::move(*segments.at(i))};
+        component_manager_->add_components(
+                entity_ids[i],
+                std::make_shared<folly::Future<SliceAndKey>>(store_->write_compressed(ks).thenValueInline(
+                        [row_range = row_ranges.at(i), col_range = col_ranges.at(i), modified_key](auto&&) {
+                            return SliceAndKey{FrameSlice{*col_range, *row_range}, modified_key};
+                        }
+                ))
+        );
+    }
 }
 
 stream::PartialKey WriteClause::create_partial_key(const SegmentInMemory& segment, const RowRange& row_range) const {
@@ -1210,9 +1213,9 @@ void WriteClause::set_component_manager(std::shared_ptr<ComponentManager> compon
     component_manager_ = std::move(component_manager);
 }
 
-OutputSchema WriteClause::modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+FrameSchema WriteClause::modify_schema(FrameSchema&& schema) const { return schema; }
 
-OutputSchema WriteClause::join_schemas(std::vector<OutputSchema>&&) const {
+FrameSchema WriteClause::join_schemas(std::vector<FrameSchema>&&) const {
     util::raise_rte("WriteClause::join_schemas should never be called");
 }
 

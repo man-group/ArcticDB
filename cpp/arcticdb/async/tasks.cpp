@@ -12,7 +12,7 @@ namespace arcticdb::async {
 
 // N.B. Not the same as the filtered descriptor commonly used in allocate_frame, as the segment may not contain all the
 // columns in the filter
-StreamDescriptor get_filtered_descriptor(
+static StreamDescriptor get_filtered_descriptor(
         const StreamDescriptor& desc, const std::shared_ptr<std::unordered_set<std::string>>& filter_columns
 ) {
     // We assume here that filter_columns_ will always contain the index.
@@ -50,6 +50,7 @@ pipelines::SegmentAndSlice DecodeSliceTask::decode_into_slice(storage::KeySegmen
     SegmentInMemory segment_in_memory(std::move(descriptor));
     decode_into_memory_segment(seg, hdr, segment_in_memory, desc);
     segment_in_memory.set_row_data(std::max(segment_in_memory.row_count() - 1, ranges_and_key_.row_range().diff() - 1));
+    segment_in_memory.mark_from_disk();
     return pipelines::SegmentAndSlice(std::move(ranges_and_key_), std::move(segment_in_memory));
 }
 } // namespace arcticdb::async

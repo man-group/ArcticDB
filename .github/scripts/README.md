@@ -168,7 +168,7 @@ Uses only the Python standard library (`urllib.request`, `json`).
 python3 send_slack_notification.py --webhook-url <URL> --workflow-name <NAME> \
   --conclusion <CONCLUSION> --branch <BRANCH> --run-url <URL> \
   --repo <OWNER/REPO> --repo-url <URL> \
-  [--summary-file <FILE>] [--tracker-result <RESULT>]
+  [--summary-file <FILE>] [--tracker-result <RESULT>] [--mention <SLACK MEMBER ID>]
 ```
 
 | Argument | Required | Description |
@@ -182,6 +182,7 @@ python3 send_slack_notification.py --webhook-url <URL> --workflow-name <NAME> \
 | `--repo-url` | yes | Full URL to the repository |
 | `--summary-file` | no | Path to the Slack summary file from `track_ci_issues.py` |
 | `--tracker-result` | no | Result of the `track-failures` job (`success`, `failure`, etc.) |
+| `--mention` | no | Slack member id to tag with "investigate" (the workflow passes the `SLACK_NOTIFY_MENTION` secret) |
 
 If `--tracker-result` is `failure`, the message includes a warning that issue
 tracking itself failed instead of the summary.
@@ -270,3 +271,20 @@ cat /tmp/ci_failures/slack_summary.txt
 
 **Note:** `track_ci_issues.py` will create real GitHub issues — use a test
 repository if you want to avoid that.
+
+# Release Notes Page
+
+`release_notes.py` is unrelated to failure tracking. `docs_build.yml` calls it
+before `mike deploy` to generate `docs/mkdocs/docs/release_notes.md` (git-ignored)
+from every stable `vX.Y.Z` GitHub Release, newest first. It rewrites release
+bodies so GitHub-flavoured markdown renders the same under mkdocs: it demotes
+headings, strips the wheels footer, fixes list and line-break differences, and
+links `#NNNN` refs.
+
+```bash
+python3 .github/scripts/release_notes.py  # needs an authenticated gh >= 2.48
+```
+
+In CI, it retries the GitHub API 3 times before failing the docs build. Locally,
+if `gh` is missing or fails, it writes a placeholder page so `mkdocs build --strict`
+still works.

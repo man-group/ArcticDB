@@ -134,8 +134,8 @@ TEST(HashComm, Commutative) {
             std::string("ILQD")
     );
 
-    std::cout << v1 << std::endl;
-    std::cout << v2 << std::endl;
+    std::cout << v1 << '\n';
+    std::cout << v2 << '\n';
 
     EXPECT_EQ(v1, v2);
 
@@ -147,18 +147,18 @@ TEST(HashComm, Commutative) {
 
     EXPECT_EQ(commutative_hash_combine(f1, f2), commutative_hash_combine(g2, g1));
 
-    std::cout << commutative_hash_combine(9726480045861996436ULL, std::string("10442909")) << std::endl;
-    std::cout << commutative_hash_combine(17243764687685379754ULL, std::string("[N/A]")) << std::endl;
-    std::cout << commutative_hash_combine(9457389251931416297ULL, std::string("98956PAF9")) << std::endl;
-    std::cout << commutative_hash_combine(2648263869243483102ULL, std::string("1")) << std::endl;
-    std::cout << commutative_hash_combine(10692736793407104629ULL, std::string("US98956PAF99")) << std::endl;
-    std::cout << commutative_hash_combine(7633205480517386763ULL, std::string("4")) << std::endl;
-    std::cout << commutative_hash_combine(8481507868260942362ULL, std::string("CORP")) << std::endl;
-    std::cout << commutative_hash_combine(4419353893253087336ULL, std::string("USD_HGD")) << std::endl;
-    std::cout << commutative_hash_combine(10212419605264796417ULL, std::string("20210824")) << std::endl;
+    std::cout << commutative_hash_combine(9726480045861996436ULL, std::string("10442909")) << '\n';
+    std::cout << commutative_hash_combine(17243764687685379754ULL, std::string("[N/A]")) << '\n';
+    std::cout << commutative_hash_combine(9457389251931416297ULL, std::string("98956PAF9")) << '\n';
+    std::cout << commutative_hash_combine(2648263869243483102ULL, std::string("1")) << '\n';
+    std::cout << commutative_hash_combine(10692736793407104629ULL, std::string("US98956PAF99")) << '\n';
+    std::cout << commutative_hash_combine(7633205480517386763ULL, std::string("4")) << '\n';
+    std::cout << commutative_hash_combine(8481507868260942362ULL, std::string("CORP")) << '\n';
+    std::cout << commutative_hash_combine(4419353893253087336ULL, std::string("USD_HGD")) << '\n';
+    std::cout << commutative_hash_combine(10212419605264796417ULL, std::string("20210824")) << '\n';
 
     std::cout << commutative_hash_combine(9726480045861996436ULL, std::string("10442909"), std::string("[N/A]"))
-              << std::endl;
+              << '\n';
 
     auto h1 = commutative_hash_combine_generic(
             9726480045861996436ULL, folly::Hash{}, std::string("10442909"), std::string("[N/A]")

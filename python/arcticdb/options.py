@@ -6,6 +6,7 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import os
 from typing import Optional, Union
 from enum import Enum
 
@@ -13,7 +14,7 @@ from arcticdb.dependencies import _PYARROW_AVAILABLE, _POLARS_AVAILABLE
 from arcticdb.dependencies import pyarrow as pa
 from arcticdb.encoding_version import EncodingVersion
 from arcticdb_ext.storage import ModifiableLibraryOption, ModifiableEnterpriseLibraryOption
-from arcticdb_ext.version_store import InternalOutputFormat, InternalArrowOutputStringFormat
+from arcticdb_ext.version_store import InternalArrowOutputStringFormat
 
 DEFAULT_ENCODING_VERSION = EncodingVersion.V1
 
@@ -35,6 +36,8 @@ class LibraryOptions:
         See `__init__` for details.
     recursive_normalizers: bool
         See `__init__` for details.
+    prune_previous_versions: bool
+        See `__init__` for details.
     """
 
     def __init__(
@@ -46,8 +49,11 @@ class LibraryOptions:
         columns_per_segment: int = 127,
         encoding_version: Optional[EncodingVersion] = None,
         recursive_normalizers: bool = False,
+        prune_previous_versions: bool = False,
     ):
         """
+        Construct a `LibraryOptions` instance.
+
         Parameters
         ----------
 
@@ -139,6 +145,18 @@ class LibraryOptions:
                 lib.write(symbol, data) # ArcticUnsupportedDataTypeException will be thrown by default
                 lib2 = ac.create_library(lib_name, LibraryOptions(recursive_normalizers=True))
                 lib2.write(symbol, data) # data will be successfully written
+
+        prune_previous_versions: bool, default False
+            The default value of the ``prune_previous_versions`` argument for the library's modification methods
+            (``write``, ``append``, ``update``, and so on). When those methods are called without an explicit
+            ``prune_previous_versions`` argument, this library-level setting is used.
+
+            If False (the default), modification methods keep previous versions unless the caller passes
+            ``prune_previous_versions=True``. If True, modification methods prune previous (non-snapshotted) versions
+            by default; a caller can still override per call by passing ``prune_previous_versions=False``.
+
+            This option can be changed after creation via ``Arctic.modify_library_option`` with
+            ``ModifiableLibraryOption.PRUNE_PREVIOUS_VERSIONS``.
         """
         self.dynamic_schema = dynamic_schema
         self.dedup = dedup
@@ -146,8 +164,11 @@ class LibraryOptions:
         self.columns_per_segment = columns_per_segment
         self.encoding_version = encoding_version
         self.recursive_normalizers = recursive_normalizers
+        self.prune_previous_versions = prune_previous_versions
 
     def __eq__(self, right):
+        if not isinstance(right, LibraryOptions):
+            return NotImplemented
         return (
             self.dynamic_schema == right.dynamic_schema
             and self.dedup == right.dedup
@@ -155,6 +176,7 @@ class LibraryOptions:
             and self.columns_per_segment == right.columns_per_segment
             and self.encoding_version == right.encoding_version
             and self.recursive_normalizers == right.recursive_normalizers
+            and self.prune_previous_versions == right.prune_previous_versions
         )
 
     def __repr__(self):
@@ -162,7 +184,8 @@ class LibraryOptions:
             f"LibraryOptions(dynamic_schema={self.dynamic_schema}, dedup={self.dedup},"
             f" rows_per_segment={self.rows_per_segment}, columns_per_segment={self.columns_per_segment},"
             f" encoding_version={self.encoding_version if self.encoding_version is not None else 'Default'},"
-            f" recursive_normalizers={self.recursive_normalizers})"
+            f" recursive_normalizers={self.recursive_normalizers},"
+            f" prune_previous_versions={self.prune_previous_versions})"
         )
 
 
@@ -173,7 +196,29 @@ class OutputFormat(str, Enum):
     accept the enum values and case-insensitive strings. E.g. all of `OutputFormat.PYARROW`, `"PYARROW"`, `"pyarrow"`
     will be interpreted as `OutputFormat.PYARROW`.
 
-    PANDAS (default):
+    UNSPECIFIED (default):
+        Defers to the next level that specifies a format. The levels, in order of precedence, are:
+
+        1. The `output_format` argument of the read call.
+        2. The `output_format` of the `Library`, set via `Arctic.get_library` or `Arctic.create_library`.
+        3. The `output_format` of the `Arctic` instance.
+        4. The `ARCTICDB_OUTPUT_FORMAT` environment variable, which accepts any value of this enum.
+        5. `AUTO`.
+
+    AUTO:
+        Each symbol is returned in the format it was written in:
+
+        - pandas, numpy and pickled data as `PANDAS`.
+        - Polars objects as `POLARS`.
+        - PyArrow objects as `PYARROW`.
+        - A symbol combining pandas and Arrow writes as the Arrow format it was written in.
+        - Arrow data written by ArcticDB 7.4.0 or earlier as `POLARS`, even if written with PyArrow, as its source
+          format was not recorded.
+
+        Data written in an Arrow format is returned as `PANDAS` if pyarrow is not installed, and Polars data is
+        returned as `PYARROW` if polars is not installed.
+
+    PANDAS:
         Dataframes are returned as `pandas.DataFrame` or `pandas.Series` objects backed by numpy arrays.
 
     PYARROW:
@@ -191,28 +236,48 @@ class OutputFormat(str, Enum):
         unsorted flag.
     """
 
+    UNSPECIFIED = "UNSPECIFIED"
+    AUTO = "AUTO"
     PANDAS = "PANDAS"
     PYARROW = "PYARROW"
     POLARS = "POLARS"
 
+    def __str__(self) -> str:
+        return self.value
 
-def output_format_to_internal(output_format: Union[OutputFormat, str]) -> InternalOutputFormat:
-    if output_format.lower() == OutputFormat.PANDAS.lower():
-        return InternalOutputFormat.PANDAS
-    elif output_format.lower() == OutputFormat.PYARROW.lower():
-        if not _PYARROW_AVAILABLE:
-            raise ModuleNotFoundError(
-                "ArcticDB's pyarrow optional dependency missing but is required to use arrow output format."
-            )
-        return InternalOutputFormat.ARROW
-    elif output_format.lower() == OutputFormat.POLARS.lower():
-        if not _PYARROW_AVAILABLE or not _POLARS_AVAILABLE:
-            raise ModuleNotFoundError(
-                "ArcticDB's pyarrow or polars optional dependencies are missing but are required to use polars output format."
-            )
-        return InternalOutputFormat.ARROW
-    else:
-        raise ValueError(f"Unknown OutputFormat: {output_format}")
+
+OUTPUT_FORMAT_ENV_VAR = "ARCTICDB_OUTPUT_FORMAT"
+
+
+def parse_output_format(output_format: Union[OutputFormat, str]) -> OutputFormat:
+    """Parses an `OutputFormat` or a case-insensitive string. Raises `ValueError` for anything else."""
+    try:
+        return OutputFormat(output_format.upper())
+    except (AttributeError, ValueError):
+        raise ValueError(f"Unknown OutputFormat: {output_format}") from None
+
+
+def resolve_output_format(*output_formats: Optional[Union[OutputFormat, str]]) -> OutputFormat:
+    """
+    Returns the first of `output_formats` that is neither None nor UNSPECIFIED, falling back to the
+    ARCTICDB_OUTPUT_FORMAT environment variable and then to AUTO. Never returns UNSPECIFIED.
+
+    Raises `ModuleNotFoundError` when the resolved format needs an optional dependency that is not installed.
+    """
+    candidates = (*output_formats, os.getenv(OUTPUT_FORMAT_ENV_VAR) or None)
+    parsed = (parse_output_format(candidate) for candidate in candidates if candidate is not None)
+    resolved = next((f for f in parsed if f != OutputFormat.UNSPECIFIED), OutputFormat.AUTO)
+    if resolved == OutputFormat.AUTO and not _PYARROW_AVAILABLE:
+        return OutputFormat.PANDAS
+    if resolved == OutputFormat.PYARROW and not _PYARROW_AVAILABLE:
+        raise ModuleNotFoundError(
+            "ArcticDB's pyarrow optional dependency missing but is required to use arrow output format."
+        )
+    if resolved == OutputFormat.POLARS and not (_PYARROW_AVAILABLE and _POLARS_AVAILABLE):
+        raise ModuleNotFoundError(
+            "ArcticDB's pyarrow or polars optional dependencies are missing but are required to use polars output format."
+        )
+    return resolved
 
 
 class ArrowOutputStringFormat(str, Enum):
@@ -220,7 +285,12 @@ class ArrowOutputStringFormat(str, Enum):
     Controls the string column format when using `PYARROW` or `POLARS` output formats.
     Accepts either the enum value or the corresponding `pyarrow.DataType`.
 
-    LARGE_STRING (default):
+    UNSPECIFIED (default):
+        If data was written using an Arrow format, then for each column, use the format that was
+        written. If it was not written using an Arrow format, then it will default to
+        LARGE_STRING.
+
+    LARGE_STRING:
         Uses 64-bit variable-size encoding.
         PyArrow: `pa.large_string()`, Polars: `pl.String`
         Supports up to 2⁶³-1 bytes total string length per Arrow array.
@@ -244,6 +314,7 @@ class ArrowOutputStringFormat(str, Enum):
     https://arrow.apache.org/docs/format/Columnar.html
     """
 
+    UNSPECIFIED = "UNSPECIFIED"
     CATEGORICAL = "CATEGORICAL"
     DICTIONARY_ENCODED = "DICTIONARY_ENCODED"
     LARGE_STRING = "LARGE_STRING"
@@ -276,22 +347,24 @@ def arrow_output_string_format_to_internal(
                 "SMALL_STRING is not supported with POLARS output format. Please use LARGE_STRING instead."
             )
         return InternalArrowOutputStringFormat.SMALL_STRING
+    elif arrow_string_format == ArrowOutputStringFormat.UNSPECIFIED:
+        return InternalArrowOutputStringFormat.UNSPECIFIED
     else:
-        raise ValueError(f"Unkown ArrowOutputStringFormat: {arrow_string_format}")
+        raise ValueError(f"Unknown ArrowOutputStringFormat: {arrow_string_format}")
 
 
 class RuntimeOptions:
     def __init__(
         self,
         *,
-        output_format: Union[OutputFormat, str] = OutputFormat.PANDAS,
-        arrow_string_format_default: ArrowOutputStringFormat = ArrowOutputStringFormat.LARGE_STRING,
+        output_format: Union[OutputFormat, str] = OutputFormat.UNSPECIFIED,
+        arrow_string_format_default: ArrowOutputStringFormat = ArrowOutputStringFormat.UNSPECIFIED,
     ):
-        self.output_format = output_format
+        self.set_output_format(output_format)
         self.arrow_string_format_default = arrow_string_format_default
 
-    def set_output_format(self, output_format: Union[OutputFormat, str]):
-        self.output_format = output_format
+    def set_output_format(self, output_format: Optional[Union[OutputFormat, str]]):
+        self.output_format = None if output_format is None else parse_output_format(output_format)
 
     def set_arrow_string_format_default(self, arrow_string_format_default: ArrowOutputStringFormat):
         self.arrow_string_format_default = arrow_string_format_default
@@ -299,8 +372,7 @@ class RuntimeOptions:
 
 class EnterpriseLibraryOptions:
     """
-    Configuration options for ArcticDB libraries, that should only be used when you are using the ArcticDB enterprise
-    features.
+    Configuration options for ArcticDB libraries, that should only be used when you are using the ArcticDB enterprise features.
 
     Contact `info@arcticdb.io` for more information about the Enterprise features.
 
@@ -321,6 +393,8 @@ class EnterpriseLibraryOptions:
         background_deletion: bool = False,
     ):
         """
+        Construct an `EnterpriseLibraryOptions` instance.
+
         Parameters
         ----------
 
@@ -350,6 +424,8 @@ class EnterpriseLibraryOptions:
         self.background_deletion = background_deletion
 
     def __eq__(self, right):
+        if not isinstance(right, EnterpriseLibraryOptions):
+            return NotImplemented
         return self.replication == right.replication and self.background_deletion == right.background_deletion
 
     def __repr__(self):

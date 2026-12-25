@@ -18,6 +18,7 @@
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/util/native_handler.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 using namespace arcticdb;
 namespace as = arcticdb::stream;
@@ -34,7 +35,7 @@ TEST(IngestionStress, ScalarInt) {
     const int64_t NumRows = 10000;
     const uint64_t SegmentPolicyRows = 1000;
 
-    std::vector<FieldRef> columns;
+    auto columns = util::reserve_vector<FieldRef>(NumColumns);
     for (auto i = 0; i < NumColumns; ++i)
         columns.emplace_back(scalar_field(DataType::UINT64, "uint64"));
 
@@ -60,7 +61,7 @@ TEST(IngestionStress, ScalarInt) {
         });
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << x << " " << timer.display_all() << std::endl;
+    GTEST_COUT << x << " " << timer.display_all() << '\n';
 }
 
 TEST_F(IngestionStressStore, ScalarIntAppend) {
@@ -98,7 +99,7 @@ TEST_F(IngestionStressStore, ScalarIntAppend) {
         });
     }
     timer.stop_timer(timer_name);
-    GTEST_COUT << x << " " << timer.display_all() << std::endl;
+    GTEST_COUT << x << " " << timer.display_all() << '\n';
 
     FieldCollection columns_second;
     for (auto i = 0; i < 2; ++i) {
@@ -128,7 +129,7 @@ TEST_F(IngestionStressStore, ScalarIntAppend) {
     ro.set_dynamic_schema(true);
     ro.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -221,7 +222,7 @@ TEST_F(IngestionStressStore, ScalarIntDynamicSchema) {
     read_options.set_allow_sparse(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
@@ -283,7 +284,7 @@ TEST_F(IngestionStressStore, DynamicSchemaWithStrings) {
     read_options.set_allow_sparse(true);
     read_options.set_incompletes(true);
     auto read_query = std::make_shared<ReadQuery>();
-    read_query->row_filter = universal_range();
+    read_query->index_range = universal_range();
     register_native_handler_data_factory();
     auto handler_data =
             std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));

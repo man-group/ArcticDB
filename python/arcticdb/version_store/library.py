@@ -9,19 +9,29 @@ As of the Change Date specified in that file, in accordance with the Business So
 import copy
 import datetime
 import os
+import warnings
 
 import pytz
 from enum import Enum, auto
 from typing import Optional, Any, Tuple, Dict, Union, List, Iterable, NamedTuple
 
 from arcticdb.dependencies import _PYARROW_AVAILABLE, _POLARS_AVAILABLE, pyarrow as pa, polars as pl
-from arcticdb.exceptions import ArcticNativeException, ArcticDbNotYetImplemented, MissingKeysInStageResultsError
+from arcticdb.exceptions import (
+    ArcticException,
+    ArcticNativeException,
+    ArcticDbNotYetImplemented,
+    MissingKeysInStageResultsError,
+    ArcticInvalidApiUsageException,
+    ArcticDuplicateSymbolsInBatchException,
+    ArcticUnsupportedDataTypeException,
+)
 from numpy import datetime64
 
 from arcticdb.options import LibraryOptions, EnterpriseLibraryOptions, OutputFormat, ArrowOutputStringFormat
 from arcticc.pb2.descriptors_pb2 import TypeDescriptor
 from arcticdb.preconditions import check
 from arcticdb.supported_types import Timestamp
+from arcticdb.util.arrow import NORMALIZABLE_PYARROW_TYPES, NORMALIZABLE_POLARS_TYPES
 from arcticdb.util._versions import IS_PANDAS_TWO
 
 from arcticdb.version_store.processing import ExpressionNode, QueryBuilder
@@ -32,8 +42,8 @@ from arcticdb.version_store._store import (
     VersionQueryInput,
     MergeStrategy,
     MergeAction,
+    ArcticReadGenerator,
 )
-from arcticdb_ext.exceptions import ArcticException
 from arcticdb_ext.version_store import (
     CompactDataInfo,
     DataError,
@@ -55,11 +65,12 @@ logger = logging.getLogger(__name__)
 AsOf = Union[int, str, datetime.datetime, _PreloadedIndexQuery]
 
 
-NORMALIZABLE_TYPES = (pd.DataFrame, pd.Series, np.ndarray)
+NORMALIZABLE_TYPES = (pd.DataFrame, pd.Series, np.ndarray) + NORMALIZABLE_PYARROW_TYPES + NORMALIZABLE_POLARS_TYPES
 
 
 NormalizableType = Union[NORMALIZABLE_TYPES]
-"""Types that can be normalised into Arctic's internal storage structure.
+"""Types that can be normalised into Arctic's internal storage structure: Pandas DataFrames and Series, Numpy
+NDArrays, PyArrow Tables, RecordBatches, Arrays and ChunkedArrays, and Polars DataFrames and Series.
 
 See Also
 --------
@@ -68,16 +79,66 @@ Library.write: for more documentation on normalisation.
 """
 
 
-class ArcticInvalidApiUsageException(ArcticException):
-    """Exception indicating an invalid call made to the Arctic API."""
+class InputFormat(str, Enum):
+    """
+    Format used to write the data, as reported by ``SymbolDescription.input_format``. As this is a ``str``
+    subclass, comparisons against plain strings (e.g. ``desc.input_format == "DATAFRAME"``) continue to work.
+
+    This records the input format at write time and does not constrain the data returned by ``read``; the
+    symbol may still be read as pandas or Arrow regardless of its recorded input format.
+
+    DATAFRAME, SERIES:
+        Data written as the corresponding pandas type.
+
+    NDARRAY:
+        Data written as a numpy ``ndarray``.
+
+    PICKLED:
+        Data that could not be normalized into one of the other types above. Despite the name, this does not
+        always mean Python's ``pickle`` module was used: msgpack can natively encode simple types (ints,
+        bools, floats, strings, and lists/dicts of these) without pickling anything; ArcticDB still reports
+        such data as ``PICKLED``.
+
+    TIMEFRAME:
+        The arcticdb TimeFrame type. Only writable via the V1 API, but still readable via the V2 API.
+
+    ARROW_DATAFRAME, ARROW_SERIES:
+        Data written as ``pyarrow`` or ``polars``. ``ARROW_DATAFRAME`` represents 2-dimensional inputs such
+        as ``pyarrow.Table`` or ``pyarrow.RecordBatch``. ``ARROW_SERIES`` represents 1-dimensional inputs
+        such as ``pyarrow.Array``, ``pyarrow.ChunkedArray``, or ``polars.Series``.
+
+    RECURSIVE_NORMALIZED:
+        A nested data structure, such as ``List[pd.DataFrame]`` or ``Dict[str, pd.DataFrame]``, written with
+        ``recursive_normalizers=True``.
+
+    UNKNOWN:
+        No input type was recorded, for example because the data was written by a client that predates this
+        information being recorded.
+    """
+
+    DATAFRAME = "DATAFRAME"
+    SERIES = "SERIES"
+    TIMEFRAME = "TIMEFRAME"
+    NDARRAY = "NDARRAY"
+    PICKLED = "PICKLED"
+    ARROW_DATAFRAME = "ARROW_DATAFRAME"
+    ARROW_SERIES = "ARROW_SERIES"
+    RECURSIVE_NORMALIZED = "RECURSIVE_NORMALIZED"
+    UNKNOWN = "UNKNOWN"
 
 
-class ArcticDuplicateSymbolsInBatchException(ArcticInvalidApiUsageException):
-    """Exception indicating that duplicate symbols were passed to a batch method of this module."""
-
-
-class ArcticUnsupportedDataTypeException(ArcticInvalidApiUsageException):
-    """Exception indicating that a method does not support the type of data provided."""
+# Translates V1's legacy "type" strings (from get_arctic_style_type_info, exposed via get_info()["type"])
+# into the InputFormat values that SymbolDescription reports in the V2 API.
+INPUT_FORMATS = {
+    "pandasdf": InputFormat.DATAFRAME,
+    "pandasseries": InputFormat.SERIES,
+    "normalized_timeseries": InputFormat.TIMEFRAME,
+    "ndarray": InputFormat.NDARRAY,
+    "pickled": InputFormat.PICKLED,
+    "arrow_dataframe": InputFormat.ARROW_DATAFRAME,
+    "arrow_series": InputFormat.ARROW_SERIES,
+    "recursive_normalized": InputFormat.RECURSIVE_NORMALIZED,
+}
 
 
 class SymbolVersion(NamedTuple):
@@ -142,7 +203,9 @@ class SymbolDescription(NamedTuple):
     index : Tuple[NameWithDType]
         Index of the symbol.
     index_type : str {"NA", "index", "multi_index"}
-        Whether the index is a simple index or a multi_index. ``NA`` indicates that the stored data does not have an index.
+        If the written data was a Pandas object, whether the index is a simple index or a multi_index. ``NA`` for all
+        other written object types. This includes Arrow data with ``index_column=True``. With Arrow data, the ``index``
+        field of this object can be used to determine whether the on-disk data is a timeseries or not.
     row_count : Optional[int]
         Number of rows, or None if the symbol is pickled.
     last_update_time : datetime.datetime
@@ -162,6 +225,8 @@ class SymbolDescription(NamedTuple):
                    work.
         UNKNOWN - Either the data does not have a timestamp index, or the data does have a timestamp index, but was
                   written by a client that predates this information being stored.
+    input_format : InputFormat
+        Format used to write the data. See `InputFormat` for the possible values and their meaning.
     """
 
     columns: Tuple[NameWithDType]
@@ -171,6 +236,7 @@ class SymbolDescription(NamedTuple):
     last_update_time: datetime.datetime
     date_range: Tuple[Union[datetime.datetime, datetime64], Union[datetime.datetime, datetime64]]
     sorted: str
+    input_format: InputFormat
 
     def __eq__(self, other):
         # Needed as NaT != NaT
@@ -190,8 +256,7 @@ class SymbolDescription(NamedTuple):
 
 class WritePayload:
     """
-    WritePayload is designed to enable batching of multiple operations with an API that mirrors the singular
-    ``write`` API.
+    WritePayload is designed to enable batching of multiple operations with an API that mirrors the singular ``write`` API.
 
     Construction of ``WritePayload`` objects is only required for batch write operations.
 
@@ -244,8 +309,7 @@ class WritePayload:
 
 class WriteMetadataPayload:
     """
-    WriteMetadataPayload is designed to enable batching of multiple operations with an API that mirrors the singular
-    ``write_metadata`` API.
+    WriteMetadataPayload is designed to enable batching of multiple operations with an API that mirrors the singular ``write_metadata`` API.
 
     Construction of ``WriteMetadataPayload`` objects is only required for batch write metadata operations.
 
@@ -277,6 +341,7 @@ class WriteMetadataPayload:
 
 class ReadRequest(NamedTuple):
     """ReadRequest is designed to enable batching of read operations with an API that mirrors the singular ``read`` API.
+
     Therefore, construction of this object is only required for batch read operations.
 
     Attributes
@@ -336,9 +401,9 @@ class ReadRequest(NamedTuple):
 
 
 class ReadInfoRequest(NamedTuple):
-    """ReadInfoRequest is useful for batch methods like read_metadata_batch and get_description_batch, where we
-    only need to specify the symbol and the version information. Therefore, construction of this object is
-    only required for these batch operations.
+    """ReadInfoRequest is useful for batch methods like read_metadata_batch and get_description_batch, where we only need to specify the symbol and the version information.
+
+    Therefore, construction of this object is only required for these batch operations.
 
     Attributes
     ----------
@@ -364,6 +429,7 @@ class ReadInfoRequest(NamedTuple):
 
 class DeleteRequest(NamedTuple):
     """DeleteRequest is designed to enable batching of delete operations with an API that mirrors the singular ``delete`` API.
+
     Therefore, construction of this object is only required for batch delete operations.
 
     Attributes
@@ -388,8 +454,7 @@ class DeleteRequest(NamedTuple):
 
 class UpdatePayload:
     """
-    UpdatePayload is designed to enable batching of multiple operations with an API that mirrors the singular
-    ``update`` API.
+    UpdatePayload is designed to enable batching of multiple operations with an API that mirrors the singular ``update`` API.
 
     Construction of ``UpdatePayload`` objects is only required for batch update operations.
 
@@ -403,7 +468,6 @@ class UpdatePayload:
         data: NormalizableType,
         metadata: Any = None,
         date_range: Optional[Tuple[Optional[Timestamp], Optional[Timestamp]]] = None,
-        index_column: bool = False,
     ):
         """
         Constructor.
@@ -414,27 +478,28 @@ class UpdatePayload:
             Symbol name. Limited to 255 characters. The following characters are not supported in symbols:
             ``"*", "&", "<", ">"``
         data : NormalizableType
-            Time-indexed data to use for the update.
+            Time-indexed data to use for the update. The first column of PyArrow or Polars data is used as its
+            timeseries index.
         metadata : Any, default=None
             Optional metadata to persist along with the new symbol version.
         date_range : Optional[Tuple[Optional[Timestamp], Optional[Timestamp]]], default=None
-            Restricts the update to the specified range in the stored data. Leaving either bound as ``None`` leaves that
-            side of the range open-ended.
-        index_column: bool, default=False
-            Only applicable when data is a PyArrow Table or Polars DataFrame. If True, the first column
-            is treated as the timeseries index.
+            If a range is specified, the existing data within that range is cleared and overwritten by data. This allows
+            the user to update a subset of the original data. Note that date_range is end-inclusive, and if either the
+            start or end is None, the range becomes open-ended on that side. If date_range is narrower than data, rows
+            of data outside date_range are ignored. If date_range is wider than data, index entries within date_range
+            not covered by data are removed as well. date_range and data must both be timezone-aware or both
+            timezone-naive; they can use different zones, since the comparison is against the underlying instants
+            rather than local time.
         """
         self.symbol = symbol
         self.data = data
         self.metadata = metadata
         self.date_range = date_range
-        self.index_column = index_column
 
     def __repr__(self):
         res = f"UpdatePayload(symbol={self.symbol}, data_id={id(self.data)}"
         res += f", metadata={self.metadata}" if self.metadata is not None else ""
         res += f", date_range={self.date_range}" if self.date_range is not None else ""
-        res += f", index_column={self.index_column}" if self.index_column else ""
         res += ")"
         return res
 
@@ -442,6 +507,7 @@ class UpdatePayload:
 class LazyDataFrame(QueryBuilder):
     """
     Lazy dataframe implementation, allowing chains of queries to be added before the read is actually executed.
+
     Returned by `Library.read`, `Library.head`, and `Library.tail` calls when `lazy=True`.
 
     See Also
@@ -475,11 +541,13 @@ class LazyDataFrame(QueryBuilder):
             self._optimisation = read_request.query_builder._optimisation
         self.lib = lib
         self.read_request = read_request._replace(query_builder=None)
-        self._preloaded_index = None
 
     def _to_read_request(self) -> ReadRequest:
         """
         Convert this object into a ReadRequest, including any queries applied to this object since the read call.
+
+        Schema discovery stores its resolved index in read_request.as_of,
+        so subsequent requests reuse the same version.
 
         Returns
         -------
@@ -488,6 +556,7 @@ class LazyDataFrame(QueryBuilder):
         """
         q = QueryBuilder().prepend(self)
         q._optimisation = self._optimisation
+
         return ReadRequest(
             symbol=self.read_request.symbol,
             as_of=self.read_request.as_of,
@@ -509,29 +578,36 @@ class LazyDataFrame(QueryBuilder):
         VersionedItem
             Object that contains a .data and .metadata element.
         """
-        if self._preloaded_index is None:
-            return self.lib.read(**self._to_read_request()._asdict())
-        else:
-            read_request = self._to_read_request()._replace(as_of=self._preloaded_index)
-            return self.lib.read(**read_request._asdict())
+        # The generated request already includes any preloaded index
+        return self.lib.read(**self._to_read_request()._asdict())
 
     # Polars is an optional dependency, using pl.Schema here without the quotation marks results in failed imports when
     # Polars is not installed
     def _collect_schema(self) -> "pl.Schema":
-        # Considered wrapping this in an if self._preloaded_index is None statement, but this could then give
-        # non-intuitive results when using as_of snapshots that are changing or negative integers when new versions
-        # are being created, so to be on the safe side we will always return to storage, even though the result will
-        # probably be the same when collect_schema is called multiple times
-        dit = self.lib._nvs._get_info(
-            self.read_request.symbol,
-            self.read_request.as_of,
-            iterate_snapshots_if_tombstoned=False,
-            include_index_segment=True,
-        )
-        self._preloaded_index = _PreloadedIndexQuery(dit.key, dit.index_segment, dit.column_stats_segment)
+        """Resolve the source once and derive its schema from the loaded index."""
+        # An index loaded by an earlier schema call is reused as is.
+        # Repeated schema calls therefore keep the same version and read nothing
+        if not isinstance(self.read_request.as_of, _PreloadedIndexQuery):
+            dit = self.lib._nvs._get_info(
+                self.read_request.symbol,
+                self.read_request.as_of,
+                iterate_snapshots_if_tombstoned=False,
+                include_index_segment=True,
+            )
+
+            # Replace the original selector with the resolved index.
+            # ReadRequest is immutable, so create a replacement request
+            self.read_request = self.read_request._replace(
+                as_of=_PreloadedIndexQuery(
+                    dit.key,
+                    dit.index_segment,
+                    dit.column_stats_segment,
+                ),
+            )
+
         read_request = self._to_read_request()
         return self.lib._nvs._modify_schema(
-            self._preloaded_index,
+            read_request.as_of,
             columns=read_request.columns,
             query_builder=read_request.query_builder,
             arrow_string_format_default=read_request.arrow_string_format_default,
@@ -549,10 +625,12 @@ class LazyDataFrame(QueryBuilder):
 
 class LazyDataFrameCollection(QueryBuilder):
     """
-    Lazy dataframe implementation for batch operations. Allows the application of chains of queries to be added before
-    the actual reads are performed. Queries applied to this object will be applied to all  the symbols being read.
-    If per-symbol queries are required, split can be used to break this class into a list of `LazyDataFrame` objects.
-    Returned by `Library.read_batch` calls when `lazy=True`.
+    Lazy dataframe implementation for batch operations.
+
+    Allows the application of chains of queries to be added before the actual reads are performed. Queries applied
+    to this object will be applied to all the symbols being read. If per-symbol queries are required, split can be
+    used to break this class into a list of `LazyDataFrame` objects. Returned by `Library.read_batch` calls when
+    `lazy=True`.
 
     See Also
     --------
@@ -642,14 +720,14 @@ class LazyDataFrameCollection(QueryBuilder):
         )
 
     def _read_requests(self) -> List[ReadRequest]:
-        # Combines queries for individual LazyDataFrames with the global query associated with this
-        # LazyDataFrameCollection and returns a list of corresponding read requests
+        """Build requests with individual and collection-level (batch) processing."""
         read_requests = [lazy_dataframe._to_read_request() for lazy_dataframe in self._lazy_dataframes]
+
         if len(self.clauses):
             for read_request in read_requests:
-                if read_request.query_builder is None:
-                    read_request.query_builder = QueryBuilder()
+                # Add the collection's shared processing to each fresh query
                 read_request.query_builder.then(self)
+
         return read_requests
 
     def __str__(self) -> str:
@@ -922,14 +1000,7 @@ class Library:
         return self.has_symbol(symbol)
 
     def _allowed_input_type(self, data) -> bool:
-        if isinstance(data, NORMALIZABLE_TYPES):
-            return True
-        if self._nvs._allow_arrow_input:
-            if _PYARROW_AVAILABLE and isinstance(data, pa.Table):
-                return True
-            if _POLARS_AVAILABLE and isinstance(data, pl.DataFrame):
-                return True
-        return False
+        return isinstance(data, NORMALIZABLE_TYPES)
 
     def options(self) -> LibraryOptions:
         """Library options set on this library. See also `enterprise_options`."""
@@ -940,6 +1011,8 @@ class Library:
             rows_per_segment=write_options.segment_row_size,
             columns_per_segment=write_options.column_group_size,
             encoding_version=self._nvs.lib_cfg().lib_desc.version.encoding_version,
+            recursive_normalizers=write_options.recursive_normalizers,
+            prune_previous_versions=write_options.prune_previous_version,
         )
 
     def enterprise_options(self) -> EnterpriseLibraryOptions:
@@ -959,10 +1032,11 @@ class Library:
         index_column: bool = False,
     ) -> StageResult:
         """
-        Similar to ``write`` but the written segments are left in an "incomplete" state, unable to be read until they
-        are finalized. This enables multiple writers to a single symbol - all writing staged data at the same time -
-        with one process able to later finalize all staged data rendering the data readable by clients.
-        To finalize staged data see ``finalize_staged_data`` or ``sort_and_finalize_staged_data``.
+        Similar to ``write`` but the written segments are left in an "incomplete" state, unable to be read until they are finalized.
+
+        This enables multiple writers to a single symbol - all writing staged data at the same time - with one
+        process able to later finalize all staged data rendering the data readable by clients. To finalize staged
+        data see ``finalize_staged_data`` or ``sort_and_finalize_staged_data``.
 
         Check out the [demo notebook](https://docs.arcticdb.io/latest/notebooks/ArcticDB_staged_data_with_tokens/) for more info and examples.
 
@@ -1015,20 +1089,24 @@ class Library:
         symbol: str,
         data: NormalizableType,
         metadata: Any = None,
-        prune_previous_versions: bool = False,
-        staged=False,
+        prune_previous_versions: Optional[bool] = None,
         validate_index=True,
         index_column: bool = False,
-        recursive_normalizers: bool = None,
+        recursive_normalizers: Optional[bool] = None,
     ) -> VersionedItem:
         """
-        Write ``data`` to the specified ``symbol``. If ``symbol`` already exists then a new version will be created to
-        reference the newly written data. For more information on versions see the documentation for the `read`
-        primitive.
+        Write ``data`` to the specified ``symbol``.
+
+        If ``symbol`` already exists then a new version will be created to reference the newly written data. For more
+        information on versions see the documentation for the `read` primitive.
 
         ``data`` must be of a format that can be normalised into Arctic's internal storage structure. Pandas
-        DataFrames, Pandas Series and Numpy NDArrays can all be normalised. Normalised data will be split along both the
-        columns and rows into segments. By default, a segment will contain 100,000 rows and 127 columns.
+        DataFrames, Pandas Series, Numpy NDArrays, PyArrow Tables, RecordBatches, Arrays and ChunkedArrays, and Polars
+        DataFrames and Series can all be normalised. Normalised data will be split along both the columns and rows into
+        segments. By default, a segment will contain 100,000 rows and 127 columns.
+
+        Data written as Pandas can be read with an Arrow ``output_format`` and vice versa, and a symbol written in one
+        format can be appended to or updated with data in the other.
 
         If this library has ``write_deduplication`` enabled then segments will be deduplicated against storage prior to
         write to reduce required IO operations and storage requirements. Data will be effectively deduplicated for all
@@ -1055,12 +1133,9 @@ class Library:
             Data to be written. To write non-normalizable data, use `write_pickle`.
         metadata : Any, default=None
             Optional metadata to persist along with the symbol.
-        prune_previous_versions : bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
-        staged: bool, default=False
-            Deprecated. Use stage() instead.
-            Whether to write to a staging area rather than immediately to the library.
-            See documentation on `finalize_staged_data` for more information.
+        prune_previous_versions : Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
         validate_index: bool, default=True
             If True, verify that the index of `data` supports date range searches and update operations.
             This tests that the data is sorted in ascending order, using Pandas DataFrame.index.is_monotonic_increasing.
@@ -1083,10 +1158,10 @@ class Library:
                 lib.write(symbol, data) # The data will be successfully written
             Please refer to https://docs.arcticdb.io/latest/notebooks/arcticdb_demo_recursive_normalizers for more details
             of this feature.
-            Please check https://docs.arcticdb.io/latest/runtime_config/#versionstorerecursivenormalizermetastructure for the plan of
-            introducing meta structure v2. V2 has removed the dependency on pickle for normalizing meta structure. Please consider switching to V2
-            as V1 will be deprecated in future v7.0.0 release. However note that reading V2 meta structure requires ArcticDB version >= 6.7.0,
-            or KeyError will be raised.
+            Since v7.0.0 the meta structure is normalized as V2 by default, which removes the dependency on pickle.
+            Reading V2 meta structure requires ArcticDB version >= 6.7.0, or KeyError will be raised. To keep data readable
+            by older clients, set the runtime option VersionStore.RecursiveNormalizerMetastructure to 1. Please check
+            https://docs.arcticdb.io/latest/runtime_config/#versionstorerecursivenormalizermetastructure for more details.
 
         Returns
         -------
@@ -1113,22 +1188,15 @@ class Library:
 
         WritePayload objects can be unpacked and used as parameters:
         >>> w = adb.WritePayload("symbol", df, metadata={'the': 'metadata'})
-        >>> lib.write(*w, staged=True)
+        >>> lib.write(*w)
         """
-        is_recursive_normalizers_enabled = self._nvs._is_recursive_normalizers_enabled(
-            **{"recursive_normalizers": recursive_normalizers}
-        )
-        if not self._allowed_input_type(data):
-            if is_recursive_normalizers_enabled:
-                if staged:
-                    raise ArcticUnsupportedDataTypeException(
-                        "Staged data cannot be natively normalized. The recursive normalizer is enabled but is not allowed to work on staged data."
-                    )
-            else:
-                raise ArcticUnsupportedDataTypeException(
-                    "Data is of a type that cannot be normalized. Consider using "
-                    f"write_pickle instead. type(data)=[{type(data)}]"
-                )
+        if not self._allowed_input_type(data) and not self._nvs._is_recursive_normalizers_enabled(
+            recursive_normalizers=recursive_normalizers
+        ):
+            raise ArcticUnsupportedDataTypeException(
+                "Data is of a type that cannot be normalized. Consider using "
+                f"write_pickle instead. type(data)=[{type(data)}]"
+            )
 
         return self._nvs.write(
             symbol=symbol,
@@ -1136,13 +1204,13 @@ class Library:
             metadata=metadata,
             prune_previous_version=prune_previous_versions,
             pickle_on_failure=False,
-            parallel=staged,
+            parallel=False,
             validate_index=validate_index,
             index_column=index_column,
             norm_failure_options_msg="Using write_pickle will allow the object to be written. However, many operations "
             "(such as date_range filtering and column selection) will not work on pickled data.",
             recursive_normalizers=recursive_normalizers,
-            recursive_normalize_msgpack_no_pickle_fallback=True,
+            enable_python_native_pickling=False,
         )
 
     def write_pickle(
@@ -1150,13 +1218,13 @@ class Library:
         symbol: str,
         data: Any,
         metadata: Any = None,
-        prune_previous_versions: bool = False,
-        staged=False,
+        prune_previous_versions: Optional[bool] = None,
         recursive_normalizers: bool = None,
     ) -> VersionedItem:
         """
-        See `write`. This method differs from `write` only in that ``data`` can be of any type that is serialisable via
-        the Pickle library. There are significant downsides to storing data in this way:
+        This method differs from `write` only in that ``data`` can be of any type that is serialisable via the Pickle library.
+
+        There are significant downsides to storing data in this way:
 
         - Retrieval can only be done in bulk. Calls to `read` will not support `date_range`, `query_builder` or `columns`.
         - The data cannot be updated or appended to via the update and append methods.
@@ -1171,8 +1239,6 @@ class Library:
         metadata
             See documentation on `write`.
         prune_previous_versions
-            See documentation on `write`.
-        staged
             See documentation on `write`.
         recursive_normalizers: bool, default None
             See documentation on `write`.
@@ -1210,16 +1276,10 @@ class Library:
             metadata=metadata,
             prune_previous_version=prune_previous_versions,
             pickle_on_failure=True,
-            parallel=staged,
+            parallel=False,
             recursive_normalizers=recursive_normalizers,
-            recursive_normalize_msgpack_no_pickle_fallback=False,
+            enable_python_native_pickling=True,
         )
-
-    @staticmethod
-    def _raise_if_duplicate_symbols_in_batch(batch):
-        symbols = {p.symbol for p in batch}
-        if len(symbols) < len(batch):
-            raise ArcticDuplicateSymbolsInBatchException
 
     def _raise_if_unsupported_type_in_write_batch(self, payloads):
         bad_symbols = []
@@ -1239,7 +1299,7 @@ class Library:
         raise ArcticUnsupportedDataTypeException(error_message)
 
     def write_batch(
-        self, payloads: List[WritePayload], prune_previous_versions: bool = False, validate_index=True
+        self, payloads: List[WritePayload], prune_previous_versions: Optional[bool] = None, validate_index=True
     ) -> List[Union[VersionedItem, DataError]]:
         """
         Write a batch of multiple symbols.
@@ -1248,8 +1308,9 @@ class Library:
         ----------
         payloads : `List[WritePayload]`
             Symbols and their corresponding data. There must not be any duplicate symbols in `payload`.
-        prune_previous_versions: `bool`, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions: `Optional[bool]`, default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
         validate_index: bool, default=True
             Verify that each entry in the batch has an index that supports date range searches and update operations.
             This tests that the data is sorted in ascending order, using Pandas DataFrame.index.is_monotonic_increasing.
@@ -1298,7 +1359,6 @@ class Library:
         >>> items[0].symbol, items[1].symbol
         ('symbol_1', 'symbol_2')
         """
-        self._raise_if_duplicate_symbols_in_batch(payloads)
         self._raise_if_unsupported_type_in_write_batch(payloads)
 
         throw_on_error = False
@@ -1317,7 +1377,7 @@ class Library:
         )
 
     def write_pickle_batch(
-        self, payloads: List[WritePayload], prune_previous_versions: bool = False
+        self, payloads: List[WritePayload], prune_previous_versions: Optional[bool] = None
     ) -> List[Union[VersionedItem, DataError]]:
         """
         Write a batch of multiple symbols, pickling their data if necessary.
@@ -1326,8 +1386,9 @@ class Library:
         ----------
         payloads : `List[WritePayload]`
             Symbols and their corresponding data. There must not be any duplicate symbols in `payload`.
-        prune_previous_versions: `bool`, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions: `Optional[bool]`, default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
 
         Returns
         -------
@@ -1346,7 +1407,6 @@ class Library:
         write: For more detailed documentation.
         write_pickle: For information on the implications of providing data that needs to be pickled.
         """
-        self._raise_if_duplicate_symbols_in_batch(payloads)
 
         return self._nvs._batch_write_internal(
             [p.symbol for p in payloads],
@@ -1363,15 +1423,17 @@ class Library:
         symbol: str,
         data: NormalizableType,
         metadata: Any = None,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
         validate_index: bool = True,
         index_column: bool = False,
         compact_data: bool = False,
     ) -> VersionedItem:
         """
-        Appends the given data to the existing, stored data. Append always appends along the index. A new version will
-        be created to reference the newly-appended data. Append only accepts data for which the index of the first
-        row is equal to or greater than the index of the last row in the existing data.
+        Appends the given data to the existing, stored data.
+
+        Append always appends along the index. A new version will be created to reference the newly-appended data.
+        Append only accepts data for which the index of the first row is equal to or greater than the index of the
+        last row in the existing data.
 
         Appends containing differing column sets to the existing data are only possible if the library has been
         configured to support dynamic schemas.
@@ -1379,6 +1441,8 @@ class Library:
         If `append` is called on a symbol that does not exist, it will create it. This is convenient when setting up
         a new symbol, but be careful - it will not work for creating a new version of an existing symbol. Use `write`
         in that case.
+
+        ``data`` may be Pandas or Arrow input regardless of the format the existing data was written in.
 
         Note that `append` is not designed for multiple concurrent writers over a single symbol.
 
@@ -1391,8 +1455,9 @@ class Library:
         metadata
             Optional metadata to persist along with the new symbol version. Note that the metadata is
             not combined in any way with the metadata stored in the previous version.
-        prune_previous_versions
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions: Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
         validate_index
             If True, verify that the index of `data` supports date range searches and update operations.
             This tests that the data is sorted in ascending order, using Pandas DataFrame.index.is_monotonic_increasing.
@@ -1469,23 +1534,24 @@ class Library:
     def append_batch(
         self,
         append_payloads: List[WritePayload],
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
         validate_index: bool = True,
         compact_data: bool = False,
     ) -> List[Union[VersionedItem, DataError]]:
         """
-        Append data to multiple symbols in a batch fashion. This is more efficient than making multiple `append` calls in
-        succession as some constant-time operations can be executed only once rather than once for each element of
-        `append_payloads`.
-        Note that this isn't an atomic operation - it's possible for one symbol to be fully written and readable before
-        another symbol.
+        Append data to multiple symbols in a batch fashion.
+
+        This is more efficient than making multiple `append` calls in succession as some constant-time operations can
+        be executed only once rather than once for each element of `append_payloads`. Note that this isn't an atomic
+        operation - it's possible for one symbol to be fully written and readable before another symbol.
 
         Parameters
         ----------
         append_payloads : `List[WritePayload]`
             Symbols and their corresponding data. There must not be any duplicate symbols in `append_payloads`.
-        prune_previous_versions : bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions : Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
         validate_index: bool, default=True
             Verify that each entry in the batch has an index that supports date range searches and update operations.
             This tests that the data is sorted in ascending order, using Pandas DataFrame.index.is_monotonic_increasing.
@@ -1514,7 +1580,6 @@ class Library:
             If data that is not of NormalizableType appears in any of the payloads.
         """
 
-        self._raise_if_duplicate_symbols_in_batch(append_payloads)
         self._raise_if_unsupported_type_in_write_batch(append_payloads)
         throw_on_error = False
 
@@ -1536,16 +1601,18 @@ class Library:
         metadata: Any = None,
         upsert: bool = False,
         date_range: Optional[Tuple[Optional[Timestamp], Optional[Timestamp]]] = None,
-        prune_previous_versions: bool = False,
-        index_column: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> VersionedItem:
         """
-        Overwrites existing symbol data with the contents of ``data``. The entire range between the first and last index
-        entry in ``data`` is replaced in its entirety with the contents of ``data``, adding additional index entries if
-        required. `update` only operates over the outermost index level - this means secondary index rows will be
-        removed if not contained in ``data``.
+        Overwrites existing symbol data with the contents of ``data``.
 
-        Both the existing symbol version and ``data`` must be timeseries-indexed.
+        The entire range between the first and last index entry in ``data`` is replaced in its entirety with the
+        contents of ``data``, adding additional index entries if required. `update` only operates over the outermost
+        index level - this means secondary index rows will be removed if not contained in ``data``.
+
+        Both the existing symbol version and ``data`` must be timeseries-indexed. ``data`` may be Pandas or Arrow input
+        regardless of the format the existing data was written in. The first column of PyArrow or Polars ``data`` is
+        used as its timeseries index.
 
         In the case where ``data`` has zero rows, nothing will be done and no new version will be created. This means that
         `update` cannot be used with ``date_range`` to just delete a subset of the data. We have `delete_data_in_range`
@@ -1572,15 +1639,16 @@ class Library:
         upsert: bool, default=False
             If True, will write the data even if the symbol does not exist.
         date_range: `Tuple[Optional[Timestamp], Optional[Timestamp]]`, default=None
-            If a range is specified, it will delete the stored value within the range and overwrite it with the data in
-            ``data``. This allows the user to update with data that might only be a subset of the stored value. Leaving
-            any part of the tuple as None leaves that part of the range open ended. Only data with date_range will be
-            modified, even if ``data`` covers a wider date range.
-        prune_previous_versions: bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
-        index_column: bool, default=False
-            Only applicable when data is a PyArrow Table or Polars DataFrame. If True, the first column
-            is treated as the timeseries index.
+            If a range is specified, the existing data within that range is cleared and overwritten by data. This allows
+            the user to update a subset of the original data. Note that date_range is end-inclusive, and if either the
+            start or end is None, the range becomes open-ended on that side. If date_range is narrower than data, rows
+            of data outside date_range are ignored. If date_range is wider than data, index entries within date_range
+            not covered by data are removed as well. date_range and data must both be timezone-aware or both
+            timezone-naive; they can use different zones, since the comparison is against the underlying instants
+            rather than local time.
+        prune_previous_versions: Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
 
         Returns
         -------
@@ -1649,18 +1717,18 @@ class Library:
             upsert=upsert,
             date_range=date_range,
             prune_previous_version=prune_previous_versions,
-            index_column=index_column,
         )
 
     def update_batch(
         self,
         update_payloads: List[UpdatePayload],
         upsert: bool = False,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> List[Union[VersionedItem, DataError]]:
         """
-        Perform an update operation on a list of symbols in parallel. All constrains on
-        [update](#arcticdb.version_store.library.Library.update) apply to this call as well.
+        Perform an update operation on a list of symbols in parallel.
+
+        All constrains on [update](#arcticdb.version_store.library.Library.update) apply to this call as well.
 
         Parameters
         ----------
@@ -1668,8 +1736,9 @@ class Library:
             List of `UpdatePayload`. Each element of the list describes an update operation for a
             particular symbol. Providing the symbol name, data, etc. The same symbol should not appear twice in this
             list.
-        prune_previous_versions: bool, default=False
-            Removes previous (non-snapshotted) versions from the library.
+        prune_previous_versions: Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the library. If None, the value is taken from the
+            library configuration (defaults to False).
         upsert: bool, default=False
             If True any symbol in `update_payloads` which is not already in the library will be created.
 
@@ -1718,7 +1787,6 @@ class Library:
         2024-01-02        11
         """
 
-        self._raise_if_duplicate_symbols_in_batch(update_payloads)
         self._raise_if_unsupported_type_in_write_batch(update_payloads)
 
         batch_update_result = self._nvs._batch_update_internal(
@@ -1728,23 +1796,32 @@ class Library:
             [p.date_range for p in update_payloads],
             prune_previous_version=prune_previous_versions,
             upsert=upsert,
-            index_column_vector=[p.index_column for p in update_payloads],
         )
         return batch_update_result
 
-    def delete_staged_data(self, symbol: str) -> None:
+    def delete_staged_data(self, symbol: Union[str, StageResult, List[StageResult]]) -> None:
         """
         Removes staged data.
 
         Parameters
         ----------
-        symbol : `str`
-            Symbol to remove staged data for.
+        symbol : `str`, `StageResult`, or `List[StageResult]`
+            If a symbol name (`str`), removes all staged data for that symbol.
+            If a `StageResult` or list of them (as returned by ``stage``), removes only the staged
+            segments named by those stage result(s). Missing keys are ignored.
 
         See Also
         --------
-        write
-            Documentation on the ``staged`` parameter explains the concept of staged data in more detail.
+        stage
+            Documentation on the ``stage`` method explains the concept of staged data in more detail. The ``stage``
+            method returns the ``StageResult`` objects accepted by this method
+
+        Examples
+        --------
+        >>> stage_result_1 = lib.stage("symbol", df1)
+        >>> stage_result_2 = lib.stage("symbol", df2)
+        >>> lib.delete_staged_data(stage_result_1)  # delete only the first batch's staged keys
+        >>> lib.delete_staged_data("symbol")        # delete all remaining staged data for the symbol
         """
         self._nvs.remove_incomplete(symbol)
 
@@ -1752,15 +1829,17 @@ class Library:
         self,
         symbol: str,
         mode: Optional[Union[StagedDataFinalizeMethod, str]] = StagedDataFinalizeMethod.WRITE,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
         metadata: Any = None,
         validate_index=True,
         delete_staged_data_on_failure: bool = False,
         stage_results: Optional[List[StageResult]] = None,
     ) -> VersionedItem:
         """
-        Finalizes staged data, making it available for reads. All staged segments must be ordered and non-overlapping.
-        ``finalize_staged_data`` is less time-consuming than ``sort_and_finalize_staged_data``.
+        Finalizes staged data, making it available for reads.
+
+        All staged segments must be ordered and non-overlapping. ``finalize_staged_data`` is less time-consuming than
+        ``sort_and_finalize_staged_data``.
 
         If ``mode`` is ``StagedDataFinalizeMethod.APPEND`` or ``append`` the index of the first row of the new segment must be equal to or greater
         than the index of the last row in the existing data.
@@ -1787,8 +1866,9 @@ class Library:
 
             Also accepts strings "write" or "append" (case-insensitive).
 
-        prune_previous_versions: bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions: Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
         metadata : Any, default=None
             Optional metadata to persist along with the symbol.
         validate_index: bool, default=True
@@ -1886,15 +1966,17 @@ class Library:
         self,
         symbol: str,
         mode: Optional[Union[StagedDataFinalizeMethod, str]] = StagedDataFinalizeMethod.WRITE,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
         metadata: Any = None,
         delete_staged_data_on_failure: bool = False,
         stage_results: Optional[List[StageResult]] = None,
     ) -> VersionedItem:
         """
-        Sorts and merges all staged data, making it available for reads. This differs from `finalize_staged_data` in that it
-        can support staged segments with interleaved time periods and staged segments which are not internally sorted. The
-        end result will be sorted. This requires performing a full sort in memory so can be time-consuming.
+        Sorts and merges all staged data, making it available for reads.
+
+        This differs from `finalize_staged_data` in that it can support staged segments with interleaved time periods
+        and staged segments which are not internally sorted. The end result will be sorted. This requires performing
+        a full sort in memory so can be time-consuming.
 
         If ``mode`` is ``StagedDataFinalizeMethod.APPEND`` the index of the first row of the sorted block must be equal to or greater
         than the index of the last row in the existing data.
@@ -1921,8 +2003,9 @@ class Library:
 
             Also accepts strings "write" or "append" (case-insensitive).
 
-        prune_previous_versions : bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions : Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
 
         metadata : Any, default=None
             Optional metadata to persist along with the symbol.
@@ -1974,13 +2057,13 @@ class Library:
 
         See Also
         --------
-        write
-            Documentation on the ``staged`` parameter explains the concept of staged data in more detail.
+        stage
+            Documentation on the ``stage`` method explains the concept of staged data in more detail.
 
         Examples
         --------
-        >>> lib.write("sym", pd.DataFrame({"col": [2, 4]}, index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 2), pd.Timestamp(2024, 1, 4)])), staged=True)
-        >>> lib.write("sym", pd.DataFrame({"col": [3, 1]}, index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 3), pd.Timestamp(2024, 1, 1)])), staged=True)
+        >>> lib.stage("sym", pd.DataFrame({"col": [2, 4]}, index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 2), pd.Timestamp(2024, 1, 4)])), validate_index=False)
+        >>> lib.stage("sym", pd.DataFrame({"col": [3, 1]}, index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 3), pd.Timestamp(2024, 1, 1)])), validate_index=False)
         >>> lib.sort_and_finalize_staged_data("sym")
         >>> lib.read("sym").data
                     col
@@ -1990,6 +2073,12 @@ class Library:
         2024-01-04    4
         """
         mode = Library._normalize_staged_data_mode(mode)
+        prune_previous_versions = self._nvs.resolve_defaults(
+            "prune_previous_version",
+            self._nvs._write_options(),
+            global_default=False,
+            existing_value=prune_previous_versions,
+        )
         compaction_result = self._nvs.version_store.sort_merge(
             symbol,
             normalize_metadata(metadata),
@@ -2026,8 +2115,8 @@ class Library:
 
         See Also
         --------
-        write
-            Documentation on the ``staged`` parameter explains the concept of staged data in more detail.
+        stage
+            Documentation on the ``stage`` method explains the concept of staged data in more detail.
         """
         return self._nvs.list_symbols_with_incomplete_data()
 
@@ -2045,8 +2134,9 @@ class Library:
         arrow_string_format_per_column: Optional[Dict[str, Union[ArrowOutputStringFormat, "pa.DataType"]]] = None,
     ) -> Union[VersionedItem, LazyDataFrame]:
         """
-        Read data for the named symbol.  Returns a VersionedItem object with a data and metadata element (as passed into
-        write).
+        Read data for the named symbol.
+
+        Returns a VersionedItem object with a data and metadata element (as passed into write).
 
         Parameters
         ----------
@@ -2082,7 +2172,7 @@ class Library:
             Only one of date_range or row_range can be provided.
 
         columns: List[str], default=None
-            Applicable only for Pandas data. Determines which columns to return data for. Special values:
+            Applicable only for dataframes. Determines which columns to return data for. Special values:
             - ``None``: Return a dataframe containing all columns
             - ``[]``: Return a dataframe containing only the index columns
 
@@ -2169,6 +2259,135 @@ class Library:
                 implement_read_index=True,
                 iterate_snapshots_if_tombstoned=False,
             )
+
+    def read_streaming_experimental(
+        self,
+        symbol: str,
+        as_of: Optional[AsOf] = None,
+        date_range: Optional[Tuple[Optional[Timestamp], Optional[Timestamp]]] = None,
+        row_range: Optional[Tuple[int, int]] = None,
+        columns: Optional[List[str]] = None,
+        query_builder: Optional[QueryBuilder] = None,
+        output_format: Optional[Union[OutputFormat, str]] = None,
+        arrow_string_format_default: Optional[Union[ArrowOutputStringFormat, "pa.DataType"]] = None,
+        arrow_string_format_per_column: Optional[Dict[str, Union[ArrowOutputStringFormat, "pa.DataType"]]] = None,
+        prefetch_rows: Optional[int] = None,
+    ) -> ArcticReadGenerator:
+        """
+        Return a generator for iterating through the row-slices of a symbol.
+
+        This API is experimental, and subject to change at any time, not following semver. There is a major known issue
+        that if the loop over the returned generator does not complete (either due to an exception, or due to an
+        explicit `break` in calling code) then the memory of the row-slices that have been prefetched will leak. In
+        addition, if the exception from a `ArcticReadGenerator.__next__()` call is caught, and
+        `ArcticReadGenerator.__next__()` is called again, then the process could crash.
+
+        Parameters
+        ----------
+        symbol : str
+            Symbol name.
+
+        as_of : AsOf, default=None
+            Return the data as it was as of the point in time. ``None`` means that the latest version should be read. The
+            various types of this parameter mean:
+            - ``int``: specific version number. Negative indexing is supported, with -1 representing the latest version,
+                       -2 the version before that, etc.
+            - ``str``: snapshot name which contains the version
+            - ``datetime.datetime`` : the version of the data that existed ``as_of`` the requested point in time
+
+        date_range: Tuple[Optional[Timestamp], Optional[Timestamp]], default=None
+            DateRange to restrict read data to.
+
+            Applicable only for time-indexed dataframes or series. Returns only the part of the data that falls within
+            the given range (inclusive). None on either end leaves that part of the range open-ended. Hence specifying
+            ``(None, datetime(2025, 1, 1)`` declares that you wish to read all data up to and including 20250101.
+
+            Only one of date_range or row_range can be provided.
+
+        row_range : `Optional[Tuple[Optional[int], Optional[int]]]`, default=None
+            Row range to read data for. Inclusive of the lower bound, exclusive of the upper bound.
+            lib.read(symbol, row_range=(start, end)).data should behave the same as df.iloc[start:end], including in
+            the handling of negative start/end values.
+            Leaving either element as None leaves that side of the range open-ended. For example (5, None) would
+            include everything from the 5th row onwards.
+            Only one of date_range or row_range can be provided.
+
+        columns: List[str], default=None
+            Applicable only for dataframes. Determines which columns to return data for. Special values:
+            - ``None``: Return a dataframe containing all columns
+            - ``[]``: Return a dataframe containing only the index columns
+
+        query_builder: Optional[QueryBuilder], default=None
+            A QueryBuilder object to apply to the dataframe before it is returned. For more information see the
+            documentation for the QueryBuilder class (``from arcticdb import QueryBuilder; help(QueryBuilder)``).
+
+        output_format: Optional[Union[OutputFormat, str]], default=None
+            Output format for the returned dataframe. Pandas is not supported, and an exception will be raised if this
+            is explicitly requested through this parameter.
+            If `None`, uses the output format from the `Library` instance, or Polars if the default is Pandas.
+            See `OutputFormat` documentation for details on available formats.
+
+        arrow_string_format_default: Optional[Union[ArrowOutputStringFormat, "pa.DataType"]], default=None
+            String column format when using `PYARROW` or `POLARS` output formats.
+            If `None`, uses the `arrow_string_format_default` from the `Library` instance.
+            See `ArrowOutputStringFormat` documentation for details on available string formats.
+
+        arrow_string_format_per_column: Optional[Dict[str, Union[ArrowOutputStringFormat, "pa.DataType"]]], default=None
+            Per-column overrides for `arrow_string_format_default`. Keys are column names.
+
+        prefetch_rows: `Optional[int]`, default=None
+            How many rows to read-ahead from disk
+
+        Returns
+        -------
+        ArcticReadGenerator
+            An object that can be iterated through to retrieve row-slices of the whole data.
+
+        Raises
+        ------
+        ArcticNativeException
+            If Pandas output format is explicitly requested. This API only supports the Polars and PyArrow output
+            formats.
+            If invalid kwargs are provided.
+        MissingDataException
+            If the symbol does not exist.
+        SchemaException
+            If the symbol is recursively normalized, pickled, or a numpy array.
+            If a date_range filter is provided, but the data is not a timeseries, or is an unsorted timeseries.
+        UserInputException
+            If prefetch_rows is negative.
+            If a QueryBuilder is provided with invalid clauses. Supported operations are filters, projections,
+            date_range, row_range, head, and tail.
+
+        Examples
+        --------
+
+        >>> df = pl.DataFrame({"col": pl.Series(values=list(range(50)), dtype=pl.Int64)})
+        >>> for idx in range(5):
+        >>>     lib.append("sym", df.slice(idx * 10, 10))
+        >>> gen = lib.read_streaming_experimental("sym")
+        >>> for idx, row_slice in enumerate(gen):
+        >>>     assert row_slice.equals(df.slice(idx * 10, 10))
+        >>> print(idx)
+        4
+        >>> gen.versioned_item().version
+        4
+        """
+
+        return self._nvs.read_streaming_experimental(
+            symbol=symbol,
+            as_of=as_of,
+            date_range=date_range,
+            row_range=row_range,
+            columns=columns,
+            query_builder=query_builder,
+            prefetch_rows=prefetch_rows,
+            output_format=output_format,
+            arrow_string_format_default=arrow_string_format_default,
+            arrow_string_format_per_column=arrow_string_format_per_column,
+            implement_read_index=True,
+            iterate_snapshots_if_tombstoned=False,
+        )
 
     def read_batch(
         self,
@@ -2366,9 +2585,9 @@ class Library:
         arrow_string_format_per_column: Optional[Dict[str, Union[ArrowOutputStringFormat, "pa.DataType"]]] = None,
     ) -> VersionedItemWithJoin:
         """
-        Reads multiple symbols in a batch, and then joins them together using the first clause in the `query_builder`
-        argument. If there are subsequent clauses in the `query_builder` argument, then these are applied to the joined
-        data.
+        Reads multiple symbols in a batch, and then joins them together using the first clause in the `query_builder` argument.
+
+        If there are subsequent clauses in the `query_builder` argument, then these are applied to the joined data.
 
         Parameters
         ----------
@@ -2496,8 +2715,9 @@ class Library:
 
     def read_metadata(self, symbol: str, as_of: Optional[AsOf] = None) -> VersionedItem:
         """
-        Return the metadata saved for a symbol.  This method is faster than read as it only loads the metadata, not the
-        data itself.
+        Return the metadata saved for a symbol.
+
+        This method is faster than read as it only loads the metadata, not the data itself.
 
         Parameters
         ----------
@@ -2547,11 +2767,12 @@ class Library:
         self,
         symbol: str,
         metadata: Any,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> VersionedItem:
         """
-        Write metadata under the specified symbol name to this library. The data will remain unchanged.
-        A new version will be created.
+        Write metadata under the specified symbol name to this library.
+
+        The data will remain unchanged. A new version will be created.
 
         If the symbol is missing, it causes a write with empty data (None, pickled, can't append) and the supplied
         metadata.
@@ -2566,9 +2787,10 @@ class Library:
             Symbol name for the item
         metadata
             Metadata to persist along with the symbol
-        prune_previous_versions : bool, default=False
+        prune_previous_versions : Optional[bool], default=None
             Removes previous (non-snapshotted) versions from the database. Note that metadata is versioned alongside the
-            data it is referring to, and so this operation removes old versions of data as well as metadata.
+            data it is referring to, and so this operation removes old versions of data as well as metadata. If None,
+            the value is taken from the library configuration (defaults to False).
 
         Returns
         -------
@@ -2580,13 +2802,14 @@ class Library:
     def write_metadata_batch(
         self,
         write_metadata_payloads: List[WriteMetadataPayload],
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> List[Union[VersionedItem, DataError]]:
         """
-        Write metadata to multiple symbols in a batch fashion. This is more efficient than making multiple `write_metadata` calls
-        in succession as some constant-time operations can be executed only once rather than once for each element of
-        `write_metadata_payloads`.
-        Note that this isn't an atomic operation - it's possible for the metadata for one symbol to be fully written and
+        Write metadata to multiple symbols in a batch fashion.
+
+        This is more efficient than making multiple `write_metadata` calls in succession as some constant-time
+        operations can be executed only once rather than once for each element of `write_metadata_payloads`. Note
+        that this isn't an atomic operation - it's possible for the metadata for one symbol to be fully written and
         readable before another symbol.
 
         See the Metadata section of our online documentation for details about how metadata is persisted and caveats.
@@ -2595,9 +2818,10 @@ class Library:
         ----------
         write_metadata_payloads : `List[WriteMetadataPayload]`
             Symbols and their corresponding metadata. There must not be any duplicate symbols in `payload`.
-        prune_previous_versions : bool, default=False
+        prune_previous_versions : Optional[bool], default=None
             Removes previous (non-snapshotted) versions from the database. Note that metadata is versioned alongside the
-            data it is referring to, and so this operation removes old versions of data as well as metadata.
+            data it is referring to, and so this operation removes old versions of data as well as metadata. If None,
+            the value is taken from the library configuration (defaults to False).
 
         Returns
         -------
@@ -2626,7 +2850,6 @@ class Library:
         {'the': 'metadata_2'}
         """
 
-        self._raise_if_duplicate_symbols_in_batch(write_metadata_payloads)
         throw_on_error = False
         return self._nvs._batch_write_metadata_to_versioned_items(
             [p.symbol for p in write_metadata_payloads],
@@ -2683,8 +2906,7 @@ class Library:
 
     def delete(self, symbol: str, versions: Optional[Union[int, Iterable[int]]] = None) -> None:
         """
-        Delete all versions of the symbol from the library, unless ``version`` is specified, in which case only those
-        versions are deleted.
+        Delete all versions of the symbol from the library, unless ``version`` is specified, in which case only those versions are deleted.
 
         This may not actually delete the underlying data if a snapshot still references the version. See ``snapshot`` for
         more detail.
@@ -2763,7 +2985,7 @@ class Library:
         self,
         symbol: str,
         date_range: Tuple[Optional[Timestamp], Optional[Timestamp]],
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> None:
         """Delete data within the given date range, creating a new version of ``symbol``.
 
@@ -2776,8 +2998,9 @@ class Library:
         date_range
             The date range in which to delete data. Leaving any part of the tuple as None leaves that part of the range
             open ended.
-        prune_previous_versions : bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions : Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
 
         Examples
         --------
@@ -2797,8 +3020,10 @@ class Library:
 
     def delete_snapshot(self, snapshot_name: str) -> None:
         """
-        Delete a named snapshot. This may take time if the given snapshot is the last reference to the underlying
-        symbol(s) as the underlying data will be removed as well.
+        Delete a named snapshot.
+
+        This may take time if the given snapshot is the last reference to the underlying symbol(s) as the underlying
+        data will be removed as well.
 
         Parameters
         ----------
@@ -3073,6 +3298,10 @@ class Library:
             )
 
     @staticmethod
+    def _info_to_input_format(info: Dict[str, Any]) -> InputFormat:
+        return INPUT_FORMATS.get(info["type"], InputFormat.UNKNOWN)
+
+    @staticmethod
     def _info_to_desc(info: Dict[str, Any]) -> SymbolDescription:
         last_update_time = pd.to_datetime(info["last_update"], utc=True)
         if IS_PANDAS_TWO:
@@ -3090,6 +3319,7 @@ class Library:
             index_type=info["index_type"],
             date_range=info["date_range"],
             sorted=info["sorted"],
+            input_format=Library._info_to_input_format(info),
         )
 
     def get_description(self, symbol: str, as_of: Optional[AsOf] = None) -> SymbolDescription:
@@ -3195,7 +3425,7 @@ class Library:
 
     def compact_symbol_list(self) -> None:
         """
-        Compact the symbol list cache into a single key in the storage
+        Compact the symbol list cache into a single key in the storage.
 
         Returns
         -------
@@ -3217,8 +3447,7 @@ class Library:
         rows_per_segment: Optional[int] = None,
     ) -> CompactDataInfo:
         """
-        Do a dry run of compact_data, demonstrating what the impact would be of calling compact_data without actually
-        modifying any data on disk.
+        Do a dry run of compact_data, demonstrating what the impact would be of calling compact_data without actually modifying any data on disk.
 
         Parameters
         ----------
@@ -3271,12 +3500,12 @@ class Library:
         self,
         symbol: str,
         rows_per_segment: Optional[int] = None,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> VersionedItem:
         """
-        Compact the data keys associated with the latest version of a symbol such that the number of rows in each
-        segment is close to rows_per_segment. After compaction, all segments will have a row count within 33% of
-        rows_per_segment.
+        Compact the data keys associated with the latest version of a symbol such that the number of rows in each segment is close to rows_per_segment.
+
+        After compaction, all segments will have a row count within 33% of rows_per_segment.
 
         This operation creates a new version, unless the data is already compacted.
 
@@ -3290,8 +3519,9 @@ class Library:
             The target number of rows for each segment after the compaction. If None, uses the library configuration
             setting. Note that subsequent calls to write, append, and update will continue to use the library
             configuration setting.
-        prune_previous_versions : bool, default=False
-            If True, removes previous versions from the version list.
+        prune_previous_versions : Optional[bool], default=None
+            If True, removes previous versions from the version list. If None, the value is taken from the
+            library configuration (defaults to False).
 
         Returns
         -------
@@ -3324,10 +3554,82 @@ class Library:
         """
         return self._nvs.compact_data(symbol, rows_per_segment, prune_previous_versions)
 
+    def compact_data_batch(
+        self,
+        symbols: List[str],
+        rows_per_segment: Optional[int] = None,
+        prune_previous_versions: Optional[bool] = None,
+    ) -> List[Union[VersionedItem, DataError]]:
+        """
+        Compact the data keys associated with the latest versions of a collection of symbols such that the number of rows in each segment is close to rows_per_segment.
+
+        After compaction, all segments will have a row count within 33% of rows_per_segment.
+
+        For each symbol, this operation creates a new version, unless the data for that symbol is already compacted.
+
+        The metadata from the versions being compacted are maintained with the newly created versions.
+
+        Parameters
+        ----------
+        symbols : List[str]
+            The symbols to compact the data keys of.
+        rows_per_segment : Optional[int], default=None
+            The target number of rows for each segment after the compaction. If None, uses the library configuration
+            setting. Note that subsequent calls to write, append, and update will continue to use the library
+            configuration setting.
+        prune_previous_versions : Optional[bool], default=None
+            If True, removes previous versions from the version list. If None, the value is taken from the
+            library configuration (defaults to False).
+
+        Returns
+        -------
+        List[Union[VersionedItem, DataError]]
+            The i-th element of the returned list corresponds to the i-th entry of the input symbols argument:
+            * If successful - a VersionedItem including the version number of the written symbol in the store. The data
+              and metadata attributes will not be populated. If no compaction occurs because the data is already
+              compacted, the version field will be that of the latest live version for the symbol.
+            * On failure - a DataError object containing information about the error encountered when trying to compact
+              that symbol.
+
+        Raises
+        ------
+        ArcticNativeException
+            If invalid rows_per_segment is provided
+        ArcticDuplicateSymbolsInBatchException
+            If the symbols argument contains duplicate entries
+
+        Examples
+        --------
+
+        >>> df1 = pd.DataFrame({"col": np.arange(100_000)})
+        >>> df2 = pd.DataFrame({"col": np.arange(200_000)})
+        >>> for i in range(100):
+        >>>     lib.append_batch(
+        >>>         [
+        >>>             WritePayload("sym1", df1[i * 1_000 : (i + 1) * 1_000]),
+        >>>             WritePayload("sym2", df2[i * 2_000 : (i + 1) * 2_000]),
+        >>>         ]
+        >>>     )
+        >>> lib_tool = lib._dev_tools.library_tool()
+        >>> len(lib_tool.read_index("sym1"))
+        100
+        >>> len(lib_tool.read_index("sym2"))
+        100
+        >>> lib.compact_data_batch(["sym1", "sym2"])
+        >>> len(lib_tool.read_index("sym1"))
+        1
+        >>> len(lib_tool.read_index("sym2"))
+        2
+        """
+        return self._nvs._batch_compact_data_internal(
+            symbols, rows_per_segment, prune_previous_versions, throw_on_error=False
+        )
+
     def is_symbol_fragmented(self, symbol: str, segment_size: Optional[int] = None) -> bool:
         """
-        This method has been deprecated and will be removed in a future release. Please use compact_data_explain_plan
-        instead.
+        This method has been deprecated and will be removed in a future release.
+
+        Please use compact_data_explain_plan instead.
 
         Check whether the number of segments that would be reduced by compaction is more than or equal to the
         value specified by the configuration option "SymbolDataCompact.SegmentCount" (defaults to 100).
@@ -3355,7 +3657,7 @@ class Library:
         self,
         symbol: str,
         segment_size: Optional[int] = None,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
     ) -> VersionedItem:
         """
         This method has been deprecated and will be removed in a future release. Please use compact_data instead.
@@ -3381,8 +3683,9 @@ class Library:
             If parameter is not provided, library option - "segment_row_size" will be used
             Note that no. of rows per segment, after compaction, may exceed the target.
             It is for achieving smallest no. of segment after compaction. Please refer to below example for further explanation.
-        prune_previous_versions : bool, default=False
-            Removes previous (non-snapshotted) versions from the database.
+        prune_previous_versions : Optional[bool], default=None
+            Removes previous (non-snapshotted) versions from the database. If None, the value is taken from the
+            library configuration (defaults to False).
 
         Returns
         -------
@@ -3420,15 +3723,17 @@ class Library:
         """
         return self._nvs.defragment_symbol_data(symbol, segment_size, prune_previous_versions)
 
-    def merge_experimental(
+    def merge(
         self,
         symbol: str,
         source: NormalizableType,
         strategy: MergeStrategy = MergeStrategy(),
         on: Optional[List[str]] = None,
         metadata: Any = None,
-        prune_previous_versions: bool = False,
+        prune_previous_versions: Optional[bool] = None,
         upsert: bool = False,
+        match_na: bool = False,
+        index_column: bool = False,
     ):
         """
         Merge new data into an existing symbol's DataFrame according to a specified strategy.
@@ -3436,23 +3741,15 @@ class Library:
         See [Merge Notebook](../notebooks/ArcticDB_merge.ipynb) for usage examples.
 
         !!! warning
-            This API is under development and is subject to change. The API is not subject to semver and can change in
-            minor or patch releases.
-
-            Only date time indexed symbols and sources are supported at the moment.
-
-            Dynamic schema is not supported.
+            Dynamic schema is not supported. Fortran styled data is not supported.
 
         Parameters
         ----------
         symbol : str
             The symbol to merge data into.
-        source : pandas.DataFrame or pandas.Series
+        source : Union[pandas.DataFrame, pandas.Series, pyarrow.Table, polars.DataFrame]
             The new data to merge. In the case of timeseries, the index must be sorted.
         strategy : Optional[MergeStrategy], default=MergeStrategy(matched="update", not_matched_by_target="insert")
-            !!! warning
-                Strategies using insertion are implemented only for DatetimeIndex
-
             Determines how to handle matched and unmatched rows. Accepted strategies are:
                 - MergeStrategy(matched="update", not_matched_by_target="do_nothing"): Update matched rows, leave others unchanged.
                 - MergeStrategy(matched="do_nothing", not_matched_by_target="insert"): Insert unmatched rows from source.
@@ -3468,9 +3765,17 @@ class Library:
             IMPORTANT: For date-time indexed data, the index is always included in matching and cannot be excluded.
 
             Note on equality semantics:
+                By default (`match_na=False`), missing values (float NaN, string None/NaN, NaT in a datetime64
+                column, or a PyArrow/Polars null of any type) in an `on` column match nothing. Non-missing values
+                are compared by plain equality.
+
+                Set `match_na=True` for missing values to match each other instead:
                 - In float columns, NaN is considered equal to NaN.
                 - In string columns, None and NaN are indistinguishable. NaN == None, NaN == NaN, None == None,
                   and None == NaN all evaluate to True.
+                - In datetime64 `on` columns, NaT is considered equal to NaT.
+                - PyArrow/Polars nulls of any type, including integer and boolean columns, match each other and
+                  match NaN, None or NaT in the column.
 
             If a column name appears more than once in the source or the target it must not be added in the on
             parameter.
@@ -3479,13 +3784,24 @@ class Library:
             index.
         metadata : Any, optional
             Metadata to save alongside the new version.
-        prune_previous_versions : bool, default False
-            If True, removes previous versions from the version list.
+        prune_previous_versions : Optional[bool], default None
+            If True, removes previous versions from the version list. If None, the value is taken from the
+            library configuration (defaults to False).
         upsert : bool, default False
-            !!! warning
-                Not yet implemented
+            If True and the symbol does not exist, create it by writing `source` to the store. Requires a strategy
+            with `not_matched_by_target="insert"`; combining it with an update-only strategy raises
+            `UserInputException` as the newly created symbol would be empty.
+        match_na : bool, default False
+            Controls whether a missing value (float NaN, string None/NaN, NaT in a datetime64 `on` column, or a
+            PyArrow/Polars null of any type) can match another missing value in the `on` columns. See "Note on
+            equality semantics" above.
 
-            If True and `not_matched_by_target="insert"`, creates the symbol if it does not exist.
+            PyArrow and Polars nulls are stored as missing values. A merge that writes a null into a column whose
+            values are all present makes the column sparse. Reading it back as pandas returns missing values as NaN
+            in float columns, None in string columns, 0 in integer columns and False in boolean columns.
+        index_column : bool, default False
+            Only applicable when source is a PyArrow Table or Polars DataFrame. If True, the first column
+            is treated as the timeseries index.
 
         Returns
         -------
@@ -3498,7 +3814,8 @@ class Library:
         StorageException
             If symbol doesn't exist and `upsert=False`
         UserInputException
-            If strategy is not one of the supported strategies listed above
+            If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
+            update-only strategy and the symbol doesn't exist
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
@@ -3508,14 +3825,14 @@ class Library:
         --------
 
         >>> lib.write("symbol", pd.DataFrame({'a': [1, 2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(2), pd.Timestamp(3)])))
-        >>> lib.merge_experimental("symbol", pd.DataFrame({"a": [100, 200]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4)])), strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"))))
+        >>> lib.merge("symbol", pd.DataFrame({"a": [100, 200]}, index=pd.DatetimeIndex([pd.Timestamp(2), pd.Timestamp(4)])), strategy=MergeStrategy(matched="update", not_matched_by_target="do_nothing"))))
         >>> lib.read("symbol").data
                                        a
         1970-01-01 00:00:00.000000001  1
         1970-01-01 00:00:00.000000002  100
         1970-01-01 00:00:00.000000003  3
         """
-        return self._nvs.merge_experimental(
+        return self._nvs.merge(
             symbol=symbol,
             source=source,
             strategy=strategy,
@@ -3523,6 +3840,8 @@ class Library:
             metadata=metadata,
             prune_previous_versions=prune_previous_versions,
             upsert=upsert,
+            match_na=match_na,
+            index_column=index_column,
         )
 
     @property
@@ -3553,3 +3872,93 @@ class Library:
             raise ArcticInvalidApiUsageException(
                 "mode must be one of StagedDataFinalizeMethod.WRITE, StagedDataFinalizeMethod.APPEND, 'write', 'append'"
             )
+
+    def rename_columns_arrow_compat(
+        self,
+        symbol: str,
+        index_columns: Optional[Union[str, List[str]]] = None,
+        prune_previous_versions: Optional[bool] = None,
+    ) -> VersionedItem:
+        """
+        Rename the index and column names of a symbol to be Arrow compatible.
+
+        After calling this method, all index and column names will be unique, non-empty strings, with no overlap allowed
+        between the index and column names. Note that the Arrow spec itself only requires that column names are strings.
+        However, libraries such as Polars and PyArrow require uniqueness, and many downstream processing engines do not
+        gracefully handle empty strings as column names.
+
+        This operation creates a new version, unless the index and column names are already unique, non-empty strings,
+        in which case it is a no-op.
+
+        The metadata from the version being renamed is maintained with the newly created version.
+
+        The renaming follows these principles:
+        - Integer index/column names `i` will be renamed to `str(i)`.
+        - Empty string `""` index/column names will be renamed to `"__empty__"`.
+        - Unnamed (i.e. `None`) index/column names behave differently depending on where they are encountered:
+            - Single level (i.e. non-MultiIndex) timeseries index: renamed to `"__index__"`.
+            - MultiIndex: renamed to `"__index_level_i__"`, where `i` is the index level.
+            - Remaining columns: renamed to the string `"None"`.
+        - If the columns were named using a `RangeIndex` (e.g. by `df = pd.DataFrame(np.zeros((10, 4)))`), then these
+          will be renamed to string representations of the integers corresponding to the column position (e.g.
+          `["0", "1", "2", "3"]` in the previous example).
+        - Duplicated column names, and clashes caused by renaming to existing column names, are handled by prepending
+          and appending `"_"` characters. e.g. `pd.DataFrame(np.zeros((10, 2)), columns=["col", "col"])` would become
+          `pd.DataFrame(np.zeros((10, 2)), columns=["col", "_col_"])`.
+        - If the `index_columns` argument is provided, the index column(s) will be renamed to these provided name(s).
+        - Rules about column names specified above apply to the `name` field of `pd.Series`.
+
+        Parameters
+        ----------
+        symbol : str
+            The symbol to perform the renaming on.
+        index_columns : Optional[Union[str, List[str]]], default=None
+            Explicit names for the index columns. If None, uses defaults specified above. If a `str`, the existing data
+            must have a single-level (non-MultiIndex) timeseries index. If `List[str]`, the length of the list must
+            equal the number of indexes of the existing data.
+        prune_previous_versions : Optional[bool], default=None
+            If True, removes previous versions from the version list. If None, the value is taken from the
+            library configuration.
+
+        Returns
+        -------
+        VersionedItem
+            Structure containing information including the version number of the written symbol in the store. The data
+            and metadata attributes will not be populated. If no renaming occurs because the data is already
+            Arrow-compatible, the version field will be that of the latest live version for the symbol.
+
+        Raises
+        ------
+        NoSuchVersionException
+            If the symbol does not exist or has been deleted.
+        UserInputException
+            If the number of `index_columns` provided does not match the data on-disk.
+            If `index_columns` is specified, but there is an existing column name that clashes with at least one of the
+            specified index columns.
+        SchemaException
+            If the existing data is recursively normalized, pickled, or a numpy array.
+        InternalException
+            If the existing data contains multiple identical integer index/column names. This data is already corrupted
+            and cannot be read, and should be deleted and re-created without duplicate integer column names.
+
+        Examples
+        --------
+
+        >>> input_df = pd.DataFrame({None: [0], "": [1], 10: [2], "10": [3]}, index=pd.date_range("2026-06-06", periods=1))
+        >>> lib.write("sym", input_df)
+        >>> lib.rename_columns_arrow_compat("sym")
+        >>> output_df = lib.read("sym").data
+        >>> output_df.index.name
+        "__index__"
+        >>> output_df.columns.to_list()
+        ["None", "__empty__", "10", "_10_"]
+        >>> input_df = pd.DataFrame({"col": [0]}, index=pd.MultiIndex.from_arrays([[pd.Timestamp(0)], ["AAPL"]]))
+        >>> list(input_df.index.names)
+        [None, None]
+        >>> lib.write("sym", input_df)
+        >>> lib.rename_columns_arrow_compat("sym", index_columns=["ts", "ticker"])
+        >>> output_df = lib.read("sym").data
+        >>> list(output_df.index.names)
+        ["ts", "ticker"]
+        """
+        return self._nvs.rename_columns_arrow_compat(symbol, index_columns, prune_previous_versions)

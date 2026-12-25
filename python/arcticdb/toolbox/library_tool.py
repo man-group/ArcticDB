@@ -4,17 +4,22 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-from typing import Optional, Union, List, Dict, Any
-import pandas as pd
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from arcticdb.supported_types import ExplicitlySupportedDates
+import pandas as pd
 from arcticdb_ext.codec import decode_segment
 from arcticdb_ext.storage import KeyType
 from arcticdb_ext.stream import SegmentInMemory
 from arcticdb_ext.tools import LibraryTool as LibraryToolImpl
-from arcticdb_ext.version_store import AtomKey, RefKey
-from arcticdb.version_store._normalization import denormalize_dataframe, normalize_dataframe
-from arcticdb_ext.version_store import Slicing
+from arcticdb_ext.version_store import AtomKey, DataError, RefKey, Slicing
+
+from arcticdb.supported_types import ExplicitlySupportedDates
+from arcticdb.toolbox.storage_lock import StorageLock
+from arcticdb.version_store._normalization import (
+    denormalize_dataframe,
+    denormalize_user_metadata,
+    normalize_dataframe,
+)
 
 VariantKey = Union[AtomKey, RefKey]
 VersionQueryInput = Union[int, str, ExplicitlySupportedDates, None]
@@ -66,6 +71,24 @@ class LibraryTool(LibraryToolImpl):
 
     def find_keys_for_symbol(self, key_type: KeyType, id: Union[str, int]) -> Union[List[AtomKey], List[RefKey]]:
         return self.find_keys_for_id(key_type, id)
+
+    def get_storage_lock(self, name: str):
+        """Return a :class:`~arcticdb.toolbox.storage_lock.StorageLock` for the given lock name."""
+        return StorageLock(self._nvs.version_store.get_storage_lock(name))
+
+    def list_storage_locks(self) -> List[Dict[str, Any]]:
+        """List the (unreliable) ``StorageLock`` locks in the library, with their metadata denormalised.
+
+        Does not cover ``ReliableStorageLock``, which is stored separately and is not returned here.
+
+        Each entry has ``name``, ``timestamp`` (nanoseconds), ``active`` (within the lock TTL), and ``metadata``
+        (any msgpack-able object, or None).
+        """
+        locks = super().list_storage_locks()
+        for lock in locks:
+            meta = lock.get("metadata")
+            lock["metadata"] = denormalize_user_metadata(meta) if meta is not None else None
+        return locks
 
     def read_to_segment_in_memory(self, key: VariantKey) -> SegmentInMemory:
         return decode_segment(self.read_to_segment(key))
@@ -202,15 +225,68 @@ class LibraryTool(LibraryToolImpl):
         new_df = old_df.astype({column: to_type})
         return self.overwrite_append_data_with_dataframe(key, new_df)
 
-    def append_incomplete(self, symbol: str, df: pd.DataFrame, validate_index: bool = False):
+    def append_incomplete(
+        self,
+        symbol: str,
+        df: Union[pd.DataFrame, "pa.Table", "pl.DataFrame"],
+        validate_index: bool = False,
+        index_column: bool = False,
+    ):
         """
         Appends the given dataframe to the APPEND_DATA key linked list. Useful for testing, as staging segments through
         either the V1 or V2 API only creates APPEND_DATA keys, not the APPEND_REF key or the linked-list structure that
         # streaming data does.
+
+        Parameters
+        ----------
+        validate_index : bool, default=False
+            If True, raise if the timeseries index is not sorted in ascending order.
+        index_column : bool, default=False
+            Only applicable when df is a PyArrow Table or Polars DataFrame. If True, the first column is treated as the
+            timeseries index.
         """
         dynamic_strings = self._nvs._resolve_dynamic_strings({})
-        _, item, norm_meta = self._nvs._try_normalize(symbol, df, None, False, dynamic_strings, None)
+        _, item, norm_meta = self._nvs._try_normalize(
+            symbol, df, None, False, dynamic_strings, None, index_column=index_column
+        )
         self._nvs.version_store.append_incomplete(symbol, item, norm_meta, None, validate_index)
 
     def write_segment_in_memory(self, symbol: str, segment: SegmentInMemory, slicing: Slicing):
         self._nvs.version_store._test_write_versioned_segment(symbol, segment, False, slicing)
+
+    def batch_dedup_ratios(self, symbols: Sequence[str]) -> List[Union[List[Tuple[int, float]], DataError]]:
+        """
+        For each (symbol, version) pair, report amount of cells in the dataframe, which is shared with
+        earlier versions. The amounts are floats in the range 0 to 1. 0 indicates no data segments are
+        shared, 1 indicates the version consists entirely of segments shared with earlier versions.
+        Versions, which are deleted but kept alive by snapshots, are included in the calculation.
+
+        The calculation uses the segments' row and column sizes as a proxy for size on disk, which does
+        not take into account compression or variable-length encodings such as strings.
+
+        Examples
+        --------
+
+        >>> ac = Arctic(...)
+        >>> lib = ac.create_library(
+        >>>     "user.dedup_test",
+        >>>     library_options=arcticdb.options.LibraryOptions(dedup=True, rows_per_segment=10)
+        >>> )
+        >>> lib.write("symbol", pd.Series(np.arange(10), index=pd.date_range("2020-01-01", periods=10)))
+        >>> lib.write("symbol", pd.Series(np.arange(20), index=pd.date_range("2020-01-01", periods=20)))
+        >>> lib._dev_tools.library_tool().batch_dedup_ratios(["symbol"])
+
+        Outputs: [[(0, 0.0), (1, 0.5)]]
+
+        Parameters
+        ----------
+        symbols : Sequence[str]
+            The symbols to measure.
+
+        Returns
+        -------
+        list[list[tuple[int, float]] | DataError]
+            Same length as `symbols` argument. Each element is either a propagated exception or a list
+            of tuples (version_number, de-duplication measurement).
+        """
+        return self._nvs.version_store.batch_dedup_ratios(symbols)

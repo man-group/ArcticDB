@@ -48,11 +48,11 @@ class InMemoryStore : public Store {
         return storage::OpenMode::DELETE;
     }
 
-    std::vector<folly::Future<pipelines::SegmentAndSlice>>
-    batch_read_uncompressed(std::vector<pipelines::RangesAndKey>&&, std::shared_ptr<std::unordered_set<std::string>>)
-            override {
+    SegmentReader make_uncompressed_reader(std::shared_ptr<std::unordered_set<std::string>>) override {
         throw std::runtime_error("Not implemented for tests");
     }
+
+    SegmentReader make_compressed_reader() override { throw std::runtime_error("Not implemented for tests"); }
 
     std::vector<folly::Future<VariantKey>>
     batch_read_compressed(std::vector<std::pair<entity::VariantKey, ReadContinuation>>&&, const BatchReadArgs&)
@@ -266,7 +266,7 @@ class InMemoryStore : public Store {
             auto ref_key = std::get<RefKey>(key);
             add_segment(ref_key, decode_segment(*key_segment.segment_ptr()));
         } else {
-            auto atom_key = key_segment.atom_key();
+            const auto& atom_key = key_segment.atom_key();
             add_segment(atom_key, decode_segment(*key_segment.segment_ptr()));
         }
     }
@@ -280,7 +280,7 @@ class InMemoryStore : public Store {
             auto ref_key = std::get<RefKey>(key);
             add_segment(ref_key, decode_segment(*key_segment.segment_ptr()));
         } else {
-            auto atom_key = key_segment.atom_key();
+            const auto& atom_key = key_segment.atom_key();
             add_segment(atom_key, decode_segment(*key_segment.segment_ptr()));
         }
     }
@@ -370,12 +370,14 @@ class InMemoryStore : public Store {
     folly::Future<pipelines::SliceAndKey>
     async_write(folly::Future<std::tuple<PartialKey, SegmentInMemory, pipelines::FrameSlice>>&& input_fut, const std::shared_ptr<DeDupMap>&)
             override {
-        return std::move(input_fut).thenValue([this](auto&& input) {
-            auto [pk, seg, slice] = std::move(input);
-            auto key = get_key(pk.key_type, 0, pk.stream_id, pk.start_index, pk.end_index);
-            add_segment(key, std::move(seg));
-            return SliceAndKey{std::move(slice), std::move(key)};
-        });
+        return std::move(input_fut).thenValue(
+                [this](std::tuple<PartialKey, SegmentInMemory, pipelines::FrameSlice>&& input) {
+                    auto [pk, seg, slice] = std::move(input);
+                    auto key = get_key(pk.key_type, 0, pk.stream_id, pk.start_index, pk.end_index);
+                    add_segment(key, std::move(seg));
+                    return SliceAndKey{std::move(slice), std::move(key)};
+                }
+        );
     }
 
     folly::Future<pipelines::SliceAndKey>

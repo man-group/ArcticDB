@@ -45,7 +45,6 @@ class ArrowNumeric:
         self.ac.delete_library(self.lib_name_prewritten)
         self.ac.create_library(self.lib_name_prewritten)
         lib = self.ac.get_library(self.lib_name_prewritten)
-        lib._nvs._set_allow_arrow_input()
         for rows in num_rows:
             df = pd.DataFrame(
                 {f"col{idx}": np.arange(idx * rows, (idx + 1) * rows, dtype=np.int64) for idx in range(num_cols)},
@@ -65,14 +64,12 @@ class ArrowNumeric:
         random.seed(42)
         self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)
         self.lib = self.ac.get_library(self.lib_name_prewritten)
-        self.lib._nvs._set_allow_arrow_input()
         if date_range is None:
             self.date_range = None
         else:
             # Create a date range that excludes the first and last 10 rows of the data only
             self.date_range = (pd.Timestamp(10), pd.Timestamp(rows - 10))
         self.fresh_lib = self.get_fresh_lib()
-        self.fresh_lib._nvs._set_allow_arrow_input()
         num_cols = 9
         index = pd.date_range("1970-01-01", freq="ns", periods=rows)
         names = ["ts"] + [f"col{idx}" for idx in range(num_cols)]
@@ -125,7 +122,6 @@ class ArrowSparseNumeric:
         num_rows_list, sparsity_list = self.params
         ac.delete_library(self.lib_name_prewritten)
         lib = ac.create_library(self.lib_name_prewritten, library_options=LibraryOptions(dynamic_schema=True))
-        lib._nvs._set_allow_arrow_input()
         for rows in num_rows_list:
             for sparsity in sparsity_list:
                 lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))
@@ -148,9 +144,7 @@ class ArrowSparseNumeric:
     def setup(self, rows, sparsity):
         self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)
         self.lib = self.ac.get_library(self.lib_name_prewritten)
-        self.lib._nvs._set_allow_arrow_input()
         self.fresh_lib = self.get_fresh_lib()
-        self.fresh_lib._nvs._set_allow_arrow_input()
         self.table = self._generate_table(rows, sparsity)
         self.sym = self.symbol_name(rows, sparsity)
         self.sym_with_type_promotion = self.symbol_name(rows, sparsity, self.type_promotion_suffix)
@@ -211,7 +205,6 @@ class ArrowBools:
         num_rows_list, sparsity_list = self.params
         ac.delete_library(self.lib_name_prewritten)
         lib = ac.create_library(self.lib_name_prewritten)
-        lib._nvs._set_allow_arrow_input()
         for rows in num_rows_list:
             for sparsity in sparsity_list:
                 lib.write(self.symbol_name(rows, sparsity), self._generate_table(rows, sparsity))
@@ -226,9 +219,7 @@ class ArrowBools:
     def setup(self, rows, sparsity):
         self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)
         self.lib = self.ac.get_library(self.lib_name_prewritten)
-        self.lib._nvs._set_allow_arrow_input()
         self.fresh_lib = self.get_fresh_lib()
-        self.fresh_lib._nvs._set_allow_arrow_input()
         self.table = self._generate_table(rows, sparsity)
         self.sym = self.symbol_name(rows, sparsity)
 
@@ -262,7 +253,16 @@ class ArrowStrings:
     connection_string = "lmdb://arrow_strings"
     lib_name_prewritten = "arrow_strings_prewritten"
     lib_name_fresh = "arrow_strings_fresh"
-    params = ([100_000, 1_000_000], [None, "middle"], [100, 10_000], list(ArrowOutputStringFormat))
+    params = (
+        [100_000, 1_000_000],
+        [None, "middle"],
+        [100, 10_000],
+        [
+            ArrowOutputStringFormat.CATEGORICAL,
+            ArrowOutputStringFormat.LARGE_STRING,
+            ArrowOutputStringFormat.SMALL_STRING,
+        ],
+    )
     param_names = ["rows", "date_range", "unique_string_count", "arrow_string_format"]
     num_cols = 10
 
@@ -277,13 +277,21 @@ class ArrowStrings:
         self._setup_cache()
         self.logger.info(f"SETUP_CACHE TIME: {time.time() - start}")
 
-    def _string_array(self, values, arrow_string_format):
+    def _take(self, pool, indices):
+        taken = pool.take(indices)
+        # take() tags its result with an all-valid null bitmap, which converting the values directly
+        # does not produce. Drop it so the array is buffer for buffer the one this replaced.
+        return pa.Array.from_buffers(taken.type, len(taken), [None] + taken.buffers()[1:], offset=taken.offset)
+
+    def _string_array(self, strings, indices, arrow_string_format):
+        # Taking the values out of an array of the unique strings gives the same array as converting
+        # strings[indices] element by element, without boxing a python string for every row.
         if arrow_string_format == ArrowOutputStringFormat.SMALL_STRING:
-            return pa.array(values, pa.string())
+            return self._take(pa.array(strings, pa.string()), indices)
         if arrow_string_format == ArrowOutputStringFormat.LARGE_STRING:
-            return pa.array(values, pa.large_string())
+            return self._take(pa.array(strings, pa.large_string()), indices)
         # CATEGORICAL and DICTIONARY_ENCODED are aliases for dictionary-encoded strings (int32 keys, large_string values)
-        return pa.array(values, pa.large_string()).dictionary_encode()
+        return pa.array(strings[indices], pa.large_string()).dictionary_encode()
 
     def _generate_table(
         self, num_rows, num_cols, unique_string_count, arrow_string_format=ArrowOutputStringFormat.SMALL_STRING
@@ -294,9 +302,23 @@ class ArrowStrings:
         names = ["ts"] + [f"col{idx}" for idx in range(num_cols)]
         index = pd.date_range("1970-01-01", freq="ns", periods=num_rows)
         columns = [index] + [
-            self._string_array(np.random.choice(strings, num_rows), arrow_string_format) for _ in range(num_cols)
+            # np.random.choice(strings, num_rows) draws exactly these indices, so the values are unchanged
+            self._string_array(strings, np.random.randint(0, len(strings), num_rows), arrow_string_format)
+            for _ in range(num_cols)
         ]
         return pa.Table.from_arrays(columns, names=names)
+
+    def _generate_pandas_frame(self, num_rows, num_cols, unique_string_count, use_str_dtype):
+        np.random.seed(42)
+        random.seed(42)
+        strings = np.array(random_strings_of_length(unique_string_count, 10, unique=True, kind="ascii"))
+        index = pd.date_range("1970-01-01", freq="ns", periods=num_rows)
+        # Indexing an object array draws the same values as np.random.choice(strings, num_rows) but hands
+        # pandas the python strings it stores anyway, instead of a fixed width array it has to unpack.
+        object_strings = np.asarray(strings, dtype=object)
+        data = {f"col{idx}": object_strings[np.random.randint(0, len(strings), num_rows)] for idx in range(num_cols)}
+        with pd.option_context("future.infer_string", use_str_dtype):
+            return pd.DataFrame(data, index=index)
 
     def _setup_cache(self):
         self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)
@@ -304,7 +326,6 @@ class ArrowStrings:
         self.ac.delete_library(self.lib_name_prewritten)
         self.ac.create_library(self.lib_name_prewritten)
         lib = self.ac.get_library(self.lib_name_prewritten)
-        lib._nvs._set_allow_arrow_input()
         for rows in num_rows:
             for unique_string_count in unique_string_counts:
                 table = self._generate_table(rows, self.num_cols, unique_string_count)
@@ -320,15 +341,15 @@ class ArrowStrings:
     def setup(self, rows, date_range, unique_string_count, arrow_string_format):
         self.ac = Arctic(self.connection_string, output_format=OutputFormat.PYARROW)
         self.lib = self.ac.get_library(self.lib_name_prewritten)
-        self.lib._nvs._set_allow_arrow_input()
         if date_range is None:
             self.date_range = None
         else:
             # Create a date range that excludes the first and last 10 rows of the data only
             self.date_range = (pd.Timestamp(10), pd.Timestamp(rows - 10))
         self.fresh_lib = self.get_fresh_lib()
-        self.fresh_lib._nvs._set_allow_arrow_input()
         self.table = self._generate_table(rows, self.num_cols, unique_string_count, arrow_string_format)
+        self.pandas_frame_object = self._generate_pandas_frame(rows, self.num_cols, unique_string_count, False)
+        self.pandas_frame_str = self._generate_pandas_frame(rows, self.num_cols, unique_string_count, True)
 
     def get_fresh_lib(self):
         self.ac.delete_library(self.lib_name_fresh)
@@ -360,6 +381,73 @@ class ArrowStrings:
             date_range=self.date_range,
             arrow_string_format_default=arrow_string_format,
         )
+
+    def _check_should_run_pandas_benchmark(self, arrow_string_format):
+        # arrow_string_format only affects pyarrow output; the pandas paths ignore it, so only run once.
+        if arrow_string_format != ArrowOutputStringFormat.LARGE_STRING:
+            raise SkipNotImplemented
+
+    def _check_should_run_pandas_write_benchmark(self, *, date_range, arrow_string_format):
+        # date_range/arrow_string_format don't affect a pandas write; only run once.
+        if date_range is not None:
+            raise SkipNotImplemented
+        self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
+
+    def time_write_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", False):
+            self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_object)
+
+    def peakmem_write_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", False):
+            self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_object)
+
+    def time_write_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", True):
+            self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_str)
+
+    def peakmem_write_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_write_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", True):
+            self.fresh_lib.write(self.symbol_name(rows, unique_string_count), self.pandas_frame_str)
+
+    def time_read_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", False):
+            self.lib.read(
+                self.symbol_name(rows, unique_string_count),
+                date_range=self.date_range,
+                output_format=OutputFormat.PANDAS,
+            )
+
+    def peakmem_read_pandas_object(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", False):
+            self.lib.read(
+                self.symbol_name(rows, unique_string_count),
+                date_range=self.date_range,
+                output_format=OutputFormat.PANDAS,
+            )
+
+    def time_read_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", True):
+            self.lib.read(
+                self.symbol_name(rows, unique_string_count),
+                date_range=self.date_range,
+                output_format=OutputFormat.PANDAS,
+            )
+
+    def peakmem_read_pandas_str(self, rows, date_range, unique_string_count, arrow_string_format):
+        self._check_should_run_pandas_benchmark(arrow_string_format=arrow_string_format)
+        with pd.option_context("future.infer_string", True):
+            self.lib.read(
+                self.symbol_name(rows, unique_string_count),
+                date_range=self.date_range,
+                output_format=OutputFormat.PANDAS,
+            )
 
     def peakmem_read(self, rows, date_range, unique_string_count, arrow_string_format):
         self._check_should_run_benchmark(date_range=date_range, arrow_string_format=arrow_string_format)

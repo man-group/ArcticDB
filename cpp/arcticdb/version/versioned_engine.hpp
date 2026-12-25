@@ -11,6 +11,7 @@
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/version/symbol_list.hpp>
 #include <arcticdb/storage/common.hpp>
+#include <arcticdb/entity/data_error.hpp>
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/entity/stage_result.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
@@ -75,7 +76,7 @@ class VersionedEngine {
 
     virtual void append_incomplete_segment(const StreamId& stream_id, SegmentInMemory&& seg) = 0;
 
-    virtual void remove_incomplete(const StreamId& stream_id) = 0;
+    virtual void remove_incomplete(const std::variant<StreamId, std::vector<StageResult>>& id_or_stage_results) = 0;
 
     virtual StageResult write_parallel_frame(
             const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame, bool validate_index,
@@ -149,6 +150,11 @@ class VersionedEngine {
             const StreamId& stream_id, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions
     ) = 0;
 
+    virtual std::vector<std::variant<VersionedItem, DataError>> batch_compact_data_internal(
+            const std::vector<StreamId>& stream_ids, std::optional<uint64_t> rows_per_segment,
+            bool prune_previous_versions, bool throw_on_error
+    ) = 0;
+
     virtual bool is_symbol_fragmented(const StreamId& stream_id, std::optional<size_t> segment_size) = 0;
 
     virtual VersionedItem defragment_symbol_data(
@@ -177,6 +183,14 @@ class VersionedEngine {
             const StreamId& stream_id, std::shared_ptr<InputFrame> source, bool prune_previous_versions, bool upsert,
             const MergeStrategy& strategy, std::vector<std::string>&& on
     ) = 0;
+
+    virtual VersionedItem rename_columns_arrow_compat_internal(
+            const StreamId& stream_id, const std::optional<std::vector<std::string>>& index_columns,
+            const bool prune_previous_versions
+    ) = 0;
+
+    virtual std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>>
+    batch_dedup_ratios_internal(const std::vector<StreamId>& stream_ids) = 0;
 };
 
 } // namespace arcticdb::version_store

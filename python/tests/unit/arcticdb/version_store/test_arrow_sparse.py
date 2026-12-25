@@ -20,18 +20,10 @@ from polars.testing import assert_frame_equal as polars_assert_frame_equal
 from arcticdb import concat
 from arcticdb.options import LibraryOptions, OutputFormat
 from arcticdb.util.hypothesis import use_of_function_scoped_fixtures_in_hypothesis_checked
-from arcticdb.util.test import assert_frame_equal_with_arrow_for_sparse
+from arcticdb.util.arrow import convert_arrow_to_pandas_for_tests
+from arcticdb.util.test import arrow_string_read, assert_frame_equal, assert_frame_equal_with_arrow_for_sparse
 from arcticdb.version_store.processing import QueryBuilder
-from tests.util.arrow import assert_arrow_equal, string_format_kwargs, to_format, undictionarify_table
-
-# In all tests in this file we test all string formats as part of a single table.
-# Since arrow writes do not support writing categorical columns we write `cat_str_col` as `large_string`
-# and then use `undictionarify_table` to convert it back to large string so we can compare.
-STRING_FORMAT_PER_COLUMN = {
-    "str_col": pa.string(),
-    "large_str_col": pa.large_string(),
-    "cat_str_col": pa.dictionary(pa.int32(), pa.large_string()),
-}
+from tests.util.arrow import assert_arrow_equal, to_format, undictionarify_table
 
 
 @pytest.mark.parametrize("dynamic_schema", [True, False])
@@ -42,8 +34,6 @@ def test_sparse_arrow_row_range(
     in_memory_store_factory, dynamic_schema, use_query_builder, row_range_start, row_range_width
 ):
     lib = in_memory_store_factory(segment_row_size=5, dynamic_schema=dynamic_schema)
-    lib.set_output_format("pyarrow")
-    lib._set_allow_arrow_input()
     sym = "test_sparse_arrow_row_range"
     # Three segments of 5 rows with complementary null patterns across dtypes
     str_data = [None, "a", None, "b", None, "c", None, None, None, None, None, None, "d", "e", "f"]
@@ -68,10 +58,10 @@ def test_sparse_arrow_row_range(
     expected = table.slice(offset=row_range_start, length=row_range_width)
     if use_query_builder:
         q = QueryBuilder().row_range(row_range)
-        received = lib.read(sym, query_builder=q, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+        received = lib.read(sym, query_builder=q).data
         received_pandas = lib.read(sym, query_builder=q, output_format="PANDAS").data
     else:
-        received = lib.read(sym, row_range=row_range, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+        received = lib.read(sym, row_range=row_range).data
         received_pandas = lib.read(sym, row_range=row_range, output_format="PANDAS").data
     assert expected.equals(undictionarify_table(received))
     assert_frame_equal_with_arrow_for_sparse(expected, received_pandas)
@@ -85,8 +75,6 @@ def test_sparse_arrow_date_range(
     in_memory_store_factory, dynamic_schema, use_query_builder, date_range_start, date_range_width
 ):
     lib = in_memory_store_factory(segment_row_size=5, dynamic_schema=dynamic_schema)
-    lib.set_output_format("pyarrow")
-    lib._set_allow_arrow_input()
     sym = "test_sparse_arrow_date_range"
     # Three segments of 5 rows with complementary null patterns across dtypes
     dates = pd.date_range("2025-01-01", periods=15)
@@ -114,13 +102,68 @@ def test_sparse_arrow_date_range(
     expected = table.slice(offset=offset, length=date_range_width)
     if use_query_builder:
         q = QueryBuilder().date_range(date_range)
-        received = lib.read(sym, query_builder=q, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+        received = lib.read(sym, query_builder=q).data
         received_pandas = lib.read(sym, query_builder=q, output_format="PANDAS").data.reset_index()
     else:
-        received = lib.read(sym, date_range=date_range, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+        received = lib.read(sym, date_range=date_range).data
         received_pandas = lib.read(sym, date_range=date_range, output_format="PANDAS").data.reset_index()
     assert expected.equals(undictionarify_table(received))
     assert_frame_equal_with_arrow_for_sparse(expected, received_pandas)
+
+
+# The kept rows of the end-truncated last segment have no nulls, but the rows cut off do. Rows 3-12 make that
+# segment's validity bitmap 13 bits (2 bytes) for a 3-row block when sized in frame rows, which ASan reports as
+# new-delete-type-mismatch when sparrow frees it as 1 byte. Rows 6-12 start inside the second segment, so the frame
+# starts there too. Pandas output with pyarrow-backed strings decodes strings through the same Arrow handler.
+@pytest.mark.parametrize("first_row, last_row", [(3, 12), (6, 12)], ids=["starts_in_first", "starts_in_second"])
+@pytest.mark.parametrize("use_date_range", [True, False], ids=["date_range", "row_range"])
+@pytest.mark.parametrize("dynamic_schema", [True, False])
+@pytest.mark.parametrize("column_group_size", [127, 2], ids=["one_column_slice", "column_sliced"])
+@pytest.mark.parametrize("output", ["pyarrow", "pandas_pyarrow_strings"])
+def test_sparse_arrow_read_ends_inside_later_segment(
+    in_memory_store_factory, first_row, last_row, use_date_range, dynamic_schema, column_group_size, output
+):
+    if dynamic_schema and column_group_size == 2:
+        pytest.skip("Dynamic schema ignores column_group_size, so this would repeat one_column_slice")
+    lib = in_memory_store_factory(
+        segment_row_size=5, column_group_size=column_group_size, dynamic_schema=dynamic_schema
+    )
+    sym = "test_sparse_arrow_read_ends_inside_later_segment"
+    dates = pd.date_range("2025-01-01", periods=15)
+    valid = [True, False, True, True, True, True, False, True, True, True, True, True, True, False, True]
+    table = pa.table(
+        {
+            "ts": pa.Array.from_pandas(dates, type=pa.timestamp("ns")),
+            "int_col": pa.array([i if v else None for i, v in enumerate(valid)], pa.int64()),
+            "float_col": pa.array([float(i) if v else None for i, v in enumerate(valid)], pa.float64()),
+            "bool_col": pa.array([bool(i % 2) if v else None for i, v in enumerate(valid)], pa.bool_()),
+            "str_col": pa.array([str(i) if v else None for i, v in enumerate(valid)], pa.large_string()),
+        }
+    )
+    lib.write(sym, table, index_column=True)
+    expected = table.slice(first_row, last_row - first_row + 1)
+    read_kwargs = (
+        {"date_range": (dates[first_row], dates[last_row])}
+        if use_date_range
+        else {"row_range": (first_row, last_row + 1)}
+    )
+    if output == "pandas_pyarrow_strings":
+        with arrow_string_read(True):
+            received = lib.read(sym, output_format=OutputFormat.PANDAS, **read_kwargs).data.reset_index()
+        assert str(received["str_col"].dtype) == "str"
+        # Convert before slicing: on Windows, pyarrow 21's fill_null is wrong for a sliced int64 array with nulls
+        expected_pandas = convert_arrow_to_pandas_for_tests(table).iloc[first_row : last_row + 1].reset_index(drop=True)
+        expected_pandas["str_col"] = pd.array(
+            expected["str_col"].to_pylist(), dtype=pd.StringDtype(storage="pyarrow", na_value=np.nan)
+        )
+        assert_frame_equal(expected_pandas, received, check_column_type=False)
+        return
+    received = lib.read(sym, output_format=OutputFormat.PYARROW, **read_kwargs).data
+    assert expected.equals(undictionarify_table(received))
+    for name in ["int_col", "float_col", "bool_col", "str_col"]:
+        last_chunk = received.column(name).chunks[-1]
+        assert last_chunk.null_count == 0, name
+        assert last_chunk.buffers()[0] is None, name
 
 
 @use_of_function_scoped_fixtures_in_hypothesis_checked
@@ -161,11 +204,11 @@ def test_sparse_arrow_hypothesis(in_memory_version_store_arrow, df, rows_per_sli
     if use_row_range:
         row_range = (row_count // 3, (2 * row_count) // 3)
         expected = table.slice(offset=row_range[0], length=row_range[1] - row_range[0])
-        received = lib.read(sym, row_range=row_range, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+        received = lib.read(sym, row_range=row_range).data
         received_pandas = lib.read(sym, row_range=row_range, output_format="PANDAS").data
     else:
         expected = table
-        received = lib.read(sym, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+        received = lib.read(sym).data
         received_pandas = lib.read(sym, output_format="PANDAS").data
     assert expected.equals(undictionarify_table(received))
     assert_frame_equal_with_arrow_for_sparse(expected, received_pandas)
@@ -183,8 +226,6 @@ def test_sparse_arrow_hypothesis(in_memory_version_store_arrow, df, rows_per_sli
 )
 def test_sparse_column_selection(in_memory_store_factory, column_group_size, use_row_range, index_column, columns):
     lib = in_memory_store_factory(column_group_size=column_group_size)
-    lib.set_output_format("pyarrow")
-    lib._set_allow_arrow_input()
     sym = "test_sparse_col_selection"
     if index_column:
         ts = pa.Array.from_pandas(pd.date_range("2025-01-01", periods=5), type=pa.timestamp("ns"))
@@ -388,8 +429,8 @@ class TestSparseArrowQueryBuilder:
 
 @pytest.mark.parametrize("write_sparse", [True, False])
 @pytest.mark.parametrize("append_sparse", [True, False])
-def test_sparse_append_roundtrip(in_memory_version_store_arrow, write_sparse, append_sparse, arrow_output_format):
-    lib = in_memory_version_store_arrow
+def test_sparse_append_roundtrip(in_memory_version_store, write_sparse, append_sparse, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_sparse_append_roundtrip"
     if write_sparse:
         str_data_1 = [None, "b", None]
@@ -441,11 +482,7 @@ def test_sparse_append_roundtrip(in_memory_version_store_arrow, write_sparse, ap
         )
     lib.write(sym, to_format(t1, arrow_output_format))
     lib.append(sym, to_format(t2, arrow_output_format))
-    received = lib.read(
-        sym,
-        output_format=arrow_output_format,
-        **string_format_kwargs(arrow_output_format, per_column=STRING_FORMAT_PER_COLUMN),
-    ).data
+    received = lib.read(sym).data
     expected = pa.concat_tables([t1, t2])
     assert_arrow_equal(expected, undictionarify_table(received))
     received_pandas = lib.read(sym, output_format="PANDAS").data
@@ -466,6 +503,30 @@ def test_sparse_append_all_nulls(lmdb_version_store_arrow):
     assert_frame_equal_with_arrow_for_sparse(expected, received_pandas)
 
 
+@pytest.mark.parametrize("column_group_size", [1, 3, 13, 100, 127, 400])
+@pytest.mark.parametrize("segment_row_size", [1, 3, 100])
+def test_sparse_write_many_all_null_columns(
+    version_store_factory, encoding_version, column_group_size, segment_row_size
+):
+    lib = version_store_factory(
+        encoding_version=int(encoding_version), column_group_size=column_group_size, segment_row_size=segment_row_size
+    )
+    num_rows = 5
+    table = pa.table({f"c_{i}": pa.array([i if i % 20 == 0 else None] * num_rows, pa.int64()) for i in range(400)})
+    lib.write("sym", table, index_column=False)
+    assert table.equals(lib.read("sym").data)
+
+
+@pytest.mark.parametrize("num_dense_columns", [50, 100, 126])
+def test_sparse_read_trailing_all_null_column(version_store_factory, encoding_version, num_dense_columns):
+    # LMDB rather than in-memory storage, so that a V1 read decodes the segment's protobuf header
+    lib = version_store_factory(encoding_version=int(encoding_version))
+    dense = {f"c_{i}": pa.array([i, i], pa.int64()) for i in range(num_dense_columns)}
+    table = pa.table({**dense, "all_null": pa.array([None, None], pa.int64())})
+    lib.write("sym", table, index_column=False)
+    assert table.equals(lib.read("sym").data)
+
+
 @pytest.mark.parametrize("write_sparse", [True, False])
 @pytest.mark.parametrize("update_sparse", [True, False])
 @pytest.mark.parametrize(
@@ -479,10 +540,8 @@ def test_sparse_append_all_nulls(lmdb_version_store_arrow):
         ),
     ],
 )
-def test_sparse_update_roundtrip(
-    in_memory_version_store_arrow, write_sparse, update_sparse, date_range, arrow_output_format
-):
-    lib = in_memory_version_store_arrow
+def test_sparse_update_roundtrip(in_memory_version_store, write_sparse, update_sparse, date_range, arrow_output_format):
+    lib = in_memory_version_store
     sym = "test_sparse_update_roundtrip"
     dates = pd.date_range("2025-01-01", periods=6)
     update_dates = pd.date_range("2025-01-03", periods=2)  # replaces rows 2 and 3
@@ -539,7 +598,7 @@ def test_sparse_update_roundtrip(
             }
         )
     lib.write(sym, to_format(write_table, arrow_output_format), index_column=True)
-    lib.update(sym, to_format(update_table, arrow_output_format), index_column=True, date_range=date_range)
+    lib.update(sym, to_format(update_table, arrow_output_format), date_range=date_range)
 
     # Compute expected
     start = date_range[0] if date_range is not None else update_dates[0]
@@ -551,11 +610,7 @@ def test_sparse_update_roundtrip(
     applied_update = update_table.filter(pa.array([start <= t <= end for t in update_ts]))
     expected = pa.concat_tables([write_before, applied_update, write_after])
 
-    received = lib.read(
-        sym,
-        output_format=arrow_output_format,
-        **string_format_kwargs(arrow_output_format, per_column=STRING_FORMAT_PER_COLUMN),
-    ).data
+    received = lib.read(sym).data
     assert_arrow_equal(expected, undictionarify_table(received))
     received_pandas = lib.read(sym, output_format="PANDAS").data.reset_index()
     assert_frame_equal_with_arrow_for_sparse(expected, received_pandas)
@@ -579,7 +634,7 @@ def test_sparse_update_all_nulls(in_memory_version_store_arrow):
             "col": pa.array([None, None], pa.int64()),
         }
     )
-    lib.update(sym, update_table, index_column=True)
+    lib.update(sym, update_table)
     received = lib.read(sym).data
     expected = pa.table(
         {
@@ -594,8 +649,6 @@ def test_sparse_update_all_nulls(in_memory_version_store_arrow):
 
 def test_sparse_dynamic_schema_combined(in_memory_store_factory):
     lib = in_memory_store_factory(dynamic_schema=True, dynamic_strings=True)
-    lib.set_output_format(OutputFormat.PYARROW)
-    lib._set_allow_arrow_input()
     sym = "test_sparse_dynschema_combined"
     # Segment 1: int_col (sparse) + bool_col (sparse), no str_col
     t1 = pa.table(
@@ -623,7 +676,7 @@ def test_sparse_dynamic_schema_combined(in_memory_store_factory):
     lib.write(sym, t1)
     lib.append(sym, t2)
     lib.append(sym, t3)
-    received = lib.read(sym, arrow_string_format_per_column=STRING_FORMAT_PER_COLUMN).data
+    received = lib.read(sym).data
     str_data_expected = [None, None, None, "d", None, "f", None, None]
     expected = pa.table(
         {
@@ -661,8 +714,6 @@ def test_sparse_dynamic_schema_type_upgrade(
     in_memory_store_factory, write_type, append_type, result_type, row_range, arrow_output_format
 ):
     lib = in_memory_store_factory(dynamic_schema=True)
-    lib.set_output_format(OutputFormat.PYARROW)
-    lib._set_allow_arrow_input()
     sym = "test_sparse_type_upgrade"
 
     def make_array(values, nulls, typ):
@@ -685,7 +736,7 @@ def test_sparse_dynamic_schema_type_upgrade(
     if row_range is not None:
         expected = expected.slice(offset=row_range[0], length=row_range[1] - row_range[0])
 
-    received = lib.read(sym, row_range=row_range, output_format=arrow_output_format).data
+    received = lib.read(sym, row_range=row_range).data
     received_arrow = to_format(received, OutputFormat.PYARROW)
     assert received_arrow.schema.field("col").type == result_type
     assert_arrow_equal(expected, received)
@@ -735,8 +786,6 @@ class TestSparseArrowGroupBy:
     @pytest.fixture(autouse=True)
     def setup(self, in_memory_store_factory):
         self.lib = in_memory_store_factory(segment_row_size=3)
-        self.lib.set_output_format(OutputFormat.POLARS)
-        self.lib._set_allow_arrow_input()
         self.pldf = pl.DataFrame(
             {
                 "group_str": ["a", "a", "b", "b", "b", "a", "all_null", "all_null"],
@@ -781,8 +830,6 @@ class TestSparseArrowResample:
     @pytest.fixture(autouse=True)
     def setup(self, in_memory_store_factory):
         self.lib = in_memory_store_factory(segment_row_size=4)
-        self.lib.set_output_format(OutputFormat.POLARS)
-        self.lib._set_allow_arrow_input()
         # First timestamp is 00:15 (mid-bucket) so `origin="start"` produces different bucket
         # boundaries than the default `origin="epoch"`.
         # Bucket 2 (hours 6-8) is fully null for every column when resampled at 3h
@@ -886,7 +933,7 @@ class TestSparseArrowResample:
     rule=st.sampled_from(["1h", "2h", "3h", "6h"]),
     agg_op=st.sampled_from(["sum", "mean", "min", "max", "count", "first", "last"]),
 )
-def test_sparse_polars_resample_hypothesis(in_memory_version_store_arrow, data, rule, agg_op):
+def test_sparse_polars_resample_hypothesis(in_memory_version_store, data, rule, agg_op):
     # Draw a sorted list of unique minute-offsets within 5 days, then matching float values.
     # Unique sorted offsets give strictly-increasing timestamps so bucket sizes vary naturally.
     offsets = sorted(
@@ -899,8 +946,7 @@ def test_sparse_polars_resample_hypothesis(in_memory_version_store_arrow, data, 
             max_size=len(offsets),
         )
     )
-    lib = in_memory_version_store_arrow
-    lib.set_output_format(OutputFormat.POLARS)
+    lib = in_memory_version_store
     sym = "test_sparse_polars_resample_hypothesis"
     base = pd.Timestamp("2025-01-01")
     ts = [base + pd.Timedelta(minutes=int(m)) for m in offsets]
@@ -919,8 +965,6 @@ class TestSparseArrowConcat:
     @pytest.fixture(autouse=True)
     def setup(self, mem_library_factory):
         self.lib = mem_library_factory(LibraryOptions())
-        self.lib._nvs.set_output_format(OutputFormat.POLARS)
-        self.lib._nvs._set_allow_arrow_input()
 
     @pytest.mark.parametrize(
         "t1,t2",
@@ -1002,3 +1046,93 @@ class TestSparseArrowConcat:
         combined = pl.concat([t1, t2]).sort("ts")
         expected = combined.group_by_dynamic("ts", every="3h").agg(pl.col("val").sum())
         polars_assert_frame_equal(received, expected)
+
+
+# sort and regular finalize do the same thing when staged segments are internally sorted and disjoint
+@pytest.mark.parametrize("method", ["finalize_staged_data", "sort_and_finalize_staged_data"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        pa.array([0, 1, 2, 3, 4, 5], pa.int64()),
+        pa.array([True, True, False, False, True, True], pa.bool_()),
+        pa.array(["a", "bb", "cc", "cc", "d", "e"], pa.string()),
+    ],
+)
+@pytest.mark.parametrize(
+    "mask",
+    [
+        [False] * 6,
+        [True, True, True, False, False, False],
+        [False, False, False, True, True, True],
+        [True, False, True, False, True, False],
+    ],
+)
+def test_sparse_arrow_staging(arrow_library, method, values, mask):
+    lib = arrow_library
+    sym = "test_sparse_arrow_staging"
+    table = pa.table(
+        {
+            "ts": pa.Array.from_pandas(pd.date_range("2026-01-01", periods=6), type=pa.timestamp("ns")),
+            "col": pa.array(values, mask=mask),
+        }
+    )
+    lib.stage(sym, table.slice(0, 3), index_column=True)
+    lib.stage(sym, table.slice(3), index_column=True)
+    getattr(lib, method)(sym)
+    received = lib.read(sym).data
+    assert received.equals(table)
+    # To ensure test coverage parity, also check Pandas string columns with Nones in the mask positions
+    if values.type == pa.string():
+        df = table.to_pandas()
+        df.set_index("ts", inplace=True)
+        lib.stage(sym, df[:3])
+        lib.stage(sym, df[3:])
+        getattr(lib, method)(sym)
+        received = lib.read(sym, output_format="pandas").data
+        assert_frame_equal(received, df)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pa.array([0, 1, 2, 3, 4, 5], pa.int64()),
+        pa.array([True, True, False, False, True, True], pa.bool_()),
+        pa.array(["a", "bb", "cc", "cc", "d", "e"], pa.string()),
+    ],
+)
+@pytest.mark.parametrize(
+    "mask",
+    [
+        [False] * 6,
+        [True, True, True, False, False, False],
+        [False, False, False, True, True, True],
+        [True, False, True, False, True, False],
+    ],
+)
+def test_sparse_arrow_sort_and_finalize_staged_data(arrow_library, values, mask):
+    lib = arrow_library
+    sym = "test_sparse_arrow_sort_and_finalize_staged_data"
+    # Index values are internally unsorted in each staged segment, and the segment's time ranges overlap
+    index = [pd.Timestamp(0), pd.Timestamp(10), pd.Timestamp(5), pd.Timestamp(7), pd.Timestamp(6), pd.Timestamp(11)]
+    table = pa.table(
+        {
+            "ts": pa.Array.from_pandas(index, type=pa.timestamp("ns")),
+            "col": pa.array(values, mask=mask),
+        }
+    )
+    lib.stage(sym, table.slice(0, 3), validate_index=False, index_column=True)
+    lib.stage(sym, table.slice(3), validate_index=False, index_column=True)
+    lib.sort_and_finalize_staged_data(sym)
+    received = lib.read(sym).data
+    expected = table.sort_by("ts")
+    assert received.equals(expected)
+    # To ensure test coverage parity, also check Pandas string columns with Nones in the mask positions
+    if values.type == pa.string():
+        df = table.to_pandas()
+        df.set_index("ts", inplace=True)
+        lib.stage(sym, df[:3], validate_index=False)
+        lib.stage(sym, df[3:], validate_index=False)
+        lib.sort_and_finalize_staged_data(sym)
+        received = lib.read(sym, output_format="pandas").data
+        expected = df.sort_index()
+        assert_frame_equal(received, expected)

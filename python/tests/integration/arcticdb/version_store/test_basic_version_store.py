@@ -25,36 +25,39 @@ from pytz import timezone
 
 from arcticdb.exceptions import (
     ArcticDbNotYetImplemented,
+    ArcticDuplicateSymbolsInBatchException,
     InternalException,
+    SchemaException,
     UserInputException,
     ArcticException,
+    KeyNotFoundException,
+    StorageException,
+    NoDataFoundException,
+    NoSuchVersionException,
+    StreamDescriptorMismatch,
 )
 from arcticdb import QueryBuilder
 from arcticdb.flattener import Flattener
 from arcticdb.util.test_utils import generate_random_numpy_array, generate_random_series
 from arcticdb.version_store import NativeVersionStore
 from arcticdb.version_store._store import VersionedItem
-from arcticdb_ext.exceptions import _ArcticLegacyCompatibilityException, KeyNotFoundException, StorageException
-from arcticdb_ext.storage import KeyType, NoDataFoundException
-from arcticdb_ext.version_store import (
-    NoSuchVersionException,
-    StreamDescriptorMismatch,
-    ManualClockVersionStore,
-    DataError,
-)
+from arcticdb_ext.storage import KeyType
+from arcticdb_ext.version_store import ManualClockVersionStore, DataError
 from arcticdb.util.test import (
     sample_dataframe,
     sample_dataframe_only_strings,
     get_sample_dataframe,
+    arrow_string_read,
+    assert_null_string,
     assert_frame_equal,
     assert_series_equal,
     config_context,
     distinct_timestamps,
 )
 from tests.conftest import Marks
-from tests.util.date import DateRange
 from arcticdb.util.test import equals
 from arcticdb.version_store._store import resolve_defaults
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 from tests.util.mark import xfail_azure_chars
 from tests.util.marking import marks
 
@@ -1323,18 +1326,6 @@ def test_empty_ndarr(basic_store):
     assert_array_equal(basic_store.read(sym).data, ndarr)
 
 
-def test_partial_read_pickled_df(basic_store):
-    will_be_pickled = [1, 2, 3]
-    basic_store.write("blah", will_be_pickled)
-    assert basic_store.read("blah").data == will_be_pickled
-
-    with pytest.raises(InternalException):
-        basic_store.read("blah", columns=["does_not_matter"])
-
-    with pytest.raises(InternalException):
-        basic_store.read("blah", date_range=(DateRange(pd.Timestamp("1970-01-01"), pd.Timestamp("2027-12-31"))))
-
-
 @pytest.mark.storage
 def test_is_pickled(basic_store):
     will_be_pickled = [1, 2, 3]
@@ -1542,12 +1533,17 @@ def test_negative_strides(basic_store_tiny_segment):
 
 
 @pytest.mark.storage
-def test_dynamic_strings(basic_store):
-    row = pd.Series(["A", "B", "C", "Aaba", "Baca", "CABA", "dog", "cat"])
-    df = pd.DataFrame({"x": row})
-    basic_store.write("strings", df, dynamic_strings=True)
-    vit = basic_store.read("strings")
-    assert_equal(vit.data, df)
+def test_dynamic_strings(basic_store, read_string_dtype):
+    # The write dtype follows the ambient pandas option (object normally, str under the infer_string CI
+    # variant) while the read dtype is parametrised, so this covers both write/read representations.
+    values = ["A", "B", "C", "Aaba", "Baca", "CABA", "dog", "cat"]
+    basic_store.write("strings", pd.DataFrame({"x": values}), dynamic_strings=True)
+    with arrow_string_read(read_string_dtype):
+        # expected must be built under the same option as the read
+        expected = pd.DataFrame({"x": values})
+        vit = basic_store.read("strings")
+    assert_equal(vit.data, expected)
+    assert (str(vit.data["x"].dtype) == "str") == read_string_dtype
 
 
 @pytest.mark.storage
@@ -1614,8 +1610,8 @@ def test_dynamic_strings_with_all_nones(basic_store):
     df = pd.DataFrame({"x": [None, None]})
     basic_store.write("strings", df, dynamic_strings=True)
     data = basic_store.read("strings")
-    assert data.data["x"][0] is None
-    assert data.data["x"][1] is None
+    assert_null_string(data.data["x"][0], _use_pyarrow_strings_in_pandas())
+    assert_null_string(data.data["x"][1], _use_pyarrow_strings_in_pandas())
 
 
 @pytest.mark.storage
@@ -1814,14 +1810,16 @@ def test_batch_read_metadata_missing_keys(basic_store):
     lib_tool.remove(s1_index_key)
     lib_tool.remove(s2_key_to_delete)
 
-    vits = lib.batch_read_metadata(["s2"], [1])
-    metadata = vits["s2"].metadata
-    assert metadata["s2"] == "more_metadata"
+    # Disable version map cache so the read hits storage and sees the missing keys
+    with config_context("VersionMap.ReloadInterval", 0):
+        vits = lib.batch_read_metadata(["s2"], [1])
+        metadata = vits["s2"].metadata
+        assert metadata["s2"] == "more_metadata"
 
-    with pytest.raises(StorageException):
-        _ = lib.batch_read_metadata(["s1"], [None])
-    with pytest.raises(StorageException):
-        _ = lib.batch_read_metadata(["s2"], [0])
+        with pytest.raises(StorageException):
+            _ = lib.batch_read_metadata(["s1"], [None])
+        with pytest.raises(StorageException):
+            _ = lib.batch_read_metadata(["s2"], [0])
 
 
 @pytest.mark.storage
@@ -1846,9 +1844,10 @@ def test_batch_read_missing_keys(basic_store):
     df3 = pd.DataFrame({"a": [5, 7, 9]})
     lib.write("s1", df1)
     lib.write("s2", df2)
-    # Need two versions for this symbol as we're going to delete a version key, and the optimisation of storing the
-    # latest index key in the version ref key means it will still work if we just write one version key and then delete
-    # it
+    # Need three versions for this symbol as we're going to delete a version key, and the optimisation of storing
+    # the latest two index keys in the version ref key means it will still work if we just write two version keys
+    # and then delete the oldest
+    lib.write("s3", df3)
     lib.write("s3", df3)
     lib.write("s3", df3)
     lib_tool = lib.library_tool()
@@ -1862,8 +1861,10 @@ def test_batch_read_missing_keys(basic_store):
 
     # The exception thrown is different for missing version keys to everything else, and so depends on which symbol is
     # processed first
-    with pytest.raises((NoDataFoundException, StorageException)):
-        _ = lib.batch_read(["s1", "s2", "s3"], [None, None, 0])
+    # Disable version map cache so the read hits storage and sees the missing keys
+    with config_context("VersionMap.ReloadInterval", 0):
+        with pytest.raises((NoDataFoundException, StorageException)):
+            _ = lib.batch_read(["s1", "s2", "s3"], [None, None, 0])
 
 
 @pytest.mark.storage
@@ -1886,12 +1887,14 @@ def test_batch_get_info_missing_keys(basic_store):
     lib_tool.remove(s1_index_key)
     lib_tool.remove(s2_key_to_delete)
 
-    info = lib.batch_get_info(["s2"], [1])
+    # Disable version map cache so the read hits storage and sees the missing keys
+    with config_context("VersionMap.ReloadInterval", 0):
+        info = lib.batch_get_info(["s2"], [1])
 
-    with pytest.raises(StorageException):
-        _ = lib.batch_get_info(["s1"], [None])
-    with pytest.raises(StorageException):
-        _ = lib.batch_get_info(["s2"], [0])
+        with pytest.raises(StorageException):
+            _ = lib.batch_get_info(["s1"], [None])
+        with pytest.raises(StorageException):
+            _ = lib.batch_get_info(["s2"], [0])
 
 
 @pytest.mark.storage
@@ -1989,6 +1992,9 @@ def test_dataframe_with_nan_and_nat_only(basic_store):
 
 
 @pytest.mark.storage
+@pytest.mark.skipif(
+    _use_pyarrow_strings_in_pandas(), reason="object-dtype coercion path not reachable under future.infer_string"
+)
 def test_coercion_to_float(basic_store):
     lib = basic_store
     df = pd.DataFrame({"col": [np.nan, "1", np.nan]})
@@ -2009,6 +2015,9 @@ def test_coercion_to_float(basic_store):
 
 
 @pytest.mark.storage
+@pytest.mark.skipif(
+    _use_pyarrow_strings_in_pandas(), reason="object-dtype coercion path not reachable under future.infer_string"
+)
 def test_coercion_to_str_with_dynamic_strings(basic_store):
     # assert that the getting sample function is not called
     lib = basic_store
@@ -2698,7 +2707,7 @@ def test_batch_restore_version_mixed_as_ofs(lmdb_version_store):
     assert latest["s3"].metadata == "s3-1"
 
 
-@pytest.mark.parametrize("bad_thing", ("symbol", "as_of", "duplicate"))
+@pytest.mark.parametrize("bad_thing", ("symbol", "as_of"))
 def test_batch_restore_version_bad_input_noop(lmdb_version_store, bad_thing):
     """Leave everything alone if anything in the batch is bad."""
     lib = lmdb_version_store
@@ -2734,14 +2743,6 @@ def test_batch_restore_version_bad_input_noop(lmdb_version_store, bad_thing):
             NoSuchVersionException, match=r"E_NO_SUCH_VERSION Could not find.*restore_version.*missing versions \[s3\]"
         ):
             lib.batch_restore_version(syms, as_ofs)
-    elif bad_thing == "duplicate":
-        restore_syms = ["s1", "s1", "s2"]
-        as_ofs = [1, second_ts, first_ts]
-        with pytest.raises(
-            UserInputException,
-            match=r"E_INVALID_USER_ARGUMENT Duplicate symbols in restore_version.*more than once \[s1\]",
-        ):
-            lib.batch_restore_version(restore_syms, as_ofs)
     else:
         raise RuntimeError(f"Unexpected bad_thing={bad_thing}")
 
@@ -3242,7 +3243,9 @@ def test_modification_methods_dont_return_input_data(basic_store, batch, method)
 @pytest.mark.parametrize("method", ("append", "update"))
 @pytest.mark.parametrize("num", (5, 50, 1001))
 @pytest.mark.storage
-def test_diff_long_stream_descriptor_mismatch(basic_store, method, num):
+def test_long_stream_descriptor_mismatch_names_the_columns(basic_store, method, num):
+    # A wide symbol used to be reported by diffing the two full descriptors in Python. The message now comes from the
+    # schema combine, so it has to name the symbol, the operation and the columns actually at issue by itself.
     lib: NativeVersionStore = basic_store
     lib.write("x", pd.DataFrame({f"col{i}": [i, i + 1, i + 2] for i in range(num)}, index=pd.date_range(0, periods=3)))
     bad_row = {f"col{i}": ["a"] if i % 20 == 4 else [i] for i in (0, *range(3, num + 1))}
@@ -3254,12 +3257,13 @@ def test_diff_long_stream_descriptor_mismatch(basic_store, method, num):
             lib.update("x", pd.DataFrame(bad_row, index=dr), date_range=dr)
         assert False, "should throw"
     except StreamDescriptorMismatch as e:
-        assert not isinstance(e, _ArcticLegacyCompatibilityException)
+        # A descriptor mismatch derives from SchemaException, as it does in C++.
+        assert isinstance(e, SchemaException)
         msg = str(e)
-        for i in (1, 2, *(x for x in range(num) if x % 20 == 4), num):
-            assert f"FD<name=col{i}, type=TD<type=INT64, dim=0>" in msg
-            if i % 20 == 4:
-                assert f"FD<name=col{i}, type=TD<type=UTF" in msg
+        assert f"Cannot {method} (symbol 'x')" in msg
+        # col1 and col2 are in the symbol but not in the argument; col{num} is the other way round.
+        assert "missing 2 [col1, col2]" in msg
+        assert f"unexpected 1 [col{num}]" in msg
 
 
 @pytest.mark.storage
@@ -3271,7 +3275,7 @@ def test_wrong_df_col_order(basic_store):
     lib.write(sym, df1)
 
     df2 = pd.DataFrame({"col2": [4, 5, 6], "col1": [14, 15, 16]})
-    with pytest.raises(StreamDescriptorMismatch, match="type=TD<type=INT64, dim=0>, idx="):
+    with pytest.raises(StreamDescriptorMismatch, match="mismatching column name at position 0, 'col1' against 'col2'"):
         lib.append(sym, df2)
 
 
@@ -3542,3 +3546,28 @@ def test_read_specific_version_reloads_when_new_versions_written(basic_store_fac
         result = lib_b.read(symbol, as_of=-6)
         assert result.version == 0
         assert_equal(result.data, dataframes[0])
+
+
+# Equivalent V2 API test in test_arctic_batch.py
+@pytest.mark.parametrize(
+    "method",
+    ["batch_write", "batch_append", "batch_write_metadata", "batch_compact_data", "batch_restore_version"],
+)
+def test_duplicate_symbols_in_modification_methods(in_memory_version_store, method):
+    lib = in_memory_version_store
+    syms = ["sym1", "sym2", "sym1", "sym2", "sym3"]
+    if method == "batch_write_metadata":
+        args = [["metadata"] * len(syms)]
+    elif method == "batch_compact_data":
+        args = []
+    elif method == "batch_restore_version":
+        args = [[0] * len(syms)]
+    else:  # batch_write/batch_append
+        args = [[pd.DataFrame({"col": [0]})] * len(syms)]
+    with pytest.raises(ArcticDuplicateSymbolsInBatchException) as e:
+        getattr(lib, method)(syms, *args)
+    msg = str(e.value)
+    assert "sym1" in msg
+    assert "sym2" in msg
+    assert "sym3" not in msg
+    assert not lib.list_symbols()

@@ -7,6 +7,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/library_index.hpp>
@@ -15,6 +16,7 @@
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/config_common.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 
 #include <folly/executors/ThreadPoolExecutor.h>
 #include <folly/system/ThreadName.h>
@@ -39,8 +41,6 @@
 using namespace arcticdb;
 namespace aa = arcticdb::async;
 namespace as = arcticdb::storage;
-namespace asl = arcticdb::storage::lmdb;
-namespace ast = arcticdb::stream;
 
 TEST(Async, SinkBasic) {
     as::EnvironmentName environment_name{"research"};
@@ -90,7 +90,6 @@ TEST(Async, DeDupTest) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("lmdb_local");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto env_config = arcticdb::get_test_environment_config(library_path, storage_name, environment_name);
     auto config_resolver = as::create_in_memory_resolver(env_config);
@@ -127,7 +126,7 @@ TEST(Async, DeDupTest) {
         slice_key_futures.emplace_back(store.async_write(std::move(fut), de_dup_map));
     }
     auto slice_keys = folly::collect(slice_key_futures).get();
-    std::vector<AtomKey> keys;
+    auto keys = util::reserve_vector<AtomKey>(slice_keys.size());
     for (const auto& slice_key : slice_keys)
         keys.emplace_back(slice_key.key());
 
@@ -247,18 +246,18 @@ TEST(Async, QueryStatsDemo) {
 
 using IndexSegmentReader = int;
 
-int get_index_segment_reader_impl(arcticdb::StreamId id) {
-    std::cout << "Getting " << fmt::format("{}", id) << std::endl;
+static int get_index_segment_reader_impl(arcticdb::StreamId id) {
+    std::cout << "Getting " << fmt::format("{}", id) << '\n';
     return 5;
 }
 
-folly::Future<int> get_index_segment_reader(folly::Future<arcticdb::StreamId>&& fut) {
+static folly::Future<int> get_index_segment_reader(folly::Future<arcticdb::StreamId>&& fut) {
     return std::move(fut).via(&arcticdb::async::io_executor()).thenValue(get_index_segment_reader_impl);
 }
 
-std::string do_read_impl(IndexSegmentReader&& idx) { return fmt::format("{}", idx); }
+static std::string do_read_impl(IndexSegmentReader&& idx) { return fmt::format("{}", idx); }
 
-folly::Future<std::string> do_read(folly::Future<IndexSegmentReader>&& fut) {
+static folly::Future<std::string> do_read(folly::Future<IndexSegmentReader>&& fut) {
     return std::move(fut).via(&arcticdb::async::cpu_executor()).thenValue(do_read_impl);
 }
 
@@ -272,10 +271,10 @@ TEST(Async, SemiFuturePassing) {
     auto f3 = do_read(std::move(f2));
     p.setValue("symbol");
     auto thing = std::move(f3).get();
-    std::cout << thing << std::endl;
+    std::cout << thing << '\n';
 }
 
-folly::Future<int> num_slices(folly::Future<int>&& f) {
+static folly::Future<int> num_slices(folly::Future<int>&& f) {
     return std::move(f).thenValue([](auto x) { return x; });
 }
 
@@ -287,11 +286,11 @@ struct Thing : arcticdb::async::BaseTask {
     int operator()() const { return x_ + 2; }
 };
 
-auto multiplex(folly::Future<int>&& n) {
+static auto multiplex(folly::Future<int>&& n) {
     using namespace arcticdb;
 
     return std::move(n).thenValue([](auto i) {
-        std::vector<folly::Future<int>> futures;
+        auto futures = util::reserve_vector<folly::Future<int>>(i);
         for (auto x = 0; x < i; ++x) {
             futures.push_back(async::submit_cpu_task(Thing{x}));
         }
@@ -308,6 +307,35 @@ TEST(Async, DynamicSizing) {
     auto f2 = multiplex(std::move(f1));
     p.setValue(5);
     (void)std::move(f2).get();
+}
+
+TEST(Async, DefaultThreadCounts) {
+    {
+        ScopedConfig cpu_config({{"VersionStore.NumCPUThreads", std::nullopt}});
+        ScopedConfig io_config({{"VersionStore.NumIOThreads", std::nullopt}});
+        ASSERT_EQ(
+                arcticdb::async::get_default_io_count(),
+                static_cast<int>(arcticdb::async::get_default_cpu_count() * 1.5)
+        );
+    }
+    {
+        ScopedConfig cpu_config("VersionStore.NumCPUThreads", 7);
+        ASSERT_EQ(arcticdb::async::get_default_cpu_count(), 7);
+    }
+    {
+        ScopedConfig io_config("VersionStore.NumIOThreads", 11);
+        ASSERT_EQ(arcticdb::async::get_default_io_count(), 11);
+        ASSERT_EQ(arcticdb::async::get_default_io_count(5), 11);
+    }
+    {
+        ScopedConfig io_config({{"VersionStore.NumIOThreads", std::nullopt}});
+        ASSERT_EQ(arcticdb::async::get_default_io_count(5), 7);
+    }
+}
+
+TEST(Async, IsInitialized) {
+    ASSERT_TRUE(arcticdb::async::TaskScheduler::instance() != nullptr);
+    ASSERT_TRUE(arcticdb::async::TaskScheduler::is_initialized());
 }
 
 TEST(Async, NumCoresCgroupV1) {
@@ -396,7 +424,7 @@ TEST(Async, NumCoresCgroupV2) {
 #endif
 }
 
-std::shared_ptr<arcticdb::Store> create_store(
+static std::shared_ptr<arcticdb::Store> create_store(
         const storage::LibraryPath& library_path, as::LibraryIndex& library_index, const storage::UserAuth& user_auth,
         std::shared_ptr<proto::encoding::VariantCodec>& codec_opt
 ) {
@@ -412,7 +440,6 @@ TEST(Async, CopyCompressedInterStore) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto config = proto::nfs_backed_storage::Config();
     config.set_use_mock_storage_for_testing(true);
@@ -467,7 +494,6 @@ TEST(Async, CopyCompressedInterStoreNoSuchKeyOnWrite) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto config = proto::nfs_backed_storage::Config();
     config.set_use_mock_storage_for_testing(true);
@@ -540,7 +566,6 @@ TEST(Async, CopyCompressedInterStoreKeyExistsCheckFailure) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     auto config = proto::nfs_backed_storage::Config();
     config.set_use_mock_storage_for_testing(true);
@@ -704,6 +729,10 @@ class RecordingStorage final : public as::Storage {
         iter_keys_ = std::move(keys);
     }
 
+    void set_on_batch_remove(std::function<void(std::span<entity::VariantKey>)> on_batch_remove) {
+        on_batch_remove_ = std::move(on_batch_remove);
+    }
+
   private:
     void do_write(as::KeySegmentPair&) final { util::raise_rte("unused"); }
     void do_write_if_none(as::KeySegmentPair&) final { util::raise_rte("unused"); }
@@ -717,6 +746,9 @@ class RecordingStorage final : public as::Storage {
     }
 
     void do_remove(std::span<entity::VariantKey> keys, as::RemoveOpts) final {
+        if (on_batch_remove_) {
+            on_batch_remove_(keys);
+        }
         std::lock_guard guard(mutex_);
         recorded_.push_back(keys.size());
     }
@@ -745,15 +777,16 @@ class RecordingStorage final : public as::Storage {
     std::mutex mutex_;
     std::vector<size_t> recorded_;
     std::vector<entity::VariantKey> iter_keys_;
+    std::function<void(std::span<entity::VariantKey>)> on_batch_remove_;
 };
 
-inline std::shared_ptr<aa::AsyncStore<>> build_async_store(std::shared_ptr<RecordingStorage> storage) {
+inline static std::shared_ptr<aa::AsyncStore<>> build_async_store(std::shared_ptr<RecordingStorage> storage) {
     auto storages = std::make_shared<as::Storages>(as::Storages::StorageVector{storage}, as::OpenMode::DELETE);
     auto library = std::make_shared<as::Library>(as::LibraryPath{"a", "b"}, std::move(storages));
     return std::make_shared<aa::AsyncStore<>>(std::move(library), proto::encoding::VariantCodec{}, EncodingVersion::V1);
 }
 
-inline std::vector<entity::VariantKey> make_keys(size_t n) {
+inline static std::vector<entity::VariantKey> make_keys(size_t n) {
     std::vector<entity::VariantKey> keys;
     keys.reserve(n);
     for (size_t i = 0; i < n; ++i) {
@@ -772,7 +805,7 @@ TEST(AsyncStoreRemoveKeys, AsyncSplitsIntoChunksRespectingBatchSize) {
     store->remove_keys(make_keys(10), as::RemoveOpts{}).get();
 
     auto sizes = storage->recorded_call_sizes();
-    std::sort(sizes.begin(), sizes.end());
+    std::ranges::sort(sizes);
     ASSERT_EQ(sizes, std::vector<size_t>({1, 3, 3, 3}));
 }
 
@@ -796,6 +829,39 @@ TEST(AsyncStoreRemoveKeys, NulloptBatchSizeSendsSingleCall) {
 
     auto sizes = storage->recorded_call_sizes();
     ASSERT_EQ(sizes, std::vector<size_t>({100}));
+}
+
+// Guards against remove_keys completing on the first failed chunk while later chunks are still being
+// submitted through the store. Callers drop the store once the future fails, so those chunks used a freed
+// AsyncStore and segfaulted.
+TEST(AsyncStoreRemoveKeys, FailedChunkWaitsForAllChunksBeforeCompleting) {
+    using namespace remove_batch_test;
+    // Batch size 1 gives one chunk per key
+    auto storage = std::make_shared<RecordingStorage>(as::LibraryPath{"a", "b"}, as::OpenMode::DELETE, 1);
+    const StreamId failing_id{"k_0"};
+    // The first chunk fails straight away; the rest are slow, so most are still queued when it does
+    storage->set_on_batch_remove([&failing_id](std::span<entity::VariantKey> keys) {
+        if (variant_key_id(keys[0]) == failing_id) {
+            util::raise_rte("Simulated S3 InternalError");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    });
+    auto store = build_async_store(storage);
+
+    // Several times the window size, so chunks remain to be submitted after the failure
+    const size_t num_keys = 4 * async::TaskScheduler::instance()->io_thread_count() + 1;
+    ASSERT_THROW(store->remove_keys(make_keys(num_keys), as::RemoveOpts{}).get(), std::runtime_error);
+    // Every other chunk must have run before the error is surfaced
+    EXPECT_EQ(storage->recorded_call_sizes().size(), num_keys - 1);
+
+    // Drop the store as callers do on error. Any chunk still being submitted would now touch freed memory
+    // (reported by ASan), so wait for stragglers and check that none were lost.
+    store.reset();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (storage->recorded_call_sizes().size() < num_keys - 1 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(storage->recorded_call_sizes().size(), num_keys - 1);
 }
 
 TEST(AsyncStoreRemoveKeys, EmptyKeysIsNoOp) {
@@ -889,7 +955,7 @@ TEST(Async, TaskStatsLoggingObserverLogsBothPools) {
 
     logger.set_level(saved_level);
     auto& sinks = logger.sinks();
-    sinks.erase(std::remove(sinks.begin(), sinks.end(), sink), sinks.end());
+    sinks.erase(std::ranges::remove(sinks, sink).begin(), sinks.end());
 
     const auto cpu_line = find_line("task_stats pool=CPU");
     const auto io_line = find_line("task_stats pool=IO");

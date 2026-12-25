@@ -28,8 +28,7 @@ TEST(StringPool, MultipleReadWrite) {
 
     for (auto& s : strings) {
         OffsetString str = pool.get(std::string_view(s));
-        map_t::const_iterator it;
-        if ((it = positions.find(s)) != positions.end())
+        if (auto it = positions.find(s); it != positions.end())
             ASSERT_EQ(str.offset(), it->second);
         else
             positions.try_emplace(s, str.offset());
@@ -61,9 +60,9 @@ TEST(StringPool, StressTest) {
         OffsetString str = pool.get(std::string_view(s));
         temp += str.offset();
     }
-    std::cout << temp << std::endl;
+    std::cout << temp << '\n';
     timer.stop_timer(timer_name);
-    GTEST_COUT << " " << timer.display_all() << std::endl;
+    GTEST_COUT << " " << timer.display_all() << '\n';
 }
 //
 // TEST(StringPool, BitMagicTest) {

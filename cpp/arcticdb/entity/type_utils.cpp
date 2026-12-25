@@ -39,7 +39,7 @@ bool trivially_compatible_types(const entity::TypeDescriptor& left, const entity
     return false;
 }
 
-constexpr bool is_mixed_float_and_integer(entity::DataType left, entity::DataType right) {
+constexpr static bool is_mixed_float_and_integer(entity::DataType left, entity::DataType right) {
     return (is_integer_type(left) && is_floating_point_type(right)) ||
            (is_floating_point_type(left) && is_integer_type(right));
 }
@@ -151,37 +151,29 @@ bool is_valid_type_promotion_to_target(
             return false;
         }
     } else if (is_signed_type(source_type)) {
-        if (is_unsigned_type(target_type)) {
-            // INT->UINT never promotable
-            return false;
-        } else if (is_signed_type(target_type)) {
+        if (is_signed_type(target_type)) {
             // INT->INT
             return target_size >= source_size;
         } else if (is_floating_point_type(target_type)) {
             // INT->FLOAT
             return is_valid_int_to_float_conversion(source, target, int_to_to_float_conversion);
         } else {
-            // Non-numeric target type
+            // INT->UINT never promotable, or non-numeric target type
             return false;
         }
     } else if (is_floating_point_type(source_type)) {
-        if (is_integer_type(target_type)) {
-            // FLOAT->U/INT never promotable
-            return false;
-        } else if (is_floating_point_type(target_type)) {
+        if (is_floating_point_type(target_type)) {
             // FLOAT->FLOAT
             return target_size >= source_size;
         } else {
-            // Non-numeric target type
+            // FLOAT->U/INT never promotable, or non-numeric target type
             return false;
         }
     } else if (is_sequence_type(source_type) && is_sequence_type(target_type)) {
         // Only allow promotion with UTF strings, and only to dynamic (never to fixed width)
         return is_utf_type(source_type) && is_utf_type(target_type) && is_dynamic_string_type(target_type);
-    } else if (is_bool_object_type(source_type)) {
-        return false;
     } else {
-        // Non-numeric source type
+        // Bool object or non-numeric source type
         return false;
     }
 }
@@ -261,6 +253,15 @@ std::optional<entity::TypeDescriptor> promotable_type(
         res = make_scalar_type(entity::DataType::FLOAT64);
     }
     return res;
+}
+
+std::string get_user_friendly_type_string(const entity::TypeDescriptor& type) {
+    return is_sequence_type(type.data_type()) ? fmt::format("TD<type=STRING, dim={}>", type.dimension_)
+                                              : fmt::format("{}", type);
+}
+
+std::string get_user_friendly_type_string(entity::DataType type) {
+    return get_user_friendly_type_string(entity::TypeDescriptor{type, entity::Dimension::Dim0});
 }
 
 } // namespace arcticdb

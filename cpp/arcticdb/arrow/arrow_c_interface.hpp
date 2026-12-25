@@ -7,11 +7,13 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 #include <sparrow/c_interface.hpp>
-#include <sparrow/record_batch.hpp>
+#include <arcticdb/arrow/sparrow_fwd.hpp>
 #include <arcticdb/util/constructors.hpp>
+#include <arcticdb/pipeline/output_config.hpp>
 
 namespace arcticdb {
 
@@ -52,13 +54,15 @@ struct RecordBatchData {
 };
 
 struct ArrowOutputFrame {
-    ArrowOutputFrame() = default;
+    ArrowOutputFrame();
+    ~ArrowOutputFrame();
 
-    ARCTICDB_MOVE_ONLY_DEFAULT(ArrowOutputFrame);
+    ARCTICDB_MOVE_ONLY_OUT_OF_LINE(ArrowOutputFrame);
 
-    ArrowOutputFrame(std::vector<sparrow::record_batch>&& data);
+    ArrowOutputFrame(std::vector<sparrow::record_batch>&& data, ArrowOutputFormat output_format);
 
     std::vector<sparrow::record_batch> data_;
+    ArrowOutputFormat output_format_ = ArrowOutputFormat::PYARROW;
 
     std::vector<RecordBatchData> extract_record_batches();
 

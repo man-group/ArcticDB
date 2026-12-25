@@ -8,11 +8,14 @@ on:
       cibw_image_tag:    {required: false, type: string, description: Linux only. As built by cibw_docker_image.yml workflow}
       cibw_version:      {required: false, type: string, description: build-python-wheels only. Must match the cibw_image_tag}
       python_deps_ids:   {default: '[""]', type: string, description: build-python-wheels test matrix parameter. JSON string.}
+      infer_string_ids:  {default: '[""]', type: string, description: 'test matrix parameter. JSON string, e.g. ["", -inferstr]'}
       python3:           {default: -1, type: number, description: Python 3 minor version}
       persistent_storage:      {default: "no", type: string, description: Specifies whether the python tests should tests against real storages e.g. AWS S3  }
       pytest_xdist_mode: {default: "", type: string, description: additional argument to pass for pytest-xdist}
       pytest_args:       {default: "", type: string, description: a way to rewrite the pytest args to change what tests are being run}
       version_cache_full_test: {default: false, type: boolean, description: if true - tests will run with both version cache 0 and 2000000000 otherwise only 2000000000}
+      version_cache_test: {default: true, type: boolean, description: "if false - the cp311 NoCache variant is not run; the version cache reload interval is OS independent so only one OS needs it"}
+      serial_admission_test: {default: false, type: boolean, description: if true - cp311 tests additionally run with VersionStore.NumProcessingUnitsLive=1}
       run_full_matrix_of_persistent_tests: {default: false, type: boolean, description: if true - persistent tests will run for all python versions else only for 12 }
       DEBUG_LOGGING_ENABLED: {default: "0", type: string, required: false, description: 'Enable debug logging "1" (disabled "0")'}
       cmake_extra_args:  {default: "", type: string, required: false, description: 'Additional CMake arguments to pass during configuration'}
@@ -42,13 +45,7 @@ jobs:
     runs-on: ${{ matrix.distro}}
     container: ${{ (matrix.os == 'linux' && inputs.job_type != 'build-python-wheels') && matrix.container || null}}
     env:
-      # 0 - uses S3 Cache, 1 - uses GHA cache
-      # this way the external PRs can use the GHA cache
-      SCCACHE_GHA_VERSION: ${{secrets.AWS_S3_ACCESS_KEY == null}}
-      SCCACHE_BUCKET: arcticdb-ci-sccache-bucket
-      SCCACHE_ENDPOINT: http://s3.eu-west-1.amazonaws.com
-      SCCACHE_REGION: eu-west-1
-      SCCACHE_S3_USE_SSL: false
+      PINNED_CMAKE_VERSION: 3.31.6 # see "Setup cmake"; docker/Dockerfile* pin the same version
       AWS_ACCESS_KEY_ID: ${{secrets.AWS_S3_ACCESS_KEY}}
       AWS_SECRET_ACCESS_KEY: ${{secrets.AWS_S3_SECRET_KEY}}
       VCPKG_NUGET_USER: ${{secrets.VCPKG_NUGET_USER || github.repository_owner}}
@@ -63,7 +60,7 @@ jobs:
       ARCTICDB_VCPKG_PACKAGES_DIR: ${{matrix.vcpkg_packages_dir}}
       MACOSX_DEPLOYMENT_TARGET: "15.0"
       CMAKE_OSX_DEPLOYMENT_TARGET: "15.0"
-      CIBW_ENVIRONMENT_PASS_LINUX: SCCACHE_GHA_VERSION ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN VCPKG_INSTALLATION_ROOT
+      CIBW_ENVIRONMENT_PASS_LINUX: SCCACHE_GHA_ENABLED SCCACHE_GHA_VERSION ACTIONS_CACHE_SERVICE_V2 ACTIONS_CACHE_URL ACTIONS_RESULTS_URL ACTIONS_RUNTIME_TOKEN VCPKG_INSTALLATION_ROOT
         VCPKG_BINARY_SOURCES VCPKG_NUGET_USER VCPKG_NUGET_TOKEN VCPKG_MAN_NUGET_USER VCPKG_MAN_NUGET_TOKEN
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
         ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_PACKAGES_DIR
@@ -81,7 +78,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v3.3.0
         with:
-          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && 0 || 1 }}
+          fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
           ref: ${{ inputs.ref }}
 
       - name: Init submodules
@@ -92,12 +89,15 @@ jobs:
           git submodule update --init --recursive
           cd ../..
 
+      - name: Select sccache backend
+        run: bash build_tooling/sccache_config.sh
+        env:
+          GHA_CACHE_VERSION: ${{ vars.SCCACHE_GHA_VERSION }}
+
       - name: Configure sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: ./.github/actions/setup_sccache
         with:
-          version: "v0.10.0"
-          token: ${{ secrets.GITHUB_TOKEN }}
-          disable_annotations: 'true'  # supress noisy report that pollutes the summary page
+          version: "0.10.0"
 
       - name: Setup macOS build environment
         if: matrix.os == 'macos'
@@ -123,19 +123,18 @@ jobs:
           disk-root: "D:"  # This is also the checkout directory. Total size 12GB.
         continue-on-error: true
 
-      - name: Install AWS CLI
-        # For VCPKG source asset upload to cache in S3
-        if: matrix.os == 'linux' && inputs.job_type == 'cpp-tests'
-        run: yum install -y awscli
-
       - name: Extra envs
         # This has to come after msvc-dev-cmd to overwrite the bad VCPKG_ROOT it sets
         run: |
           HOME=~ . build_tooling/vcpkg_caching.sh # Linux build-python-wheels needs another call in CIBW
-          echo -e "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES
-          VCPKG_ROOT=$PLATFORM_VCPKG_ROOT
-          ${X_VCPKG_ASSET_SOURCES:+X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES}
-          ${{matrix.envs || ''}}" | tee -a $GITHUB_ENV
+          # printf, not echo -e: the Windows workspace is D:\a\ArcticDB\ArcticDB, whose \a the escape processing
+          # turned into a BEL and whose trailing newline it dropped, so VCPKG_ROOT was corrupt and the CpuCount line
+          # was glued onto the end of it. CMAKE_BUILD_PARALLEL_LEVEL therefore never got set on Windows and every
+          # "cmake --build -j $CMAKE_BUILD_PARALLEL_LEVEL" ran as a bare -j, unbounded on a 4-core runner.
+          printf '%s\n' "VCPKG_BINARY_SOURCES=$VCPKG_BINARY_SOURCES" \
+            "VCPKG_ROOT=$PLATFORM_VCPKG_ROOT" \
+            ${X_VCPKG_ASSET_SOURCES:+"X_VCPKG_ASSET_SOURCES=$X_VCPKG_ASSET_SOURCES"} \
+            "${{matrix.envs || ''}}" | tee -a $GITHUB_ENV
           cmake -P cpp/CMake/CpuCount.cmake | sed 's/^-- //' | tee -a $GITHUB_ENV
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
@@ -150,7 +149,7 @@ jobs:
 
       - name: Remove GitHub default packages (Base Runner)
         if: inputs.job_type == 'build-python-wheels' && matrix.os == 'linux'
-        uses: jlumbroso/free-disk-space@v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           large-packages: false # Time-consuming but doesn't save that much space (4GB)
@@ -164,24 +163,33 @@ jobs:
         if: inputs.job_type != 'build-python-wheels'
         run: . build_tooling/prep_cpp_build.sh # Also applies to Windows
 
-        # When a GitHub Windows image gets update the MSVC compiler also can get updated. New compilers can have compilation errors in Arctic or in the VCPKG dependencies.
-        # We needd to pin a particular MSVC so that runner updates don't affect us.
-        # When the MSVC version is update custom-triplets/x64-windows-static-msvc.cmake must also be updated with the correct toolsed version.
-      - name: Install Required MSVC
-        if: matrix.os == 'windows'
-        run: |
-          choco install -y -f visualstudio2022buildtools --version=117.11.4 --params "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --installChannelUri https://aka.ms/vs/17/release/390666095_1317821361/channel"
-          choco install -y ninja
+      # Unpinned: builds use the runner image's MSVC, as this install fails intermittently (#3185). If an image update
+      # breaks the build, re-pin by uncommenting this step, toolset/vs-path below and VCPKG_PLATFORM_TOOLSET_VERSION
+      # in cpp/custom-triplets/x64-windows-static-msvc.cmake, all at the same version.
+      # - name: Install Required MSVC
+      #   if: matrix.os == 'windows'
+      #   run: |
+      #     choco install -y -f visualstudio2022buildtools --version=117.11.4 --params "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --installChannelUri https://aka.ms/vs/17/release/390666095_1317821361/channel"
 
       - name: Enable Windows compiler commands
         if: matrix.os == 'windows'
         uses: TheMrMilchmann/setup-msvc-dev@v3
         with:
           arch: x64
-          toolset: 14.41
-          vs-path: 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools'
+          # toolset: 14.41
+          # vs-path: 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools'
+
+      # The dev images ship the pinned cmake. setup-cmake always queries the GitHub API for the
+      # release list, even on a tool cache hit, and that query intermittently fails (#3413).
+      - name: Check for pinned cmake
+        id: cmake_check
+        run: |
+          if [[ "$(cmake --version 2>/dev/null | head -n1)" == "cmake version $PINNED_CMAKE_VERSION" ]]; then
+            echo "found=true" | tee -a "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup cmake
+        if: steps.cmake_check.outputs.found != 'true'
         uses: jwlawson/actions-setup-cmake@v2
         with:
           # Pin to a known-good release. CMake 4.4.0 made -Werror=<category> validation
@@ -189,7 +197,7 @@ jobs:
           # option and fails CI. Bump deliberately once the port is fixed upstream.
           # NOTE: on macOS this pin only covers the top-level configure; vcpkg picks its
           # own (higher-versioned) cmake for port builds - see the macOS repoint step below.
-          cmake-version: '3.31.6'
+          cmake-version: ${{ env.PINNED_CMAKE_VERSION }}
 
       - name: Use cmake
         run: cmake --version
@@ -233,6 +241,16 @@ jobs:
           ldconfig
           find /usr -name "libclang_rt.asan*.so*" 2>/dev/null || echo "ASan library not found in standard locations"
 
+      # run-cmake sets up the MSVC toolset by running "vcpkg env ... set" and importing the result, which leaks a
+      # truncated X_VCPKG_RECURSIVE_DATA into the environment and makes the vcpkg install inside the configure fail
+      # with "Unexpected EOF; expected property or close brace". Defining CC/CXX is the action's own documented way
+      # to skip that block, and cl.exe is exactly what it sets them to itself; msvc-dev-cmd has already put the
+      # toolset on PATH. This only surfaced once VCPKG_ROOT stopped being corrupted, which had been disabling the
+      # block by accident.
+      - name: Use the MSVC toolset msvc-dev-cmd already set up
+        if: matrix.os == 'windows' && inputs.job_type != 'build-python-wheels'
+        run: printf '%s\n' CC=cl.exe CXX=cl.exe | tee -a $GITHUB_ENV
+
       - name: CMake compile
         if: inputs.job_type != 'build-python-wheels'
         # We are pinning the version to 10.6 because >= 10.7, use node20 which is not supported in the container
@@ -264,8 +282,16 @@ jobs:
       # Windows ships no IANA tz database, so the date library used by the C++ tests
       # (via date::locate_zone) can't resolve named timezones without it. pyarrow's helper
       # downloads it to %USERPROFILE%\Downloads\tzdata, where the date library looks.
-      - name: Download Windows timezone data for the C++ tests
+      - name: Windows tzdata cache
         if: inputs.job_type == 'cpp-tests' && matrix.os == 'windows'
+        id: tzdata-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Downloads/tzdata
+          key: windows-tzdata-v1 # bump manually to pick up a new IANA tzdata release
+
+      - name: Download Windows timezone data for the C++ tests
+        if: inputs.job_type == 'cpp-tests' && matrix.os == 'windows' && steps.tzdata-cache.outputs.cache-hit != 'true'
         run: |
           python -m pip install --retries 3 --timeout 180 pyarrow
           python -c "from pyarrow.util import download_tzdata_on_windows; download_tzdata_on_windows()"
@@ -330,9 +356,13 @@ jobs:
 
       - name: Run C++ Benchmarks
         if: inputs.job_type == 'cpp-tests' && env.ARCTICDB_USE_SANITIZER == ''
-        # We set a benchmark_min_time=20x because running until a time limit is reached can take a lot of time on
-        # benchmarks which pause the timer.
-        run: cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks --benchmark_time_unit=ms --benchmark_min_time=20x
+        # Nothing consumes the timings, this only checks the benchmarks still run, so pull requests use two
+        # iterations rather than 20. Two and not one: a benchmark that reuses data by accident passes the first
+        # pass and fails or crashes on the second, which is exactly what this step is here to catch. 20 iterations
+        # took ~5.5 min of the C++ test job; the full count still runs on master and on the nightly schedule.
+        # (Running until a time limit is reached is much slower for benchmarks that pause the timer, hence a fixed
+        # iteration count rather than a duration.)
+        run: cpp/out/${ARCTIC_CMAKE_PRESET}-build/arcticdb/benchmarks --benchmark_time_unit=ms --benchmark_min_time=${{ github.event_name == 'pull_request' && '2x' || '20x' }}
 
       - name: Clean up benchmark binaries only
         if: inputs.job_type == 'cpp-tests'
@@ -460,8 +490,8 @@ jobs:
       - name: Build wheel
         if: inputs.job_type == 'build-python-wheels'
         run: |
-          python -m pip install pipx --retries 3 --timeout 180
-          python -m pipx run cibuildwheel==${{inputs.cibw_version}}
+          python -m pip install cibuildwheel==${{inputs.cibw_version}} --retries 3 --timeout 180
+          python -m cibuildwheel
         env:
           CIBW_MANYLINUX_X86_64_IMAGE: ${{inputs.cibw_image_tag}}
           CIBW_MACOSX_DEPLOYMENT_TARGET: "15.0"
@@ -493,15 +523,22 @@ jobs:
       - name: Discover test directory names
         if: inputs.job_type == 'build-python-wheels'
         # We only run the compat tests on for newer python versions.
-        # There are so few nonreg tests, run them in the hypothesis runner.
+        # There are so few nonreg and enduser tests, run them in the hypothesis runner: a job of its own costs
+        # ~2.5 min of runner setup for ~6s of tests, and one less job per matrix entry means less runner contention.
         run: |
+          # The stress suite has caught nothing in 90 days: 1 failure in 2465 jobs across 176 master runs, and that
+          # one was "the runner has received a shutdown signal". It is the second most expensive type in the run, so
+          # pull requests run it on Linux only (the cheapest lane, and races are not OS-specific); master, the
+          # nightly and manual dispatches still run it on every OS.
+          drop_stress=''
+          if [ "${{github.event_name}}" = 'pull_request' ] && [ "${{matrix.os}}" != 'linux' ]; then drop_stress='s/"stress",// ; s/,"stress"//'; fi
           if [ ${{inputs.python3}} -gt 8 ]
           then
-            find python/tests/* -maxdepth 0 -type d -not \( -name "__pycache__" -o -name "util" -o -name "nonreg" -o -name "scripts" -o -name "sanitizers" \) -exec basename {} \; | tr '\n' ',' |
-              sed 's/^/test_dirs=["/ ; s/,$/"]/ ; s/,/","/g ; s/"hypothesis"/"{hypothesis,nonreg,scripts,sanitizers}"/' | tee -a $GITHUB_ENV
+            find python/tests/* -maxdepth 0 -type d -not \( -name "__pycache__" -o -name "util" -o -name "nonreg" -o -name "scripts" -o -name "sanitizers" -o -name "enduser" \) -exec basename {} \; | tr '\n' ',' |
+              sed 's/^/test_dirs=["/ ; s/,$/"]/ ; s/,/","/g ; s/"hypothesis"/"{hypothesis,nonreg,scripts,sanitizers,enduser}"/' | sed "$drop_stress" | tee -a $GITHUB_ENV
           else
-            find python/tests/* -maxdepth 0 -type d -not \( -name "__pycache__" -o -name "util" -o -name "nonreg" -o -name "scripts" -o -name "compat" -o -name "sanitizers" \) -exec basename {} \; | tr '\n' ',' |
-              sed 's/^/test_dirs=["/ ; s/,$/"]/ ; s/,/","/g ; s/"hypothesis"/"{hypothesis,nonreg,scripts,sanitizers}"/' | tee -a $GITHUB_ENV
+            find python/tests/* -maxdepth 0 -type d -not \( -name "__pycache__" -o -name "util" -o -name "nonreg" -o -name "scripts" -o -name "compat" -o -name "sanitizers" -o -name "enduser" \) -exec basename {} \; | tr '\n' ',' |
+              sed 's/^/test_dirs=["/ ; s/,$/"]/ ; s/,/","/g ; s/"hypothesis"/"{hypothesis,nonreg,scripts,sanitizers,enduser}"/' | sed "$drop_stress" | tee -a $GITHUB_ENV
           fi
 
       # ========================= Common =========================
@@ -543,11 +580,35 @@ jobs:
       matrix:
         type: ${{fromJSON(vars.TEST_DIRS_OVERRIDE || needs.compile.outputs.test_dirs)}}
         python_deps_id: ${{fromJson(inputs.python_deps_ids)}}
+        infer_string_id: ${{fromJson(inputs.infer_string_ids)}}
         # Always run with both for cp311
-        version_cache_timeout: ${{ fromJSON((inputs.version_cache_full_test || needs.compile.outputs.python_impl_name == 'cp311') && '["NoCache", "DefaultCache"]' || '["DefaultCache"]') }} 
+        version_cache_timeout: ${{ fromJSON((inputs.version_cache_full_test || (inputs.version_cache_test && needs.compile.outputs.python_impl_name == 'cp311')) && '["NoCache", "DefaultCache"]' || '["DefaultCache"]') }}
+        admission_limit: ${{ fromJSON((inputs.serial_admission_test && needs.compile.outputs.python_impl_name == 'cp311') && '["Serial", "Default"]' || '["Default"]') }}
+        # The admission limit is unrelated to the version cache and to the dependency pins, so Serial only runs
+        # against the default cache and the default dependencies
+        exclude:
+          - version_cache_timeout: NoCache
+            admission_limit: Serial
+          - python_deps_id: -compat311
+            admission_limit: Serial
+          # infer_string variant only runs with the default deps and default cache, and is likewise unrelated
+          # to the admission limit
+          - {python_deps_id: -compat311, infer_string_id: -inferstr}
+          - {version_cache_timeout: NoCache, infer_string_id: -inferstr}
+          # The dependency pins are unrelated to the version cache reload interval
+          - {python_deps_id: -compat311, version_cache_timeout: NoCache}
+          # The compat311 pins exist for the numpy 1 / pandas 2.1 normalization surface, which unit, integration
+          # and compat cover. The stress suite exercises C++ scale and storage throughput, where the pins make no
+          # difference (~18% slower, same 152 tests), and it is the longest job in the run.
+          - {python_deps_id: -compat311, type: stress}
+          - {infer_string_id: -inferstr, admission_limit: Serial}
+          # NumProcessingUnitsLive=1 collapses read concurrency, which costs the stress suite 15 min for no signal:
+          # the five heavy tests take 2-10x longer while the rest of the suite is unaffected, and Serial is still
+          # covered by unit, integration, compat and the hypothesis bundle plus the dedicated residency tests.
+          - {type: stress, admission_limit: Serial}
         include:
           ${{fromJSON(inputs.matrix)}}
-    name: ${{matrix.type}}${{matrix.python_deps_id}}-${{matrix.version_cache_timeout}}
+    name: ${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}
     runs-on: ${{matrix.distro}}
     container: ${{matrix.os == 'linux' &&  matrix.container || null}}
     defaults:
@@ -555,10 +616,11 @@ jobs:
     services: ${{matrix.test_services}}
     env:
       SCCACHE_GHA_ENABLED: "true"
+      AZURITE_VERSION: "3.36.0"
       python_impl_name: ${{needs.compile.outputs.python_impl_name}}
-      distinguishing_name: ${{matrix.os}}-${{needs.compile.outputs.python_impl_name}}-${{matrix.type}}${{matrix.python_deps_id}}-${{matrix.version_cache_timeout}}
+      distinguishing_name: ${{matrix.os}}-${{needs.compile.outputs.python_impl_name}}-${{matrix.type}}${{matrix.python_deps_id}}${{matrix.infer_string_id}}-${{matrix.version_cache_timeout}}${{matrix.admission_limit == 'Serial' && '-Serial' || ''}}
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
-      real_tests_storage_type: ${{(inputs.run_full_matrix_of_persistent_tests || needs.compile.outputs.python_impl_name == 'cp311') && inputs.persistent_storage || 'no'}}
+      real_tests_storage_type: ${{matrix.admission_limit != 'Serial' && (inputs.run_full_matrix_of_persistent_tests || needs.compile.outputs.python_impl_name == 'cp311') && inputs.persistent_storage || 'no'}}
     steps:
       - name: Disk Space Before Clean Up
         if: matrix.os == 'linux'
@@ -566,7 +628,7 @@ jobs:
           df -h
       - name: Free Disk Space (Base Runner)
         if: matrix.os == 'linux' && matrix.container == null
-        uses: jlumbroso/free-disk-space@v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           large-packages: false # Time-consuming but doesn't save that much space (4GB)
@@ -621,20 +683,66 @@ jobs:
           disk-root: "D:"  # This is also the checkout directory. Total size 12GB.
         continue-on-error: true
 
+      # Skip installs when the tool is already baked into the container image (docker/Dockerfile*)
+      - name: Detect tools bundled in the container image
+        if: matrix.os == 'linux'
+        run: |
+          command -v azurite >/dev/null && echo "HAS_AZURITE=1" | tee -a $GITHUB_ENV || true
+      # Real-time scanning of the thousands of small LMDB/temp files the tests create makes
+      # Windows test jobs 5-10x slower per test than Linux.
+      - name: Exclude test paths from Windows Defender
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP", "$env:TEMP", "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tmp", "D:\tmp"
+          Add-MpPreference -ExclusionProcess "python.exe", "pytest.exe", "node.exe", "azurite.exe"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess
+        continue-on-error: true
+
       # GitHub runner image does not come with npm
       - name: Install npm (Linux and macOS)
-        if: matrix.os == 'linux' || matrix.os == 'macos'
+        if: (matrix.os == 'linux' && env.HAS_AZURITE != '1') || matrix.os == 'macos'
         uses: actions/setup-node@v3.3.0
         with:
           node-version: '24'
 
-      - name: Install Azurite
+      - name: Install Azurite (Linux)
+        if: matrix.os == 'linux' && env.HAS_AZURITE != '1'
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 10
           max_attempts: 3
-          command: npm install -g azurite 
-          
+          command: npm install -g azurite@${{env.AZURITE_VERSION}}
+
+      # No job containers on hosted Windows/macOS runners, so cache the azurite install instead
+      - name: Azurite cache (Windows and macOS)
+        if: matrix.os == 'windows' || matrix.os == 'macos'
+        id: azurite-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/azurite
+          key: azurite-${{env.AZURITE_VERSION}}-${{runner.os}}
+
+      - name: Install Azurite (Windows and macOS)
+        if: (matrix.os == 'windows' || matrix.os == 'macos') && steps.azurite-cache.outputs.cache-hit != 'true'
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          shell: bash
+          command: npm install -g --prefix "$HOME/azurite" azurite@${{env.AZURITE_VERSION}}
+
+      - name: Add Azurite to PATH (Windows and macOS)
+        if: matrix.os == 'windows' || matrix.os == 'macos'
+        run: |
+          # npm puts the .cmd shims in the prefix root on Windows and in bin/ elsewhere
+          if [[ -n "$MSYSTEM" ]]; then
+            echo "$USERPROFILE\azurite" >> $GITHUB_PATH
+          else
+            echo "$HOME/azurite/bin" >> $GITHUB_PATH
+          fi
+
       - name: Install MongoDB
         if: matrix.os == 'linux'
         uses: ./.github/actions/install_mongodb
@@ -659,8 +767,16 @@ jobs:
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{vars.CMAKE_BUILD_PARALLEL_LEVEL}}
 
-      - name: Download Windows timezone data for PyArrow
+      - name: Windows tzdata cache
         if: matrix.os == 'windows'
+        id: tzdata-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Downloads/tzdata
+          key: windows-tzdata-v1 # bump manually to pick up a new IANA tzdata release
+
+      - name: Download Windows timezone data for PyArrow
+        if: matrix.os == 'windows' && steps.tzdata-cache.outputs.cache-hit != 'true'
         run: python -c "from pyarrow.util import download_tzdata_on_windows; download_tzdata_on_windows()"
 
       - name: Set persistent storage variables
@@ -712,13 +828,28 @@ jobs:
           # Use the Mongo created in the service container above to test against
           CI_MONGO_HOST: mongodb
           HYPOTHESIS_PROFILE: ci_${{matrix.os}}
-          PYTEST_XDIST_MODE: ${{matrix.type == 'stress' && '-n 0' || inputs.pytest_xdist_mode}}
+          # Stress runs serially on macOS and Windows here because a few of its tests peak at several GB and two of
+          # those at once OOM-killed the runner (#3097). On Linux (16GB, 4 vCPU) 4 workers fit as long as the heavy
+          # tests do not overlap, which the stress_heavy lock in python/tests/util/stress_heavy_lock.py guarantees;
+          # loadgroup also keeps them on one worker where xdist honours xdist_group, so they rarely wait on the lock.
+          PYTEST_XDIST_MODE: ${{matrix.type != 'stress' && inputs.pytest_xdist_mode || (matrix.os == 'linux' && '-n 4 --dist loadgroup' || '-n 0')}}
           ARCTICDB_PYTEST_ARGS: ${{inputs.pytest_args}}
           STORAGE_TYPE: ${{ env.real_tests_storage_type }}
           # Testing with 0(no version cache) and -1(will use default timeout)
-          VERSION_MAP_RELOAD_INTERVAL: ${{matrix.version_cache_timeout == 'NoCache' && 0 || -1}}
+          VERSION_MAP_RELOAD_INTERVAL: ${{matrix.version_cache_timeout == 'NoCache' && '0' || -1}}
+          # 1 admits one processing unit at a time, -1 leaves the residency limit at its default
+          NUM_PROCESSING_UNITS_LIVE: ${{matrix.admission_limit == 'Serial' && 1 || -1}}
           ARCTICDB_WARN_ON_WRITING_EMPTY_DATAFRAME: 0
           ARCTICDB_LMDBSTORAGE_WARNIFOPENED_STR: all
+          ARCTICDB_PYTEST_INFER_STRING: ${{ matrix.infer_string_id == '-inferstr' && '1' || '0' }}
+          # Extra flags for mdb_env_open (see LMDBStorage.ExtraFlags in docs/mkdocs/docs/runtime_config.md).
+          # MDB_NOSYNC | MDB_NOMETASYNC (0x50000): skip the fsync per LMDB commit; the Windows unit jobs are ~3x
+          # faster and durability is irrelevant on CI. Not MDB_WRITEMAP, which makes Windows allocate the whole
+          # map_size per library on disk.
+          ARCTICDB_LMDBStorage_ExtraFlags_int: ${{ matrix.os == 'windows' && '327680' || '0' }}
+          # Attach env/meta-page diagnostics to LMDB corruption-type errors. Off by default in the library (it reads
+          # data.mdb's meta pages by byte offset); on here, where those errors are what we are chasing.
+          ARCTICDB_LMDBStorage_Diagnostics_int: '1'
 
       - name: Collect crash dumps (Windows)
         if: matrix.os == 'windows' && failure()

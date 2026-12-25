@@ -9,10 +9,16 @@ As of the Change Date specified in that file, in accordance with the Business So
 from typing import List as _List
 
 from arcticdb_ext.exceptions import *
-from arcticdb_ext.exceptions import ArcticException as ArcticNativeException, DuplicateKeyException, PermissionException
+from arcticdb_ext.exceptions import (
+    ArcticException as ArcticNativeException,
+    DuplicateKeyException,
+    PermissionException,
+    StreamDescriptorMismatch,
+    _ArcticLegacyCompatibilityException,
+)
 from arcticdb_ext.storage import NoDataFoundException
 from arcticdb_ext.storage import UnknownLibraryOption, UnsupportedLibraryOptionValue
-from arcticdb_ext.version_store import NoSuchVersionException, StreamDescriptorMismatch
+from arcticdb_ext.version_store import NoSuchVersionException
 from arcticdb_ext.version_store import KeyNotFoundInStageResultInfo as _KeyNotFoundInStageResultInfo
 
 
@@ -62,3 +68,15 @@ class MissingKeysInStageResultsError(ArcticException):
 
     def __eq__(self, other: "MissingKeysInStageResultsError"):
         return self.msg == other.msg and self.stage_results_with_missing_keys == other.stage_results_with_missing_keys
+
+
+class ArcticInvalidApiUsageException(ArcticException):
+    """Exception indicating an invalid call made to the Arctic API."""
+
+
+class ArcticDuplicateSymbolsInBatchException(ArcticInvalidApiUsageException):
+    """Exception indicating that duplicate symbols were passed to a batch method of this module."""
+
+
+class ArcticUnsupportedDataTypeException(ArcticInvalidApiUsageException):
+    """Exception indicating that a method does not support the type of data provided."""

@@ -6,43 +6,54 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import copy
 import logging
-from re import L
-from typing import List, Optional, Any, Union
+from typing import Any, List, Optional, Union
 
-from arcticdb.options import (
-    DEFAULT_ENCODING_VERSION,
-    LibraryOptions,
-    EnterpriseLibraryOptions,
-    RuntimeOptions,
-    OutputFormat,
-    ArrowOutputStringFormat,
+from arcticdb_ext.storage import LibraryManager
+
+from arcticdb.adapters import (
+    ArcticLibraryAdapter,
+    AzureLibraryAdapter,
+    GCPXMLLibraryAdapter,
+    InMemoryLibraryAdapter,
+    LMDBLibraryAdapter,
+    MongoLibraryAdapter,
+    S3LibraryAdapter,
+    FileLibraryAdapter,
 )
 from arcticdb.dependencies import pyarrow as pa
-from arcticdb_ext.storage import LibraryManager
-from arcticdb.exceptions import LibraryNotFound, MismatchingLibraryOptions, KeyNotFoundException
-from arcticdb.version_store.library import ArcticInvalidApiUsageException, Library
-from arcticdb.version_store._store import NativeVersionStore
-from arcticdb.adapters.arctic_library_adapter import ArcticLibraryAdapter
-from arcticdb.adapters.s3_library_adapter import S3LibraryAdapter
-from arcticdb.adapters.lmdb_library_adapter import LMDBLibraryAdapter
-from arcticdb.adapters.azure_library_adapter import AzureLibraryAdapter
-from arcticdb.adapters.mongo_library_adapter import MongoLibraryAdapter
-from arcticdb.adapters.in_memory_library_adapter import InMemoryLibraryAdapter
-from arcticdb.adapters.gcpxml_library_adapter import GCPXMLLibraryAdapter
 from arcticdb.encoding_version import EncodingVersion
-from arcticdb.options import ModifiableEnterpriseLibraryOption, ModifiableLibraryOption
+from arcticdb.exceptions import (
+    ArcticInvalidApiUsageException,
+    KeyNotFoundException,
+    LibraryNotFound,
+    MismatchingLibraryOptions,
+)
+from arcticdb.options import (
+    DEFAULT_ENCODING_VERSION,
+    ArrowOutputStringFormat,
+    EnterpriseLibraryOptions,
+    LibraryOptions,
+    ModifiableEnterpriseLibraryOption,
+    ModifiableLibraryOption,
+    OutputFormat,
+    RuntimeOptions,
+    parse_output_format,
+)
+from arcticdb.version_store._store import NativeVersionStore
+from arcticdb.version_store.library import Library
 
 logger = logging.getLogger(__name__)
 
 
 class Arctic:
     """
-    Top-level library management class. Arctic instances can be configured against an S3 environment and enable the
-    creation, deletion and retrieval of Arctic libraries.
+    Top-level library management class. Arctic instances can be configured against an S3 environment and enable the creation, deletion and retrieval of Arctic libraries.
     """
 
     _LIBRARY_ADAPTERS = [
+        FileLibraryAdapter,
         S3LibraryAdapter,
         GCPXMLLibraryAdapter,
         LMDBLibraryAdapter,
@@ -59,10 +70,10 @@ class Arctic:
         self,
         uri: str,
         encoding_version: EncodingVersion = DEFAULT_ENCODING_VERSION,
-        output_format: Union[OutputFormat, str] = OutputFormat.PANDAS,
+        output_format: Union[OutputFormat, str] = OutputFormat.UNSPECIFIED,
         arrow_string_format_default: Union[
             ArrowOutputStringFormat, "pa.DataType"
-        ] = ArrowOutputStringFormat.LARGE_STRING,
+        ] = ArrowOutputStringFormat.UNSPECIFIED,
     ):
         """
         Initializes a top-level Arctic library management instance.
@@ -80,12 +91,12 @@ class Arctic:
             When creating new libraries with this Arctic instance, the default encoding version to use.
             Can be overridden by specifying the encoding version in the LibraryOptions argument to create_library.
 
-        output_format: Union[OutputFormat, str], default = OutputFormat.PANDAS
+        output_format: Union[OutputFormat, str], default = OutputFormat.UNSPECIFIED
             Default output format for all read operations on libraries created from this `Arctic` instance.
             Can be overridden per library or per read operation.
             See `OutputFormat` documentation for details on available formats.
 
-        arrow_string_format_default: Union[ArrowOutputStringFormat, "pa.DataType"], default = ArrowOutputStringFormat.LARGE_STRING
+        arrow_string_format_default: Union[ArrowOutputStringFormat, "pa.DataType"], default = ArrowOutputStringFormat.UNSPECIFIED
             Default string column format when using `PYARROW` or `POLARS` output formats.
             Can be overridden per library or per read operation.
             See `ArrowOutputStringFormat` documentation for details on available string formats.
@@ -130,8 +141,10 @@ class Arctic:
 
         storage_override = self._library_adapter.get_storage_override()
 
-        runtime_options = self._runtime_options
-        if output_format is not None:
+        # A copy, so that the library's options do not change the Arctic instance's defaults or other libraries
+        runtime_options = copy.copy(self._runtime_options)
+        # UNSPECIFIED defers to the Arctic instance's output format
+        if output_format is not None and parse_output_format(output_format) != OutputFormat.UNSPECIFIED:
             runtime_options.set_output_format(output_format=output_format)
         if arrow_string_format_default is not None:
             runtime_options.set_arrow_string_format_default(arrow_string_format_default=arrow_string_format_default)
@@ -307,8 +320,10 @@ class Arctic:
 
     def delete_library(self, name: str) -> None:
         """
-        Removes the library called ``name``. This will remove the underlying data contained within the library and as
-        such will take as much time as the underlying delete operations take.
+        Removes the library called ``name``.
+
+        This will remove the underlying data contained within the library and as such will take as much time as the
+        underlying delete operations take.
 
         If no library with ``name`` exists then this is a no-op. In particular this method does not raise in this case.
 
@@ -328,7 +343,7 @@ class Arctic:
 
     def has_library(self, name: str) -> bool:
         """
-        Query if the given library exists
+        Query if the given library exists.
 
         Parameters
         ----------

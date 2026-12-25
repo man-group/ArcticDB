@@ -6,7 +6,6 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include "codec/segment.hpp"
 #include "column_store/memory_segment.hpp"
 #include <arcticdb/pipeline/input_frame.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
@@ -17,6 +16,7 @@
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/pipeline/frame_utils.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/async/tasks.hpp>
@@ -60,10 +60,10 @@ PartialKey WriteToSegmentTask::generate_partial_key(const SegmentInMemory& seg) 
         return {};
     }
     const auto start_index = frame_->has_index()
-                                     ? *seg.column(0).scalar_at<timestamp>(0)
+                                     ? *seg.column(0u).scalar_at<timestamp>(0)
                                      : entity::safe_convert_to_numeric_index(slice_.row_range.first, "Rows");
     const auto end_index = frame_->has_index()
-                                   ? end_index_generator(*seg.column(0).scalar_at<timestamp>(seg.row_count() - 1))
+                                   ? end_index_generator(*seg.column(0u).scalar_at<timestamp>(seg.row_count() - 1))
                                    : entity::safe_convert_to_numeric_index(slice_.row_range.second, "Rows");
     return {typed_stream_version_->type,
             typed_stream_version_->version_id,
@@ -84,7 +84,9 @@ struct ArrowInputContiguousSlice {
     std::optional<ExternalMemBlock*> strings_block;
 };
 
-std::vector<ArrowInputContiguousSlice> arrow_contiguous_slices_in_range(const Column& col, size_t from, size_t to) {
+static std::vector<ArrowInputContiguousSlice> arrow_contiguous_slices_in_range(
+        const Column& col, size_t from, size_t to
+) {
     auto slices = std::vector<ArrowInputContiguousSlice>();
     const auto& buffer = col.buffer();
     const auto type_size = get_type_size(col.type().data_type());
@@ -160,7 +162,7 @@ std::vector<ArrowInputContiguousSlice> arrow_contiguous_slices_in_range(const Co
     return slices;
 }
 
-util::BitSet construct_sparse_map(const std::vector<ArrowInputContiguousSlice>& slices, size_t num_rows) {
+static util::BitSet construct_sparse_map(const std::vector<ArrowInputContiguousSlice>& slices, size_t num_rows) {
     // Construct sparse map by populating inverse bitset
     // This way construction for fully dense columns is fast
     util::BitSet dest_bitset;
@@ -186,7 +188,7 @@ util::BitSet construct_sparse_map(const std::vector<ArrowInputContiguousSlice>& 
 
 template<typename DestTypeInfo>
 requires(!is_bool_type(DestTypeInfo::data_type) && !is_sequence_type(DestTypeInfo::data_type))
-void merge_arrow_slices_into_column(
+static void merge_arrow_slices_into_column(
         const Column& source_column, const std::vector<ArrowInputContiguousSlice>& slices, Column& dest,
         [[maybe_unused]] StringPool& string_pool
 ) {
@@ -217,7 +219,7 @@ void merge_arrow_slices_into_column(
 
 template<typename DestTypeInfo>
 requires(is_bool_type(DestTypeInfo::data_type))
-void merge_arrow_slices_into_column(
+static void merge_arrow_slices_into_column(
         [[maybe_unused]] const Column& source_column, const std::vector<ArrowInputContiguousSlice>& slices,
         Column& dest, [[maybe_unused]] StringPool& string_pool
 ) {
@@ -261,7 +263,7 @@ void merge_arrow_slices_into_column(
 
 template<typename DestTypeInfo>
 requires(is_sequence_type(DestTypeInfo::data_type))
-void merge_arrow_slices_into_column(
+static void merge_arrow_slices_into_column(
         const Column& source_column, const std::vector<ArrowInputContiguousSlice>& slices, Column& dest,
         StringPool& string_pool
 ) {
@@ -502,14 +504,14 @@ folly::Future<entity::AtomKey> write_frame(
 
 folly::Future<AtomKey> append_frame(
         IndexPartialKey&& key, const std::shared_ptr<InputFrame>& frame, const SlicingPolicy& slicing,
-        index::IndexSegmentReader& index_segment_reader, const std::shared_ptr<Store>& store, bool dynamic_schema
+        index::IndexSegmentReader& index_segment_reader, const std::shared_ptr<Store>& store,
+        TimeseriesDescriptor&& merged_tsd
 ) {
     ARCTICDB_SAMPLE_DEFAULT(AppendFrame)
     auto existing_slices = unfiltered_index(index_segment_reader);
-    const auto tsd =
-            index::get_merged_tsd(frame->num_rows + frame->offset, dynamic_schema, index_segment_reader.tsd(), frame);
+
     auto keys_fut = slice_and_write(frame, slicing, IndexPartialKey{key}, store);
-    return std::move(keys_fut).thenValue([tsd = std::move(tsd),
+    return std::move(keys_fut).thenValue([tsd = std::move(merged_tsd),
                                           slices_to_write = std::move(existing_slices),
                                           frame = frame,
                                           index_segment_reader = std::move(index_segment_reader),
@@ -534,18 +536,17 @@ folly::Future<AtomKey> append_frame(
 static RowRange partial_rewrite_row_range(
         const SegmentInMemory& segment, const IndexRange& range, AffectedSegmentPart affected_end
 ) {
+    using IndexTDT = TimeseriesIndex::TypeDescTag;
+    const auto index_data = segment.column(0).data();
+    const auto index_end = index_data.cend<IndexTDT, IteratorType::ENUMERATED>();
     if (affected_end == AffectedSegmentPart::START) {
         const timestamp start = std::get<timestamp>(range.start_);
-        auto bound = std::lower_bound(std::begin(segment), std::end(segment), start, [](const auto& row, timestamp t) {
-            return row.template index<TimeseriesIndex>() < t;
-        });
-        return {0, bound->row_pos()};
+        const auto bound = lower_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, start);
+        return {0, bound == index_end ? segment.row_count() : size_t(bound->idx())};
     } else {
         const timestamp end = std::get<timestamp>(range.inclusive_end());
-        auto bound = std::upper_bound(std::begin(segment), std::end(segment), end, [](timestamp t, const auto& row) {
-            return t < row.template index<TimeseriesIndex>();
-        });
-        return {bound->row_pos(), segment.row_count()};
+        const auto bound = upper_bound<IndexTDT, IteratorType::ENUMERATED>(index_data, end);
+        return {bound == index_end ? segment.row_count() : size_t(bound->idx()), segment.row_count()};
     }
 }
 
@@ -571,7 +572,7 @@ folly::Future<SliceAndKey> async_rewrite_partial_segment(
                         const IndexValue start_ts = TimeseriesIndex::start_value_for_segment(output);
                         // +1 as in the key we store one nanosecond greater than the last index value in the segment
                         const IndexValue end_ts =
-                                std::get<NumericIndex>(TimeseriesIndex::end_value_for_segment(output)) + 1;
+                                pipelines::end_index_generator(TimeseriesIndex::end_value_for_segment(output));
                         FrameSlice new_slice{
                                 std::make_shared<StreamDescriptor>(output.descriptor()),
                                 existing.slice_.col_range,
@@ -624,7 +625,7 @@ folly::Future<folly::Unit> remove_slice_and_keys(std::vector<SliceAndKey>&& slic
     return sink.remove_keys(std::move(keys)).thenValue([](auto&&) { return folly::makeFuture(); });
 }
 
-folly::Future<folly::Unit> remove_slice_and_keys_batches(
+static folly::Future<folly::Unit> remove_slice_and_keys_batches(
         std::vector<std::vector<SliceAndKey>>&& slices_batches, StreamSink& sink
 ) {
     return folly::collect(folly::window(

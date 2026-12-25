@@ -30,10 +30,15 @@ struct AppendMapEntry {
     arcticdb::pipelines::SliceAndKey slice_and_key_;
     std::optional<arcticdb::entity::AtomKey> next_key_;
     uint64_t total_rows_ = 0;
+    // The normalization metadata the key was written with, decoded from its header without reading any column data.
+    // Empty for anything the tick collector staged, which writes none.
+    arcticdb::proto::descriptors::NormalizationMetadata norm_meta_;
 
     const arcticdb::entity::StreamDescriptor& descriptor() const { return *slice_and_key_.slice_.desc(); }
 
     arcticdb::entity::StreamDescriptor& descriptor() { return *slice_and_key_.slice_.desc(); }
+
+    [[nodiscard]] bool empty() const { return slice_and_key_.slice_.rows().diff() == 0; }
 
     const arcticdb::pipelines::FrameSlice& slice() const { return slice_and_key_.slice_; }
 
@@ -60,6 +65,9 @@ struct CompactIncompleteParameters {
     bool prune_previous_versions_;
     bool append_;
     bool convert_int_to_float_;
+    // How staged segments are found. True lists every APPEND_DATA key of the symbol, including stage() writes.
+    // False follows the linked list of incomplete segments from the APPEND_REF head, which only tick streaming writes.
+    // False also keeps the pre-7.0.0 rule of not rejecting a mismatched index timezone.
     bool via_iteration_;
     bool sparsify_;
     bool validate_index_{true}; // Default value as unused in sort_merge
@@ -71,6 +79,9 @@ struct CompactIncompleteParameters {
 
 struct ReadIncompletesFlags {
     bool convert_int_to_float{false};
+    // How staged segments are found. True lists every APPEND_DATA key of the symbol, including stage() writes.
+    // False follows the linked list of incomplete segments from the APPEND_REF head, which only tick streaming writes.
+    // False also keeps the pre-7.0.0 rule of not rejecting a mismatched index timezone.
     bool via_iteration{false};
     bool sparsify{false};
     bool dynamic_schema{false};
@@ -94,8 +105,8 @@ std::set<StreamId> get_incomplete_symbols(const std::shared_ptr<Store>& store);
 
 std::set<StreamId> get_active_incomplete_refs(const std::shared_ptr<Store>& store);
 
-std::vector<pipelines::SliceAndKey> get_incomplete(
-        const std::shared_ptr<Store>& store, const StreamId& stream_id, const pipelines::FilterRange& range,
+std::vector<AppendMapEntry> get_incomplete(
+        const std::shared_ptr<Store>& store, const StreamId& stream_id, const std::optional<IndexRange>& range,
         uint64_t last_row, bool via_iteration, bool load_data
 );
 
@@ -159,13 +170,18 @@ std::vector<VariantKey> read_incomplete_keys_for_symbol(
         const std::shared_ptr<Store>& store, const StreamId& stream_id, bool via_iteration
 );
 
+// Delete exactly the APPEND_DATA keys named by these stage results. Missing keys are ignored
+void delete_incomplete_keys_for_stage_results(
+        const std::shared_ptr<Store>& store, const std::vector<StageResult>& stage_results
+);
+
 /**
  * Load incomplete segments based on the provided stage results.
  *
  * Throws if any of the stage results refer to segments that no longer exist (for example, because they have already
  * been finalised).
  */
-std::variant<std::vector<SliceAndKey>, CompactionError> get_incomplete_segments_using_stage_results(
+std::variant<std::vector<AppendMapEntry>, CompactionError> get_incomplete_segments_using_stage_results(
         const std::shared_ptr<Store>& store, const std::shared_ptr<PipelineContext>& pipeline_context,
         const std::vector<StageResult>& stage_results, const ReadQuery& read_query, const ReadIncompletesFlags& flags,
         bool load_data

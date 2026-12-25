@@ -33,7 +33,7 @@ dependencies:
   - cyrus-sasl
   - aws-sdk-cpp >=1.11.833
   - prometheus-cpp
-  - libprotobuf <7
+  - libprotobuf <8
   - openssl
   # TODO: Understand failures with 8.17
   - libcurl >=8.18
@@ -46,7 +46,8 @@ dependencies:
   - fmt
   - sel(unix): folly==2026.06.08.00
   - sel(win): folly==2025.04.14.00 # Pending Windows build in the more recent folly version
-  - unordered_dense
+  # 5.0 removes detail::wyhash::hash, used in entity/atom_key.hpp
+  - unordered_dense <5
   - entt
   # Vendored build dependencies (see `cpp/thirdparty` and `cpp/vcpkg.json`)
   # Versions must be kept in sync
@@ -67,8 +68,13 @@ dependencies:
   - pytz
   - attrs
   - boto3
-  - werkzeug
-  - moto
+  - aioboto3 >=9
+  # KeepAliveRequestHandler in storage_fixtures/s3.py relies on werkzeug serving internals
+  - werkzeug <4
+  # 5.2.6 returns 500 on HEAD /, breaking test_rate_limit
+  - moto <5.2.6
+  # 1.0.6 rejects control chars, so moto returns 500 instead of NoSuchKey for such keys
+  - xmltodict <1.0.6
   - mock
   # msgpack 0.5.0 is required for strict_types argument, needed for correct pickling fallback
   - msgpack-python >=0.5.0
@@ -76,7 +82,6 @@ dependencies:
   # Pinned to avoid test disruption (in phase with the pin in setup.cfg)
   # See: https://github.com/man-group/ArcticDB/pull/291
   - hypothesis <6.73
-  - pytest-sugar
   - pytest-timeout
   - azure-storage-blob
   - azure-identity

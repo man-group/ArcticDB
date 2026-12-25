@@ -11,12 +11,15 @@ import sys
 import pytest
 import pandas as pd
 
-from arcticdb_ext.exceptions import InternalException, UserInputException
 from arcticdb_ext.storage import KeyType
 from arcticdb.exceptions import (
     ArcticDbNotYetImplemented,
     LibraryNotFound,
     MismatchingLibraryOptions,
+    InternalException,
+    UserInputException,
+    ArcticUnsupportedDataTypeException,
+    ArcticInvalidApiUsageException,
 )
 from arcticdb.arctic import Arctic
 from arcticdb.options import LibraryOptions, EnterpriseLibraryOptions
@@ -27,14 +30,7 @@ from arcticdb.storage_fixtures.api import (
     ArcticUriFields,
     StorageFixtureFactory,
 )
-from arcticdb.version_store.library import (
-    WritePayload,
-    ArcticUnsupportedDataTypeException,
-    ReadRequest,
-    StagedDataFinalizeMethod,
-    ArcticInvalidApiUsageException,
-    DeleteRequest,
-)
+from arcticdb.version_store.library import WritePayload, ReadRequest, StagedDataFinalizeMethod, DeleteRequest
 
 from tests.conftest import Marks
 from tests.util.mark import (
@@ -306,6 +302,8 @@ def test_modify_options_background_deletion(lmdb_storage, lib_name, delete_op):
 
 
 @pytest.mark.storage
+# The file backend deliberately rejects slashes in library names.
+@pytest.mark.skip_fixture_params(["file"])
 def test_create_library_with_invalid_name(arctic_client_v1, lib_name):
     ac = arctic_client_v1
     try:
@@ -386,6 +384,8 @@ def test_library_options(arctic_client, lib_name):
         rows_per_segment=20,
         columns_per_segment=3,
         encoding_version=EncodingVersion.V2,
+        recursive_normalizers=True,
+        prune_previous_versions=True,
     )
     lib_name_eo = f"{lib_name}_eo"  # explicit options
     ac.create_library(
@@ -400,7 +400,61 @@ def test_library_options(arctic_client, lib_name):
     assert write_options.segment_row_size == 20
     assert write_options.column_group_size == 3
     assert write_options.dynamic_strings
+    assert write_options.recursive_normalizers
+    assert write_options.prune_previous_version
     assert lib._nvs._lib_cfg.lib_desc.version.encoding_version == EncodingVersion.V2
+
+
+def test_library_options_recursive_normalizers_round_trip(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name, LibraryOptions(recursive_normalizers=True))
+    options = ac[lib_name].options()
+    assert options.recursive_normalizers is True
+    assert options == LibraryOptions(recursive_normalizers=True, encoding_version=ac._encoding_version)
+
+
+def test_library_options_prune_previous_versions_round_trip(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name, LibraryOptions(prune_previous_versions=True))
+    options = ac[lib_name].options()
+    assert options.prune_previous_versions is True
+    assert options == LibraryOptions(prune_previous_versions=True, encoding_version=ac._encoding_version)
+
+
+def test_get_library_create_if_missing_with_recursive_normalizers(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name, LibraryOptions(recursive_normalizers=True))
+    lib = ac.get_library(lib_name, create_if_missing=True, library_options=LibraryOptions(recursive_normalizers=True))
+    assert lib.options() == LibraryOptions(recursive_normalizers=True, encoding_version=ac._encoding_version)
+    with pytest.raises(MismatchingLibraryOptions):
+        ac.get_library(lib_name, create_if_missing=True, library_options=LibraryOptions(recursive_normalizers=False))
+
+
+def test_get_library_create_if_missing_with_prune_previous_versions(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name, LibraryOptions(prune_previous_versions=True))
+    lib = ac.get_library(lib_name, create_if_missing=True, library_options=LibraryOptions(prune_previous_versions=True))
+    assert lib.options() == LibraryOptions(prune_previous_versions=True, encoding_version=ac._encoding_version)
+    with pytest.raises(MismatchingLibraryOptions):
+        ac.get_library(lib_name, create_if_missing=True, library_options=LibraryOptions(prune_previous_versions=False))
+
+
+def test_modify_recursive_normalizers_reflected_in_library_options(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    lib = ac.create_library(lib_name)
+    ac.modify_library_option(lib, ModifiableLibraryOption.RECURSIVE_NORMALIZERS, True)
+    options = Arctic(ac.get_uri())[lib_name].options()
+    assert options.recursive_normalizers is True
+    assert options == LibraryOptions(recursive_normalizers=True, encoding_version=ac._encoding_version)
+
+
+def test_modify_prune_previous_versions_reflected_in_library_options(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    lib = ac.create_library(lib_name)
+    ac.modify_library_option(lib, ModifiableLibraryOption.PRUNE_PREVIOUS_VERSIONS, True)
+    options = Arctic(ac.get_uri())[lib_name].options()
+    assert options.prune_previous_versions is True
+    assert options == LibraryOptions(prune_previous_versions=True, encoding_version=ac._encoding_version)
 
 
 @pytest.mark.storage

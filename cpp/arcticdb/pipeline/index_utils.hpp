@@ -8,11 +8,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/pipeline/pipeline_common.hpp>
 #include <arcticdb/stream/index.hpp>
+#include <arcticdb/util/lossless_cast.hpp>
 #include <folly/futures/Future.h>
 
 namespace arcticdb {
@@ -29,7 +31,7 @@ namespace arcticdb::pipelines::index {
 inline std::vector<SliceAndKey> unfiltered_index(const index::IndexSegmentReader& index_segment_reader) {
     ARCTICDB_SAMPLE_DEFAULT(FilterIndex)
     std::vector<SliceAndKey> output;
-    std::copy(std::cbegin(index_segment_reader), std::cend(index_segment_reader), std::back_inserter(output));
+    std::ranges::copy(index_segment_reader, std::back_inserter(output));
     return output;
 }
 
@@ -58,16 +60,16 @@ std::optional<IndexValue> index_start_from_row(const RowType& row, IndexDescript
 
 template<typename SegmentType, typename FieldType = pipelines::index::Fields>
 IndexValue index_value_from_segment(const SegmentType& seg, size_t row_id, FieldType field) {
-    auto index_type = seg.template scalar_at<uint8_t>(row_id, int(FieldType::index_type));
+    auto index_type = seg.template scalar_at<uint8_t>(row_id, util::lossless_cast<size_t>(FieldType::index_type));
     IndexValue index_value;
     auto type = IndexDescriptor::Type(index_type.value());
     switch (type) {
     case IndexDescriptorImpl::Type::TIMESTAMP:
     case IndexDescriptorImpl::Type::ROWCOUNT:
-        index_value = seg.template scalar_at<timestamp>(row_id, int(field)).value();
+        index_value = seg.template scalar_at<timestamp>(row_id, util::lossless_cast<size_t>(field)).value();
         break;
     case IndexDescriptorImpl::Type::STRING:
-        index_value = std::string(seg.string_at(row_id, int(field)).value());
+        index_value = std::string(seg.string_at(row_id, util::lossless_cast<size_t>(field)).value());
         break;
     default:
         util::raise_rte(
@@ -126,26 +128,27 @@ std::pair<index::IndexSegmentReader, std::vector<SliceAndKey>> read_index_to_vec
         const std::shared_ptr<Store>& store, const AtomKey& index_key
 );
 
-// Combines the stream descriptors of an existing index key and a new frame.
-// Can be used to get the metadata for [write_index] when updating or appending.
-TimeseriesDescriptor get_merged_tsd(
-        size_t row_count, bool dynamic_schema, const TimeseriesDescriptor& existing_tsd,
-        const std::shared_ptr<pipelines::InputFrame>& new_frame
-);
+[[nodiscard]] bool is_timeseries_or_empty_index(const IndexDescriptorImpl& index_desc);
 
-[[nodiscard]] bool is_timeseries_index(const IndexDescriptorImpl& index_desc);
+// The shape of a frame's required fields - its index columns, plus its value column if it is a Series. Those are
+// always the leading fields of the descriptor, so a count of them says where the data columns begin.
+struct RequiredFieldInfo {
+    bool has_multi_index{false};
+    bool has_series_value_column{false};
+    // Index levels occupying a leading descriptor field. Zero for a range index, whose name is held only in the
+    // normalization metadata. Cannot be derived from the count alone, as a one-level multi-index is legal.
+    size_t num_physical_indices{0};
 
-// If NormalizationMetadata is not provided, or specifies the return type is not a Series or DataFrame, returns the
-// index field count from the stream descriptor.
-// Otherwise, the behaviour depends on whether the data has a multiindex, and whether or not the data is a Series.
-// - DataFrame + non multiindex = index field count from the stream descriptor
-// - DataFrame + multiindex = number of levels in the multiindex
-// - Series + non multiindex = index field count from the stream descriptor PLUS ONE. This is to handle joins of Series
-//   with different names, which are stored as dataframes with different column names internally.
-// - Series + multiindex = number of levels in the multiindex PLUS ONE for the same reason as above
-uint32_t required_fields_count(
+    [[nodiscard]] size_t num_physical_required_columns() const {
+        return num_physical_indices + (has_series_value_column ? 1 : 0);
+    }
+};
+
+RequiredFieldInfo required_fields_info(
         const StreamDescriptor& stream_desc,
         const std::optional<proto::descriptors::NormalizationMetadata>& norm_meta = std::nullopt
 );
+
+RequiredFieldInfo required_fields_info(const FrameSchema& schema);
 
 } // namespace arcticdb::pipelines::index

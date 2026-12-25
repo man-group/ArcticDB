@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <unordered_set>
+
 #include <arcticdb/entity/compact_data_info.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
@@ -26,9 +28,14 @@
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/version/version_tasks.hpp>
+#include <arcticdb/version/admission_handler.hpp>
+#include <arcticdb/pipeline/frame_slice.hpp>
+#include <folly/futures/Future.h>
+#include <memory>
 #include <string>
 #include <chrono>
 #include <arcticdb/util/configs_map.hpp>
+#include <vector>
 
 namespace arcticdb::version_store {
 
@@ -48,12 +55,12 @@ folly::Future<entity::AtomKey> async_write_dataframe_impl(
 
 folly::Future<AtomKey> async_append_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const std::shared_ptr<InputFrame>& frame,
-        const WriteOptions& options, bool validate_index, bool empty_types
+        const WriteOptions& options, bool validate_index
 );
 
 folly::Future<AtomKey> async_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const UpdateQuery& query,
-        const std::shared_ptr<InputFrame>& frame, const WriteOptions& options, bool dynamic_schema, bool empty_types
+        const std::shared_ptr<InputFrame>& frame, const WriteOptions& options, bool dynamic_schema
 );
 
 folly::Future<AtomKey> async_write_metadata_impl(
@@ -73,7 +80,8 @@ folly::Future<IndexInformation> read_index_key_without_column_stats(
 AtomKey index_key_to_column_stats_key(const IndexTypeKey& index_key);
 
 void create_column_stats_impl(
-        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadOptions& read_options
+        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadOptions& read_options,
+        const std::shared_ptr<ReadQuery>& read_query
 );
 
 void drop_column_stats_impl(const std::shared_ptr<Store>& store, const VersionedItem& versioned_item);
@@ -82,21 +90,14 @@ FrameAndDescriptor read_column_stats_impl(const std::shared_ptr<Store>& store, c
 
 ColumnStats get_column_stats_info_impl(const std::shared_ptr<Store>& store, const VersionedItem& versioned_item);
 
-folly::Future<ReadVersionOutput> read_multi_key(
-        const std::shared_ptr<Store>& store, const ReadOptions& read_options, const SegmentInMemory& index_key_seg,
-        std::shared_ptr<std::any> handler_data
-);
-
 folly::Future<std::vector<EntityId>> schedule_remaining_iterations(
         std::vector<std::vector<EntityId>>&& entity_ids_vec_fut,
-        std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses
+        const std::shared_ptr<std::vector<std::shared_ptr<Clause>>>& clauses, bool fail_fast = true
 );
 
 folly::Future<std::vector<EntityId>> schedule_clause_processing(
-        std::shared_ptr<ComponentManager> component_manager,
-        std::vector<folly::Future<pipelines::SegmentAndSlice>>&& segment_and_slice_futures,
-        std::vector<std::vector<size_t>>&& processing_unit_indexes,
-        std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses
+        std::shared_ptr<ComponentManager> component_manager, std::shared_ptr<ProcessingUnitAdmissionHandler> admission,
+        std::shared_ptr<std::vector<std::shared_ptr<Clause>>> clauses, bool fail_fast = true
 );
 
 FrameAndDescriptor read_index_impl(const std::shared_ptr<Store>& store, const VersionedItem& version);
@@ -127,6 +128,10 @@ VersionedItem defragment_symbol_data_impl(
         const WriteOptions& options, size_t segment_size
 );
 
+folly::Future<std::shared_ptr<IndexInformation>> fetch_index_and_column_stats(
+        const std::shared_ptr<Store>& store, const VersionedItem& versioned_item, const ReadQuery& read_query
+);
+
 std::variant<VersionedItem, CompactionError> sort_merge_impl(
         const std::shared_ptr<Store>& store, const StreamId& stream_id,
         const std::optional<proto::descriptors::UserDefinedMetadata>& user_meta, const UpdateInfo& update_info,
@@ -135,6 +140,13 @@ std::variant<VersionedItem, CompactionError> sort_merge_impl(
 );
 
 void add_index_columns_to_query(const ReadQuery& read_query, const TimeseriesDescriptor& desc);
+
+/// Keeps the fields of `schema` named in `columns`.
+FrameSchema select_columns(FrameSchema&& schema, const std::unordered_set<std::string_view>& columns);
+
+ReadOptions modify_read_options_from_norm_meta(
+        const proto::descriptors::NormalizationMetadata& norm_meta, const ReadOptions& read_options
+);
 
 folly::Future<ReadVersionOutput> read_frame_for_version(
         const std::shared_ptr<Store>& store, const VersionIdentifier& version_info,
@@ -187,7 +199,7 @@ folly::Future<VersionedItem> read_modify_write_impl(
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 );
 
-folly::Future<VersionedItem> merge_update_impl(
+folly::Future<AtomKey> merge_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadOptions& read_options,
         const WriteOptions& write_options, const IndexPartialKey& target_partial_index_key,
         std::vector<std::string>&& on, const MergeStrategy& strategy, std::shared_ptr<InputFrame> source,
@@ -201,12 +213,16 @@ folly::Future<CompactDataInfo> compact_data_explain_plan_impl(
 struct CompactDataFrame {
     std::shared_ptr<InputFrame> frame_;
     bool validate_index_;
-    bool empty_types_;
 };
 
 folly::Future<std::optional<AtomKey>> async_compact_data_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const WriteOptions& write_options,
         uint64_t rows_per_segment, std::optional<CompactDataFrame> compact_data_frame = std::nullopt
+);
+
+folly::Future<std::optional<AtomKey>> async_rename_columns_arrow_compat_impl(
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const WriteOptions& write_options,
+        const std::optional<std::vector<std::string>>& index_columns
 );
 
 std::shared_ptr<PipelineContext> setup_pipeline_context(
@@ -226,16 +242,34 @@ bool is_segment_unsorted(const SegmentInMemory& segment);
 
 size_t n_segments_live_during_compaction();
 
-CheckOutcome check_schema_matches_incomplete(
-        const StreamDescriptor& stream_descriptor_incomplete, const StreamDescriptor& pipeline_context,
-        const bool convert_int_to_float = false
-);
-
 struct CompactionOptions {
     bool convert_int_to_float{false};
     bool validate_index{true};
-    bool perform_schema_checks{true};
 };
+
+template<typename IndexType>
+folly::Future<entity::VariantKey> write_compacted_segment(
+        Store& store, const StreamId stream_id, VersionId version_id, SegmentInMemory&& segment,
+        std::shared_ptr<folly::NativeSemaphore> semaphore
+) {
+    auto local_index_start = IndexType::start_value_for_segment(segment);
+    auto local_index_end = pipelines::end_index_generator(IndexType::end_value_for_segment(segment));
+    const PartialKey pk{KeyType::TABLE_DATA, version_id, stream_id, local_index_start, local_index_end};
+    for (auto& col : segment.columns()) {
+        // Encoding rejects zero byte blocks, but staged data finalization pre-allocates a block with the expected
+        // capacity (e.g. 800,000 bytes for an int64 column with default 100k rows per slice). In the case of an
+        // all-null column being flushed to storage, dropping the empty block and ensuring the sparse map is set makes
+        // everything downstream just work. Changing encoding to support zero-byte blocks is a bigger change, not
+        // obviously desirable, and almost certainly not backwards-compatible (i.e. older clients may not be able to
+        // read zero byte blocks).
+        if (col->row_count() == 0) {
+            col->buffer().clear();
+        }
+        // Ensure that sparse maps are set correctly on all columns
+        col->set_row_data(segment.row_count() - 1);
+    }
+    return store.write_maybe_blocking(pk, std::move(segment), semaphore);
+}
 
 template<
         typename IndexType, typename SchemaType, typename SegmentationPolicy, typename DensityPolicy,
@@ -246,26 +280,22 @@ template<
         const std::shared_ptr<Store>& store, std::optional<size_t> segment_size, const CompactionOptions& options
 ) {
     CompactionResult result;
-    auto index = stream::index_type_from_descriptor(pipeline_context->descriptor());
+    auto index = stream::index_type_from_descriptor(pipeline_context->on_disk_descriptor());
 
     std::vector<folly::Future<VariantKey>> write_futures;
 
     auto semaphore = std::make_shared<folly::NativeSemaphore>(n_segments_live_during_compaction());
     stream::SegmentAggregator<IndexType, SchemaType, SegmentationPolicy, DensityPolicy> aggregator{
             [&slices](pipelines::FrameSlice&& slice) { slices.emplace_back(std::move(slice)); },
-            SchemaType{pipeline_context->descriptor(), index},
-            [&write_futures, &store, &pipeline_context, &semaphore](SegmentInMemory&& segment) {
-                auto local_index_start = IndexType::start_value_for_segment(segment);
-                auto local_index_end = pipelines::end_index_generator(IndexType::end_value_for_segment(segment));
-                const PartialKey pk{
-                        KeyType::TABLE_DATA,
-                        pipeline_context->version_id_,
+            SchemaType{pipeline_context->on_disk_descriptor(), index},
+            [&write_futures, store, pipeline_context, semaphore](SegmentInMemory&& segment) {
+                write_futures.emplace_back(write_compacted_segment<IndexType>(
+                        *store,
                         pipeline_context->stream_id_,
-                        local_index_start,
-                        local_index_end
-                };
-
-                write_futures.emplace_back(store->write_maybe_blocking(pk, std::move(segment), semaphore));
+                        pipeline_context->version_id_,
+                        std::move(segment),
+                        semaphore
+                ));
             },
             segment_size.has_value() ? SegmentationPolicy{*segment_size} : SegmentationPolicy{}
     };
@@ -321,36 +351,10 @@ template<
                 segment.descriptor().uncompressed_bytes()
         );
 
-        if (!index_names_match(segment.descriptor(), pipeline_context->descriptor())) {
-            auto written_keys = folly::collect(write_futures).get();
-            remove_written_keys(store.get(), std::move(written_keys));
-            return Error{
-                    throw_error<ErrorCode::E_DESCRIPTOR_MISMATCH>,
-                    fmt::format(
-                            "Index names in segment {} and pipeline context {} do not match",
-                            segment.descriptor(),
-                            pipeline_context->descriptor()
-                    )
-            };
-        }
-
         if (options.validate_index && is_segment_unsorted(segment)) {
             auto written_keys = folly::collect(write_futures).get();
             remove_written_keys(store.get(), std::move(written_keys));
             return Error{throw_error<ErrorCode::E_UNSORTED_DATA>, "Cannot compact unordered segment"};
-        }
-
-        if constexpr (std::is_same_v<SchemaType, FixedSchema>) {
-            if (options.perform_schema_checks) {
-                CheckOutcome outcome = check_schema_matches_incomplete(
-                        segment.descriptor(), pipeline_context->descriptor(), options.convert_int_to_float
-                );
-                if (std::holds_alternative<Error>(outcome)) {
-                    auto written_keys = folly::collect(write_futures).get();
-                    remove_written_keys(store.get(), std::move(written_keys));
-                    return std::get<Error>(std::move(outcome));
-                }
-            }
         }
 
         aggregator.add_segment(std::move(sk.segment(store)), sk.slice(), options.convert_int_to_float);

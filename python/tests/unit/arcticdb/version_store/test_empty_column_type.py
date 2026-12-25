@@ -14,7 +14,12 @@ import numpy as np
 import pytest
 from packaging.version import Version
 from arcticdb.util._versions import PANDAS_VERSION
-from arcticdb_ext.exceptions import NormalizationException
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
+
+pyarrow_strings_empty_string_skip = pytest.mark.skipif(
+    _use_pyarrow_strings_in_pandas(),
+    reason="Monday ref 12853004116, Mix of EMPTYVAL segments and string-typed segments not yet supported with arrow",
+)
 
 
 class DtypeGenerator:
@@ -170,6 +175,7 @@ class TestCanAppendToColumnWithNones:
         )
         assert_frame_equal(lmdb_version_store_static_and_dynamic.read("sym", row_range=[2, 5]).data, df_non_empty)
 
+    @pyarrow_strings_empty_string_skip
     def test_string(self, lmdb_version_store_static_and_dynamic):
         df_non_empty = pd.DataFrame({"col": np.array(["some_string", "long_string" * 100])})
         lmdb_version_store_static_and_dynamic.append("sym", df_non_empty)
@@ -276,6 +282,7 @@ class TestCanAppendColumnWithNonesToColumn:
         assert_frame_equal(lmdb_version_store_static_and_dynamic.tail("sym", n=1).data, expected_tail)
         assert_frame_equal(lmdb_version_store_static_and_dynamic.head("sym", n=1).data, expected_df.head(n=1))
 
+    @pyarrow_strings_empty_string_skip
     def test_string(self, lmdb_version_store_static_and_dynamic):
         df_initial = pd.DataFrame({"col": np.array(["some_string", "long_string" * 100, ""]), "other": [1, 2, 3]})
         df_with_none = pd.DataFrame({"col": np.array([None, None]), "other": [4, 5]})
@@ -401,6 +408,7 @@ class TestCanUpdateNones:
             pd.DataFrame({"col": [None]}, dtype=boolean_dtype, index=[pd.to_datetime("1/1/2024")]),
         )
 
+    @pyarrow_strings_empty_string_skip
     def test_string(self, lmdb_version_store_static_and_dynamic):
         lmdb_version_store_static_and_dynamic.update(
             "sym", pd.DataFrame({"col": ["a", 20 * "long_string"]}, index=self.update_index())
@@ -506,6 +514,7 @@ class TestCanUpdateWithNone:
             pd.DataFrame({"col": [True, None, None, True]}, index=self.index(), dtype=boolean_dtype),
         )
 
+    @pyarrow_strings_empty_string_skip
     def test_string(self, lmdb_version_store_static_and_dynamic):
         lmdb_version_store_static_and_dynamic.write(
             "sym", pd.DataFrame({"col": ["a", "longstr" * 20, "b", "longstr" * 20]}, index=self.index())
@@ -716,7 +725,8 @@ class TestAppendAndUpdateWithEmptyToColumnOnlyIncrementsVersionNumber:
             df, lmdb_version_store_static_and_dynamic, empty_dataframe
         )
 
-    def test_empty_df_does_not_create_new_columns_in_dynamic_schema(self, lmdb_version_store_dynamic_schema, index):
+    def test_empty_df_creates_no_new_columns_in_dynamic_schema(self, lmdb_version_store_dynamic_schema, index):
+        # These dtypes are a property of the pandas version, not the user's intent, so none of the columns is added.
         df = pd.DataFrame({"col": [1, 2, 3]}, dtype="int32", index=index)
         lmdb_version_store_dynamic_schema.write("sym", df)
         to_append = pd.DataFrame(
@@ -729,8 +739,9 @@ class TestAppendAndUpdateWithEmptyToColumnOnlyIncrementsVersionNumber:
         )
         lmdb_version_store_dynamic_schema.append("sym", to_append)
         read_result = lmdb_version_store_dynamic_schema.read("sym")
-        assert_frame_equal(read_result.data, df)
         assert read_result.version == 1
+        assert list(read_result.data.columns) == ["col"]
+        assert_frame_equal(read_result.data, df)
 
 
 class TestCanUpdateEmptyColumn:
@@ -851,14 +862,20 @@ class TestIndexTypeWithEmptyTypeDisabledPands2AndLater(DisabledEmptyIndexBase):
         result = self.roundtrip(pd.DataFrame([]), lmdb_version_store_static_and_dynamic)
         assert result.index.equals(pd.DatetimeIndex([]))
 
-    def test_has_a_column(self, lmdb_version_store_static_and_dynamic):
+    # The DatetimeIndex an empty frame is stored with is pandas rewriting the index, not the index its user wrote.
+    @pytest.mark.parametrize(
+        "to_append",
+        [
+            pd.DataFrame({"a": [1.0]}, index=pd.DatetimeIndex(["01/01/2024"])),
+            pd.DataFrame({"a": [1.0]}, index=pd.RangeIndex(0, 1)),
+        ],
+        ids=["datetime_index", "row_range_index"],
+    )
+    def test_has_a_column(self, lmdb_version_store_static_and_dynamic, to_append):
         result = self.roundtrip(pd.DataFrame({"a": []}), lmdb_version_store_static_and_dynamic)
         assert result.index.equals(pd.DatetimeIndex([]))
-        with pytest.raises(NormalizationException):
-            lmdb_version_store_static_and_dynamic.append(self.sym(), pd.DataFrame({"a": [1.0]}))
-        to_append_successfuly = pd.DataFrame({"a": [1.0]}, index=pd.DatetimeIndex(["01/01/2024"]))
-        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append_successfuly)
-        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append_successfuly)
+        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append)
+        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append)
 
     def test_explicit_row_range_no_columns(self, lmdb_version_store_static_and_dynamic):
         result = self.roundtrip(
@@ -866,19 +883,23 @@ class TestIndexTypeWithEmptyTypeDisabledPands2AndLater(DisabledEmptyIndexBase):
         )
         assert result.index.equals(pd.DatetimeIndex([]))
 
-    def test_explicit_row_range_with_columns(self, lmdb_version_store_static_and_dynamic):
+    # As above; pandas 2 discarded the RangeIndex start and step along with the index itself.
+    @pytest.mark.parametrize(
+        "to_append",
+        [
+            pd.DataFrame({"a": [1.0]}, index=pd.DatetimeIndex(["01/01/2024"])),
+            pd.DataFrame({"a": [1.0]}, index=pd.RangeIndex(0, 1)),
+        ],
+        ids=["datetime_index", "row_range_index"],
+    )
+    def test_explicit_row_range_with_columns(self, lmdb_version_store_static_and_dynamic, to_append):
         result = self.roundtrip(
             pd.DataFrame({"a": []}, index=pd.RangeIndex(start=5, stop=5, step=100)),
             lmdb_version_store_static_and_dynamic,
         )
         assert result.index.equals(pd.DatetimeIndex([]))
-        with pytest.raises(Exception):
-            lmdb_version_store_static_and_dynamic.append(
-                self.sym(), pd.DataFrame({"a": [1.0]}, pd.RangeIndex(start=0, stop=1, step=1))
-            )
-        to_append_successfuly = pd.DataFrame({"a": [1.0]}, index=pd.DatetimeIndex(["01/01/2024"]))
-        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append_successfuly)
-        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append_successfuly)
+        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append)
+        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append)
 
     def test_explicit_rowrange_default_step(self, lmdb_version_store_static_and_dynamic):
         result = self.roundtrip(
@@ -933,16 +954,20 @@ class TestIndexTypeWithEmptyTypeDisabledPands0AndPands1(DisabledEmptyIndexBase):
         result = self.roundtrip(pd.DataFrame([]), lmdb_version_store_static_and_dynamic)
         assert result.index.equals(pd.DatetimeIndex([]))
 
-    def test_has_a_column(self, lmdb_version_store_static_and_dynamic):
+    # The RangeIndex an empty frame is stored with is the one pandas 1 leaves on it, not the index its user wrote.
+    @pytest.mark.parametrize(
+        "to_append",
+        [
+            pd.DataFrame({"a": ["a"]}, index=pd.DatetimeIndex(["01/01/2024"])),
+            pd.DataFrame({"a": ["a"]}),
+        ],
+        ids=["datetime_index", "row_range_index"],
+    )
+    def test_has_a_column(self, lmdb_version_store_static_and_dynamic, to_append):
         result = self.roundtrip(pd.DataFrame({"a": []}), lmdb_version_store_static_and_dynamic)
         assert result.index.equals(pd.RangeIndex(start=0, stop=0, step=1))
-        with pytest.raises(NormalizationException):
-            lmdb_version_store_static_and_dynamic.append(
-                self.sym(), pd.DataFrame({"a": ["a"]}, index=pd.DatetimeIndex(["01/01/2024"]))
-            )
-        to_append_successfuly = pd.DataFrame({"a": ["a"]})
-        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append_successfuly)
-        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append_successfuly)
+        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append)
+        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append)
 
     def test_explicit_row_range_no_columns(self, lmdb_version_store_static_and_dynamic):
         result = self.roundtrip(
@@ -950,33 +975,26 @@ class TestIndexTypeWithEmptyTypeDisabledPands0AndPands1(DisabledEmptyIndexBase):
         )
         assert result.index.equals(pd.RangeIndex(start=0, stop=0, step=1))
 
-    def test_explicit_row_range_with_columns(self, lmdb_version_store_static_and_dynamic):
+    # The start and the step an empty frame was stored with are no more of a constraint than its index type: a frame with
+    # no rows in it says nothing about its index, whichever of the two pandas kept.
+    @pytest.mark.parametrize(
+        "to_append",
+        [
+            pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=5, stop=105, step=100)),
+            pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=9, stop=109, step=100)),
+            pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=5, stop=6, step=1)),
+            pd.DataFrame({"a": ["a"]}, index=pd.DatetimeIndex(["01/01/2024"])),
+        ],
+        ids=["contiguous", "differing_start", "differing_step", "datetime_index"],
+    )
+    def test_explicit_row_range_with_columns(self, lmdb_version_store_static_and_dynamic, to_append):
         result = self.roundtrip(
             pd.DataFrame({"a": []}, index=pd.RangeIndex(start=5, stop=5, step=100)),
             lmdb_version_store_static_and_dynamic,
         )
         assert result.index.equals(pd.RangeIndex(start=5, stop=5, step=100))
-        # Cannot append datetime indexed df to empty rowrange index
-        with pytest.raises(NormalizationException):
-            lmdb_version_store_static_and_dynamic.append(
-                self.sym(), pd.DataFrame({"a": ["a"]}, index=pd.DatetimeIndex(["01/01/2024"]))
-            )
-        # Cannot append rowrange indexed df if the start of the appended is not matching the stop of the empty
-        with pytest.raises(NormalizationException):
-            lmdb_version_store_static_and_dynamic.append(
-                self.sym(), pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=9, stop=109, step=100))
-            )
-            lmdb_version_store_static_and_dynamic.append(
-                self.sym(), pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=10, stop=110, step=100))
-            )
-        # Cannot append rowrange indexed df if the step is different
-        with pytest.raises(NormalizationException):
-            lmdb_version_store_static_and_dynamic.append(
-                self.sym(), pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=5, stop=6, step=1))
-            )
-        to_append_successfuly = pd.DataFrame({"a": ["a"]}, index=pd.RangeIndex(start=5, stop=105, step=100))
-        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append_successfuly)
-        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append_successfuly)
+        lmdb_version_store_static_and_dynamic.append(self.sym(), to_append)
+        assert_frame_equal(lmdb_version_store_static_and_dynamic.read(self.sym()).data, to_append)
 
     def test_explicit_rowrange_default_step(self, lmdb_version_store_static_and_dynamic):
         result = self.roundtrip(

@@ -6,7 +6,9 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/version/version_store_api.hpp>
+#include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/python/python_utils.hpp>
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
@@ -27,7 +29,6 @@
 namespace arcticdb::version_store {
 
 using namespace arcticdb::entity;
-namespace as = arcticdb::stream;
 using namespace arcticdb::storage;
 
 namespace {
@@ -70,7 +71,7 @@ VersionedItem PythonVersionStore::write_dataframe_specific_version(
     return {std::move(index_key)};
 }
 
-std::vector<std::shared_ptr<InputFrame>> create_input_tensor_frames(
+static std::vector<std::shared_ptr<InputFrame>> create_input_tensor_frames(
         const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItem>& items,
         const std::vector<py::object>& norms, const std::vector<py::object>& user_metas, bool empty_types,
         pipelines::SortednessScan sortedness_scan
@@ -150,7 +151,7 @@ using SymbolVersionToSnapshotInfoMap = std::unordered_map<std::pair<StreamId, Ve
 
 using VersionResultVector = std::vector<VersionResult>;
 
-VersionResultVector list_versions_for_snapshot_without_snapshot_list(
+static VersionResultVector list_versions_for_snapshot_without_snapshot_list(
         const std::shared_ptr<Store>& store, const std::optional<StreamId>& stream_id, const SnapshotId& snap_name
 ) {
     const auto snap = get_snapshot(store, snap_name);
@@ -170,11 +171,11 @@ VersionResultVector list_versions_for_snapshot_without_snapshot_list(
         );
     }
 
-    std::sort(res.begin(), res.end(), VersionComp());
+    std::ranges::sort(res, VersionComp());
     return res;
 }
 
-VersionResultVector list_versions_for_snapshot_with_snapshot_list(
+static VersionResultVector list_versions_for_snapshot_with_snapshot_list(
         const std::unordered_set<StreamId>& stream_ids, std::optional<SnapshotId> snap_name,
         SnapshotMap&& versions_for_snapshots, SymbolVersionToSnapshotInfoMap&& snapshots_for_symbol
 ) {
@@ -206,11 +207,11 @@ VersionResultVector list_versions_for_snapshot_with_snapshot_list(
         );
     }
 
-    std::sort(res.begin(), res.end(), VersionComp());
+    std::ranges::sort(res, VersionComp());
     return res;
 }
 
-void get_snapshot_version_info(
+static void get_snapshot_version_info(
         const std::shared_ptr<Store>& store, SymbolVersionToSnapshotInfoMap& snapshots_for_symbol,
         std::optional<SnapshotMap>& versions_for_snapshots, const std::optional<StreamId>& stream_id
 ) {
@@ -228,10 +229,10 @@ void get_snapshot_version_info(
     }
 
     for (auto& [sid, snapshot_info] : snapshots_for_symbol)
-        std::sort(std::begin(snapshot_info.snapshots), std::end(snapshot_info.snapshots));
+        std::ranges::sort(snapshot_info.snapshots);
 }
 
-VersionResultVector get_latest_versions_for_symbols(
+static VersionResultVector get_latest_versions_for_symbols(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
         std::vector<StreamId>&& symbols, SymbolVersionToSnapshotInfoMap&& snapshots_for_symbol
 ) {
@@ -283,7 +284,7 @@ VersionResultVector get_latest_versions_for_symbols(
     return res;
 }
 
-VersionResultVector get_all_versions_for_symbols(
+static VersionResultVector get_all_versions_for_symbols(
         const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map,
         std::vector<StreamId>&& symbols, SymbolVersionToSnapshotInfoMap&& snapshots_for_symbol
 ) {
@@ -419,28 +420,28 @@ VersionResultVector PythonVersionStore::list_versions(
 
 namespace {
 
-py::object get_metadata_from_segment(const SegmentInMemory& segment) {
-    py::object pyobj;
+std::optional<google::protobuf::Any> get_metadata_from_segment(const SegmentInMemory& segment) {
     if (segment.has_user_metadata()) {
         // Between v4.5.0 and v5.2.1 we saved this metadata here (commit 516d16968f0)
-        arcticdb::proto::descriptors::UserDefinedMetadata user_meta_proto;
-        return python_util::pb_to_python(segment.user_metadata());
-    } else if (segment.metadata()) {
-        // Before v4.5.0 and after v5.2.1 we saved this metadata here
-        arcticdb::proto::descriptors::UserDefinedMetadata user_meta_proto;
-        if (segment.metadata()->UnpackTo(&user_meta_proto)) {
-            return python_util::pb_to_python(user_meta_proto);
-        }
+        google::protobuf::Any metadata;
+        metadata.PackFrom(segment.user_metadata());
+        return metadata;
     }
-    return pybind11::none();
+    // Before v4.5.0 and after v5.2.1 we saved this metadata here
+    if (const auto* metadata = segment.metadata()) {
+        return *metadata;
+    }
+    return std::nullopt;
 }
 
-py::object get_metadata_for_snapshot(const std::shared_ptr<Store>& store, const VariantKey& snap_key) {
+std::optional<google::protobuf::Any> get_metadata_for_snapshot(
+        const std::shared_ptr<Store>& store, const VariantKey& snap_key
+) {
     auto seg = store->read_sync(snap_key).second;
     return get_metadata_from_segment(seg);
 }
 
-std::pair<std::vector<AtomKey>, py::object> get_versions_and_metadata_from_snapshot(
+std::pair<std::vector<AtomKey>, std::optional<google::protobuf::Any>> get_versions_and_metadata_from_snapshot(
         const std::shared_ptr<Store>& store, const VariantKey& vk
 ) {
     auto snapshot_segment = store->read_sync(vk).second;
@@ -451,14 +452,21 @@ std::pair<std::vector<AtomKey>, py::object> get_versions_and_metadata_from_snaps
 
 std::vector<std::pair<SnapshotId, py::object>> PythonVersionStore::list_snapshots(std::optional<bool> load_metadata) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: list_snapshots");
-    auto snap_ids = std::vector<std::pair<SnapshotId, py::object>>();
     auto fetch_metadata = opt_false(load_metadata);
-    iterate_snapshots(store(), [store = store(), &snap_ids, fetch_metadata](const VariantKey& vk) {
-        auto snapshot_meta_as_pyobject = fetch_metadata ? get_metadata_for_snapshot(store, vk) : py::none{};
-        auto snapshot_id = fmt::format("{}", variant_key_id(vk));
-        snap_ids.emplace_back(std::move(snapshot_id), std::move(snapshot_meta_as_pyobject));
-    });
+    std::vector<std::pair<SnapshotId, std::optional<google::protobuf::Any>>> snapshots;
+    {
+        py::gil_scoped_release release_gil;
+        iterate_snapshots(store(), [store = store(), &snapshots, fetch_metadata](const VariantKey& vk) {
+            auto metadata = fetch_metadata ? get_metadata_for_snapshot(store, vk) : std::nullopt;
+            snapshots.emplace_back(fmt::format("{}", variant_key_id(vk)), std::move(metadata));
+        });
+    }
 
+    auto snap_ids = std::vector<std::pair<SnapshotId, py::object>>();
+    snap_ids.reserve(snapshots.size());
+    for (auto& [snapshot_id, metadata] : snapshots) {
+        snap_ids.emplace_back(std::move(snapshot_id), python_util::any_metadata_to_py(metadata));
+    }
     return snap_ids;
 }
 
@@ -466,6 +474,7 @@ void PythonVersionStore::add_to_snapshot(
         const SnapshotId& snap_name, const std::vector<StreamId>& stream_ids,
         const std::vector<VersionQuery>& version_queries
 ) {
+    py::gil_scoped_release release_gil;
     util::check(
             version_queries.empty() || stream_ids.size() == version_queries.size(),
             "List length mismatch in add_to_snapshot: {} != {}",
@@ -506,16 +515,17 @@ void PythonVersionStore::add_to_snapshot(
     for (auto&& [id, key] : *specific_versions_index_map)
         retained_keys.emplace_back(std::move(key));
 
-    std::sort(std::begin(retained_keys), std::end(retained_keys));
-    write_snapshot_entry(store(), retained_keys, snap_name, user_meta, version_map()->log_changes());
+    std::ranges::sort(retained_keys);
+    write_snapshot_entry(store(), retained_keys, snap_name, std::move(user_meta), version_map()->log_changes());
     if (is_delete_keys_immediately) {
         std::unordered_set<StreamId> deleted_stream_ids;
         deleted_stream_ids.reserve(deleted_keys.size());
         for (const auto& key : deleted_keys) {
             deleted_stream_ids.insert(key.id());
         }
+        // snap_name is already rewritten, so it must protect the keys it still holds
         delete_trees_responsibly(
-                store(), version_map(), deleted_keys, get_master_snapshots_map(store(), deleted_stream_ids), snap_name
+                store(), version_map(), deleted_keys, get_master_snapshots_map(store(), deleted_stream_ids)
         )
                 .get();
         if (version_map()->log_changes()) {
@@ -527,6 +537,7 @@ void PythonVersionStore::add_to_snapshot(
 void PythonVersionStore::remove_from_snapshot(
         const SnapshotId& snap_name, const std::vector<StreamId>& stream_ids, const std::vector<VersionId>& version_ids
 ) {
+    py::gil_scoped_release release_gil;
     util::check(
             stream_ids.size() == version_ids.size(),
             "List length mismatch in remove_from_snapshot: {} != {}",
@@ -561,7 +572,7 @@ void PythonVersionStore::remove_from_snapshot(
         }
     }
 
-    write_snapshot_entry(store(), retained_keys, snap_name, user_meta, version_map()->log_changes());
+    write_snapshot_entry(store(), retained_keys, snap_name, std::move(user_meta), version_map()->log_changes());
     if (is_delete_keys_immediately) {
         std::unordered_set<StreamId> deleted_stream_ids;
         deleted_stream_ids.reserve(deleted_keys.size());
@@ -591,6 +602,8 @@ void PythonVersionStore::snapshot(
 ) {
     ARCTICDB_SAMPLE(CreateSnapshot, 0)
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: snapshot");
+    auto metadata = python_util::py_metadata_to_any(user_meta);
+    py::gil_scoped_release release_gil;
 
     util::check_arg(skip_symbols.empty() || versions.empty(), "Only one of skip_symbols and versions can be set");
 
@@ -611,13 +624,7 @@ void PythonVersionStore::snapshot(
         auto all_symbols = list_streams();
 
         std::vector<StreamId> filtered_symbols;
-        std::set_difference(
-                all_symbols.begin(),
-                all_symbols.end(),
-                skip_symbols_set.begin(),
-                skip_symbols_set.end(),
-                std::back_inserter(filtered_symbols)
-        );
+        std::ranges::set_difference(all_symbols, skip_symbols_set, std::back_inserter(filtered_symbols));
 
         missing_data::check<ErrorCode::E_NO_SUCH_VERSION>(
                 !filtered_symbols.empty(),
@@ -658,7 +665,7 @@ void PythonVersionStore::snapshot(
     }
 
     ARCTICDB_DEBUG(log::version(), "Total Index keys in snapshot={}", index_keys.size());
-    write_snapshot_entry(store(), index_keys, snap_name, user_meta, version_map()->log_changes());
+    write_snapshot_entry(store(), index_keys, snap_name, std::move(metadata), version_map()->log_changes());
 }
 
 std::set<StreamId> PythonVersionStore::list_streams(
@@ -873,8 +880,8 @@ VersionedItem PythonVersionStore::delete_range(
 }
 
 void PythonVersionStore::append_incomplete(
-        const StreamId& stream_id, const std::shared_ptr<convert::PandasData>& item, const py::object& norm,
-        const py::object& user_meta, bool validate_index
+        const StreamId& stream_id, const convert::InputItem& item, const py::object& norm, const py::object& user_meta,
+        bool validate_index
 ) const {
 
     using namespace arcticdb::entity;
@@ -883,7 +890,7 @@ void PythonVersionStore::append_incomplete(
 
     // Turn the input into a standardised frame object
     auto frame = convert::py_input_item_to_frame(
-            stream_id, item, norm, user_meta, cfg().write_options().empty_types(), SortednessScan::SKIP
+            stream_id, item, norm, user_meta, cfg().write_options().empty_types(), sortedness_scan_for(validate_index)
     );
     append_incomplete_frame(stream_id, frame, validate_index);
 }
@@ -896,10 +903,12 @@ VersionedItem PythonVersionStore::write_metadata(
     return write_versioned_metadata_internal(stream_id, prune_previous_versions, std::move(user_meta_proto));
 }
 
-void PythonVersionStore::create_column_stats_version(const StreamId& stream_id, const VersionQuery& version_query) {
+void PythonVersionStore::create_column_stats_version(
+        const StreamId& stream_id, const VersionQuery& version_query, const std::shared_ptr<ReadQuery>& read_query
+) {
     ReadOptions read_options;
     read_options.set_dynamic_schema(cfg().write_options().dynamic_schema());
-    create_column_stats_version_internal(stream_id, version_query, read_options);
+    create_column_stats_version_internal(stream_id, version_query, read_options, read_query);
 }
 
 void PythonVersionStore::drop_column_stats_version(const StreamId& stream_id, const VersionQuery& version_query) {
@@ -910,7 +919,10 @@ ReadResult PythonVersionStore::read_column_stats_version(
         const StreamId& stream_id, const VersionQuery& version_query, std::any& handler_data
 ) {
     ARCTICDB_SAMPLE(ReadColumnStats, 0)
-    auto [versioned_item, frame_and_descriptor] = read_column_stats_version_internal(stream_id, version_query);
+    auto [versioned_item, frame_and_descriptor] = [&] {
+        py::gil_scoped_release release_gil;
+        return read_column_stats_version_internal(stream_id, version_query);
+    }();
     return read_result_from_single_frame(frame_and_descriptor, versioned_item.key_, handler_data, OutputFormat::ARROW);
 }
 
@@ -945,8 +957,8 @@ static void validate_stage_results(
 
 std::variant<VersionedItem, CompactionError> PythonVersionStore::compact_incomplete(
         const StreamId& stream_id, bool append, bool convert_int_to_float, bool via_iteration /*= true */,
-        bool sparsify /*= false */, const std::optional<py::object>& user_meta /* = std::nullopt */,
-        bool prune_previous_versions, bool validate_index, bool delete_staged_data_on_failure,
+        const std::optional<py::object>& user_meta /* = std::nullopt */, bool prune_previous_versions,
+        bool validate_index, bool delete_staged_data_on_failure,
         const std::optional<std::vector<StageResult>>& stage_results
 ) {
     std::optional<arcticdb::proto::descriptors::UserDefinedMetadata> meta;
@@ -962,19 +974,19 @@ std::variant<VersionedItem, CompactionError> PythonVersionStore::compact_incompl
             .append_ = append,
             .convert_int_to_float_ = convert_int_to_float,
             .via_iteration_ = via_iteration,
-            .sparsify_ = sparsify,
+            .sparsify_ = false,
             .validate_index_ = validate_index,
             .delete_staged_data_on_failure_ = delete_staged_data_on_failure,
             .stage_results = stage_results
     };
 
+    py::gil_scoped_release release_gil;
     return compact_incomplete_dynamic(stream_id, meta, params);
 }
 
 std::variant<VersionedItem, CompactionError> PythonVersionStore::sort_merge(
-        const StreamId& stream_id, const py::object& user_meta, bool append, bool convert_int_to_float,
-        bool via_iteration, bool sparsify, bool prune_previous_versions, bool delete_staged_data_on_failure,
-        const std::optional<std::vector<StageResult>>& stage_results
+        const StreamId& stream_id, const py::object& user_meta, bool append, bool prune_previous_versions,
+        bool delete_staged_data_on_failure, const std::optional<std::vector<StageResult>>& stage_results
 ) {
     std::optional<arcticdb::proto::descriptors::UserDefinedMetadata> meta;
     if (!user_meta.is_none()) {
@@ -987,13 +999,14 @@ std::variant<VersionedItem, CompactionError> PythonVersionStore::sort_merge(
     CompactIncompleteParameters params{
             .prune_previous_versions_ = prune_previous_versions,
             .append_ = append,
-            .convert_int_to_float_ = convert_int_to_float,
-            .via_iteration_ = via_iteration,
-            .sparsify_ = sparsify,
+            .convert_int_to_float_ = false,
+            .via_iteration_ = true,
+            .sparsify_ = false,
             .delete_staged_data_on_failure_ = delete_staged_data_on_failure,
             .stage_results = stage_results
     };
 
+    py::gil_scoped_release release_gil;
     return sort_merge_internal(stream_id, meta, params);
 }
 
@@ -1024,12 +1037,13 @@ std::vector<std::variant<ReadResult, DataError>> PythonVersionStore::batch_read(
             batch_read_internal(stream_ids, version_queries, read_queries, batch_read_options, handler_data);
     std::vector<std::variant<ReadResult, DataError>> res;
     for (auto&& [idx, read_version_or_error] : folly::enumerate(read_versions_or_errors)) {
+        const auto read_options = batch_read_options.at(idx);
         util::variant_match(
                 read_version_or_error,
-                [&res, &batch_read_options](ReadVersionWithNodesOutput& read_version) {
+                [&res, &read_options](ReadVersionWithNodesOutput& read_version) {
                     res.emplace_back(create_python_read_result(
                             read_version.root_.versioned_item_,
-                            batch_read_options.output_format(),
+                            read_options,
                             std::move(read_version.root_.frame_and_descriptor_),
                             std::nullopt,
                             std::move(read_version.nodes_)
@@ -1073,7 +1087,7 @@ ReadResult PythonVersionStore::batch_read_and_join(
     );
     return create_python_read_result(
             versions_and_frame.versioned_items_,
-            read_options.output_format(),
+            read_options,
             std::move(versions_and_frame.frame_and_descriptor_),
             std::move(versions_and_frame.metadatas_)
     );
@@ -1126,11 +1140,29 @@ ReadResult PythonVersionStore::read_dataframe_version(
             read_dataframe_version_internal(stream_id, version_query, read_query, read_options, handler_data);
     return create_python_read_result(
             opt_version_and_frame.root_.versioned_item_,
-            read_options.output_format(),
+            read_options,
             std::move(opt_version_and_frame.root_.frame_and_descriptor_),
             std::nullopt,
             std::move(opt_version_and_frame.nodes_)
     );
+}
+
+StreamingReadGenerator PythonVersionStore::read_streaming(
+        const StreamId& stream_id, const VersionQuery& version_query, const std::shared_ptr<ReadQuery>& read_query,
+        const ReadOptions& read_options, std::optional<uint64_t> prefetch_rows,
+        const std::shared_ptr<std::any>& handler_data
+) {
+    return StreamingReadGenerator{
+            store(),
+            version_map(),
+            get_write_options().dynamic_schema,
+            stream_id,
+            version_query,
+            read_query,
+            read_options,
+            prefetch_rows,
+            handler_data
+    };
 }
 
 VersionedItem PythonVersionStore::read_modify_write(
@@ -1283,28 +1315,6 @@ std::vector<std::optional<DataError>> PythonVersionStore::batch_delete(
     return return_results;
 }
 
-void PythonVersionStore::fix_symbol_trees(const std::vector<StreamId>& symbols) {
-    auto snaps = get_master_snapshots_map(store());
-    for (const auto& sym : symbols) {
-        auto index_keys_from_symbol_tree = get_all_versions(store(), version_map(), sym);
-        for (const auto& [key, map] : snaps[sym]) {
-            index_keys_from_symbol_tree.push_back(key);
-        }
-        std::sort(
-                std::begin(index_keys_from_symbol_tree),
-                std::end(index_keys_from_symbol_tree),
-                [&](const auto& k1, const auto& k2) { return k1.version_id() > k2.version_id(); }
-        );
-        auto last = std::unique(
-                std::begin(index_keys_from_symbol_tree),
-                std::end(index_keys_from_symbol_tree),
-                [&](const auto& k1, const auto& k2) { return k1.version_id() == k2.version_id(); }
-        );
-        index_keys_from_symbol_tree.erase(last, index_keys_from_symbol_tree.end());
-        version_map()->overwrite_symbol_tree(store(), sym, index_keys_from_symbol_tree);
-    }
-}
-
 void PythonVersionStore::prune_previous_versions(const StreamId& stream_id) {
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: prune_previous_versions stream_id={}", stream_id);
     const std::shared_ptr<VersionMapEntry>& entry = version_map()->check_reload(
@@ -1396,7 +1406,10 @@ std::pair<VersionedItem, py::object> PythonVersionStore::read_metadata(
     ARCTICDB_RUNTIME_DEBUG(log::version(), "Command: read_metadata");
     ARCTICDB_SAMPLE(ReadMetadata, 0)
 
-    auto metadata = read_metadata_internal(stream_id, version_query);
+    auto metadata = [&] {
+        py::gil_scoped_release release_gil;
+        return read_metadata_internal(stream_id, version_query);
+    }();
     if (!metadata.first.has_value())
         throw NoDataFoundException(fmt::format("read_metadata: version not found for symbol", stream_id));
 
@@ -1433,7 +1446,10 @@ std::vector<std::variant<std::pair<VersionedItem, py::object>, DataError>> Pytho
         const BatchReadOptions& batch_read_options
 ) {
     ARCTICDB_SAMPLE(BatchReadMetadata, 0)
-    auto metadatas_or_errors = batch_read_metadata_internal(stream_ids, version_queries, batch_read_options);
+    auto metadatas_or_errors = [&] {
+        py::gil_scoped_release release_gil;
+        return batch_read_metadata_internal(stream_ids, version_queries, batch_read_options);
+    }();
 
     std::vector<std::variant<std::pair<VersionedItem, py::object>, DataError>> results;
     for (auto& metadata_or_error : metadatas_or_errors) {
@@ -1472,12 +1488,14 @@ ReadResult PythonVersionStore::read_index(
 ) {
     ARCTICDB_SAMPLE(ReadIndex, 0)
 
-    auto version = get_version_to_read(stream_id, version_query);
-    if (!version)
-        throw NoDataFoundException(fmt::format("read_index: version not found for symbol '{}'", stream_id));
-
-    auto res = read_index_impl(store(), *version);
-    return read_result_from_single_frame(res, version->key_, handler_data, output_format);
+    auto [version, res] = [&] {
+        py::gil_scoped_release release_gil;
+        auto version = get_version_to_read(stream_id, version_query);
+        if (!version)
+            throw NoDataFoundException(fmt::format("read_index: version not found for symbol '{}'", stream_id));
+        return std::pair{*version, read_index_impl(store(), *version)};
+    }();
+    return read_result_from_single_frame(res, version.key_, handler_data, output_format);
 }
 
 std::vector<AtomKey> PythonVersionStore::get_version_history(const StreamId& stream_id) {
@@ -1491,7 +1509,12 @@ void PythonVersionStore::compact_library(size_t batch_size) {
 }
 
 std::vector<SliceAndKey> PythonVersionStore::list_incompletes(const StreamId& stream_id) {
-    return get_incomplete(store(), stream_id, unspecified_range(), 0u, true, false);
+    auto entries = get_incomplete(store(), stream_id, unspecified_range(), 0u, true, false);
+    auto output = util::reserve_vector<SliceAndKey>(entries.size());
+    for (auto& entry : entries) {
+        output.emplace_back(std::move(entry.slice_and_key_));
+    }
+    return output;
 }
 
 void PythonVersionStore::clear(const bool continue_on_error) {
@@ -1512,7 +1535,7 @@ bool PythonVersionStore::is_empty_excluding_key_types(const std::vector<KeyType>
     // No good way to break out of these iterations, so use exception for flow control
     try {
         foreach_key_type([&excluded_key_types, store = store()](KeyType key_type) {
-            if (std::find(excluded_key_types.begin(), excluded_key_types.end(), key_type) == excluded_key_types.end()) {
+            if (std::ranges::find(excluded_key_types, key_type) == excluded_key_types.end()) {
                 store->iterate_type(key_type, [](VariantKey&&) { throw std::exception(); });
             }
         });
@@ -1545,9 +1568,7 @@ ReadResult read_dataframe_from_file(
     );
 
     return create_python_read_result(
-            opt_version_and_frame.versioned_item_,
-            read_options.output_format(),
-            std::move(opt_version_and_frame.frame_and_descriptor_)
+            opt_version_and_frame.versioned_item_, read_options, std::move(opt_version_and_frame.frame_and_descriptor_)
     );
 }
 
@@ -1558,22 +1579,25 @@ void PythonVersionStore::force_delete_symbol(const StreamId& stream_id) {
 }
 
 VersionedItem PythonVersionStore::merge(
-        const StreamId& stream_id, const std::shared_ptr<convert::PandasData>& source, const py::object& norm,
+        const StreamId& stream_id, const convert::InputItem& source, const py::object& norm,
         const py::object& user_meta, const bool prune_previous_versions, const bool upsert,
-        const py::tuple& py_strategy, std::vector<std::string> on
+        const py::tuple& py_strategy, std::vector<std::string> on, const bool match_na
 ) {
     const MergeStrategy strategy{
-            .matched = py_strategy[0].cast<MergeAction>(), .not_matched_by_target = py_strategy[1].cast<MergeAction>()
+            .matched = py_strategy[0].cast<MergeAction>(),
+            .not_matched_by_target = py_strategy[1].cast<MergeAction>(),
+            .match_na = match_na
     };
     return merge_internal(
             stream_id,
+            // merge always requires a sorted index, so always determine the Arrow index sort order.
             convert::py_input_item_to_frame(
                     stream_id,
                     source,
                     norm,
                     user_meta,
                     cfg().write_options().empty_types(),
-                    pipelines::SortednessScan::SKIP
+                    pipelines::SortednessScan::SCAN_IF_UNKNOWN
             ),
             prune_previous_versions,
             upsert,
@@ -1592,6 +1616,26 @@ VersionedItem PythonVersionStore::compact_data(
         const StreamId& stream_id, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions
 ) {
     return compact_data_internal(stream_id, rows_per_segment, prune_previous_versions);
+}
+
+std::vector<std::variant<VersionedItem, DataError>> PythonVersionStore::batch_compact_data(
+        const std::vector<StreamId>& stream_ids, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions,
+        bool throw_on_error
+) {
+    return batch_compact_data_internal(stream_ids, rows_per_segment, prune_previous_versions, throw_on_error);
+}
+
+VersionedItem PythonVersionStore::rename_columns_arrow_compat(
+        const StreamId& stream_id, const std::optional<std::vector<std::string>>& index_columns,
+        const bool prune_previous_versions
+) {
+    return rename_columns_arrow_compat_internal(stream_id, index_columns, prune_previous_versions);
+}
+
+std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> PythonVersionStore::batch_dedup_ratios(
+        const std::vector<StreamId>& stream_ids
+) {
+    return batch_dedup_ratios_internal(stream_ids);
 }
 
 } // namespace arcticdb::version_store

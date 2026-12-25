@@ -154,7 +154,6 @@ TEST(ReliableStorageLock, NotImplementedException) {
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("storage_name");
     as::LibraryPath library_path{"a", "b"};
-    namespace ap = arcticdb::pipelines;
 
     // We set the suffix for the storage test to fail.
     std::string failure_suffix = storage::s3::S3ClientTestWrapper::get_failure_trigger(

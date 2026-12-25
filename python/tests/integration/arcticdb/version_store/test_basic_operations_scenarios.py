@@ -17,20 +17,22 @@ import numpy as np
 from arcticdb.util.arctic_simulator import ArcticSymbolSimulator
 from arcticdb.util.test import assert_series_equal_pandas_1, assert_frame_equal_rebuild_index_first, assert_frame_equal
 from arcticdb.util.test_utils import DFGenerator, generate_random_series, set_seed, supported_types_list
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 from arcticdb.version_store._store import NativeVersionStore, VersionedItem
 from datetime import timedelta, timezone
 
-from arcticdb.exceptions import ArcticNativeException, UnsortedDataException
-from arcticdb.version_store.processing import QueryBuilder
-from arcticdb_ext.version_store import StreamDescriptorMismatch, NoSuchVersionException
-
-from arcticdb_ext.exceptions import (
+from arcticdb.exceptions import (
+    ArcticNativeException,
+    UnsortedDataException,
+    NoSuchVersionException,
     InternalException,
     NormalizationException,
     UserInputException,
     MissingDataException,
     SchemaException,
+    StreamDescriptorMismatch,
 )
+from arcticdb.version_store.processing import QueryBuilder
 
 
 from tests.util.mark import LINUX, SLOW_TESTS_MARK, WINDOWS
@@ -293,7 +295,7 @@ def test_append_scenario_with_errors_and_success(version_store_and_real_s3_basic
 
     # Test append with mismatched index type
     for frame in [df_different_index, df_no_index]:
-        with pytest.raises((NormalizationException)):
+        with pytest.raises(SchemaException):
             lib.append(symbol, frame)
     assert lib.list_symbols() == [symbol]
     assert len(lib.list_versions()) == 2
@@ -328,7 +330,7 @@ def test_append_scenario_with_errors_and_success(version_store_and_real_s3_basic
 
     # Cannot append pickle data to dataframe
     for pick in [pickled_data, pickled_data_2]:
-        with pytest.raises(NormalizationException):
+        with pytest.raises(SchemaException):
             lib.append(symbol, pick)
 
     # Append with different schema works on dynamic schema only
@@ -681,7 +683,7 @@ def test_batch_read_and_join_scenarios(basic_store_factory, dynamic_strings):
     # Pandas concat will fill NaN for bools, Arcticdb is using False
     expected["bool"] = expected["bool"].fillna(False)
     # Pandas concat will fill NaN for strings, Arcticdb is using None
-    if not dynamic_strings:
+    if not dynamic_strings and not _use_pyarrow_strings_in_pandas():
         # make expected result like the actual due to static string
         if not WINDOWS:
             # windows does not have static strings

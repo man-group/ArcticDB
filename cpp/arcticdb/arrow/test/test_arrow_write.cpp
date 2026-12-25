@@ -24,7 +24,7 @@ using namespace arcticdb;
 
 // Duplicated from arrow_utils.cpp to keep build times down until sparrow array formatting is moved out of
 // sparrow/array.hpp
-sparrow::array create_timestamp_array(
+static sparrow::array create_timestamp_array(
         timestamp* data_ptr, size_t data_size, std::optional<sparrow::validity_bitmap>&& validity_bitmap,
         const date::time_zone* tz = nullptr
 ) {
@@ -59,14 +59,14 @@ sparrow::array create_timestamp_array(
     }
 }
 
-TEST(ArrowGenerateColumnMetadata, NonTimestamp) {
+TEST(ArrowGenerateColumnMetadata, NonMetadataType) {
     std::vector<uint8_t> data(10);
     std::iota(data.begin(), data.end(), 0U);
     auto array = create_array(data);
     ASSERT_FALSE(generate_column_metadata(array, DataType::UINT8).has_value());
 }
 
-TEST(ArrowGenerateColumnMetadata, TimezoneNaive) {
+TEST(ArrowGenerateColumnMetadataTimestamp, TimezoneNaive) {
     size_t num_rows = 10;
     auto* data_ptr = reinterpret_cast<timestamp*>(allocate_detachable_memory(num_rows * sizeof(timestamp)));
     std::iota(data_ptr, data_ptr + num_rows, 0UL);
@@ -74,9 +74,10 @@ TEST(ArrowGenerateColumnMetadata, TimezoneNaive) {
     auto opt_column_metadata = generate_column_metadata(array, DataType::NANOSECONDS_UTC64);
     ASSERT_TRUE(opt_column_metadata.has_value());
     ASSERT_FALSE(opt_column_metadata->has_timezone());
+    ASSERT_FALSE(opt_column_metadata->has_string_format());
 }
 
-TEST(ArrowGenerateColumnMetadata, TimezoneAware) {
+TEST(ArrowGenerateColumnMetadataTimestamp, TimezoneAware) {
     size_t num_rows = 10;
     auto* data_ptr = reinterpret_cast<timestamp*>(allocate_detachable_memory(num_rows * sizeof(timestamp)));
     std::iota(data_ptr, data_ptr + num_rows, 0UL);
@@ -87,6 +88,42 @@ TEST(ArrowGenerateColumnMetadata, TimezoneAware) {
     ASSERT_TRUE(opt_column_metadata.has_value());
     ASSERT_TRUE(opt_column_metadata->has_timezone());
     ASSERT_EQ(opt_column_metadata->timezone(), tz_str);
+    ASSERT_FALSE(opt_column_metadata->has_string_format());
+}
+
+TEST(ArrowGenerateColumnMetadataStrings, SmallString) {
+    sparrow::array array{sparrow::string_array{std::vector<std::string>{}}};
+    ASSERT_EQ(array.data_type(), sparrow::data_type::STRING);
+    auto opt_column_metadata = generate_column_metadata(array, DataType::UTF_DYNAMIC32);
+    ASSERT_TRUE(opt_column_metadata.has_value());
+    ASSERT_TRUE(opt_column_metadata->has_string_format());
+    ASSERT_EQ(opt_column_metadata->string_format(), proto::descriptors::ArrowStringFormat::SMALL_STRING);
+    ASSERT_FALSE(opt_column_metadata->has_timezone());
+}
+
+TEST(ArrowGenerateColumnMetadataStrings, LargeString) {
+    sparrow::array array{sparrow::big_string_array{std::vector<std::string>{}}};
+    ASSERT_EQ(array.data_type(), sparrow::data_type::LARGE_STRING);
+    auto opt_column_metadata = generate_column_metadata(array, DataType::UTF_DYNAMIC64);
+    ASSERT_TRUE(opt_column_metadata.has_value());
+    ASSERT_TRUE(opt_column_metadata->has_string_format());
+    ASSERT_EQ(opt_column_metadata->string_format(), proto::descriptors::ArrowStringFormat::LARGE_STRING);
+    ASSERT_FALSE(opt_column_metadata->has_timezone());
+}
+
+TEST(ArrowGenerateColumnMetadataStrings, Categorical) {
+    sparrow::array array{sparrow::dictionary_encoded_array<int32_t>{
+            typename sparrow::dictionary_encoded_array<int32_t>::keys_buffer_type(
+                    sparrow::u8_buffer<int32_t>{nullptr, 0, get_detachable_allocator()}
+            ),
+            sparrow::array{sparrow::big_string_array(std::vector<std::string>{"a"})},
+    }};
+    ASSERT_TRUE(array.is_dictionary());
+    auto opt_column_metadata = generate_column_metadata(array, DataType::UTF_DYNAMIC64);
+    ASSERT_TRUE(opt_column_metadata.has_value());
+    ASSERT_TRUE(opt_column_metadata->has_string_format());
+    ASSERT_EQ(opt_column_metadata->string_format(), proto::descriptors::ArrowStringFormat::CATEGORICAL);
+    ASSERT_FALSE(opt_column_metadata->has_timezone());
 }
 
 template<typename types>
@@ -113,7 +150,7 @@ TYPED_TEST(ArrowDataToSegmentNumeric, Simple) {
 
     std::vector<sparrow::record_batch> record_batches;
     record_batches.emplace_back(std::move(record_batch));
-    proto::descriptors::NormalizationMetadata::ExperimentalArrow arrow_meta;
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
     auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
 
     ASSERT_EQ(desc.fields().size(), 1);
@@ -157,7 +194,7 @@ TYPED_TEST(ArrowDataToSegmentNumeric, MultiColumn) {
 
     std::vector<sparrow::record_batch> record_batches;
     record_batches.emplace_back(std::move(record_batch));
-    proto::descriptors::NormalizationMetadata::ExperimentalArrow arrow_meta;
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
     auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
 
     ASSERT_EQ(desc.fields().size(), num_columns);
@@ -198,7 +235,7 @@ TYPED_TEST(ArrowDataToSegmentNumeric, MultipleRecordBatches) {
         auto array = create_array(data);
         record_batches.emplace_back(create_record_batch({{"col", array}}));
     }
-    proto::descriptors::NormalizationMetadata::ExperimentalArrow arrow_meta;
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
     auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
 
     ASSERT_EQ(desc.fields().size(), 1);
@@ -243,7 +280,7 @@ TEST(ArrowDataToSegmentTimestamp, TimezoneNaive) {
 
     std::vector<sparrow::record_batch> record_batches;
     record_batches.emplace_back(std::move(record_batch));
-    proto::descriptors::NormalizationMetadata::ExperimentalArrow arrow_meta;
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
     auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
 
     ASSERT_EQ(desc.fields().size(), 1);
@@ -273,7 +310,7 @@ TEST(ArrowDataToSegmentTimestamp, TimezoneAware) {
 
     std::vector<sparrow::record_batch> record_batches;
     record_batches.emplace_back(std::move(record_batch));
-    proto::descriptors::NormalizationMetadata::ExperimentalArrow arrow_meta;
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
     auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
 
     ASSERT_TRUE(arrow_meta.columns().contains("col_without_tz"));
@@ -332,7 +369,7 @@ TEST(ArrowDataToSegment, MultiColumnDifferentTypes) {
 
     std::vector<sparrow::record_batch> record_batches;
     record_batches.emplace_back(std::move(record_batch));
-    proto::descriptors::NormalizationMetadata::ExperimentalArrow arrow_meta;
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
     auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
 
     auto num_columns = numeric_data_types.size();
@@ -352,6 +389,32 @@ TEST(ArrowDataToSegment, MultiColumnDifferentTypes) {
             }
         });
     }
+}
+
+TEST(ArrowDataToSegment, StringLeadingAndTrailingEmptyRecordBatch) {
+    const std::vector<std::string> strings{"a", "b"};
+    std::vector<sparrow::record_batch> record_batches;
+    record_batches.emplace_back(create_record_batch({{"col", create_array(std::vector<std::string>{})}}));
+    record_batches.emplace_back(create_record_batch({{"col", create_array(strings)}}));
+    record_batches.emplace_back(create_record_batch({{"col", create_array(std::vector<std::string>{})}}));
+
+    proto::descriptors::NormalizationMetadata::Arrow arrow_meta;
+    auto [cols, desc] = record_batches_to_columns(record_batches, arrow_meta);
+
+    ASSERT_EQ(cols.size(), 1);
+    const auto& col = cols[0];
+    ASSERT_EQ(col.row_count(), strings.size());
+    ASSERT_EQ(col.last_row(), static_cast<ssize_t>(strings.size()) - 1);
+
+    ASSERT_TRUE(col.has_extra_buffer(0, ExtraBufferType::STRING));
+    auto& string_buffer = col.get_extra_buffer(0, ExtraBufferType::STRING);
+    const std::string concatenated = std::accumulate(strings.cbegin(), strings.cend(), std::string{});
+    ASSERT_EQ(string_buffer.bytes(), concatenated.size());
+    ASSERT_EQ(string_buffer.num_blocks(), 1);
+    ASSERT_EQ(
+            std::string_view(reinterpret_cast<const char*>(string_buffer.block(0)->data()), concatenated.size()),
+            concatenated
+    );
 }
 
 struct AllocationCounter {
@@ -380,7 +443,7 @@ struct TrackingAllocator {
     bool operator==(const TrackingAllocator& other) const { return counter_ == other.counter_; }
 };
 
-std::shared_ptr<RecordBatchData> create_record_batch_with_allocation_tracking(
+static std::shared_ptr<RecordBatchData> create_record_batch_with_allocation_tracking(
         AllocationCounter* counter, size_t num_rows = 100
 ) {
     auto allocator = TrackingAllocator<uint8_t>(counter);
@@ -430,7 +493,7 @@ TEST(ArrowWriteMemoryLifetime, InputFrameKeepsBufferAlive) {
     ASSERT_EQ(counter.num_deallocations, 0);
 
     auto input_frame = std::make_shared<pipelines::InputFrame>();
-    input_frame->norm_meta.mutable_experimental_arrow()->set_has_index(false);
+    input_frame->norm_meta.mutable_arrow()->set_has_index(false);
     convert::record_batches_to_frame(record_batches, *input_frame, pipelines::SortednessScan::SKIP);
     input_frame->desc().set_id(symbol);
     input_frame->set_index_range();
@@ -457,6 +520,6 @@ TEST(ArrowWriteMemoryLifetime, InputFrameKeepsBufferAlive) {
     constexpr auto num_rows = num_record_batches * num_rows_per_record_batch;
     ASSERT_EQ(seg.row_count(), num_rows);
     for (size_t i = 0; i < num_rows; ++i) {
-        ASSERT_EQ(*seg.scalar_at<uint8_t>(i, 0), static_cast<uint8_t>(i % num_rows_per_record_batch));
+        ASSERT_EQ(*seg.scalar_at<uint8_t>(i, 0u), static_cast<uint8_t>(i % num_rows_per_record_batch));
     }
 }

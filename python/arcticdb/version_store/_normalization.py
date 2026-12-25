@@ -27,19 +27,26 @@ import pickle
 from abc import ABCMeta, abstractmethod
 
 from arcticdb.dependencies import _PYARROW_AVAILABLE, _POLARS_AVAILABLE, pyarrow as pa, polars as pl
+from arcticdb.version_store._string_dtype import (
+    _use_pyarrow_strings_in_pandas,
+    _pandas_str_column_to_record_batches,
+    _adapt_string_column,
+)
 from arcticdb.preconditions import check
 from arcticdb_ext import get_config_string
-from pandas.api.types import is_integer_dtype
+from pandas.api.types import infer_dtype, is_datetime64_dtype, is_integer_dtype
 from arcticc.pb2.descriptors_pb2 import UserDefinedMetadata, NormalizationMetadata, MsgPackSerialization
 from arcticc.pb2.storage_pb2 import VersionStoreConfig
 from collections import Counter
 from arcticdb.exceptions import (
     ArcticNativeException,
     ArcticDbNotYetImplemented,
+    ArcticUnsupportedDataTypeException,
     NormalizationException,
     UnsortedDataException,
 )
 from arcticdb.supported_types import DateRangeInput, time_types as supported_time_types
+from arcticdb.util.arrow import NORMALIZABLE_PYARROW_TYPES, NORMALIZABLE_POLARS_TYPES, to_pyarrow_table
 from arcticdb.util._versions import IS_PANDAS_TWO, IS_PANDAS_ZERO
 from arcticdb_ext.version_store import PandasData, RecordBatchData, SortedValue as _SortedValue
 from pandas.core.internals import make_block
@@ -74,27 +81,7 @@ except ImportError:
 IS_WINDOWS = sys.platform == "win32"
 
 
-@contextlib.contextmanager
-def _tz_error_context():
-    """Wraps PyArrow timezone operations with a helpful error message on Windows."""
-    try:
-        yield
-    except pa.lib.ArrowInvalid as e:
-        if not IS_WINDOWS or "timezone" not in str(e).lower():
-            raise
-        raise NormalizationException(
-            f"{e}\n\n"
-            "ArcticDB Arrow/Polars output uses PyArrow for timezone conversion, which "
-            "requires a timezone database on Windows.\n"
-            "To install, run:\n"
-            '  python -c "from pyarrow.util import download_tzdata_on_windows; '
-            'download_tzdata_on_windows()"\n'
-            "Details: https://arrow.apache.org/docs/python/install.html#tzdata-on-windows"
-        ) from e
-
-
 NormalizedInput = NamedTuple("NormalizedInput", [("item", PandasData), ("metadata", NormalizationMetadata)])
-
 
 _PICKLED_METADATA_LOGLEVEL = None  # set lazily with function below
 
@@ -189,7 +176,8 @@ def get_sample_from_non_empty_arr(arr, arr_name):
 
         return element
 
-    log.info("Column {} does not have non null elements.", arr_name)
+    if get_config_int("VersionStore.LogAllNullColumns") != 0:
+        log.info("Column {} does not have non null elements.", arr_name)
     return None
 
 
@@ -233,7 +221,98 @@ def get_timezone_from_metadata(norm_meta):
     return None
 
 
-def _to_primitive(arr, arr_name, dynamic_strings, string_max_len=None, coerce_column_type=None, norm_meta=None):
+def _check_arrow_column_names(column_names):
+    # type: (List[str])->None
+    """Throw on invalid column names - empty string "", or duplicate column names."""
+    if not all(column_names):
+        raise NormalizationException("Arrow column names must not be empty")
+    duplicates = {name for name, count in Counter(column_names).items() if count > 1}
+    if duplicates:
+        raise NormalizationException(f"Arrow column names must be unique, received duplicates: {sorted(duplicates)}")
+
+
+def _check_no_arrow_null_columns(schema):
+    # type: (pa.Schema)->None
+    null_columns = [field.name for field in schema if pa.types.is_null(field.type)]
+    if null_columns:
+        raise ArcticDbNotYetImplemented(
+            f"Columns {null_columns} have the Arrow null type, which is not supported yet. This happens when a column "
+            "contains only nulls and no dtype is given, e.g. pl.DataFrame({'col': [None, None]}). Specify the dtype "
+            "explicitly, e.g. pl.DataFrame({'col': [None, None]}, schema={'col': pl.Float64})"
+        )
+
+
+def embedded_pandas_meta(
+    arrow_meta: NormalizationMetadata.Arrow,
+) -> Optional[Union[NormalizationMetadata.PandasDataFrame, NormalizationMetadata.NormalisedTimeSeries]]:
+    input_type = arrow_meta.WhichOneof("pandas_input_type")
+    return getattr(arrow_meta, input_type) if input_type is not None else None
+
+
+def arrow_column_timezone(arrow_meta, column_name):
+    # type: (NormalizationMetadata.Arrow, str)->Optional[str]
+    column_meta = arrow_meta.columns.get(column_name, None)
+    if column_meta is None or not column_meta.HasField("timezone"):
+        return None
+    return column_meta.timezone
+
+
+def _localize_arrow_timestamp_columns(df, arrow_meta, stored_column_names, num_index_levels_in_columns):
+    # type: (DataFrame, NormalizationMetadata.Arrow, List[str], int)->None
+    """Apply Arrow's per-column timezones to a denormalized frame.
+
+    At this point ``df``:
+    - Has its columns renamed.
+    - Still holds multi-index levels > 0 as columns. The multi-index is created later.
+
+    ``stored_column_names`` are the descriptor's field names without the first index level, so they match the
+    ``df`` columns positionally. The first ``num_index_levels_in_columns`` are multi-index levels, which are skipped
+    because creating the multi-index applies their timezones.
+    """
+    for position, stored_name in enumerate(stored_column_names):
+        if position < num_index_levels_in_columns:
+            continue
+        tz = arrow_column_timezone(arrow_meta, stored_name)
+        label = df.columns[position]
+        # Processing can leave a timezone on a column it turned into another type, e.g. a count of a timestamp column
+        if tz is None or not is_datetime64_dtype(df[label]):
+            continue
+        df[label] = df[label].dt.tz_localize("UTC").dt.tz_convert(tz)
+
+
+def _series_name(norm_meta):
+    # type: (Union[NormalizationMetadata.PandasDataFrame, NormalizationMetadata.Arrow])->Optional[str]
+    if isinstance(norm_meta, NormalizationMetadata.Arrow):
+        embedded = embedded_pandas_meta(norm_meta)
+        # Prefer the pandas metadata, which can distinguish None from "". Only matters for pandas output.
+        if embedded is not None:
+            return _series_name(embedded)
+        return norm_meta.polars_series_name if norm_meta.HasField("polars_series_name") else None
+    check(isinstance(norm_meta, NormalizationMetadata.PandasDataFrame), "Expected pandas metadata, got {}", norm_meta)
+    if len(norm_meta.common.name) or norm_meta.common.has_name:
+        return norm_meta.common.name
+    # Either the Series was written with a new client that understands the has_name field, and it was None, or
+    # the Series was written by an older client as either an empty string or None, we cannot tell, so maintain
+    # behaviour as it was before the has_name field was added
+    return None
+
+
+def polars_series_name(norm_meta):
+    # type: (NormalizationMetadata)->str
+    """polars has no unnamed Series, so a Series written without a name reads back with an empty name."""
+    input_type = norm_meta.WhichOneof("input_type")
+    if input_type == "arrow":
+        name = _series_name(norm_meta.arrow)
+    elif input_type == "series":
+        name = _series_name(norm_meta.series)
+    else:
+        name = None
+    return name if name is not None else ""
+
+
+def _to_primitive(
+    arr, arr_name, dynamic_strings, string_max_len=None, coerce_column_type=None, norm_meta=None
+) -> Union[np.ndarray, List[RecordBatchData]]:
     arr_dtype_as_str = str(arr.dtype)
     if "pyarrow" in arr_dtype_as_str:
         raise ArcticDbNotYetImplemented(
@@ -250,6 +329,19 @@ def _to_primitive(arr, arr_name, dynamic_strings, string_max_len=None, coerce_co
             norm_meta.common.categories[arr_name].category.extend(arr.categories)
         return arr.codes
 
+    if isinstance(arr.dtype, pd.StringDtype):
+        if arr.dtype.na_value is pd.NA:
+            raise ArcticDbNotYetImplemented(
+                f"Failed to normalize column '{arr_name}' with dtype '{arr.dtype}': pd.NA dtype not supported"
+            )
+        storage_type = arr.dtype.storage
+        if storage_type == "pyarrow":
+            return _pandas_str_column_to_record_batches(arr._pa_array, arr_name)
+        if storage_type == "python":
+            # The contained array is just an object ndarray, so just unpack it and proceed normally
+            arr = arr._ndarray
+        else:
+            raise ArcticDbNotYetImplemented(f"Storage type {storage_type} not supported yet.")
     # This check has to come after the categorical check above, as Categoricals are a Pandas concept, not numpy, which
     # causes issubdtype to throw if arr.dtype == CategoricalDtype
     if np.issubdtype(arr.dtype, np.timedelta64):
@@ -462,7 +554,7 @@ def _denormalize_single_index(item, norm_meta):
         if norm_meta.WhichOneof("index_type") == "index" and not norm_meta.index.is_physically_stored:
             if len(item.data) > 0:
                 if hasattr(norm_meta.index, "step") and norm_meta.index.step != 0:
-                    stop = norm_meta.index.start + norm_meta.index.step * len(item.data[0])
+                    stop = norm_meta.index.start + norm_meta.index.step * item.row_count
                     name = norm_meta.index.name if norm_meta.index.name else None
                     return RangeIndex(start=norm_meta.index.start, stop=stop, step=norm_meta.index.step, name=name)
                 else:
@@ -474,7 +566,8 @@ def _denormalize_single_index(item, norm_meta):
 
     if len(item.index_columns) == 1:
         name = int(item.index_columns[0]) if norm_meta.index.is_int else item.index_columns[0]
-        rtn = Index(item.data[0] if len(item.data) > 0 else [], name=name)
+        index_data = _adapt_string_column(item.data[0]) if len(item.data) > 0 else []
+        rtn = Index(index_data, name=name)
 
         tz = get_timezone_from_metadata(norm_meta)
         if isinstance(rtn, DatetimeIndex) and tz:
@@ -539,7 +632,8 @@ def _normalize_columns_names(columns_names, index_names, norm_meta, dynamic_sche
     counter = Counter(columns_names)
     for idx in range(len(columns_names)):
         col = columns_names[idx]
-        if col is None:
+        # None, or NaN (an unnamed column in a future.infer_string str-dtype columns Index), is unnamed.
+        if pd.isna(col):
             if dynamic_schema and counter[col] > 1:
                 raise ArcticNativeException("Multiple None columns not allowed in dynamic_schema")
             new_name = "__none__{}".format(0 if dynamic_schema else idx)
@@ -637,10 +731,6 @@ class ArrowNormalizationOperations(NamedTuple):
 
     Attributes
     ----------
-    renames_for_table : Mapping[int, str]
-        Column renames coming from normalization metadata to be applied to the pyarrow table. E.g. index names
-    timezones: Mapping[int, str]
-        Timezones to apply to timezone-naive timestamp columns
     range_index: Optional[Dict[str, Any]]
         Range index details to place in pandas_metadata
     pandas_indexes: Optional[int]
@@ -649,8 +739,6 @@ class ArrowNormalizationOperations(NamedTuple):
         Column renames which can only be applied to pandas_metadata. E.g. renaming a column to an int
     """
 
-    renames_for_table: Mapping[int, str]
-    timezones: Mapping[int, str]
     range_index: Optional[Dict[str, Any]]
     pandas_indexes: Optional[int]
     renames_for_pandas_metadata: Mapping[int, Union[int, str, None]]
@@ -726,217 +814,110 @@ class ArrowTableNormalizer(Normalizer):
 
     def apply_pyarrow_operations(self, table, op: ArrowNormalizationOperations):
         # type: (pa.Table, ArrowNormalizationOperations) -> pa.Table
-        if (
-            len(op.renames_for_table) == 0
-            and len(op.timezones) == 0
-            and op.range_index is None
-            and op.pandas_indexes == 0
-            and len(op.renames_for_pandas_metadata) == 0
-        ):
+        if op.range_index is None and op.pandas_indexes == 0 and len(op.renames_for_pandas_metadata) == 0:
             return table
+        pandas_metadata = self.construct_pandas_metadata(list(table.schema), op)
+        return table.replace_schema_metadata({b"pandas": json.dumps(pandas_metadata)})
 
-        new_columns = []
-        new_fields = []
-
-        for i, col in enumerate(table.columns):
-            field = table.field(i)
-            if i in op.renames_for_table:
-                field = field.with_name(op.renames_for_table[i])
-            if i in op.timezones:
-                timezone = op.timezones[i]
-                with _tz_error_context():
-                    col = pa.compute.assume_timezone(col, timezone="UTC")
-                    col = col.cast(pa.timestamp("ns", timezone))
-                field = field.with_type(pa.timestamp("ns", timezone))
-            new_columns.append(col)
-            new_fields.append(field)
-
-        pandas_metadata = self.construct_pandas_metadata(new_fields, op)
-
-        return pa.Table.from_arrays(
-            new_columns, schema=pa.schema(new_fields).with_metadata({b"pandas": json.dumps(pandas_metadata)})
+    def normalize(self, arrow_structure, **kwargs):
+        norm_metadata = NormalizationMetadata()
+        norm_metadata.arrow.one_dimensional = (
+            _PYARROW_AVAILABLE and isinstance(arrow_structure, (pa.ChunkedArray, pa.Array))
+        ) or (_POLARS_AVAILABLE and isinstance(arrow_structure, pl.Series))
+        if _POLARS_AVAILABLE and isinstance(arrow_structure, pl.Series):
+            norm_metadata.arrow.polars_series_name = arrow_structure.name
+        norm_metadata.arrow.source_format = (
+            NormalizationMetadata.Arrow.POLARS
+            if isinstance(arrow_structure, NORMALIZABLE_POLARS_TYPES)
+            else NormalizationMetadata.Arrow.PYARROW
         )
-
-    def normalize(self, table, **kwargs):
-        if _POLARS_AVAILABLE and isinstance(table, pl.DataFrame):
-            if not _PYARROW_AVAILABLE:
-                raise ModuleNotFoundError(
-                    "ArcticDB's pyarrow optional dependency is missing and is required for working with polars DataFrames."
-                )
-            table = table.to_arrow()
-        if table.num_rows == 0:
+        arrow_structure = to_pyarrow_table(arrow_structure)
+        _check_arrow_column_names(arrow_structure.column_names)
+        _check_no_arrow_null_columns(arrow_structure.schema)
+        if arrow_structure.num_rows == 0:
             # to_batches has a bug https://github.com/apache/arrow/issues/49309 so that it returns an empty list when
             # the table has zero rows, losing the schema information
             pa_record_batches = [
                 pa.RecordBatch.from_arrays(
-                    [chunked_array.chunk(0) for chunked_array in table.itercolumns()], schema=table.schema
+                    [chunked_array.chunk(0) for chunked_array in arrow_structure.itercolumns()],
+                    schema=arrow_structure.schema,
                 )
             ]
         else:
-            pa_record_batches = table.to_batches()
+            pa_record_batches = arrow_structure.to_batches()
         arcticdb_record_batches = []
         for pa_record_batch in pa_record_batches:
             arcticdb_record_batch = RecordBatchData()
             pa_record_batch._export_to_c(arcticdb_record_batch.array(), arcticdb_record_batch.schema())
             arcticdb_record_batches.append(arcticdb_record_batch)
-        norm_metadata = NormalizationMetadata()
-        norm_metadata.experimental_arrow.has_index = kwargs.get("index_column", False)
+        norm_metadata.arrow.has_index = kwargs.get("index_column", False)
         return arcticdb_record_batches, norm_metadata
 
     def denormalize(self, item, norm_meta):
         # type: (pa.Table, NormalizationMetadata) -> pa.Table
-        def num_pandas_index_cols(pandas_meta):
-            index_type = pandas_meta.WhichOneof("index_type")
-            if index_type == "index":
-                index_meta = pandas_meta.index
-                # Empty tables don't have `is_physically_stored=True` but we still output them with an empty DateTimeIndex.
-                is_empty_table_with_datetime_index = len(item) == 0 and not index_meta.step
-                if index_meta.is_physically_stored or is_empty_table_with_datetime_index:
-                    return 1
-                else:
-                    return 0
-            else:
-                return pandas_meta.multi_index.field_count + 1
-
-        def generate_original_column_names():
-            res = set()
-            if pandas_indexes == 1:
-                index_meta = pandas_meta.index
-                if not index_meta.fake_name:
-                    res.add(index_meta.name)
-            elif pandas_indexes > 1:
-                multi_index_meta = pandas_meta.multi_index
-                fake_field_pos = set(multi_index_meta.fake_field_pos)
-                for index_col_idx in range(pandas_indexes):
-                    if index_col_idx not in fake_field_pos:
-                        if index_col_idx == 0:
-                            res.add(multi_index_meta.name)
-                        else:
-                            res.add(item.column_names[index_col_idx][_IDX_PREFIX_LEN:])
-
-            # Non-index columns
-            for col in item.column_names[pandas_indexes:]:
-                if col in pandas_meta.col_names:
-                    col_data = pandas_meta.col_names[col]
-                    if col_data.original_name != col:
-                        res.add(col_data.original_name)
-                    else:
-                        res.add(col)
-                else:
-                    res.add(col)
-            return res
+        def single_array_output():
+            check(
+                item.num_columns == 1,
+                f"Unexpected {item.num_columns} column Arrow table read for single-array output",
+            )
+            return item.column(0)
 
         input_type = norm_meta.WhichOneof("input_type")
-        if input_type == "df":
-            pandas_meta = norm_meta.df.common
-        elif input_type == "series":
-            # For pandas series we always return a dataframe (to not lose the index information).
-            pandas_meta = norm_meta.series.common
-        elif input_type == "experimental_arrow":
+        check(
+            input_type == "arrow",
+            f"C++ layer should have converted pandas metadata to arrow, actual: {input_type}",
+        )
+        arrow_meta = norm_meta.arrow
+        if arrow_meta.one_dimensional:
+            return single_array_output()
+        embedded = embedded_pandas_meta(arrow_meta)
+        if embedded is None:
             return item
-        else:
-            raise ArcticNativeException(f"Expected dataframe or series input, actual: {input_type}")
+        return self._apply_embedded_pandas_schema_changes(item, embedded.common, arrow_meta)
 
-        renames_for_table = {}
-        timezones = {}
-        range_index = None
-        pandas_indexes = num_pandas_index_cols(pandas_meta)
-        renames_for_pandas_metadata = {}
+    def _apply_embedded_pandas_schema_changes(self, item, pandas_meta, arrow_meta):
+        # type: (pa.Table, NormalizationMetadata.Pandas, NormalizationMetadata.Arrow) -> pa.Table
+        """Attach pandas schema metadata so that ``to_pandas()`` reproduces the written frame.
 
-        # This is needed so that we can give unnamed indexes new names that do not clash with existing column names
-        original_column_names = generate_original_column_names()
-
-        # Track which column names we have used so far. When a clash is found, prepend and append underscore characters
-        # until the column name is unique
-        taken_col_names = set()
-
+        The C++ layer has already renamed the columns, and keyed ``col_names`` by the new names.
+        """
         index_type = pandas_meta.WhichOneof("index_type")
+        range_index = None
         if index_type == "index":
             index_meta = pandas_meta.index
+            # Empty tables don't have `is_physically_stored=True` but we still output them with an empty DateTimeIndex.
+            is_empty_table_with_datetime_index = len(item) == 0 and not index_meta.step
+            if arrow_meta.has_index or index_meta.is_physically_stored or is_empty_table_with_datetime_index:
+                pandas_indexes = 1
+            else:
+                pandas_indexes = 0
             # Old arcticc tick streaming data does not populate `is_physically_stored` field and considers an index
             # physically stored if `step==0`
-            if index_meta.is_physically_stored or not index_meta.step:
-                if index_meta.tz and len(item.columns) > 0 and pa.types.is_timestamp(item.columns[0].type):
-                    # We apply timezone metadata only when the first column is a timestamp column.
-                    # This matches the behavior and is required to handle `groupby`s which can change index type.
-                    # TODO: This is still not correct if grouping by a timestamp column. Monday ref: 18197986461
-                    timezones[0] = index_meta.tz
-                if index_meta.fake_name:
-                    renames_for_pandas_metadata[0] = None
-                    new_name = "__index__"
-                    while new_name in original_column_names:
-                        new_name = f"_{new_name}_"
-                    taken_col_names.add(new_name)
-                    renames_for_table[0] = new_name
-                else:
-                    renames_for_table[0] = index_meta.name
-                    taken_col_names.add(index_meta.name)
-            else:
-                index_name = index_meta.name if index_meta.name else None
+            if not index_meta.is_physically_stored and index_meta.step:
                 range_index = {
-                    "name": index_name,
+                    "name": index_meta.name if index_meta.name else None,
                     "start": index_meta.start,
                     "step": index_meta.step,
                     "stop": index_meta.start + len(item) * index_meta.step,
                 }
         else:
-            multi_index_meta = pandas_meta.multi_index
-            fake_field_pos = set(multi_index_meta.fake_field_pos)
-            for index_col_idx in range(pandas_indexes):
-                if index_col_idx == 0:
-                    tz = multi_index_meta.tz
-                else:
-                    tz = multi_index_meta.timezone.get(index_col_idx, "")
-                if tz != "":
-                    timezones[index_col_idx] = tz
+            pandas_indexes = pandas_meta.multi_index.field_count + 1
 
-                if index_col_idx in fake_field_pos:
-                    renames_for_pandas_metadata[index_col_idx] = None
-                    new_name = f"__index_level_{index_col_idx}__"
-                    while new_name in original_column_names:
-                        new_name = f"_{new_name}_"
-                    taken_col_names.add(new_name)
-                    renames_for_table[index_col_idx] = new_name
-                elif index_col_idx == 0:
-                    renames_for_table[0] = multi_index_meta.name
-                    taken_col_names.add(multi_index_meta.name)
-                else:
-                    new_name = item.column_names[index_col_idx][_IDX_PREFIX_LEN:]
-                    while new_name in taken_col_names:
-                        new_name = f"_{new_name}_"
-                    taken_col_names.add(new_name)
-                    renames_for_pandas_metadata[index_col_idx] = item.column_names[index_col_idx][_IDX_PREFIX_LEN:]
-                    renames_for_table[index_col_idx] = new_name
-
-        for i, col in enumerate(item.column_names[pandas_indexes:]):
-            i += pandas_indexes
+        renames_for_pandas_metadata = {}
+        for i, col in enumerate(item.column_names):
             if col in pandas_meta.col_names:
                 col_data = pandas_meta.col_names[col]
                 if col_data.is_none:
                     renames_for_pandas_metadata[i] = None
-                    new_name = "None"
                 elif col_data.is_empty:
                     renames_for_pandas_metadata[i] = ""
-                    new_name = ""
                 elif col_data.is_int:
                     renames_for_pandas_metadata[i] = int(col_data.original_name)
-                    new_name = col_data.original_name
-                elif col_data.original_name != col:
-                    renames_for_pandas_metadata[i] = col_data.original_name
-                    new_name = col_data.original_name
                 else:
-                    renames_for_pandas_metadata[i] = col
-                    new_name = col
-                while new_name in taken_col_names:
-                    new_name = f"_{new_name}_"
-                taken_col_names.add(new_name)
-                renames_for_table[i] = new_name
+                    renames_for_pandas_metadata[i] = col_data.original_name
 
-        op = ArrowNormalizationOperations(
-            renames_for_table, timezones, range_index, pandas_indexes, renames_for_pandas_metadata
-        )
-        item = self.apply_pyarrow_operations(item, op)
-        return item
+        op = ArrowNormalizationOperations(range_index, pandas_indexes, renames_for_pandas_metadata)
+        return self.apply_pyarrow_operations(item, op)
 
 
 class _PandasNormalizer(Normalizer):
@@ -1024,19 +1005,12 @@ class SeriesNormalizer(_PandasNormalizer):
         return NormalizedInput(item=df, metadata=norm)
 
     def denormalize(self, item, norm_meta):
-        # type: (_FrameData, NormalizationMetadata.PandaDataFrame)->DataFrame
+        # type: (_FrameData, Union[NormalizationMetadata.PandasDataFrame, NormalizationMetadata.Arrow])->Series
 
         df = self._df_norm.denormalize(item, norm_meta)
 
         series = pd.Series() if df.columns.empty else df.iloc[:, 0]
-
-        if len(norm_meta.common.name) or norm_meta.common.has_name:
-            series.name = norm_meta.common.name
-        else:
-            # Either the Series was written with a new client that understands the has_name field, and it was None, or
-            # the Series was written by an older client as either an empty string or None, we cannot tell, so maintain
-            # behaviour as it was before the has_name field was added
-            series.name = None
+        series.name = _series_name(norm_meta)
 
         return series
 
@@ -1115,13 +1089,17 @@ class DataFrameNormalizer(_PandasNormalizer):
                 for idx, a in enumerate(arrays):
                     if idx < n_ind:
                         continue
+                    pandas_column = _adapt_string_column(a)
+                    block_values = (
+                        pandas_column.reshape((1, _len)) if isinstance(pandas_column, np.ndarray) else pandas_column
+                    )
                     # In Pandas 1 the dtype param of make_block is ignored for empty blocks and the dtype is always object
                     # Pre-empty type Arctic has a default dtype of float64 for empty columns. Thus a casting to float64
                     # is needed.
                     # Note: empty datetime cannot be cast to float64
                     # TODO: Remove the casting after empty types become the only option
                     # Issue: https://github.com/man-group/ArcticDB/issues/1562
-                    block = make_block(values=a.reshape((1, _len)), placement=(column_placement_in_block,))
+                    block = make_block(values=block_values, placement=(column_placement_in_block,))
                     yield (
                         block.astype(np.float64)
                         if _len == 0 and block.dtype == np.dtype("object") and not IS_PANDAS_TWO
@@ -1142,13 +1120,27 @@ class DataFrameNormalizer(_PandasNormalizer):
         return df_from_arrays(item.data, columns, index, n_indexes)
 
     def _pandas_norm_meta_from_arrow_norm_meta(
-        self, arrow_meta: NormalizationMetadata.ExperimentalArrow, item: FrameData
+        self, arrow_meta: NormalizationMetadata.Arrow, item: FrameData
     ) -> NormalizationMetadata.PandasDataFrame:
+        """Arrow data that has a pandas provenance carries the pandas metadata itself; Arrow-only data gets a
+        pandas view synthesized from what Arrow records."""
+        embedded = embedded_pandas_meta(arrow_meta)
+        if embedded is not None:
+            return embedded
         res = NormalizationMetadata.PandasDataFrame()
         if arrow_meta.has_index:
+            # Arrow index columns are timestamps, so the descriptor always has a timestamp index for them
+            check(
+                len(item.index_columns) == 1,
+                "Expected one index column for Arrow data written with an index, got {}",
+                item.index_columns,
+            )
+            index_column_name = item.index_columns[0]
             res.common.index.is_physically_stored = True
-            res.common.index.name = item.names[0]
-            # Handle timezones, issue number 9929831600
+            res.common.index.name = index_column_name
+            tz = arrow_column_timezone(arrow_meta, index_column_name)
+            if tz is not None:
+                res.common.index.tz = tz
         else:
             res.common.index.step = 1
         return res
@@ -1157,7 +1149,9 @@ class DataFrameNormalizer(_PandasNormalizer):
     def denormalize(self, item, norm_meta):
         # type: (_FrameData, NormalizationMetadata.PandaDataFrame)->DataFrame
 
-        if isinstance(norm_meta, NormalizationMetadata.ExperimentalArrow):
+        arrow_meta = None
+        if isinstance(norm_meta, NormalizationMetadata.Arrow):
+            arrow_meta = norm_meta
             norm_meta = self._pandas_norm_meta_from_arrow_norm_meta(norm_meta, item)
 
         if norm_meta.HasField("multi_columns"):
@@ -1174,6 +1168,9 @@ class DataFrameNormalizer(_PandasNormalizer):
         )
 
         if not self._skip_df_consolidation:
+            if data is not None:
+                for idx, name in enumerate(columns):
+                    data[name] = _adapt_string_column(item.data[idx + n_indexes])
             df = DataFrame(data, index=index, columns=columns)
             # Setting the columns' dtype manually, since pandas might just convert the dtype of some
             # (empty) columns to another one and since the `dtype` keyword for `pd.DataFrame` constructor
@@ -1211,10 +1208,17 @@ class DataFrameNormalizer(_PandasNormalizer):
                 df = self.df_without_consolidation(columns, item.data[0], item, n_indexes, data)
 
         if denormed_columns is not None:
-            # Set the dtype to object otherwise columns with names int(1) and None will become 1.0 and np.nan, because
-            # Pandas assumes this is a float64 array
             if denormed_columns_contain_none:
-                df.columns = pd.Index(denormed_columns, dtype=object)
+                if _use_pyarrow_strings_in_pandas() and all(
+                    col is None or isinstance(col, str) for col in denormed_columns
+                ):
+                    # Under future.infer_string an all-string columns axis is the str dtype, where None
+                    # reads back as nan — matching how pandas builds such a columns Index.
+                    df.columns = pd.Index(denormed_columns)
+                else:
+                    # Force object otherwise: names like int(1) with None would become 1.0 and nan, because
+                    # pandas infers a float64 array. Object preserves the exact int/None labels.
+                    df.columns = pd.Index(denormed_columns, dtype=object)
             else:
                 df.columns = denormed_columns
         if norm_meta.common.columns.fake_name is False and len(norm_meta.common.columns.name) > 0:
@@ -1237,7 +1241,13 @@ class DataFrameNormalizer(_PandasNormalizer):
 
         if idx_type == "index":
             df.index.name = corrected_index_name(index, norm_meta)
-        elif idx_type == "multi_index":
+
+        if arrow_meta is not None:
+            # Before the multi-index levels move out of the columns, while they still line up with item.names
+            levels_in_columns = norm_meta.common.multi_index.field_count if idx_type == "multi_index" else 0
+            _localize_arrow_timestamp_columns(df, arrow_meta, item.names, levels_in_columns)
+
+        if idx_type == "multi_index":
             df = self._denormalize_multi_index(df=df, norm_meta=norm_meta)
 
         return df
@@ -1327,7 +1337,7 @@ class DataFrameNormalizer(_PandasNormalizer):
         if isinstance(item.columns, MultiIndex):
             raise ArcticDbNotYetImplemented("MultiIndex column are not supported yet")
 
-        index_names, ix_vals = self._index_to_records(
+        index_names, index_values = self._index_to_records(
             item, norm_meta.df.common, dynamic_strings, string_max_len=string_max_len, empty_types=empty_types
         )
         # The first branch of this if is faster, but does not work with null/duplicated column names
@@ -1335,7 +1345,7 @@ class DataFrameNormalizer(_PandasNormalizer):
             columns_vals = [item[col].values for col in item.columns]
         else:
             columns_vals = [item.iloc[:, idx].values for idx in range(len(item.columns))]
-        columns, column_vals = _normalize_columns(
+        column_names, column_vals = _normalize_columns(
             item.columns,
             columns_vals,
             norm_meta.df,
@@ -1366,8 +1376,8 @@ class DataFrameNormalizer(_PandasNormalizer):
         return NormalizedInput(
             item=PandasData(
                 index_names=index_names,
-                index_values=ix_vals,
-                column_names=columns,
+                index_values=index_values,
+                column_names=column_names,
                 columns_values=column_vals,
                 sorted=sort_status,
             ),
@@ -1380,12 +1390,17 @@ class MsgPackNormalizer(Normalizer):
     Fall back plan for the time being to store arbitrary data
     """
 
-    def __init__(self, cfg=None):
+    def __init__(self, cfg: Optional[VersionStoreConfig.MsgPack] = None):
+        """
+        Parameters
+        ----------
+        cfg : VersionStoreConfig.MsgPack
+            The VersionStoreConfig.MsgPack protobuf object
+        """
         self.strict_mode = cfg.strict_mode if cfg is not None else False
 
-    def normalize(self, obj, **kwargs):
-        disallow_pickle = kwargs.get("disallow_pickle", None)
-        packed, nbytes = self._msgpack_padded_packb(obj, disallow_pickle=disallow_pickle)
+    def normalize(self, obj, enable_python_native_pickling=None):
+        packed, nbytes = self._msgpack_padded_packb(obj, enable_python_native_pickling=enable_python_native_pickling)
 
         norm_meta = NormalizationMetadata()
         norm_meta.msg_pack_frame.version = 1
@@ -1420,7 +1435,7 @@ class MsgPackNormalizer(Normalizer):
         col_data = np_arr.view(np.uint8)[:sb]
         return self._msgpack_unpackb(memoryview(col_data))
 
-    def _custom_pack(self, obj, disallow_pickle=None):
+    def _custom_pack(self, obj, enable_python_native_pickling=True):
         if isinstance(obj, pd.Timestamp):
             tz = _ensure_str_timezone(get_timezone(obj.tz)) if obj.tz is not None else None
             return ExtType(MsgPackSerialization.PD_TIMESTAMP, packb([obj.value, tz]))
@@ -1431,10 +1446,10 @@ class MsgPackNormalizer(Normalizer):
         if isinstance(obj, datetime.timedelta):
             return ExtType(MsgPackSerialization.PY_TIMEDELTA, packb(pd.Timedelta(obj).value))
 
-        if disallow_pickle:
-            raise TypeError("Normalizing data by pickling has been disabled.")
-        else:
+        if enable_python_native_pickling:
             return ExtType(MsgPackSerialization.PY_PICKLE_3, packb(Pickler.write(obj)))
+        else:
+            raise TypeError("Normalizing data by pickling has been disabled.")
 
     def _ext_hook(self, code, data):
         if code == MsgPackSerialization.PD_TIMESTAMP:
@@ -1464,19 +1479,27 @@ class MsgPackNormalizer(Normalizer):
 
         return ExtType(code, data)
 
-    def _should_disallow_pickle(self, disallow_pickle):
-        # `disallow_pickle` set by function parameter, has priority
+    def _is_python_native_pickling_enabled(self, enable_python_native_pickling):
+        # `enable_python_native_pickling` set by function parameter, has priority
         # Otherwise fallback to library option `strict_mode`
-        return self.strict_mode if disallow_pickle is None else disallow_pickle
+        return not self.strict_mode if enable_python_native_pickling is None else enable_python_native_pickling
 
-    def _msgpack_packb(self, obj, disallow_pickle=None):
+    def _msgpack_packb(self, obj, enable_python_native_pickling=None):
         return packb(
-            obj, default=partial(self._custom_pack, disallow_pickle=self._should_disallow_pickle(disallow_pickle))
+            obj,
+            default=partial(
+                self._custom_pack,
+                enable_python_native_pickling=self._is_python_native_pickling_enabled(enable_python_native_pickling),
+            ),
         )
 
-    def _msgpack_padded_packb(self, obj, disallow_pickle=None):
+    def _msgpack_padded_packb(self, obj, enable_python_native_pickling=None):
         return padded_packb(
-            obj, default=partial(self._custom_pack, disallow_pickle=self._should_disallow_pickle(disallow_pickle))
+            obj,
+            default=partial(
+                self._custom_pack,
+                enable_python_native_pickling=self._is_python_native_pickling_enabled(enable_python_native_pickling),
+            ),
         )
 
     def _msgpack_unpackb(self, buff, raw=False):
@@ -1541,41 +1564,13 @@ class TimeFrameNormalizer(Normalizer):
         )
 
 
-class KnownTypeFallbackOnError(Normalizer):
-    def __init__(self, delegate, nfh):
-        # type: (Normalizer, Normalizer)->None
-        self._delegate = delegate
-        self._failure_handler = nfh
-
-    def set_skip_df_consolidation(self):
-        if isinstance(self._delegate, DataFrameNormalizer):
-            self._delegate.set_skip_df_consolidation()
-
-    def normalize(self, item, **kwargs):
-        try:
-            return self._delegate.normalize(item, **kwargs)
-        except:
-            log.error("First class type({}) normalization failed, falling back to generic serialization.", type(item))
-            log.debug("item {}:", item)
-            return self._failure_handler.normalize(item, **kwargs)
-
-    def denormalize(self, item, norm_meta):
-        return self._delegate.denormalize(item, norm_meta)
-
-
 class CompositeNormalizer(Normalizer):
-    def __init__(self, fallback_normalizer=None, use_norm_failure_handler_known_types=False):
+    def __init__(self, fallback_normalizer=None):
         self.df = DataFrameNormalizer()
         self.series = SeriesNormalizer()
         self.tf = TimeFrameNormalizer()
         self.np = NdArrayNormalizer()
         self.pa = ArrowTableNormalizer()
-
-        if use_norm_failure_handler_known_types and fallback_normalizer is not None:
-            self.df = KnownTypeFallbackOnError(self.df, fallback_normalizer)
-            self.series = KnownTypeFallbackOnError(self.series, fallback_normalizer)
-            self.tf = KnownTypeFallbackOnError(self.tf, fallback_normalizer)
-            self.np = KnownTypeFallbackOnError(self.np, fallback_normalizer)
 
         self.msg_pack_denorm = MsgPackNormalizer()  # must exist for deserialization
         self.fallback_normalizer = fallback_normalizer
@@ -1583,7 +1578,6 @@ class CompositeNormalizer(Normalizer):
     def set_skip_df_consolidation(self):
         self.df.set_skip_df_consolidation()
 
-    # Can remove allow_arrow_input once Arrow writes fully supported, but need it to be opt-in initially in case anyone is pickling pyarrow Tables already
     def _normalize(
         self,
         item,
@@ -1592,15 +1586,17 @@ class CompositeNormalizer(Normalizer):
         coerce_columns=None,
         empty_types=False,
         index_column=False,
-        allow_arrow_input=False,
+        enable_python_native_pickling=None,
         **kwargs,
     ):
-        normalizer = self.get_normalizer_for_type(item, allow_arrow_input)
+        normalizer = self.get_normalizer_for_type(item)
 
         if not normalizer:
             return item, None
 
         log.debug("Normalizer used: {}".format(normalizer))
+        if self.fallback_normalizer is not None and normalizer == self.fallback_normalizer.normalize:
+            return normalizer(item, enable_python_native_pickling=enable_python_native_pickling)
         return normalizer(
             item,
             string_max_len=string_max_len,
@@ -1611,25 +1607,12 @@ class CompositeNormalizer(Normalizer):
             **kwargs,
         )
 
-    def get_normalizer_for_type(self, item, allow_arrow_input=False):
+    def get_normalizer_for_type(self, item):
         # TODO: this should use customcompositenormalizer as well.
         if isinstance(item, DataFrame):
-            if (
-                item.empty
-                and not isinstance(self.df, KnownTypeFallbackOnError)
-                and self.fallback_normalizer is not None
-            ):
-                return KnownTypeFallbackOnError(self.df, self.fallback_normalizer).normalize
             return self.df.normalize
 
         if isinstance(item, Series):
-            if (
-                item.empty
-                and not isinstance(self.series, KnownTypeFallbackOnError)
-                and self.fallback_normalizer is not None
-            ):
-                return KnownTypeFallbackOnError(self.series, self.fallback_normalizer).normalize
-
             return self.series.normalize
 
         if isinstance(item, TimeFrame):
@@ -1638,11 +1621,8 @@ class CompositeNormalizer(Normalizer):
         if isinstance(item, np.ndarray):
             return self.np.normalize
 
-        if allow_arrow_input:
-            if _PYARROW_AVAILABLE and isinstance(item, pa.Table):
-                return self.pa.normalize
-            if _POLARS_AVAILABLE and isinstance(item, pl.DataFrame):
-                return self.pa.normalize
+        if isinstance(item, NORMALIZABLE_PYARROW_TYPES + NORMALIZABLE_POLARS_TYPES):
+            return self.pa.normalize
 
         if self.fallback_normalizer is not None:
             # Msgpack normalize if everything else fails.
@@ -1658,6 +1638,7 @@ class CompositeNormalizer(Normalizer):
         dynamic_strings=False,
         coerce_columns=None,
         empty_types=False,
+        enable_python_native_pickling=None,
         **kwargs,
     ):
         """
@@ -1674,13 +1655,16 @@ class CompositeNormalizer(Normalizer):
                 dynamic_strings=dynamic_strings,
                 coerce_columns=coerce_columns,
                 empty_types=empty_types,
+                enable_python_native_pickling=enable_python_native_pickling,
                 **kwargs,
             )
         except Exception as ex:
             log.debug("Could not normalize item of type: {} with the default normalizer due to {}", type(item), ex)
             if pickle_on_failure:
                 log.debug("pickle_on_failure flag set, normalizing the item with MsgPackNormalizer", type(item), ex)
-                return self.fallback_normalizer.normalize(item)
+                return self.fallback_normalizer.normalize(
+                    item, enable_python_native_pickling=enable_python_native_pickling
+                )
             else:
                 raise
 
@@ -1690,8 +1674,7 @@ class CompositeNormalizer(Normalizer):
             input_type = norm_meta.WhichOneof("input_type")
             if input_type == "msg_pack_frame":
                 return self.msg_pack_denorm.denormalize(item, norm_meta)
-            elif input_type == "df" or input_type == "series" or input_type == "experimental_arrow":
-                return self.pa.denormalize(item, norm_meta)
+            return self.pa.denormalize(item, norm_meta)
         if isinstance(item, FrameData):
             input_type = norm_meta.WhichOneof("input_type")
             if input_type == "df":
@@ -1702,8 +1685,15 @@ class CompositeNormalizer(Normalizer):
                 return self.tf.denormalize(item, norm_meta.ts)
             elif input_type == "np":
                 return self.np.denormalize(item, norm_meta.np)
-            elif input_type == "experimental_arrow":
-                return self.df.denormalize(item, norm_meta.experimental_arrow)
+            elif input_type == "arrow":
+                arrow_meta = norm_meta.arrow
+                embedded_type = arrow_meta.WhichOneof("pandas_input_type")
+                if embedded_type == "ts":
+                    return self.tf.denormalize(item, arrow_meta.ts)
+                # A one-dimensional Arrow structure is the Arrow representation of a Series with no index column
+                is_series = embedded_type == "series" if embedded_type is not None else arrow_meta.one_dimensional
+                normalizer = self.series if is_series else self.df
+                return normalizer.denormalize(item, arrow_meta)
             elif input_type == "msg_pack_frame":
                 return self.msg_pack_denorm.denormalize(item, norm_meta)
 
@@ -1718,7 +1708,6 @@ normalize = _NORMALIZER.normalize
 denormalize = _NORMALIZER.denormalize
 
 _MAX_USER_DEFINED_META = 16 << 20  # 16MB
-_WARN_USER_DEFINED_META = 8 << 20  # 8MB
 
 _MAX_RECURSIVE_METASTRUCT = 16 << 20  # 16MB
 _WARN_RECURSIVE_METASTRUCT = 8 << 20  # 8MB
@@ -1733,7 +1722,7 @@ def _init_msgpack_metadata():
 _msgpack_metadata = _init_msgpack_metadata()
 
 
-def normalize_metadata(metadata: Any) -> UserDefinedMetadata:
+def normalize_metadata(metadata: Any, max_size: int = _MAX_USER_DEFINED_META) -> UserDefinedMetadata:
     if metadata is None:
         return None
     # Prevent arbitrary large object serialization
@@ -1746,11 +1735,12 @@ def normalize_metadata(metadata: Any) -> UserDefinedMetadata:
     # removing this protection.
     packed = _msgpack_metadata._msgpack_packb(metadata)
     size = len(packed)
-    if size > _MAX_USER_DEFINED_META:
-        raise ArcticDbNotYetImplemented(f"User defined metadata cannot exceed {_MAX_USER_DEFINED_META}B")
-    if size > _WARN_USER_DEFINED_META:
+    if size > max_size:
+        raise ArcticDbNotYetImplemented(f"User defined metadata cannot exceed {max_size}B")
+    warn_size = max_size // 2
+    if size > warn_size:
         log.warn(
-            f"User defined metadata is above warning size ({_WARN_USER_DEFINED_META}B), metadata cannot exceed {_MAX_USER_DEFINED_META}B.  Current size: {size}B."
+            f"User defined metadata is above warning size ({warn_size}B), metadata cannot exceed {max_size}B.  Current size: {size}B."
         )
 
     udm = UserDefinedMetadata()
@@ -1759,19 +1749,13 @@ def normalize_metadata(metadata: Any) -> UserDefinedMetadata:
 
 
 def normalize_recursive_metastruct(metastruct: Dict[Any, Any]) -> UserDefinedMetadata:
-    meta_structure_v2 = get_config_int("VersionStore.RecursiveNormalizerMetastructure") == 2
-    meta_structure_v1_deprecation_warning = (
-        get_config_int("VersionStore.RecursiveNormalizerMetastructureV1DeprecationWarning") != 0
-    )
-    if meta_structure_v2 is not True and meta_structure_v1_deprecation_warning:
-        log.warn(
-            "Recursive normalization metastruct in use (V1) is going to be deprecated after ArcticDB v7.0.0 release. "
-            "Please refer to https://docs.arcticdb.io/latest/runtime_config/#versionstorerecursivenormalizermetastructure for more details."
-            "V2 recursive normalization metastruct can be read by >= v6.7.0 releases. Please consider switching once all readers are up-to-date",
-        )
+    # V2 is the default since v7.0.0; V1 must be opted into explicitly for readers < v6.7.0
+    meta_structure_v2 = get_config_int("VersionStore.RecursiveNormalizerMetastructure") != 1
 
     # Prevent arbitrary large object serialization, as it is indicative of a poor data layout
-    packed = _msgpack_metadata._msgpack_packb(metastruct, disallow_pickle=True if meta_structure_v2 else None)
+    packed = _msgpack_metadata._msgpack_packb(
+        metastruct, enable_python_native_pickling=False if meta_structure_v2 else None
+    )
     size = len(packed)
     if size > _MAX_RECURSIVE_METASTRUCT:
         raise ArcticDbNotYetImplemented(
@@ -1801,7 +1785,7 @@ def denormalize_user_metadata(udm, ext_obj=None):
 def denormalize_dataframe(ret):
     pandas_output_frame = ret[1]
     norm = ret[2]
-    frame_data = FrameData(*pandas_output_frame.extract_numpy_arrays())
+    frame_data = FrameData(*pandas_output_frame.extract_pandas_columns())
     if len(frame_data.names) == 0:
         return None
 
@@ -1858,7 +1842,7 @@ def _filter_pyarrow_table_to_date_range(data: "pa.Table", index_column: str, sta
     return data.slice(left, right - left)
 
 
-def restrict_data_to_date_range_only(data: T, *, start: Timestamp, end: Timestamp, index_column: bool = False) -> Any:
+def restrict_data_to_date_range_only(data: T, *, start: Timestamp, end: Timestamp) -> Any:
     """Return a copy of `data` filtered so that its contents lie between `start` and `end` (inclusive).
 
     `data` must be time-indexed.
@@ -1887,18 +1871,13 @@ def restrict_data_to_date_range_only(data: T, *, start: Timestamp, end: Timestam
             # of duplicating exception messages.
             raise UnsortedDataException("E_UNSORTED_DATA When calling update, the input data must be sorted.")
         data = data.loc[pd.to_datetime(start) : pd.to_datetime(end)]
-    elif _PYARROW_AVAILABLE and isinstance(data, pa.Table) or _POLARS_AVAILABLE and isinstance(data, pl.DataFrame):
-        if _POLARS_AVAILABLE and isinstance(data, pl.DataFrame):
-            if not _PYARROW_AVAILABLE:
-                raise ModuleNotFoundError(
-                    "ArcticDB's pyarrow optional dependency is missing and is required for working with polars DataFrames."
-                )
-            # PyArrow binary search + slice is benchmarked faster than polars native filtering
-            # (filter/is_between with set_sorted), which materializes a boolean mask over the
-            # entire column. The result is a zero-copy pa.Table view which the caller's
-            # normalizer accepts directly, avoiding a needless round-trip back to polars.
-            data = data.to_arrow()
-        check(index_column, "Cannot update with pyarrow Table without specifying index_column=True")
+    elif isinstance(data, NORMALIZABLE_PYARROW_TYPES + NORMALIZABLE_POLARS_TYPES):
+        original_type = type(data)
+        original_name = data.name if _POLARS_AVAILABLE and original_type == pl.Series else None
+        # PyArrow binary search + slice is benchmarked faster than polars native filtering
+        # (filter/is_between with set_sorted), which materializes a boolean mask over the
+        # entire column. The result is a zero-copy pa.Table view.
+        data = to_pyarrow_table(data)
         col_name = data.column_names[0]
         if not data.column(col_name).type.tz:
             # Matches pandas behavior to strip the timezone if index column is timezone naive.
@@ -1909,6 +1888,13 @@ def restrict_data_to_date_range_only(data: T, *, start: Timestamp, end: Timestam
         # TODO: Decide on a consistent way to deal with unsorted index column. E.g. a flag `validate_index`
         # which will enable the index sortedness check. (monday ref: 11668250872)
         data = _filter_pyarrow_table_to_date_range(data, col_name, start, end)
+        if issubclass(original_type, NORMALIZABLE_POLARS_TYPES):
+            data = pl.from_arrow(data, rechunk=False)
+            if issubclass(original_type, pl.Series):
+                data = data.to_series(0).rename(original_name)
+        else:  # issubclass(original_type, NORMALIZABLE_PYARROW_TYPES)
+            if issubclass(original_type, (pa.ChunkedArray, pa.Array)):
+                data = data.column(0)
     else:  # non-Pandas, try to slice it anyway
         if not getattr(data, "timezone", None):
             start, end = _strip_tz(start, end)
@@ -1918,6 +1904,15 @@ def restrict_data_to_date_range_only(data: T, *, start: Timestamp, end: Timestam
             + timedelta(microseconds=1)
         ]
     return data
+
+
+def daterange_to_tuple(dtr: DateRangeInput):
+    def _get_name_or_pos(name, pos):
+        if hasattr(dtr, name):
+            return getattr(dtr, name)
+        return dtr[pos]
+
+    return _get_name_or_pos("start", 0), _get_name_or_pos("end", -1)
 
 
 def normalize_dt_range_to_ts(dtr: DateRangeInput) -> Tuple[Timestamp, Timestamp]:
@@ -1942,13 +1937,7 @@ def normalize_dt_range_to_ts(dtr: DateRangeInput) -> Tuple[Timestamp, Timestamp]
     if getattr(dtr, "startopen", False) or getattr(dtr, "endopen", False):
         raise ValueError("Only supports closed/closed date range. Actual:{}".format(dtr))
 
-    def _get_name_or_pos(name, pos):
-        if hasattr(dtr, name):
-            return getattr(dtr, name)
-        return dtr[pos]
-
-    start_val = _get_name_or_pos("start", 0)
-    end_val = _get_name_or_pos("end", -1)
+    start_val, end_val = daterange_to_tuple(dtr)
     s = _to_utc_ts(start_val, "start") if start_val else Timestamp.min.tz_localize("UTC")
     e = _to_utc_ts(end_val, "end") if end_val else Timestamp.max.tz_localize("UTC")
     return s, e

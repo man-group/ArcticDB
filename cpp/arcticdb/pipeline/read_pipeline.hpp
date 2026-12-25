@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/util/bitset.hpp>
@@ -18,12 +19,11 @@
 
 namespace arcticdb::pipelines {
 
-template<class ContainerType>
-std::optional<CombinedQuery<ContainerType>> combine_filter_functions(std::vector<FilterQuery<ContainerType>>& filters) {
+inline std::optional<CombinedQuery> combine_filter_functions(std::vector<FilterQuery>& filters) {
     if (filters.empty())
         return std::nullopt;
 
-    return [&](const ContainerType& container) mutable {
+    return [&](const index::IndexSegmentReader& container) mutable {
         auto filter = filters.begin();
         auto bitset = (*filter)(container, std::unique_ptr<util::BitSet>{});
         for (++filter; filter != filters.end(); ++filter) {
@@ -43,8 +43,7 @@ void foreach_active_bit(const util::BitSet& bs, C&& visitor) {
 }
 
 inline std::vector<SliceAndKey> filter_index(
-        const index::IndexSegmentReader& index_segment_reader,
-        std::optional<CombinedQuery<index::IndexSegmentReader>>&& query
+        const index::IndexSegmentReader& index_segment_reader, std::optional<CombinedQuery>&& query
 ) {
     ARCTICDB_SAMPLE_DEFAULT(FilterIndex)
     std::vector<SliceAndKey> output{};
@@ -90,8 +89,7 @@ inline auto add_index_column(const std::vector<std::string>& columns, const Stre
 }
 
 inline bool contains_index_column(const std::vector<std::string>& columns, const StreamDescriptor& desc) {
-    return desc.index().field_count() == 0 ||
-           std::find(std::begin(columns), std::end(columns), desc.fields(0).name()) != std::end(columns);
+    return desc.index().field_count() == 0 || std::ranges::find(columns, desc.fields(0).name()) != std::end(columns);
 }
 
 inline std::optional<util::BitSet> requested_column_bitset_including_index(
@@ -116,48 +114,22 @@ std::optional<util::BitSet> overall_column_bitset(
         const std::optional<util::BitSet>& requested_columns
 );
 
-inline void generate_filtered_field_descriptors(
-        PipelineContext& context, const std::optional<std::vector<std::string>>& columns
-) {
-    if (columns.has_value()) {
-        const ankerl::unordered_dense::set<std::string_view> column_set{std::begin(*columns), std::end(*columns)};
-
-        context.filter_columns_ = std::make_shared<FieldCollection>();
-        const auto& desc = context.descriptor();
-        ARCTICDB_DEBUG(log::version(), "Context descriptor: {}", desc);
-        for (const auto& field : desc.fields()) {
-            if (column_set.find(field.name()) != column_set.end())
-                context.filter_columns_->add_field(field.type(), field.name());
-        }
-
-        context.filter_columns_set_ = std::unordered_set<std::string_view>{};
-        for (const auto& field : *context.filter_columns_)
-            context.filter_columns_set_->insert(field.name());
-    }
-}
-
-inline void generate_filtered_field_descriptors(
-        std::shared_ptr<PipelineContext>& context, const std::optional<std::vector<std::string>>& columns
-) {
-    generate_filtered_field_descriptors(*context, columns);
-}
-
 inline void get_column_bitset_in_context(
         const ReadQuery& query, const std::shared_ptr<PipelineContext>& pipeline_context
 ) {
     pipeline_context->set_selected_columns(query.columns);
-    pipeline_context->overall_column_bitset_ =
-            overall_column_bitset(pipeline_context->descriptor(), query.clauses_, pipeline_context->selected_columns_);
+    pipeline_context->overall_column_bitset_ = overall_column_bitset(
+            pipeline_context->on_disk_descriptor(), query.clauses_, pipeline_context->selected_columns_
+    );
 }
 
-template<class ContainerType>
-std::vector<FilterQuery<ContainerType>> get_column_bitset_and_query_functions(
+inline std::vector<FilterQuery> get_column_bitset_and_query_functions(
         const ReadQuery& query, const std::shared_ptr<PipelineContext>& pipeline_context, bool dynamic_schema,
         bool column_groups
 ) {
     using namespace arcticdb::pipelines::index;
     get_column_bitset_in_context(query, pipeline_context);
-    return build_read_query_filters<ContainerType>(pipeline_context, query.row_filter, dynamic_schema, column_groups);
+    return build_read_query_filters(pipeline_context, query, dynamic_schema, column_groups);
 }
 
 } // namespace arcticdb::pipelines

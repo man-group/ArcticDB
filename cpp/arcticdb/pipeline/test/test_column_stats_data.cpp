@@ -2,20 +2,21 @@
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/column_stats_filter.hpp>
 #include <arcticdb/util/constants.hpp>
+#include <arcticdb/util/string_stat_encoding.hpp>
 #include <google/protobuf/any.pb.h>
 
 namespace arcticdb {
 // Helper to build a column stats SegmentInMemory with the expected schema:
-//   col 0: "start_index" (NANOSECONDS_UTC64)
-//   col 1: "end_index"   (NANOSECONDS_UTC64)
+//   col 0: "start_row" (UINT64)
+//   col 1: "end_row"   (UINT64)
 //   col 2: "v1_MIN(price)" (INT64)
 //   col 3: "v1_MAX(price)" (INT64)
 //
-// Each entry in |rows| is (start_index, end_index, min_price, max_price).
-// If a row's start_index is std::nullopt, that row has an absent start_index
+// Each entry in |rows| is (start_row, end_row, min_price, max_price).
+// If a row's start_row is std::nullopt, that row has an absent start_row
 struct StatsSegmentRow {
-    std::optional<timestamp> start_index;
-    std::optional<timestamp> end_index;
+    std::optional<uint64_t> start_row;
+    std::optional<uint64_t> end_row;
     int64_t min_price;
     int64_t max_price;
 };
@@ -23,34 +24,34 @@ struct StatsSegmentRow {
 // "price" is at data_col_offset=1 in the TSD (offset 0 is the timestamp index)
 static constexpr uint32_t price_data_col_offset = 1;
 
-ColumnStatsValues stats_for(const ColumnStatsData& data, const std::string& col_name, size_t row) {
+static ColumnStatsValues stats_for(const ColumnStatsData& data, const std::string& col_name, size_t row) {
     auto v = data.values_for_column(col_name, {std::optional<size_t>{row}});
     return v.empty() ? ColumnStatsValues{} : std::move(v.at(0));
 }
 
-TimeseriesDescriptor build_test_tsd() {
+static TimeseriesDescriptor build_test_tsd() {
     TimeseriesDescriptor tsd;
     tsd.mutable_fields().add_field(scalar_field(DataType::NANOSECONDS_UTC64, "timestamp"));
     tsd.mutable_fields().add_field(scalar_field(DataType::INT64, "price"));
     return tsd;
 }
 
-SegmentInMemory build_stats_segment(const std::vector<StatsSegmentRow>& rows) {
+static SegmentInMemory build_stats_segment(const std::vector<StatsSegmentRow>& rows) {
     using namespace arcticc::pb2::column_stats_pb2;
 
-    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
-    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
+    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
     auto min_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
     auto max_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
 
     for (const auto& row : rows) {
-        if (row.start_index.has_value()) {
-            start_col->push_back<timestamp>(*row.start_index);
+        if (row.start_row.has_value()) {
+            start_col->push_back<uint64_t>(*row.start_row);
         } else {
             start_col->mark_absent_rows(1);
         }
-        if (row.end_index.has_value()) {
-            end_col->push_back<timestamp>(*row.end_index);
+        if (row.end_row.has_value()) {
+            end_col->push_back<uint64_t>(*row.end_row);
         } else {
             end_col->mark_absent_rows(1);
         }
@@ -66,8 +67,8 @@ SegmentInMemory build_stats_segment(const std::vector<StatsSegmentRow>& rows) {
 
     SegmentInMemory seg;
     seg.descriptor().set_index(IndexDescriptorImpl(IndexDescriptorImpl::Type::ROWCOUNT, 0));
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, start_index_column_name), start_col);
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, end_index_column_name), end_col);
+    seg.add_column(scalar_field(DataType::UINT64, start_row_column_name), start_col);
+    seg.add_column(scalar_field(DataType::UINT64, end_row_column_name), end_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MIN(price)"), min_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MAX(price)"), max_col);
     seg.set_row_data(last_row);
@@ -102,37 +103,37 @@ TEST(ColumnStatsDataTest, FindStatsAllRowsPresent) {
     ColumnStatsData data(std::move(seg), tsd);
     ASSERT_FALSE(data.empty());
 
-    auto row0 = data.find_row(100, 200);
+    auto row0 = data.find_row({100, 200});
     ASSERT_TRUE(row0.has_value());
     auto v0 = stats_for(data, "price", *row0);
     ASSERT_EQ(v0.min->get<int64_t>(), 10);
     ASSERT_EQ(v0.max->get<int64_t>(), 20);
 
-    auto row2 = data.find_row(500, 600);
+    auto row2 = data.find_row({500, 600});
     ASSERT_TRUE(row2.has_value());
     auto v2 = stats_for(data, "price", *row2);
     ASSERT_EQ(v2.min->get<int64_t>(), 50);
     ASSERT_EQ(v2.max->get<int64_t>(), 60);
 }
 
-// A malformed row (absent start_index) causes the entire ColumnStatsData to be discarded,
+// A malformed row (absent start_row) causes the entire ColumnStatsData to be discarded,
 // even if valid rows were already parsed.
 TEST(ColumnStatsDataTest, MalformedMiddleRowDiscardsAll) {
     auto seg = build_stats_segment({
             {100, 200, 10, 20},          // valid
-            {std::nullopt, 400, 30, 40}, // malformed — absent start_index
+            {std::nullopt, 400, 30, 40}, // malformed — absent start_row
             {500, 600, 50, 60},          // never reached
     });
 
     auto tsd = build_test_tsd();
     ColumnStatsData data(std::move(seg), tsd);
     ASSERT_TRUE(data.empty());
-    ASSERT_FALSE(data.find_row(100, 200).has_value());
-    ASSERT_FALSE(data.find_row(500, 600).has_value());
+    ASSERT_FALSE(data.find_row({100, 200}).has_value());
+    ASSERT_FALSE(data.find_row({500, 600}).has_value());
 }
 
-// Absent end_index also triggers discard.
-TEST(ColumnStatsDataTest, MalformedEndIndexDiscardsAll) {
+// Absent end_row also triggers discard.
+TEST(ColumnStatsDataTest, MalformedEndRowDiscardsAll) {
     auto seg = build_stats_segment({
             {100, std::nullopt, 10, 20},
     });
@@ -150,7 +151,7 @@ TEST(ColumnStatsDataTest, FindStatsNonExistentIndex) {
 
     auto tsd = build_test_tsd();
     ColumnStatsData data(std::move(seg), tsd);
-    ASSERT_FALSE(data.find_row(999, 888).has_value());
+    ASSERT_FALSE(data.find_row({999, 888}).has_value());
 }
 
 // An empty segment produces empty ColumnStatsData.
@@ -160,29 +161,23 @@ TEST(ColumnStatsDataTest, EmptySegment) {
     auto tsd = build_test_tsd();
     ColumnStatsData data(std::move(seg), tsd);
     ASSERT_TRUE(data.empty());
-    ASSERT_FALSE(data.find_row(0, 0).has_value());
+    ASSERT_FALSE(data.find_row({0, 0}).has_value());
 }
 
-// Two row-slices with the same (start_index, end_index) but different min/max stats.
-// This can happen with timestamp-indexed symbols when two segments span identical timestamp ranges
-// (e.g. segments where all rows share the same timestamp).
-// Both entries are dropped from the lookup so that find_row returns nullopt, forcing the
-// segments to be read without pruning rather than using the wrong stats.
-TEST(ColumnStatsDataTest, DuplicateIndexPairDropsBothRows) {
+// Row ranges are unique per row slice, so a repeated one means a corrupt segment. Unlike the
+// (start_index, end_index) key this replaced, there is no legitimate way to produce one, so say so
+// rather than silently dropping both rows.
+TEST(ColumnStatsDataTest, DuplicateRowRangeThrows) {
     auto seg = build_stats_segment({
-            {100, 200, 10, 20}, // row 0: price in [10, 20]
-            {100, 200, 50, 60}, // row 1: same index range, price in [50, 60]
+            {100, 200, 10, 20},
+            {100, 200, 50, 60},
     });
 
     auto tsd = build_test_tsd();
-    ColumnStatsData data(std::move(seg), tsd);
-    ASSERT_FALSE(data.empty());
-
-    // Neither row is reachable via find_row because the key is ambiguous.
-    ASSERT_FALSE(data.find_row(100, 200).has_value());
+    ASSERT_THROW(ColumnStatsData(std::move(seg), tsd), InternalException);
 }
 
-TEST(ColumnStatsDataTest, DateRangePrunesNonOverlappingRows) {
+TEST(ColumnStatsDataTest, WindowPrunesNonIntersectingRows) {
     auto seg = build_stats_segment({
             {100, 200, 10, 20},
             {300, 400, 30, 40},
@@ -191,26 +186,28 @@ TEST(ColumnStatsDataTest, DateRangePrunesNonOverlappingRows) {
     });
 
     auto tsd = build_test_tsd();
-    ColumnStatsData data(std::move(seg), tsd, std::make_pair<timestamp, timestamp>(250, 650));
+    ColumnStatsData data(std::move(seg), tsd, pipelines::RowRange{250, 650});
     ASSERT_FALSE(data.empty());
 
-    ASSERT_FALSE(data.find_row(100, 200).has_value());
-    ASSERT_FALSE(data.find_row(700, 800).has_value());
+    ASSERT_FALSE(data.find_row({100, 200}).has_value());
+    ASSERT_FALSE(data.find_row({700, 800}).has_value());
 
-    auto row1 = data.find_row(300, 400);
+    auto row1 = data.find_row({300, 400});
     ASSERT_TRUE(row1.has_value());
     auto v1 = stats_for(data, "price", *row1);
     ASSERT_EQ(v1.min->get<int64_t>(), 30);
     ASSERT_EQ(v1.max->get<int64_t>(), 40);
 
-    auto row2 = data.find_row(500, 600);
+    auto row2 = data.find_row({500, 600});
     ASSERT_TRUE(row2.has_value());
     auto v2 = stats_for(data, "price", *row2);
     ASSERT_EQ(v2.min->get<int64_t>(), 50);
     ASSERT_EQ(v2.max->get<int64_t>(), 60);
 }
 
-TEST(ColumnStatsDataTest, DateRangeBoundariesAreInclusive) {
+// Row ranges are half-open, so a slice is of interest iff it overlaps the window: touching it at
+// either end is not enough.
+TEST(ColumnStatsDataTest, WindowBoundariesAreHalfOpen) {
     auto seg = build_stats_segment({
             {100, 200, 10, 20},
             {300, 400, 30, 40},
@@ -219,46 +216,30 @@ TEST(ColumnStatsDataTest, DateRangeBoundariesAreInclusive) {
     });
 
     auto tsd = build_test_tsd();
-    ColumnStatsData data(std::move(seg), tsd, std::make_pair<timestamp, timestamp>(200, 500));
+    ColumnStatsData data(std::move(seg), tsd, pipelines::RowRange{200, 500});
     ASSERT_FALSE(data.empty());
 
-    ASSERT_TRUE(data.find_row(100, 200).has_value());
-    ASSERT_TRUE(data.find_row(300, 400).has_value());
-    ASSERT_TRUE(data.find_row(500, 600).has_value());
-    ASSERT_FALSE(data.find_row(700, 800).has_value());
+    ASSERT_FALSE(data.find_row({100, 200}).has_value()); // ends exactly where the window starts
+    ASSERT_TRUE(data.find_row({300, 400}).has_value());
+    ASSERT_FALSE(data.find_row({500, 600}).has_value()); // starts exactly where the window ends
+    ASSERT_FALSE(data.find_row({700, 800}).has_value());
 }
 
-// Duplicate keys are dropped but non-duplicate keys in the same segment are unaffected.
-TEST(ColumnStatsDataTest, DuplicateIndexPairDoesNotAffectOtherRows) {
+// An empty window is what row_window_of_interest returns when no row slice survived the preceding
+// queries. Nothing is parsed, and nothing is prunable, which is moot because nothing is left.
+TEST(ColumnStatsDataTest, EmptyWindowParsesNothing) {
     auto seg = build_stats_segment({
-            {100, 300, 10, 20}, // row 0: unique key
-            {300, 400, 30, 40}, // row 1: duplicate key (first)
-            {300, 400, 50, 60}, // row 2: duplicate key (second)
-            {400, 600, 70, 80}, // row 3: unique key
+            {100, 200, 10, 20},
+            {300, 400, 30, 40},
     });
 
     auto tsd = build_test_tsd();
-    ColumnStatsData data(std::move(seg), tsd);
-    ASSERT_FALSE(data.empty());
-
-    // Unique rows are still reachable.
-    auto row0 = data.find_row(100, 300);
-    ASSERT_TRUE(row0.has_value());
-    auto v0 = stats_for(data, "price", *row0);
-    ASSERT_EQ(v0.min->get<int64_t>(), 10);
-    ASSERT_EQ(v0.max->get<int64_t>(), 20);
-
-    auto row3 = data.find_row(400, 600);
-    ASSERT_TRUE(row3.has_value());
-    auto v3 = stats_for(data, "price", *row3);
-    ASSERT_EQ(v3.min->get<int64_t>(), 70);
-    ASSERT_EQ(v3.max->get<int64_t>(), 80);
-
-    // Duplicate key is not reachable.
-    ASSERT_FALSE(data.find_row(300, 400).has_value());
+    ColumnStatsData data(std::move(seg), tsd, pipelines::RowRange{0, 0});
+    ASSERT_TRUE(data.empty());
+    ASSERT_FALSE(data.find_row({100, 200}).has_value());
 }
 
-TEST(ColumnStatsDataTest, NonMonotonicStartIndexThrows) {
+TEST(ColumnStatsDataTest, NonMonotonicStartRowThrows) {
     auto seg = build_stats_segment({
             {100, 200, 10, 20},
             {300, 400, 30, 40},
@@ -269,39 +250,6 @@ TEST(ColumnStatsDataTest, NonMonotonicStartIndexThrows) {
     ASSERT_THROW(ColumnStatsData(std::move(seg), tsd), InternalException);
 }
 
-// Writers only sort on start_index, so when two rows share a start_index their end_indexes
-// can appear in any order. Like normal reads, ColumnStatsData must accept this rather than throwing,
-// even though this suggests an out of order index.
-TEST(ColumnStatsDataTest, NonMonotonicEndIndexesAllowed) {
-    auto seg = build_stats_segment({
-            {100, 300, 10, 20},
-            {100, 200, 30, 40},
-            {200, 400, 50, 60},
-    });
-
-    auto tsd = build_test_tsd();
-    ColumnStatsData data(std::move(seg), tsd);
-    ASSERT_FALSE(data.empty());
-
-    auto row0 = data.find_row(100, 300);
-    ASSERT_TRUE(row0.has_value());
-    auto v0 = stats_for(data, "price", *row0);
-    ASSERT_EQ(v0.min->get<int64_t>(), 10);
-    ASSERT_EQ(v0.max->get<int64_t>(), 20);
-
-    auto row1 = data.find_row(100, 200);
-    ASSERT_TRUE(row1.has_value());
-    auto v1 = stats_for(data, "price", *row1);
-    ASSERT_EQ(v1.min->get<int64_t>(), 30);
-    ASSERT_EQ(v1.max->get<int64_t>(), 40);
-
-    auto row2 = data.find_row(200, 400);
-    ASSERT_TRUE(row2.has_value());
-    auto v2 = stats_for(data, "price", *row2);
-    ASSERT_EQ(v2.min->get<int64_t>(), 50);
-    ASSERT_EQ(v2.max->get<int64_t>(), 60);
-}
-
 // Build a two-column stats segment where "volume" is absent (sparse) for certain rows.
 // Verify that values_for_column reports column_absent = true for those entries.
 TEST(ColumnStatsDataTest, SparseColumnAbsentMarkedCorrectly) {
@@ -309,8 +257,8 @@ TEST(ColumnStatsDataTest, SparseColumnAbsentMarkedCorrectly) {
 
     // Two data columns: price (offset 1) and volume (offset 2) in the TSD.
     // Stats segment layout:
-    //   col 0: start_index
-    //   col 1: end_index
+    //   col 0: start_row
+    //   col 1: end_row
     //   col 2: v1_MIN(price)
     //   col 3: v1_MAX(price)
     //   col 4: v1_MIN(volume)
@@ -319,24 +267,24 @@ TEST(ColumnStatsDataTest, SparseColumnAbsentMarkedCorrectly) {
     // Row 0: price=[10,20], volume=[100,200]  (both present)
     // Row 1: price=[30,40], volume absent      (sparse)
 
-    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
-    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
+    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
     auto min_price_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
     auto max_price_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
     auto min_vol_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
     auto max_vol_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
 
     // Row 0: all present
-    start_col->push_back<timestamp>(100);
-    end_col->push_back<timestamp>(200);
+    start_col->push_back<uint64_t>(100);
+    end_col->push_back<uint64_t>(200);
     min_price_col->push_back<int64_t>(10);
     max_price_col->push_back<int64_t>(20);
     min_vol_col->push_back<int64_t>(100);
     max_vol_col->push_back<int64_t>(200);
 
     // Row 1: volume absent
-    start_col->push_back<timestamp>(300);
-    end_col->push_back<timestamp>(400);
+    start_col->push_back<uint64_t>(300);
+    end_col->push_back<uint64_t>(400);
     min_price_col->push_back<int64_t>(30);
     max_price_col->push_back<int64_t>(40);
     min_vol_col->mark_absent_rows(1);
@@ -345,8 +293,8 @@ TEST(ColumnStatsDataTest, SparseColumnAbsentMarkedCorrectly) {
     ssize_t last_row = 1;
     SegmentInMemory seg;
     seg.descriptor().set_index(IndexDescriptorImpl(IndexDescriptorImpl::Type::ROWCOUNT, 0));
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, start_index_column_name), start_col);
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, end_index_column_name), end_col);
+    seg.add_column(scalar_field(DataType::UINT64, start_row_column_name), start_col);
+    seg.add_column(scalar_field(DataType::UINT64, end_row_column_name), end_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MIN(price)"), min_price_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MAX(price)"), max_price_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MIN(volume)"), min_vol_col);
@@ -387,7 +335,7 @@ TEST(ColumnStatsDataTest, SparseColumnAbsentMarkedCorrectly) {
     ColumnStatsData data(std::move(seg), tsd);
     ASSERT_FALSE(data.empty());
 
-    auto row0 = data.find_row(100, 200);
+    auto row0 = data.find_row({100, 200});
     ASSERT_TRUE(row0.has_value());
     auto p0 = stats_for(data, "price", *row0);
     ASSERT_TRUE(p0.min.has_value());
@@ -399,7 +347,7 @@ TEST(ColumnStatsDataTest, SparseColumnAbsentMarkedCorrectly) {
     ASSERT_EQ(v0.min->get<int64_t>(), 100);
     ASSERT_FALSE(v0.column_absent);
 
-    auto row1 = data.find_row(300, 400);
+    auto row1 = data.find_row({300, 400});
     ASSERT_TRUE(row1.has_value());
     auto p1 = stats_for(data, "price", *row1);
     ASSERT_TRUE(p1.min.has_value());
@@ -419,8 +367,8 @@ TEST(ColumnStatsDataTest, AllNullSliceKeepsCountsAndNotAbsent) {
     using namespace arcticc::pb2::column_stats_pb2;
 
     // Stats segment layout:
-    //   col 0: start_index
-    //   col 1: end_index
+    //   col 0: start_row
+    //   col 1: end_row
     //   col 2: v1_MIN(price)
     //   col 3: v1_MAX(price)
     //   col 4: v1_NAN_COUNT(price)
@@ -429,24 +377,24 @@ TEST(ColumnStatsDataTest, AllNullSliceKeepsCountsAndNotAbsent) {
     // Row 0: price=[10,20]            (real values)
     // Row 1: price all null           (no MIN/MAX, null_count=3)
 
-    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
-    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::NANOSECONDS_UTC64), Sparsity::PERMITTED);
+    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
     auto min_price_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
     auto max_price_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
     auto nan_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
     auto null_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
 
     // Row 0: real values present, no nulls
-    start_col->push_back<timestamp>(100);
-    end_col->push_back<timestamp>(200);
+    start_col->push_back<uint64_t>(100);
+    end_col->push_back<uint64_t>(200);
     min_price_col->push_back<int64_t>(10);
     max_price_col->push_back<int64_t>(20);
     nan_count_col->push_back<uint64_t>(0);
     null_count_col->push_back<uint64_t>(0);
 
     // Row 1: all null - min/max absent, counts present
-    start_col->push_back<timestamp>(300);
-    end_col->push_back<timestamp>(400);
+    start_col->push_back<uint64_t>(300);
+    end_col->push_back<uint64_t>(400);
     min_price_col->mark_absent_rows(1);
     max_price_col->mark_absent_rows(1);
     nan_count_col->push_back<uint64_t>(0);
@@ -455,8 +403,8 @@ TEST(ColumnStatsDataTest, AllNullSliceKeepsCountsAndNotAbsent) {
     ssize_t last_row = 1;
     SegmentInMemory seg;
     seg.descriptor().set_index(IndexDescriptorImpl(IndexDescriptorImpl::Type::ROWCOUNT, 0));
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, start_index_column_name), start_col);
-    seg.add_column(scalar_field(DataType::NANOSECONDS_UTC64, end_index_column_name), end_col);
+    seg.add_column(scalar_field(DataType::UINT64, start_row_column_name), start_col);
+    seg.add_column(scalar_field(DataType::UINT64, end_row_column_name), end_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MIN(price)"), min_price_col);
     seg.add_column(scalar_field(DataType::INT64, "v1_MAX(price)"), max_price_col);
     seg.add_column(scalar_field(DataType::UINT64, "v1_NAN_COUNT(price)"), nan_count_col);
@@ -486,7 +434,7 @@ TEST(ColumnStatsDataTest, AllNullSliceKeepsCountsAndNotAbsent) {
     ColumnStatsData data(std::move(seg), build_test_tsd());
     ASSERT_FALSE(data.empty());
 
-    auto row0 = data.find_row(100, 200);
+    auto row0 = data.find_row({100, 200});
     ASSERT_TRUE(row0.has_value());
     auto v0 = stats_for(data, "price", *row0);
     ASSERT_TRUE(v0.min.has_value());
@@ -495,7 +443,7 @@ TEST(ColumnStatsDataTest, AllNullSliceKeepsCountsAndNotAbsent) {
     ASSERT_EQ(v0.max->get<int64_t>(), 20);
     ASSERT_FALSE(v0.column_absent);
 
-    auto row1 = data.find_row(300, 400);
+    auto row1 = data.find_row({300, 400});
     ASSERT_TRUE(row1.has_value());
     auto v1 = stats_for(data, "price", *row1);
     ASSERT_FALSE(v1.min.has_value());
@@ -503,5 +451,97 @@ TEST(ColumnStatsDataTest, AllNullSliceKeepsCountsAndNotAbsent) {
     ASSERT_FALSE(v1.column_absent); // present-but-all-null, not absent
     ASSERT_EQ(v1.nan_count, 0u);
     ASSERT_EQ(v1.null_count, 3u);
+}
+
+// Pruning against packed string min/max is not implemented yet, so a string column's stats must be
+// ignored in their entirety. Skipping only the MIN_STR/MAX_STR entries is not enough: their sibling
+// count entries would leave the column in stats_by_column_ with no min, which values_for_column
+// reports as only_nulls (when the slice has nulls) or column_absent (when it does not), and the
+// comparator reads either as "prune this row slice" - so every string equality filter would return
+// nothing.
+TEST(ColumnStatsDataTest, PackedStringStatsAreIgnoredForTheWholeColumn) {
+    using namespace arcticc::pb2::column_stats_pb2;
+    constexpr uint32_t fruit_data_col_offset = 2;
+
+    // Stats segment layout: start_row, end_row, price MIN/MAX, fruit MIN_STR/MAX_STR/NAN/NULL.
+    // Row 0 has no null fruits, row 1 has two - the two ways the bug manifests.
+    auto start_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto end_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto min_price_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
+    auto max_price_col = std::make_shared<Column>(make_scalar_type(DataType::INT64), Sparsity::PERMITTED);
+    auto min_fruit_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto max_fruit_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto nan_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+    auto null_count_col = std::make_shared<Column>(make_scalar_type(DataType::UINT64), Sparsity::PERMITTED);
+
+    start_col->push_back<uint64_t>(100);
+    end_col->push_back<uint64_t>(200);
+    min_price_col->push_back<int64_t>(10);
+    max_price_col->push_back<int64_t>(20);
+    min_fruit_col->push_back<uint64_t>(pack_string_stat("apple"));
+    max_fruit_col->push_back<uint64_t>(pack_string_stat("cherry"));
+    nan_count_col->push_back<uint64_t>(0);
+    null_count_col->push_back<uint64_t>(0);
+
+    start_col->push_back<uint64_t>(300);
+    end_col->push_back<uint64_t>(400);
+    min_price_col->push_back<int64_t>(30);
+    max_price_col->push_back<int64_t>(40);
+    min_fruit_col->push_back<uint64_t>(pack_string_stat("damson"));
+    max_fruit_col->push_back<uint64_t>(pack_string_stat("elderberry"));
+    nan_count_col->push_back<uint64_t>(0);
+    null_count_col->push_back<uint64_t>(2);
+
+    constexpr ssize_t last_row = 1;
+    SegmentInMemory seg;
+    seg.descriptor().set_index(IndexDescriptorImpl(IndexDescriptorImpl::Type::ROWCOUNT, 0));
+    seg.add_column(scalar_field(DataType::UINT64, start_row_column_name), start_col);
+    seg.add_column(scalar_field(DataType::UINT64, end_row_column_name), end_col);
+    seg.add_column(scalar_field(DataType::INT64, "v1_MIN(price)"), min_price_col);
+    seg.add_column(scalar_field(DataType::INT64, "v1_MAX(price)"), max_price_col);
+    seg.add_column(scalar_field(DataType::UINT64, "v1_MIN_STR(fruit)"), min_fruit_col);
+    seg.add_column(scalar_field(DataType::UINT64, "v1_MAX_STR(fruit)"), max_fruit_col);
+    seg.add_column(scalar_field(DataType::UINT64, "v1_NAN_COUNT(fruit)"), nan_count_col);
+    seg.add_column(scalar_field(DataType::UINT64, "v1_NULL_COUNT(fruit)"), null_count_col);
+    seg.set_row_data(last_row);
+
+    ColumnStatsHeader header;
+    header.set_version(1);
+    const auto add_entries =
+            [&header](uint32_t data_col_offset, const std::vector<std::pair<uint32_t, ColumnStatsType>>& entries) {
+                auto& column_entries = (*header.mutable_stats_by_column())[data_col_offset];
+                for (const auto& [offset, type] : entries) {
+                    auto* entry = column_entries.add_entries();
+                    entry->set_stats_seg_offset(offset);
+                    entry->set_type(type);
+                }
+            };
+    add_entries(price_data_col_offset, {{2, MIN_V1}, {3, MAX_V1}});
+    add_entries(fruit_data_col_offset, {{4, MIN_STR_V1}, {5, MAX_STR_V1}, {6, NAN_COUNT_V1}, {7, NULL_COUNT_V1}});
+
+    google::protobuf::Any any;
+    any.PackFrom(header);
+    seg.set_metadata(std::move(any));
+
+    TimeseriesDescriptor tsd;
+    tsd.mutable_fields().add_field(scalar_field(DataType::NANOSECONDS_UTC64, "timestamp"));
+    tsd.mutable_fields().add_field(scalar_field(DataType::INT64, "price"));
+    tsd.mutable_fields().add_field(scalar_field(DataType::UTF_DYNAMIC64, "fruit"));
+
+    ColumnStatsData data(std::move(seg), tsd);
+    ASSERT_FALSE(data.empty());
+
+    for (const auto& row_range : {pipelines::RowRange{100, 200}, pipelines::RowRange{300, 400}}) {
+        const auto row = data.find_row(row_range);
+        ASSERT_TRUE(row.has_value());
+        const auto fruit = stats_for(data, "fruit", *row);
+        EXPECT_FALSE(fruit.min.has_value());
+        EXPECT_FALSE(fruit.column_absent);
+        EXPECT_FALSE(fruit.only_nulls());
+        EXPECT_EQ(fruit.null_count, 0u);
+        // The numeric column sharing the segment must still prune normally.
+        const auto price = stats_for(data, "price", *row);
+        ASSERT_TRUE(price.min.has_value());
+    }
 }
 } // namespace arcticdb

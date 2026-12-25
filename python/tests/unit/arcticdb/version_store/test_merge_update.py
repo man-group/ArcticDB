@@ -6,26 +6,54 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
-import pytest
-import pandas as pd
-from arcticdb.util.test import assert_frame_equal, assert_vit_equals_except_data, merge, query_stats_operation_count
 import arcticdb
-from arcticdb.version_store import VersionedItem
-from arcticdb_ext.exceptions import SchemaException
-from arcticdb_ext.storage import KeyType
+import os
+from enum import Enum
+from typing import List, Optional, Tuple, Union
+import arcticdb.toolbox.query_stats as qs
 import numpy as np
+import pandas as pd
+import polars as pl
+import polars.testing
+import pyarrow as pa
+import pytest
+from arcticdb.util.test import (
+    assert_frame_equal,
+    assert_index_key_structure_static_schema,
+    assert_vit_equals_except_data,
+    merge,
+    query_stats_operation_count,
+)
+from arcticdb.version_store import VersionedItem
+from arcticdb_ext.storage import KeyType
 from arcticdb.exceptions import (
     UserInputException,
     UnsortedDataException,
     StorageException,
     ArcticException,
+    NormalizationException,
+    SchemaException,
+    ArcticDbNotYetImplemented,
 )
-from arcticdb.version_store.library import MergeAction, MergeStrategy
+from arcticdb.version_store.library import MergeAction, MergeStrategy, Library
 from arcticdb.version_store._store import normalize_merge_action
-from typing import Union, List, Optional
-import arcticdb.toolbox.query_stats as qs
+from arcticdb.options import OUTPUT_FORMAT_ENV_VAR, OutputFormat
+from tests.util.arrow import to_format
+from tests.util.mark import WINDOWS
 
-pytestmark = pytest.mark.merge_update
+pytestmark = [
+    pytest.mark.merge_update,
+    pytest.mark.skipif(
+        os.environ.get("ARCTICDB_PYTEST_INFER_STRING") == "1",
+        reason="merge update does not support arrow/str input",
+    ),
+]
+
+
+@pytest.fixture(autouse=True)
+def read_as_pandas(monkeypatch):
+    """Results are compared with pandas frames, but merging an Arrow source makes the symbol Arrow."""
+    monkeypatch.setenv(OUTPUT_FORMAT_ENV_VAR, OutputFormat.PANDAS)
 
 
 def mock_find_keys_for_symbol(key_types):
@@ -33,15 +61,62 @@ def mock_find_keys_for_symbol(key_types):
     return lambda key_type, symbol: keys[key_type]
 
 
-def raise_wrapper(exception, message=None):
-    def _raise(*args, **kwargs):
-        raise exception(message)
+class SourceFormat(Enum):
+    PANDAS = "pandas"
+    ARROW = "arrow"
+    POLARS = "polars"
 
-    return _raise
+
+source_format_param = pytest.mark.parametrize(
+    "source_format", list(SourceFormat), ids=[f"{source_format.value}_source" for source_format in SourceFormat]
+)
+# append/update reject this with E_INCOMPATIBLE_OBJECTS; merge writes the Arrow source as a new version instead.
+ARROW_SOURCE_INTO_EMPTY_PANDAS_TARGET_XFAIL = pytest.mark.xfail(
+    raises=AssertionError,
+    reason="Inserting an Arrow source into an empty symbol written as pandas replaces its pandas normalization "
+    "metadata with Arrow normalization metadata",
+    strict=True,
+)
+# An Arrow column containing only nulls has the Arrow null type, which ArcticDB cannot write.
+ARROW_NULL_TYPE_COLUMN_XFAIL = pytest.mark.xfail(
+    raises=SchemaException, reason="ArcticDB does not support Arrow columns of null type", strict=True
+)
+
+
+def to_arrow_source(source_format: SourceFormat, source: pd.DataFrame) -> Tuple[Union[pa.Table, pl.DataFrame], bool]:
+    is_multiindex = isinstance(source.index, pd.MultiIndex)
+    if is_multiindex:
+        index_column = pd.api.types.is_datetime64_any_dtype(source.index.get_level_values(0))
+    else:
+        index_column = isinstance(source.index, pd.DatetimeIndex)
+    if is_multiindex or index_column:
+        source = source.reset_index()
+    if source_format == SourceFormat.POLARS:
+        return pl.from_pandas(source, include_index=False), index_column
+    return pa.Table.from_pandas(source, preserve_index=False), index_column
+
+
+def has_unnamed_index(df: pd.DataFrame) -> bool:
+    return not isinstance(df.index, pd.RangeIndex) and None in df.index.names
+
+
+def with_arrow_compat_index_names(df: pd.DataFrame) -> pd.DataFrame:
+    """Index names as produced by rename_columns_arrow_compat with the default index_columns."""
+    if isinstance(df.index, pd.MultiIndex):
+        return df.rename_axis([f"__index_level_{i}__" if n is None else n for i, n in enumerate(df.index.names)])
+    return df.rename_axis(df.index.name or "__index__")
+
+
+def run_merge(lib, source_format: SourceFormat, symbol: str, source: pd.DataFrame, *args, **kwargs):
+    if source_format == SourceFormat.PANDAS:
+        return lib.merge(symbol, source, *args, **kwargs)
+    converted_source, index_column = to_arrow_source(source_format, source)
+    return lib.merge(symbol, converted_source, *args, index_column=index_column, **kwargs)
 
 
 def generic_merge_test(
     lib,
+    source_format: SourceFormat,
     sym: str,
     target: Union[List[pd.DataFrame], pd.DataFrame],
     source: pd.DataFrame,
@@ -51,16 +126,19 @@ def generic_merge_test(
 ):
     if isinstance(target, pd.DataFrame):
         target = [target]
-    concat_target = pd.concat(target)
-    # Run the actual merge and compare against expected
+    oracle_expected = merge(pd.concat(target), source, strategy, on=on)
+    assert_frame_equal(oracle_expected, expected)
     lib.write(sym, target[0])
     for df in target[1:]:
         lib.append(sym, df)
-    lib.merge_experimental(sym, source, strategy=strategy, on=on)
+    if source_format != SourceFormat.PANDAS and has_unnamed_index(source):
+        # Arrow data cannot match an unnamed pandas index, so the target is renamed to Arrow compatible names
+        lib.rename_columns_arrow_compat(sym)
+        source = with_arrow_compat_index_names(source)
+        expected = with_arrow_compat_index_names(expected)
+    run_merge(lib, source_format, sym, source, strategy=strategy, on=on)
     read_vit = lib.read(sym)
     assert_frame_equal(read_vit.data, expected)
-    oracle_expected = merge(concat_target, source, strategy, on=on)
-    assert_frame_equal(oracle_expected, expected)
     return read_vit
 
 
@@ -85,36 +163,32 @@ def test_normalize_merge_action(action):
     assert normalize_merge_action(action[0]) == action[1]
 
 
+@source_format_param
 @pytest.mark.parametrize(
     "strategy",
     (
         MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING),
-        pytest.param(
-            MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
-            marks=pytest.mark.xfail(reason="Insert is not implemented"),
-        ),
-        pytest.param(
-            MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
-            marks=pytest.mark.xfail(reason="Insert is not implemented"),
-        ),
+        MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
+        MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
     ),
 )
 class TestMergeTimeseriesCommon:
-
-    def test_merge_matched_update_with_metadata(self, lmdb_library, strategy):
+    def test_merge_matched_update_with_metadata(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
 
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         write_vit = lib.write("sym", target)
 
         source = pd.DataFrame(
             {"a": [1, 20, 3], "b": [1.0, 20.0, 3.0]},
-            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"]),
+            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"], name="ts"),
         )
 
         metadata = {"meta": "data"}
 
-        merge_vit = lib.merge_experimental("sym", source, metadata=metadata, strategy=strategy)
+        merge_vit = run_merge(lib, source_format, "sym", source, metadata=metadata, strategy=strategy)
         assert merge_vit.version == 1
         assert merge_vit.symbol == write_vit.symbol
         assert merge_vit.metadata == metadata
@@ -132,24 +206,21 @@ class TestMergeTimeseriesCommon:
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
     @pytest.mark.parametrize("metadata", ({"meta": "data"}, None))
-    def test_merge_does_not_write_new_version_with_empty_source(self, lmdb_library, metadata, strategy):
+    def test_merge_writes_new_version_with_empty_source(self, lmdb_library, metadata, strategy, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
-        write_vit = lib.write("sym", target)
-        merge_vit = lib.merge_experimental("sym", pd.DataFrame(), metadata=metadata, strategy=strategy)
-        # There's a bug in append, update, and merge when there's an empty source. All of them return the passed
-        # metadata even though it's not used.
-        merge_vit.metadata = write_vit.metadata
-        assert_vit_equals_except_data(write_vit, merge_vit)
-        assert merge_vit.data is None and write_vit.data is None
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
+        lib.write("sym", target, metadata="v0")
+        merge_vit = run_merge(lib, source_format, "sym", pd.DataFrame(), metadata=metadata, strategy=strategy)
+        assert merge_vit.metadata is None if metadata is None else merge_vit.metadata == metadata
         lt = lib._dev_tools.library_tool()
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 1
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 1
-        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 1
-
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
+        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
         read_vit = lib.read("sym")
-        assert read_vit.version == 0
-        assert read_vit.metadata is None
+        assert read_vit.version == 1
+        assert read_vit.metadata is None if metadata is None else read_vit.metadata == metadata
         assert_frame_equal(read_vit.data, target)
 
     @pytest.mark.parametrize(
@@ -159,59 +230,67 @@ class TestMergeTimeseriesCommon:
             pd.DataFrame(
                 {"a": np.array([1, 2, 3], dtype=np.int8), "b": [1.0, 2.0, 3.0]},
                 index=pd.DatetimeIndex(
-                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 10:00:00"), pd.Timestamp("2024-01-02")]
+                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 10:00:00"), pd.Timestamp("2024-01-02")],
+                    name="ts",
                 ),
             ),
             # "a" is missing, replaced by "c"
             pd.DataFrame(
                 {"c": np.array([1, 2, 3], dtype=np.int8), "b": [1.0, 2.0, 3.0]},
                 index=pd.DatetimeIndex(
-                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 10:00:00"), pd.Timestamp("2024-01-02")]
+                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 10:00:00"), pd.Timestamp("2024-01-02")],
+                    name="ts",
                 ),
             ),
             # "a" is missing
             pd.DataFrame(
                 {"b": [1.0, 2.0, 3.0]},
                 index=pd.DatetimeIndex(
-                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 10:00:00"), pd.Timestamp("2024-01-02")]
+                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01 10:00:00"), pd.Timestamp("2024-01-02")],
+                    name="ts",
                 ),
             ),
             # Schemas differ but no data is loaded from the disk
             pd.DataFrame(
                 {"b": [1.0, 2.0, 3.0]},
                 index=pd.DatetimeIndex(
-                    [pd.Timestamp("2020-01-01"), pd.Timestamp("2020-01-01 10:00:00"), pd.Timestamp("2020-01-02")]
+                    [pd.Timestamp("2020-01-01"), pd.Timestamp("2020-01-01 10:00:00"), pd.Timestamp("2020-01-02")],
+                    name="ts",
                 ),
             ),
         ],
     )
-    def test_static_schema_merge_throws_when_schemas_differ(self, lmdb_library, strategy, source):
+    def test_static_schema_merge_throws_when_schemas_differ(self, lmdb_library, strategy, source, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
         with pytest.raises(SchemaException):
-            lib.merge_experimental("sym", source, strategy=strategy)
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
 
-    def test_throws_if_source_is_not_sorted(self, lmdb_library, strategy):
+    def test_throws_if_source_is_not_sorted(self, lmdb_library, strategy, source_format):
         # This requirement can be lifted, however, passing a sorted source will be faster. We can start with it and
         # extend if needed.
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
 
         source = pd.DataFrame(
             {"a": [10, 20, 30], "b": [10.1, 20.1, 30.1]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-01")]
+                [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-01")], name="ts"
             ),
         )
 
         with pytest.raises(UnsortedDataException):
-            lib.merge_experimental("sym", source, strategy=strategy)
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
 
 
+@source_format_param
 class TestMergeTimeseriesUpdate:
-
     def setup_method(self):
         self.strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
 
@@ -219,25 +298,26 @@ class TestMergeTimeseriesUpdate:
         "strategy",
         (
             MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING),
-            pytest.param(MergeStrategy(not_matched_by_target=MergeAction.DO_NOTHING), marks=pytest.mark.skip),
-            pytest.param(MergeStrategy("update", "do_nothing"), marks=pytest.mark.skip),
+            MergeStrategy(not_matched_by_target=MergeAction.DO_NOTHING),
+            MergeStrategy("update", "do_nothing"),
         ),
     )
-    def test_basic(self, lmdb_library, strategy):
+    def test_basic(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
 
         target = pd.DataFrame(
-            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]}, index=pd.date_range("2024-01-01", periods=3)
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         write_vit = lib.write("sym", target)
 
         source = pd.DataFrame(
             {"a": [4, 5, 6], "b": [7.0, 8.0, 9.0], "c": ["A", "B", "C"]},
             # Only the second row: "2024-01-02" matches
-            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"]),
+            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"], name="ts"),
         )
 
-        merge_vit = lib.merge_experimental("sym", source, strategy=strategy)
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=strategy)
         assert merge_vit.version == 1
         assert merge_vit.symbol == write_vit.symbol
         assert merge_vit.metadata == write_vit.metadata
@@ -248,7 +328,7 @@ class TestMergeTimeseriesUpdate:
         # Only Jan2 matches → update row 1 with source values
         expected = pd.DataFrame(
             {"a": [1, 5, 3], "b": [1.0, 8.0, 3.0], "c": ["a", "B", "c"]},
-            index=pd.date_range("2024-01-01", periods=3),
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
 
         read_vit = lib.read("sym")
@@ -261,16 +341,18 @@ class TestMergeTimeseriesUpdate:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
-    def test_write_new_version_even_if_nothing_is_changed(self, lmdb_library):
+    def test_write_new_version_even_if_nothing_is_changed(self, lmdb_library, source_format):
         # In theory, it's possible to make so that it doesn't write a new version when nothing is matched, but the source
         # is not empty. This has lots of edge cases and will burden the implementation for almost no gain. If nothing is
         #  changed, we'll create a new index key pointing to the existing data keys and write a new version key which is cheap.
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
-        source = pd.DataFrame({"a": [4, 5], "b": [4.0, 5.0]}, index=pd.date_range("2023-01-01", periods=2))
-        merge_vit = lib.merge_experimental(
-            "sym", source, strategy=MergeStrategy(not_matched_by_target=MergeAction.DO_NOTHING)
+        source = pd.DataFrame({"a": [4, 5], "b": [4.0, 5.0]}, index=pd.date_range("2023-01-01", periods=2, name="ts"))
+        merge_vit = run_merge(
+            lib, source_format, "sym", source, strategy=MergeStrategy(not_matched_by_target=MergeAction.DO_NOTHING)
         )
         assert merge_vit.version == 1
 
@@ -288,7 +370,7 @@ class TestMergeTimeseriesUpdate:
         "slicing_policy",
         [{"rows_per_segment": 2}, {"columns_per_segment": 2}, {"rows_per_segment": 2, "columns_per_segment": 2}],
     )
-    def test_row_slicing(self, lmdb_library_factory, slicing_policy):
+    def test_row_slicing(self, lmdb_library_factory, slicing_policy, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
         target = pd.DataFrame(
             {
@@ -297,12 +379,12 @@ class TestMergeTimeseriesUpdate:
                 "c": [True, False, True, False, True],
                 "d": ["a", "b", "c", "d", "e"],
             },
-            index=pd.date_range("2024-01-01", periods=5),
+            index=pd.date_range("2024-01-01", periods=5, name="ts"),
         )
 
         source = pd.DataFrame(
             {"a": [30, 50], "b": [30.1, 50.1], "c": [False, False], "d": ["C", "E"]},
-            index=pd.DatetimeIndex([pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-05")]),
+            index=pd.DatetimeIndex([pd.Timestamp("2024-01-03"), pd.Timestamp("2024-01-05")], name="ts"),
         )
         # Jan3 and Jan5 match → update those rows
         expected = pd.DataFrame(
@@ -312,9 +394,9 @@ class TestMergeTimeseriesUpdate:
                 "c": [True, False, False, False, False],
                 "d": ["a", "b", "C", "d", "E"],
             },
-            index=pd.date_range("2024-01-01", periods=5),
+            index=pd.date_range("2024-01-01", periods=5, name="ts"),
         )
-        read_vit = generic_merge_test(lib, "sym", target, source, self.strategy, expected)
+        read_vit = generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected)
 
         lt = lib._dev_tools.library_tool()
         if "rows_per_segment" in slicing_policy and "columns_per_segment" in slicing_policy:
@@ -335,21 +417,21 @@ class TestMergeTimeseriesUpdate:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
-    def test_dedup_map_deduplicates_unchanged_column_slice(self, lmdb_library_factory):
+    def test_dedup_map_deduplicates_unchanged_column_slice(self, lmdb_library_factory, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(columns_per_segment=2, dedup=True))
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": [10, 20, 30], "d": [100.0, 200.0, 300.0]},
-            index=pd.date_range("2024-01-01", periods=3),
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         lib.write("sym", target)
         source = pd.DataFrame(
             {"a": [20, 30], "b": [20.0, 30.0], "c": [20, 30], "d": [200.0, 300.0]},
-            index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")]),
+            index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")], name="ts"),
         )
-        lib.merge_experimental("sym", source, strategy=self.strategy)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy)
         expected = pd.DataFrame(
             {"a": [1, 20, 30], "b": [1.0, 20.0, 30.0], "c": [10, 20, 30], "d": [100.0, 200.0, 300.0]},
-            index=pd.date_range("2024-01-01", periods=3),
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
@@ -360,19 +442,23 @@ class TestMergeTimeseriesUpdate:
         assert keys_v0[-1] == keys_v1[-1]
 
     @pytest.mark.parametrize("de_duplication", [False, True])
-    def test_skips_writing_row_slice_left_unchanged_by_on_mismatch(self, in_memory_store_factory, de_duplication):
+    def test_skips_writing_row_slice_left_unchanged_by_on_mismatch(
+        self, in_memory_store_factory, de_duplication, source_format
+    ):
         # A row slice whose index matches but whose "on" column does not match is not re-emitted,
         # so no data segment is written regardless of whether dedup is enabled.
         lib = in_memory_store_factory(segment_row_size=2, de_duplication=de_duplication)
         target = pd.DataFrame(
             {"a": [1, 2, 3, 4, 5, 6], "b": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]},
-            index=pd.date_range("2024-01-01", periods=6),
+            index=pd.date_range("2024-01-01", periods=6, name="ts"),
         )
         lib.write("sym", target)
-        source = pd.DataFrame({"a": [999], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-03")]))
+        source = pd.DataFrame(
+            {"a": [999], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-03")], name="ts")
+        )
         qs.reset_stats()
         with qs.query_stats():
-            lib.merge_experimental("sym", source, self.strategy, on=["a"])
+            run_merge(lib, source_format, "sym", source, self.strategy, on=["a"])
         stats = qs.get_query_stats()
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 0
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_INDEX") == 1
@@ -398,7 +484,7 @@ class TestMergeTimeseriesUpdate:
                         "c": ["X", "y", "Z", "W", "V"],
                         "d": [10, 20, 99, 40, 50],
                     },
-                    index=pd.date_range("2024-01-01", periods=5),
+                    index=pd.date_range("2024-01-01", periods=5, name="ts"),
                 ),
             ),
             (
@@ -411,7 +497,7 @@ class TestMergeTimeseriesUpdate:
                         "c": ["X", "Y", "z", "W", "V"],
                         "d": [10, 20, 30, 40, 50],
                     },
-                    index=pd.date_range("2024-01-01", periods=5),
+                    index=pd.date_range("2024-01-01", periods=5, name="ts"),
                 ),
             ),
             (
@@ -424,12 +510,12 @@ class TestMergeTimeseriesUpdate:
                         "c": ["X", "y", "z", "W", "V"],
                         "d": [10, 20, 30, 40, 50],
                     },
-                    index=pd.date_range("2024-01-01", periods=5),
+                    index=pd.date_range("2024-01-01", periods=5, name="ts"),
                 ),
             ),
         ],
     )
-    def test_on_column_with_column_slicing(self, lmdb_library_factory, slicing_policy, on, expected):
+    def test_on_column_with_column_slicing(self, lmdb_library_factory, slicing_policy, on, expected, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
         target = pd.DataFrame(
             {
@@ -438,7 +524,7 @@ class TestMergeTimeseriesUpdate:
                 "c": ["x", "y", "z", "w", "v"],
                 "d": [10, 20, 30, 40, 50],
             },
-            index=pd.date_range("2024-01-01", periods=5),
+            index=pd.date_range("2024-01-01", periods=5, name="ts"),
         )
         source = pd.DataFrame(
             {
@@ -447,24 +533,30 @@ class TestMergeTimeseriesUpdate:
                 "c": ["X", "Y", "Z", "W", "V"],
                 "d": [10, 20, 99, 40, 50],
             },
-            index=pd.date_range("2024-01-01", periods=5),
+            index=pd.date_range("2024-01-01", periods=5, name="ts"),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=on)
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=on)
 
-    def test_on_empty_list_same_as_none(self, lmdb_library):
+    def test_on_empty_list_same_as_none(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         source = pd.DataFrame(
             {"a": [10, 20], "b": [10.0, 20.0]},
-            index=pd.DatetimeIndex(["2024-01-01", "2024-01-05"]),
+            index=pd.DatetimeIndex(["2024-01-01", "2024-01-05"], name="ts"),
         )
         # on=[] same as None: match on index only. Jan1 matches → update; Jan5 no match
-        expected = pd.DataFrame({"a": [10, 2, 3], "b": [10.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=[])
+        expected = pd.DataFrame(
+            {"a": [10, 2, 3], "b": [10.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=[])
 
-    def test_on_index_and_column(self, lmdb_library):
+    def test_on_index_and_column(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         source = pd.DataFrame(
             {"a": [1, 2, 30, 40], "b": [10.0, 20.0, 30.0, 40.0]},
             index=pd.DatetimeIndex(
@@ -473,14 +565,17 @@ class TestMergeTimeseriesUpdate:
                     "2024-01-02 01:00:00",  # Matches column, but not index
                     "2024-01-03",  # Matches index, but not column
                     "2024-01-04",  # Does not match either
-                ]
+                ],
+                name="ts",
             ),
         )
         # Only first source row matches (index=Jan1, a=1)
-        expected = pd.DataFrame({"a": [1, 2, 3], "b": [10.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        expected = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [10.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_multiple_columns(self, lmdb_library):
+    def test_multiple_columns(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {
@@ -490,7 +585,7 @@ class TestMergeTimeseriesUpdate:
                 "d": [10.1, 20.2, 30.3, 40.4],
                 "e": [100, 200, 300, 400],
             },
-            index=pd.date_range("2024-01-01", periods=4),
+            index=pd.date_range("2024-01-01", periods=4, name="ts"),
         )
 
         source = pd.DataFrame(
@@ -508,7 +603,8 @@ class TestMergeTimeseriesUpdate:
                     "2024-01-03",  # index + b + d match, e differs (do nothing)
                     "2024-01-05",  # new index, b+d+e match (do nothing)
                     "2024-01-06",  # new index, new b, new d, new e (do nothing)
-                ]
+                ],
+                name="ts",
             ),
         )
         # Only row 0 matches (index=Jan1, b="a", d=10.1, e=100); rows 1-4 differ on at least one on-column
@@ -520,49 +616,55 @@ class TestMergeTimeseriesUpdate:
                 "d": [10.1, 20.2, 30.3, 40.4],
                 "e": [100, 200, 300, 400],
             },
-            index=pd.date_range("2024-01-01", periods=4),
+            index=pd.date_range("2024-01-01", periods=4, name="ts"),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["b", "d", "e"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["b", "d", "e"])
 
-    def test_row_from_source_matches_multiple_rows_from_target(self, lmdb_library):
+    def test_row_from_source_matches_multiple_rows_from_target(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")]
+                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"
             ),
         )
-        source = pd.DataFrame({"a": [5], "b": [20.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")]))
+        source = pd.DataFrame({"a": [5], "b": [20.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts"))
         # Source Jan1 matches both target rows at Jan1
         expected = pd.DataFrame(
             {"a": [5, 5, 3], "b": [20.0, 20.0, 3.0]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")]
+                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"
             ),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected)
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected)
 
-    def test_row_from_source_matches_multiple_rows_from_target_in_separate_slices(self, lmdb_library_factory):
+    def test_row_from_source_matches_multiple_rows_from_target_in_separate_slices(
+        self, lmdb_library_factory, source_format
+    ):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-02")]
+                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-02")], name="ts"
             ),
         )
-        source = pd.DataFrame({"a": [5], "b": [20.0], "c": ["B"]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")]))
+        source = pd.DataFrame(
+            {"a": [5], "b": [20.0], "c": ["B"]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")], name="ts")
+        )
         # Source Jan2 matches both target rows at Jan2
         expected = pd.DataFrame(
             {"a": [1, 5, 5], "b": [1.0, 20.0, 20.0], "c": ["a", "B", "B"]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-02")]
+                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-02")], name="ts"
             ),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected)
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected)
 
-    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library):
+    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
 
         source = pd.DataFrame(
@@ -572,59 +674,83 @@ class TestMergeTimeseriesUpdate:
                     pd.Timestamp("2024-01-01"),  # Matches first row of target
                     pd.Timestamp("2024-01-01"),  # Also matches first row of target
                     pd.Timestamp("2024-01-03"),
-                ]
+                ],
+                name="ts",
             ),
         )
         with pytest.raises(UserInputException):
-            lib.merge_experimental("sym", source, strategy=self.strategy)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
     @pytest.mark.parametrize("merge_metadata", (None, "meta"))
-    @pytest.mark.xfail(reason="Monday: 12518592426")
-    def test_target_is_empty(self, lmdb_library, merge_metadata):
+    def test_target_is_empty(self, lmdb_library, merge_metadata, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([]))
+        target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([], name="ts"))
         lib.write("sym", target)
-
-        source = pd.DataFrame({"a": np.array([1, 2], dtype=np.int64)}, index=pd.date_range("2024-01-01", periods=2))
-        merge_vit = lib.merge_experimental(
-            "sym", source, strategy=MergeStrategy(not_matched_by_target=MergeAction.DO_NOTHING), metadata=merge_metadata
+        source = pd.DataFrame(
+            {"a": np.array([1, 2], dtype=np.int64)}, index=pd.date_range("2024-01-01", periods=2, name="ts")
         )
-        expected = target
+        merge_vit = run_merge(
+            lib,
+            source_format,
+            "sym",
+            source,
+            strategy=MergeStrategy(not_matched_by_target=MergeAction.DO_NOTHING),
+            metadata=merge_metadata,
+        )
+        assert merge_vit.metadata is None if merge_metadata is None else merge_vit.metadata == merge_metadata
+        lt = lib._dev_tools.library_tool()
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 0
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
+        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
         read_vit = lib.read("sym")
         assert read_vit.metadata is None if merge_metadata is None else read_vit.metadata == merge_metadata
-        assert_frame_equal(read_vit.data, expected)
+        assert_frame_equal(read_vit.data, target)
 
     @pytest.mark.parametrize(
         "source",
         (
-            pd.DataFrame([], index=pd.DatetimeIndex([])),
-            pd.DataFrame({"a": []}, index=pd.DatetimeIndex([])),
-            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")])),
+            pd.DataFrame([], index=pd.DatetimeIndex([], name="ts")),
+            pd.DataFrame({"a": []}, index=pd.DatetimeIndex([], name="ts")),
+            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts")),
         ),
     )
-    @pytest.mark.parametrize("upsert", (pytest.param(True, marks=pytest.mark.xfail), False))
-    def test_target_symbol_does_not_exist(self, lmdb_library, source, upsert):
+    @pytest.mark.parametrize("upsert", (True, False))
+    def test_target_symbol_does_not_exist(self, lmdb_library, source, upsert, source_format):
+        # An update-only strategy never inserts unmatched rows, so upserting into a non-existent symbol could only
+        # ever create an empty symbol. That is most likely a user error, thus it throws instead.
         lib = lmdb_library
 
-        if not upsert:
-            with pytest.raises(StorageException):
-                lib.merge_experimental(
-                    "sym", source, strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING), upsert=upsert
-                )
-        else:
-            merge_vit = lib.merge_experimental(
-                "sym", source, strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING), upsert=upsert
+        expected_exception = UserInputException if upsert else StorageException
+        with pytest.raises(expected_exception):
+            run_merge(
+                lib,
+                source_format,
+                "sym",
+                source,
+                strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING),
+                upsert=upsert,
             )
-            expected = pd.DataFrame({"a": []}, index=pd.DatetimeIndex([]))
-            read_vit = lib.read("sym")
-            assert_vit_equals_except_data(merge_vit, read_vit)
-            assert_frame_equal(read_vit.data, expected)
+        assert not lib.has_symbol("sym")
 
-    def test_updates_the_latest_live_version(self, lmdb_version_store_v1):
+    def test_upsert_with_existing_symbol(self, lmdb_library, source_format):
+        # When the symbol exists upsert is irrelevant and a regular merge is performed.
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
+        lib.write("sym", target)
+        source = pd.DataFrame(
+            {"a": [20, 40]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-04")], name="ts")
+        )
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=self.strategy, upsert=True)
+        assert merge_vit.version == 1
+        expected = pd.DataFrame({"a": [1, 20, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_updates_the_latest_live_version(self, lmdb_version_store_v1, source_format):
         lib = lmdb_version_store_v1
 
         target = pd.DataFrame(
-            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]}, index=pd.date_range("2024-01-01", periods=3)
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         lib.write("sym", target)
         # Write a second version. Nothing in this version will match the source
@@ -632,7 +758,7 @@ class TestMergeTimeseriesUpdate:
             "sym",
             pd.DataFrame(
                 {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
-                index=pd.date_range("2020-01-01", periods=3),
+                index=pd.date_range("2020-01-01", periods=3, name="ts"),
             ),
         )
         lib.delete_version("sym", 1)
@@ -640,26 +766,27 @@ class TestMergeTimeseriesUpdate:
         source = pd.DataFrame(
             {"a": [4, 5, 6], "b": [7.0, 8.0, 9.0], "c": ["A", "B", "C"]},
             # Only the second row: "2024-01-02" matches
-            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"]),
+            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"], name="ts"),
         )
 
         # The merge will be performed on the latest undeleted version
-        merge_vit = lib.merge_experimental("sym", source, strategy=self.strategy)
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=self.strategy)
         # Only Jan2 matches → update row 1 with source values
         expected = pd.DataFrame(
             {"a": [1, 5, 3], "b": [1.0, 8.0, 3.0], "c": ["a", "B", "c"]},
-            index=pd.date_range("2024-01-01", periods=3),
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         read_vit = lib.read("sym")
         assert_vit_equals_except_data(merge_vit, read_vit)
         assert merge_vit.version == 2
         assert_frame_equal(read_vit.data, expected)
 
-    def test_throws_if_all_versions_are_deleted(self, lmdb_version_store_v1):
+    def test_throws_if_all_versions_are_deleted(self, lmdb_version_store_v1, source_format):
         lib = lmdb_version_store_v1
 
         target = pd.DataFrame(
-            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]}, index=pd.date_range("2024-01-01", periods=3)
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         lib.write("sym", target)
         # Write a second version. Nothing in this version will match the source
@@ -667,7 +794,7 @@ class TestMergeTimeseriesUpdate:
             "sym",
             pd.DataFrame(
                 {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
-                index=pd.date_range("2020-01-01", periods=3),
+                index=pd.date_range("2020-01-01", periods=3, name="ts"),
             ),
         )
         lib.delete("sym")
@@ -675,182 +802,165 @@ class TestMergeTimeseriesUpdate:
         source = pd.DataFrame(
             {"a": [4, 5, 6], "b": [7.0, 8.0, 9.0], "c": ["A", "B", "C"]},
             # Only the second row: "2024-01-02" matches
-            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"]),
+            index=pd.DatetimeIndex(["2024-01-01 10:00:00", "2024-01-02", "2024-01-04"], name="ts"),
         )
 
         # The merge will be performed on the latest undeleted version
         with pytest.raises(StorageException):
-            lib.merge_experimental("sym", source, strategy=self.strategy)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
-    def test_two_segments_with_same_index_value(self, s3_version_store_v1):
+    def test_two_segments_with_same_index_value(self, s3_version_store_v1, source_format):
         # The merge operation will write two segments with the same index range and the same content in parallel,
         # occasionally both data keys will end up with the same ID. LMDB throws in that case while S3 will overwrite
         # the key.
         lib = s3_version_store_v1
         target = [
-            pd.DataFrame({"a": [1]}, index=[pd.Timestamp(0)]),
-            pd.DataFrame({"a": [2]}, index=[pd.Timestamp(0)]),
+            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
+            pd.DataFrame({"a": [2]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
         ]
 
-        source = pd.DataFrame({"a": [3]}, index=[pd.Timestamp(0)])
+        source = pd.DataFrame({"a": [3]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts"))
         for df in target:
             lib.append("sym", df)
-        lib.merge_experimental("sym", source, strategy=self.strategy)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy)
         result = lib.read("sym").data
         # Both target rows at Ts0 match source at Ts0 → both updated to a=3
-        expected = pd.DataFrame({"a": [3, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)]))
+        expected = pd.DataFrame({"a": [3, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)], name="ts"))
         assert_frame_equal(result, expected)
 
-    def test_sorted_segments_overlap(self, lmdb_version_store_v1):
+    def test_sorted_segments_overlap(self, lmdb_version_store_v1, source_format):
         lib = lmdb_version_store_v1
         target_list = [
-            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(0)])),
-            pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)])),
+            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
+            pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts")),
         ]
-        source = pd.DataFrame({"a": [5, 6]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)]))
+        source = pd.DataFrame({"a": [5, 6]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         for tgt in target_list:
             lib.append("test", tgt)
-        lib.merge_experimental("test", source, strategy=self.strategy)
+        run_merge(lib, source_format, "test", source, strategy=self.strategy)
         res = lib.read("test").data
         # Ts0 from source matches target rows 0 and 1 → both updated to a=5; Ts5 no match → do_nothing
         expected = pd.DataFrame(
-            {"a": [5, 5, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)])
+            {"a": [5, 5, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)], name="ts")
         )
         assert_frame_equal(res, expected)
 
-    def test_sorted_segments_overlap_but_source_is_in_first_segment_only(self, lmdb_version_store_v1):
-        target1 = pd.DataFrame({"a": [1, 2]}, index=pd.to_datetime([pd.Timestamp(1), pd.Timestamp(2)]))
-        target2 = pd.DataFrame({"a": [3]}, index=pd.to_datetime([pd.Timestamp(2)]))
+    def test_sorted_segments_overlap_but_source_is_in_first_segment_only(self, lmdb_version_store_v1, source_format):
+        target1 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(2)], name="ts"))
+        target2 = pd.DataFrame({"a": [3]}, index=pd.DatetimeIndex([pd.Timestamp(2)], name="ts"))
         target_list = [target1, target2]
-        source = pd.DataFrame({"a": [4, 5]}, index=pd.to_datetime([pd.Timestamp(0), pd.Timestamp(1)]))
+        source = pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"))
         lib = lmdb_version_store_v1
         # Ts(0) no match, Ts(1) matches target row 0 → a=5
         expected = pd.DataFrame(
-            {"a": [5, 2, 3]}, index=pd.to_datetime([pd.Timestamp(1), pd.Timestamp(2), pd.Timestamp(2)])
+            {"a": [5, 2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(2), pd.Timestamp(2)], name="ts")
         )
-        generic_merge_test(lib, "sym", target_list, source, self.strategy, expected)
+        generic_merge_test(lib, source_format, "sym", target_list, source, self.strategy, expected)
 
-    def test_source_matches_first_value_of_first_segment_and_last_value_of_second_segment(self, lmdb_version_store_v1):
-        target1 = pd.DataFrame({"a": [1, 2]}, index=pd.to_datetime([pd.Timestamp(0), pd.Timestamp(1)]))
-        target2 = pd.DataFrame({"a": [3]}, index=pd.to_datetime([pd.Timestamp(1)]))
+    def test_source_matches_first_value_of_first_segment_and_last_value_of_second_segment(
+        self, lmdb_version_store_v1, source_format
+    ):
+        target1 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"))
+        target2 = pd.DataFrame({"a": [3]}, index=pd.DatetimeIndex([pd.Timestamp(1)], name="ts"))
         target_list = [target1, target2]
-        source = pd.DataFrame({"a": [5, 6]}, index=pd.to_datetime([pd.Timestamp(0), pd.Timestamp(1)]))
+        source = pd.DataFrame({"a": [5, 6]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"))
         lib = lmdb_version_store_v1
         # Ts(0) matches target row 0 → a=5; Ts(1) matches target rows 1 and 2 → a=6
         expected = pd.DataFrame(
-            {"a": [5, 6, 6]}, index=pd.to_datetime([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(1)])
+            {"a": [5, 6, 6]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(1)], name="ts")
         )
-        generic_merge_test(lib, "sym", target_list, source, self.strategy, expected)
+        generic_merge_test(lib, source_format, "sym", target_list, source, self.strategy, expected)
 
     @pytest.mark.parametrize(
         "source, expected",
         [
             (
-                pd.DataFrame({"a": [1], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)])),
+                pd.DataFrame({"a": [1], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
                 # a=1 at Ts(0) matches target row 0 → b=99.0
                 pd.DataFrame(
                     {"a": [1, 2, 3], "b": [99.0, 20.0, 30.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)], name="ts"),
                 ),
             ),
             (
-                pd.DataFrame({"a": [2], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)])),
+                pd.DataFrame({"a": [2], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
                 # a=2 at Ts(0) matches target row 1 → b=99.0
                 pd.DataFrame(
                     {"a": [1, 2, 3], "b": [10.0, 99.0, 30.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)], name="ts"),
                 ),
             ),
         ],
     )
-    def test_on_column_with_overlapping_segments(self, lmdb_version_store_v1, source, expected):
+    def test_on_column_with_overlapping_segments(self, lmdb_version_store_v1, source, expected, source_format):
         lib = lmdb_version_store_v1
         target_list = [
-            pd.DataFrame({"a": [1], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)])),
-            pd.DataFrame({"a": [2, 3], "b": [20.0, 30.0]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)])),
+            pd.DataFrame({"a": [1], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
+            pd.DataFrame(
+                {"a": [2, 3], "b": [20.0, 30.0]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts")
+            ),
         ]
-        generic_merge_test(lib, "sym", target_list, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target_list, source, self.strategy, expected, on=["a"])
 
-    def test_index_matches_but_on_column_differs(self, lmdb_library):
+    def test_index_matches_but_on_column_differs(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         source = pd.DataFrame(
             {"a": [10, 20, 30], "b": [10.0, 20.0, 30.0]},
-            index=pd.date_range("2024-01-01", periods=3),
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         # Index matches but a values differ (1≠10, 2≠20, 3≠30) → no updates
         expected = target.copy()
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_all_columns_in_on(self, lmdb_library):
+    def test_all_columns_in_on(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         source = pd.DataFrame(
             {"a": [1, 2, 3], "b": [99.0, 99.0, 99.0]},
-            index=pd.date_range("2024-01-01", periods=3),
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         # b values differ (99≠1, 99≠2, 99≠3) → no matches
         expected = target.copy()
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a", "b"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "b"])
 
-    def test_match_on_string_none_nan_indistinguishable(self, lmdb_version_store_v1):
-        lib = lmdb_version_store_v1
-        target = pd.DataFrame(
-            {"a": ["a", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5]}, index=pd.date_range("2024-01-01", periods=5)
-        )
-        source = pd.DataFrame(
-            {"a": ["a", np.nan, None, None, np.nan], "b": [10, 20, 30, 40, 50]},
-            index=pd.date_range("2024-01-01", periods=5),
-        )
-        expected = pd.DataFrame(
-            {"a": ["a", np.nan, None, np.nan, None], "b": [10, 20, 30, 40, 50]},
-            index=pd.date_range("2024-01-01", periods=5),
-        )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected)
-
-    def test_match_on_float_nan(self, lmdb_version_store_v1):
-        lib = lmdb_version_store_v1
-        target = pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3))
-        source = pd.DataFrame({"a": [np.nan], "b": [20]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")]))
-        # NaN matches NaN at Jan2 → update b=20
-        expected = pd.DataFrame(
-            {"a": [1.0, np.nan, 3.0], "b": [1, 20, 3]}, index=pd.date_range("2024-01-01", periods=3)
-        )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
-
-    def test_on_column_one_source_row_matches_multiple_target_rows(self, lmdb_library):
+    def test_on_column_one_source_row_matches_multiple_target_rows(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 1, 2], "b": [10.0, 20.0, 30.0]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")]
+                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"
             ),
         )
-        source = pd.DataFrame({"a": [1], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")]))
+        source = pd.DataFrame({"a": [1], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts"))
         # a=1 at Jan1 matches both target rows at Jan1 with a=1
         expected = pd.DataFrame(
             {"a": [1, 1, 2], "b": [99.0, 99.0, 30.0]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")]
+                [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"
             ),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_column_one_source_row_matches_multiple_target_rows_across_segments(self, lmdb_library):
+    def test_on_column_one_source_row_matches_multiple_target_rows_across_segments(self, lmdb_library, source_format):
         lib = lmdb_library
         target = [
             pd.DataFrame(
                 {"a": [1, 1, 2], "b": [10.0, 20.0, 30.0]},
                 index=pd.DatetimeIndex(
-                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")]
+                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"
                 ),
             ),
             pd.DataFrame(
                 {"a": [2, 3], "b": [40.0, 50.0]},
-                index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")]),
+                index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")], name="ts"),
             ),
         ]
-        source = pd.DataFrame({"a": [2], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")]))
+        source = pd.DataFrame({"a": [2], "b": [99.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts"))
         # a=2 at Jan1: no target at Jan1 has a=2 → no match
         expected = pd.DataFrame(
             {"a": [1, 1, 2, 2, 3], "b": [10.0, 20.0, 30.0, 40.0, 50.0]},
@@ -861,125 +971,112 @@ class TestMergeTimeseriesUpdate:
                     pd.Timestamp("2024-01-02"),
                     pd.Timestamp("2024-01-02"),
                     pd.Timestamp("2024-01-03"),
-                ]
+                ],
+                name="ts",
             ),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_nonexistent_column_raises(self, lmdb_library):
+    def test_on_nonexistent_column_raises(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]}, index=pd.date_range("2024-01-01", periods=2))
+        target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]}, index=pd.date_range("2024-01-01", periods=2, name="ts"))
         lib.write("sym", target)
-        source = pd.DataFrame({"a": [1], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")]))
+        source = pd.DataFrame({"a": [1], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts"))
         with pytest.raises(UserInputException) as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["nonexistent"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["nonexistent"])
         assert '"nonexistent"' in str(exc_info.value)
 
-    def test_on_with_repeated_index_values(self, lmdb_library):
+    def test_on_with_repeated_index_values(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3, 4, 5], "b": [1.0, 2.0, 3.0, 4.0, 5.0], "c": ["a", "b", "c", "d", "e"]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(2)]
+                [pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(2)], name="ts"
             ),
         )
         source = pd.DataFrame(
             {"a": [2, 100, 4], "b": [100.0, 101.0, 102.0], "c": ["B", "c", "d"]},
-            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(1)]),
+            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(1)], name="ts"),
         )
         # No source (a,b) pair matches any target (a,b) pair at the same timestamp → no updates
         expected = target.copy()
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a", "b"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "b"])
 
-    def test_on_list_contains_the_same_column_twice(self, lmdb_library):
+    def test_on_list_contains_the_same_column_twice(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
         source = pd.DataFrame(
             {"a": [1, 20, 3], "b": [10.0, 20.0, 30.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
         # Deduped to on=["a"]. Source a=3 at Ts(2) matches target a=3 at Ts(2) → update b=30.0
         expected = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 30.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a", "a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "a"])
 
-    def test_throws_when_multiple_source_rows_match_same_target_row(self, lmdb_library):
+    def test_throws_when_multiple_source_rows_match_same_target_row(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
         source = pd.DataFrame(
             {"a": [10, 20], "b": [10.0, 20.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1)]),
+            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1)], name="ts"),
         )
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
-            lib.merge_experimental("sym", source, strategy=self.strategy)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
-    def test_throws_when_multiple_source_rows_match_same_target_row_with_on(self, lmdb_library):
+    def test_throws_when_multiple_source_rows_match_same_target_row_with_on(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
         source = pd.DataFrame(
             {"a": [2, 2], "b": [10.0, 20.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1)]),
+            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1)], name="ts"),
         )
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["a"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
 
-    def test_throws_when_multiple_source_rows_match_same_target_row_via_nan(self, lmdb_library):
-        lib = lmdb_library
-        target = pd.DataFrame(
-            {"a": [None, "x", "y"], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)]),
-        )
-        source = pd.DataFrame(
-            {"a": np.array([None, np.nan], dtype=object), "b": [10.0, 20.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)]),
-        )
-        lib.write("sym", target)
-        with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["a"])
-
-    def test_two_segments_same_timestamp_repeated_source_values(self, lmdb_library):
+    def test_two_segments_same_timestamp_repeated_source_values(self, lmdb_library, source_format):
         lib = lmdb_library
 
         t0 = pd.Timestamp("2000-01-01")
         t1 = pd.Timestamp("2000-01-02")
 
-        df1 = pd.DataFrame({"a": [1], "b": [0.0]}, index=pd.DatetimeIndex([t1]))
-        df2 = pd.DataFrame({"a": [0], "b": [255.0]}, index=pd.DatetimeIndex([t1]))
-        source = pd.DataFrame({"a": [0, 1, 0], "b": [0.0, 0.0, 0.0]}, index=pd.DatetimeIndex([t0, t1, t1]))
+        df1 = pd.DataFrame({"a": [1], "b": [0.0]}, index=pd.DatetimeIndex([t1], name="ts"))
+        df2 = pd.DataFrame({"a": [0], "b": [255.0]}, index=pd.DatetimeIndex([t1], name="ts"))
+        source = pd.DataFrame({"a": [0, 1, 0], "b": [0.0, 0.0, 0.0]}, index=pd.DatetimeIndex([t0, t1, t1], name="ts"))
 
         # Source (t0,a=0) no match; (t1,a=1) matches df1 row → b=0.0; (t1,a=0) matches df2 row → b=0.0
-        expected = pd.DataFrame({"a": [1, 0], "b": [0.0, 0.0]}, index=pd.DatetimeIndex([t1, t1]))
-        generic_merge_test(lib, "sym", [df1, df2], source, self.strategy, expected, on=["a"])
+        expected = pd.DataFrame({"a": [1, 0], "b": [0.0, 0.0]}, index=pd.DatetimeIndex([t1, t1], name="ts"))
+        generic_merge_test(lib, source_format, "sym", [df1, df2], source, self.strategy, expected, on=["a"])
 
     @pytest.mark.parametrize("on", ([None], ["a", None]))
-    def test_match_on_column_named_none(self, lmdb_library, on):
+    def test_match_on_column_named_none(self, lmdb_library, on, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], None: [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
         source = pd.DataFrame(
             {"a": [10, 20, 30], None: [10.0, 20.0, 30.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(2)]),
+            index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
         )
         lib.write("sym", target)
         with pytest.raises(TypeError):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
-    def test_match_on_column_named_index_and_unnamed_index(self, lmdb_library):
+    def test_match_on_column_named_index_and_unnamed_index(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"index": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
         source = pd.DataFrame(
@@ -998,9 +1095,9 @@ class TestMergeTimeseriesUpdate:
         expected = pd.DataFrame(
             {"index": [1, 2, 3], "b": [10.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3)
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["index"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["index"])
 
-    def test_match_on_non_existing_column_named_index_and_unnamed_index(self, lmdb_library):
+    def test_match_on_non_existing_column_named_index_and_unnamed_index(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
         source = pd.DataFrame(
@@ -1015,11 +1112,16 @@ class TestMergeTimeseriesUpdate:
             ),
         )
         lib.write("sym", target)
+        if source_format != SourceFormat.PANDAS:
+            lib.rename_columns_arrow_compat("sym")
+            source = with_arrow_compat_index_names(source)
         with pytest.raises(UserInputException) as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["index"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["index"])
         assert "E_COLUMN_NOT_FOUND" in str(exc_info.value)
 
-    def test_match_on_column_named_index_and_unnamed_index_with_duplicates(self, lmdb_library):
+    def test_match_on_column_named_index_and_unnamed_index_with_duplicates(self, lmdb_library, source_format):
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("pyarrow Table cannot have duplicate column names")
         lib = lmdb_library
         column_names = ["index", "index"]
         target = pd.DataFrame(
@@ -1032,11 +1134,15 @@ class TestMergeTimeseriesUpdate:
         )
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="E_DUPLICATE_COLUMN") as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["index"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["index"])
 
     @pytest.mark.parametrize("index_name", ("index", "some_name"))
     @pytest.mark.parametrize("column_name", ("index", "some_name"))
-    def test_match_on_column_named_as_explicitly_named_index(self, lmdb_library, index_name, column_name):
+    def test_match_on_column_named_as_explicitly_named_index(
+        self, lmdb_library, index_name, column_name, source_format
+    ):
+        if source_format != SourceFormat.PANDAS and index_name == column_name:
+            pytest.skip("Index and column share a name so the source cannot be a pyarrow Table")
         lib = lmdb_library
         target = pd.DataFrame(
             {column_name: [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3)
@@ -1056,31 +1162,33 @@ class TestMergeTimeseriesUpdate:
         source.index.name = index_name
         lib.write("sym", target)
         with pytest.raises(UserInputException) as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=[index_name])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=[index_name])
         assert f'"{index_name}"' in str(exc_info.value)
         assert "not contain the datetime index column" in str(exc_info.value)
 
-    def test_on_columns_with_repeated_name(self, lmdb_library):
+    def test_on_columns_with_repeated_name(self, lmdb_library, source_format):
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("pyarrow Table cannot have duplicate column names")
         lib = lmdb_library
         target = pd.DataFrame(
             [[1, 2, 3], [4, 5, 6]],
             columns=["a", "my_duplicated_column", "my_duplicated_column"],
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"),
         )
         source = pd.DataFrame(
             [[1, 2, 3], [4, 5, 6]],
             columns=["a", "my_duplicated_column", "my_duplicated_column"],
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"),
         )
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="E_DUPLICATE_COLUMN") as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["my_duplicated_column"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["my_duplicated_column"])
 
-    def test_on_colum_reorders_matched_rows(self, lmdb_library):
+    def test_on_colum_reorders_matched_rows(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 0, 0, 1, 1], "b": [1, 2, 3, 4, 5], "c": ["a", "b", "c", "d", "e"]},
-            index=pd.DatetimeIndex([pd.Timestamp(0)] * 5),
+            index=pd.DatetimeIndex([pd.Timestamp(0)] * 5, name="ts"),
         )
         # The test matches on column "a". Note the order of the columns of a. This means that
         # source[0]: updates target [1, 2]
@@ -1088,39 +1196,40 @@ class TestMergeTimeseriesUpdate:
         # source[2]: updates target [0, 3, 4]
         # Meaning that flatten(rows_to_be_updated) is not a sorted list
         source = pd.DataFrame(
-            {"a": [0, 2, 1], "b": [100, 200, 300], "c": ["A", "B", "C"]}, index=pd.DatetimeIndex([pd.Timestamp(0)] * 3)
+            {"a": [0, 2, 1], "b": [100, 200, 300], "c": ["A", "B", "C"]},
+            index=pd.DatetimeIndex([pd.Timestamp(0)] * 3, name="ts"),
         )
         expected = pd.DataFrame(
             {"a": [1, 0, 0, 1, 1], "b": [300, 100, 100, 300, 300], "c": ["C", "A", "A", "C", "C"]},
-            index=pd.DatetimeIndex([pd.Timestamp(0)] * 5),
+            index=pd.DatetimeIndex([pd.Timestamp(0)] * 5, name="ts"),
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
 
+@source_format_param
 class TestMergeTimeseriesInsert:
-
     def setup_method(self):
         self.strategy = MergeStrategy("do_nothing", "insert")
 
-    def test_insert_past_row_slice_boundary_is_not_dropped(self, lmdb_library_factory):
+    def test_insert_past_row_slice_boundary_is_not_dropped(self, lmdb_library_factory, source_format):
         # Regression test: an unmatched insert row that falls in the gap between two row slices used to be dropped.
         # With rows_per_segment=2 the target [10, 20, 30] is sliced into [10, 20] and [30]; inserting the unmatched
         # rows at 15 and 25 must keep both (25 previously landed past the first slice's end and was lost).
         lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
         target = pd.DataFrame(
             {"a": [0, 1, 2]},
-            index=pd.DatetimeIndex([pd.Timestamp(10), pd.Timestamp(20), pd.Timestamp(30)]),
+            index=pd.DatetimeIndex([pd.Timestamp(10), pd.Timestamp(20), pd.Timestamp(30)], name="ts"),
         )
         lib.write("sym", target)
         source = pd.DataFrame(
             {"a": [100, 101]},
-            index=pd.DatetimeIndex([pd.Timestamp(15), pd.Timestamp(25)]),
+            index=pd.DatetimeIndex([pd.Timestamp(15), pd.Timestamp(25)], name="ts"),
         )
-        lib.merge_experimental("sym", source, strategy=self.strategy)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy)
         expected = pd.DataFrame(
             {"a": [0, 100, 1, 101, 2]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp(10), pd.Timestamp(15), pd.Timestamp(20), pd.Timestamp(25), pd.Timestamp(30)]
+                [pd.Timestamp(10), pd.Timestamp(15), pd.Timestamp(20), pd.Timestamp(25), pd.Timestamp(30)], name="ts"
             ),
         )
         assert_frame_equal(lib.read("sym").data, expected)
@@ -1129,18 +1238,20 @@ class TestMergeTimeseriesInsert:
         "strategy",
         (MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT), MergeStrategy("do_nothing", "insert")),
     )
-    def test_basic(self, lmdb_library, strategy):
+    def test_basic(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
 
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         write_vit = lib.write("sym", target)
 
         source = pd.DataFrame(
             {"a": [-1, -2, -3], "b": [-1.0, -2.0, -3.0]},
-            index=pd.DatetimeIndex(["2023-01-01", "2024-01-01 10:00:00", "2025-01-04"]),
+            index=pd.DatetimeIndex(["2023-01-01", "2024-01-01 10:00:00", "2025-01-04"], name="ts"),
         )
 
-        merge_vit = lib.merge_experimental("sym", source, strategy=strategy)
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=strategy)
         assert merge_vit.version == 1
         assert merge_vit.symbol == write_vit.symbol
         assert merge_vit.metadata == write_vit.metadata
@@ -1151,55 +1262,21 @@ class TestMergeTimeseriesInsert:
         expected = pd.concat([target, source]).sort_index()
         assert_frame_equal(lib.read("sym").data, expected)
 
-    @pytest.mark.parametrize(
-        "date",
-        (
-            pd.Timestamp("2023-01-01"),  # Before first value
-            pd.Timestamp("2024-01-01 10:00:00"),  # After first value and before second value
-            pd.Timestamp("2024-01-02 10:00:00"),  # After second value
-        ),
-    )
-    def test_merge_insert_in_full_segment_creates_new_segment(self, lmdb_library_factory, date, monkeypatch):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, columns_per_segment=2))
-        target = pd.DataFrame(
-            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]}, index=pd.date_range("2024-01-01", periods=3)
-        )
-        lib.write("sym", target)
-        lt = lib._dev_tools.library_tool()
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 4
-
-        source = pd.DataFrame({"a": [10], "b": [20.0], "c": ["A"]}, index=pd.DatetimeIndex([date]))
-        monkeypatch.setattr(lib.__class__, "merge_experimental", lambda *args, **kwargs: None, raising=False)
-        lib.merge_experimental("sym", source, strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT))
-        expected = pd.concat([target, source]).sort_index()
-        monkeypatch.setattr(lib, "read", lambda *args, **kwargs: VersionedItem("sym", "lib", expected, 2))
-        received = lib.read("sym").data
-        assert_frame_equal(received, expected)
-
-        lt = lib._dev_tools.library_tool()
-        # The first segment is changed
-        # A new segment is created because after the insert the first segment overflows the rows_per_segment setting
-        # Each new segment is column sliced -> 2 * 2 = 4 new data keys
-        monkeypatch.setattr(
-            lt,
-            "find_keys_for_symbol",
-            mock_find_keys_for_symbol({KeyType.TABLE_DATA: 8, KeyType.TABLE_INDEX: 2, KeyType.VERSION: 2}),
-        )
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 8
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
-        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
-
     # The row slice is not re-emitted when unchanged, so no second data key is written regardless of dedup.
     @pytest.mark.parametrize("dedup, expected_data_keys", [(False, 1), (True, 1)])
-    def test_writes_new_version_even_if_nothing_is_changed(self, lmdb_library_factory, dedup, expected_data_keys):
+    def test_writes_new_version_even_if_nothing_is_changed(
+        self, lmdb_library_factory, dedup, expected_data_keys, source_format
+    ):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(dedup=dedup))
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
         source = pd.DataFrame(
-            {"a": [10, 20, 30], "b": [10.0, 20.0, 30.0]}, index=pd.date_range("2024-01-01", periods=3)
+            {"a": [10, 20, 30], "b": [10.0, 20.0, 30.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
-        merge_vit = lib.merge_experimental(
-            "sym", source, strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
+        merge_vit = run_merge(
+            lib, source_format, "sym", source, strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
         )
         assert merge_vit.version == 1
 
@@ -1212,9 +1289,11 @@ class TestMergeTimeseriesInsert:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
-    def test_index_and_column(self, lmdb_library):
+    def test_index_and_column(self, lmdb_library, source_format):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
 
         source = pd.DataFrame(
@@ -1225,11 +1304,17 @@ class TestMergeTimeseriesInsert:
                     "2024-01-02 01:00:00",  # Matches column, but not index
                     "2024-01-03",  # Matches index, but not column
                     "2024-01-04",  # Does not match either
-                ]
+                ],
+                name="ts",
             ),
         )
-        lib.merge_experimental(
-            "sym", source, on=["a"], strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
+        run_merge(
+            lib,
+            source_format,
+            "sym",
+            source,
+            on=["a"],
+            strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
         )
 
         # The first row is matched, but the strategy for matched rows is DO_NOTHING, so no update
@@ -1238,7 +1323,7 @@ class TestMergeTimeseriesInsert:
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_on_multiple_columns(self, lmdb_library):
+    def test_on_multiple_columns(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {
@@ -1248,7 +1333,7 @@ class TestMergeTimeseriesInsert:
                 "d": [10.1, 20.2, 30.3, 40.4],
                 "e": [100, 200, 300, 400],
             },
-            index=pd.date_range("2024-01-01", periods=4),
+            index=pd.date_range("2024-01-01", periods=4, name="ts"),
         )
         lib.write("sym", target)
 
@@ -1267,20 +1352,30 @@ class TestMergeTimeseriesInsert:
                     "2024-01-03",  # NOT_MATCH: index + b + d match, e differs
                     "2024-01-05",  # NOT_MATCH: new index, b+d+e match
                     "2024-01-06",  # NOT_MATCH: new index, new b, new d, new e
-                ]
+                ],
+                name="ts",
             ),
         )
 
-        lib.merge_experimental(
-            "sym", source, on=["b", "d", "e"], strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
+        run_merge(
+            lib,
+            source_format,
+            "sym",
+            source,
+            on=["b", "d", "e"],
+            strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
         )
         expected = pd.concat([target, source.tail(len(source) - 1)]).sort_index()
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_does_not_throw_when_target_row_is_matched_more_than_once_when_matched_is_do_nothing(self, lmdb_library):
+    def test_does_not_throw_when_target_row_is_matched_more_than_once_when_matched_is_do_nothing(
+        self, lmdb_library, source_format
+    ):
         lib = lmdb_library
-        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+        )
         lib.write("sym", target)
 
         source = pd.DataFrame(
@@ -1290,11 +1385,12 @@ class TestMergeTimeseriesInsert:
                     pd.Timestamp("2024-01-01"),  # Matches first row of target
                     pd.Timestamp("2024-01-01"),  # Also matches first row of target
                     pd.Timestamp("2024-01-02 00:00:01"),
-                ]
+                ],
+                name="ts",
             ),
         )
 
-        lib.merge_experimental("sym", source, strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT))
+        run_merge(lib, source_format, "sym", source, strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT))
         expected = pd.DataFrame(
             {
                 "a": [
@@ -1311,20 +1407,28 @@ class TestMergeTimeseriesInsert:
                     pd.Timestamp("2024-01-02"),
                     pd.Timestamp("2024-01-02 00:00:01"),
                     pd.Timestamp("2024-01-03"),
-                ]
+                ],
+                name="ts",
             ),
         )
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_target_is_empty(self, lmdb_library):
+    def test_target_is_empty(self, request, lmdb_library, source_format):
+        if source_format != SourceFormat.PANDAS:
+            request.applymarker(ARROW_SOURCE_INTO_EMPTY_PANDAS_TARGET_XFAIL)
         lib = lmdb_library
         target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([]))
         write_vit = lib.write("sym", target, metadata={"meta": "data"})
         assert write_vit.version == 0
         source = pd.DataFrame({"a": np.array([1, 2], dtype=np.int64)}, index=pd.date_range("2024-01-01", periods=2))
-        merge_vit = lib.merge_experimental(
-            "sym", source, strategy=MergeStrategy("do_nothing", "insert"), metadata={"new_meta": "new_data"}
+        merge_vit = run_merge(
+            lib,
+            source_format,
+            "sym",
+            source,
+            strategy=MergeStrategy("do_nothing", "insert"),
+            metadata={"new_meta": "new_data"},
         )
         assert merge_vit.version == 1
         expected = source
@@ -1333,11 +1437,11 @@ class TestMergeTimeseriesInsert:
         assert_vit_equals_except_data(merge_vit, read_vit)
         assert_frame_equal(read_vit.data, expected)
 
-    def test_insert_within_single_segment(self, lmdb_library):
+    def test_insert_within_single_segment(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
         )
         lib.write("sym", target)
         source = pd.DataFrame(
@@ -1348,10 +1452,11 @@ class TestMergeTimeseriesInsert:
                     pd.Timestamp(2),
                     pd.Timestamp(6),
                     pd.Timestamp(9),
-                ]
+                ],
+                name="ts",
             ),
         )
-        lib.merge_experimental("sym", source, self.strategy)
+        run_merge(lib, source_format, "sym", source, self.strategy)
         expected = pd.concat([target, source]).sort_index()
         assert_frame_equal(lib.read("sym").data, expected)
 
@@ -1361,7 +1466,7 @@ class TestMergeTimeseriesInsert:
             pytest.param(
                 pd.DataFrame(
                     {"a": [0, 1, 100], "b": [100.0, 200.0, 300.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)], name="ts"),
                 ),
                 pd.DataFrame(
                     {"a": [0, 1, 2, 3, 4, 5, 100, 6], "b": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 300.0, 6.0]},
@@ -1375,7 +1480,8 @@ class TestMergeTimeseriesInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(6),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Match_first_equal_run_Insert_in_second_equal_run.",
@@ -1383,7 +1489,7 @@ class TestMergeTimeseriesInsert:
             pytest.param(
                 pd.DataFrame(
                     {"a": [0, 100, 3], "b": [100.0, 200.0, 300.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)], name="ts"),
                 ),
                 pd.DataFrame(
                     {"a": [0, 1, 100, 2, 3, 4, 5, 6], "b": [0.0, 1.0, 200, 2.0, 3.0, 4.0, 5.0, 6.0]},
@@ -1397,7 +1503,8 @@ class TestMergeTimeseriesInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(6),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Match_in_second_equal_run_Insert_in_first.",
@@ -1415,7 +1522,8 @@ class TestMergeTimeseriesInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(5),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 pd.DataFrame(
@@ -1434,14 +1542,15 @@ class TestMergeTimeseriesInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(6),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Match_in_both_equal_index_runs_and_insert_in_both.",
             ),
         ],
     )
-    def test_within_single_segment_match_on_column(self, lmdb_library, source, expected):
+    def test_within_single_segment_match_on_column(self, lmdb_library, source, expected, source_format):
         lib = lmdb_library
         index = pd.DatetimeIndex(
             [
@@ -1452,59 +1561,67 @@ class TestMergeTimeseriesInsert:
                 pd.Timestamp(5),
                 pd.Timestamp(5),
                 pd.Timestamp(6),
-            ]
+            ],
+            name="ts",
         )
         target = pd.DataFrame({"a": range(len(index)), "b": np.linspace(0, len(index) - 1, len(index))}, index=index)
         lib.write("sym", target)
-        lib.merge_experimental("sym", source, self.strategy, on=["a"])
+        run_merge(lib, source_format, "sym", source, self.strategy, on=["a"])
         assert_frame_equal(lib.read("sym").data, expected)
 
     @pytest.mark.parametrize(
         "source",
         [
-            pd.DataFrame({"a": [10], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)])),
-            pd.DataFrame({"a": [10], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(5)])),
-            pd.DataFrame({"a": [10], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(10)])),
+            pd.DataFrame({"a": [10], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
+            pd.DataFrame({"a": [10], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts")),
+            pd.DataFrame({"a": [10], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(10)], name="ts")),
             pd.DataFrame(
-                {"a": [10, 20], "b": [10.0, 20.0]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)])
+                {"a": [10, 20], "b": [10.0, 20.0]},
+                index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"),
             ),
             pd.DataFrame(
-                {"a": [10, 20], "b": [10.0, 20.0]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(10)])
+                {"a": [10, 20], "b": [10.0, 20.0]},
+                index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(10)], name="ts"),
             ),
             pd.DataFrame(
-                {"a": [10, 20], "b": [10.0, 20.0]}, index=pd.DatetimeIndex([pd.Timestamp(5), pd.Timestamp(10)])
+                {"a": [10, 20], "b": [10.0, 20.0]},
+                index=pd.DatetimeIndex([pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
             ),
             pd.DataFrame(
                 {"a": [10, 20, 30], "b": [10.0, 20.0, 30.0]},
-                index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)]),
+                index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
             ),
         ],
     )
-    def test_within_single_segment_matched_rows_stay_the_same(self, lmdb_library, source):
+    def test_within_single_segment_matched_rows_stay_the_same(self, lmdb_library, source, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
         )
         lib.write("sym", target)
-        lib.merge_experimental("sym", source, self.strategy)
+        run_merge(lib, source_format, "sym", source, self.strategy)
         assert_frame_equal(lib.read("sym").data, target)
 
     @pytest.mark.parametrize(
         "source",
         [
             pytest.param(
-                pd.DataFrame({"a": [10], "b": [20.0], "c": [True]}, index=pd.DatetimeIndex([pd.Timestamp(2)])),
+                pd.DataFrame(
+                    {"a": [10], "b": [20.0], "c": [True]}, index=pd.DatetimeIndex([pd.Timestamp(2)], name="ts")
+                ),
                 id="Insert_single_row_in_first_segment",
             ),
             pytest.param(
-                pd.DataFrame({"a": [10], "b": [20.0], "c": [True]}, index=pd.DatetimeIndex([pd.Timestamp(21)])),
+                pd.DataFrame(
+                    {"a": [10], "b": [20.0], "c": [True]}, index=pd.DatetimeIndex([pd.Timestamp(21)], name="ts")
+                ),
                 id="Insert_single_row_in_second_segment",
             ),
             pytest.param(
                 pd.DataFrame(
                     {"a": [10, 100], "b": [20.0, 200.0], "c": [False, True]},
-                    index=pd.DatetimeIndex([pd.Timestamp(6), pd.Timestamp(26)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(6), pd.Timestamp(26)], name="ts"),
                 ),
                 id="Insert_single_value_in_both_segments",
             ),
@@ -1524,49 +1641,51 @@ class TestMergeTimeseriesInsert:
                             pd.Timestamp(9),
                             pd.Timestamp(21),
                             pd.Timestamp(26),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Insert_multiple_values_in_both_segments",
             ),
         ],
     )
-    def test_within_two_segments(self, lmdb_library, source):
+    def test_within_two_segments(self, lmdb_library, source, source_format):
         lib = lmdb_library
         seg0 = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": [True, False, True]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
         )
         lib.write("sym", seg0)
         seg1 = pd.DataFrame(
             {"a": [4, 5, 6], "b": [4.0, 5.0, 6.0], "c": [False, True, False]},
-            index=pd.DatetimeIndex([pd.Timestamp(20), pd.Timestamp(25), pd.Timestamp(30)]),
+            index=pd.DatetimeIndex([pd.Timestamp(20), pd.Timestamp(25), pd.Timestamp(30)], name="ts"),
         )
         lib.append("sym", seg1)
         expected = pd.concat([seg0, seg1, source]).sort_index()
-        lib.merge_experimental("sym", source, self.strategy)
+        run_merge(lib, source_format, "sym", source, self.strategy)
         assert_frame_equal(lib.read("sym").data, expected)
 
     @pytest.mark.parametrize(
         "target",
         [
-            [pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)]))],
+            [pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts"))],
             [
-                pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)])),
-                pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp(10)])),
+                pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts")),
+                pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp(10)], name="ts")),
             ],
         ],
     )
-    def test_insert_before_first_segment_start(self, in_memory_store_factory, target):
+    def test_insert_before_first_segment_start(self, in_memory_store_factory, target, source_format):
         lib = in_memory_store_factory()
         for tgt in target:
             lib.append("sym", tgt)
         source = pd.DataFrame(
-            {"a": [100, 200, 300]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)])
+            {"a": [100, 200, 300]},
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(1)], name="ts"),
         )
         qs.reset_stats()
         with qs.query_stats():
-            lib.merge_experimental("sym", source, self.strategy)
+            run_merge(lib, source_format, "sym", source, self.strategy)
         stats = qs.get_query_stats()
         assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_DATA") == 1
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 1
@@ -1580,23 +1699,24 @@ class TestMergeTimeseriesInsert:
     @pytest.mark.parametrize(
         "target",
         [
-            [pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)]))],
+            [pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts"))],
             [
-                pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)])),
-                pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp(10)])),
+                pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts")),
+                pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp(10)], name="ts")),
             ],
         ],
     )
-    def test_insert_after_last_segment_end(self, in_memory_store_factory, target):
+    def test_insert_after_last_segment_end(self, in_memory_store_factory, target, source_format):
         lib = in_memory_store_factory()
         for tgt in target:
             lib.append("sym", tgt)
         source = pd.DataFrame(
-            {"a": [100, 200, 300]}, index=pd.DatetimeIndex([pd.Timestamp(15), pd.Timestamp(15), pd.Timestamp(16)])
+            {"a": [100, 200, 300]},
+            index=pd.DatetimeIndex([pd.Timestamp(15), pd.Timestamp(15), pd.Timestamp(16)], name="ts"),
         )
         qs.reset_stats()
         with qs.query_stats():
-            lib.merge_experimental("sym", source, self.strategy)
+            run_merge(lib, source_format, "sym", source, self.strategy)
         stats = qs.get_query_stats()
         assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_DATA") == 1
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 1
@@ -1610,14 +1730,14 @@ class TestMergeTimeseriesInsert:
     @pytest.mark.parametrize(
         "target",
         [
-            [pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)]))],
+            [pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts"))],
             [
-                pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)])),
-                pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp(10)])),
+                pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts")),
+                pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp(10)], name="ts")),
             ],
         ],
     )
-    def test_insert_before_first_segment_start_and_after_last_segment_end(self, lmdb_library, target):
+    def test_insert_before_first_segment_start_and_after_last_segment_end(self, lmdb_library, target, source_format):
         lib = lmdb_library
         for tgt in target:
             lib.append("sym", tgt)
@@ -1631,22 +1751,23 @@ class TestMergeTimeseriesInsert:
                     pd.Timestamp(15),
                     pd.Timestamp(15),
                     pd.Timestamp(16),
-                ]
+                ],
+                name="ts",
             ),
         )
-        lib.merge_experimental("sym", source, self.strategy)
+        run_merge(lib, source_format, "sym", source, self.strategy)
         assert_frame_equal(lib.read("sym").data, pd.concat(target + [source]).sort_index())
 
-    def test_insert_between_two_segments_appends_to_first(self, in_memory_store_factory):
+    def test_insert_between_two_segments_appends_to_first(self, in_memory_store_factory, source_format):
         lib = in_memory_store_factory()
-        seg0 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)]))
+        seg0 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         lib.write("sym", seg0)
-        seg1 = pd.DataFrame({"a": [3, 4]}, index=pd.DatetimeIndex([pd.Timestamp(10), pd.Timestamp(15)]))
+        seg1 = pd.DataFrame({"a": [3, 4]}, index=pd.DatetimeIndex([pd.Timestamp(10), pd.Timestamp(15)], name="ts"))
         lib.append("sym", seg1)
-        source = pd.DataFrame({"a": [100, 200]}, index=pd.DatetimeIndex([pd.Timestamp(6), pd.Timestamp(7)]))
+        source = pd.DataFrame({"a": [100, 200]}, index=pd.DatetimeIndex([pd.Timestamp(6), pd.Timestamp(7)], name="ts"))
         qs.reset_stats()
         with qs.query_stats():
-            lib.merge_experimental("sym", source, self.strategy)
+            run_merge(lib, source_format, "sym", source, self.strategy)
         stats = qs.get_query_stats()
         assert query_stats_operation_count(stats, "Memory_GetObject", "TABLE_DATA") == 1
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 1
@@ -1655,14 +1776,14 @@ class TestMergeTimeseriesInsert:
         assert_frame_equal(lib.read("sym").data, pd.concat([seg0, seg1, source]).sort_index())
         lt = lib.library_tool()
         segments = [lt.read_to_dataframe(key) for key in lt.dataframe_to_keys(lt.read_index("sym"), "sym")]
-        segments[0].index.name = None
-        segments[1].index.name = None
+        segments[0].index.name = "ts"
+        segments[1].index.name = "ts"
         assert_frame_equal(segments[0], pd.concat([seg0, source]).sort_index())
         assert_frame_equal(segments[1], seg1)
 
 
+@source_format_param
 class TestMergeTimeseriesUpdateAndInsert:
-
     def setup_method(self):
         self.strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
 
@@ -1670,24 +1791,26 @@ class TestMergeTimeseriesUpdateAndInsert:
         "strategy",
         (None, MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT), MergeStrategy("update", "insert")),
     )
-    def test_basic(self, lmdb_library, strategy):
+    def test_basic(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
-            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]}, index=pd.date_range("2024-01-01", periods=3)
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         write_vit = lib.write("sym", target)
 
         source = pd.DataFrame(
             {"a": [-1, 20, -2], "b": [-1.1, 20.1, -3.1], "c": ["a", "c", "d"]},
             index=pd.DatetimeIndex(
-                [pd.Timestamp("2024-01-01 15:00:00"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-02 01:00:00")]
+                [pd.Timestamp("2024-01-01 15:00:00"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-02 01:00:00")],
+                name="ts",
             ),
         )
 
         merge_vit = (
-            lib.merge_experimental("sym", source, strategy=strategy)
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
             if strategy
-            else lib.merge_experimental("sym", source)
+            else run_merge(lib, source_format, "sym", source)
         )
         assert merge_vit.version == 1
         assert merge_vit.symbol == write_vit.symbol
@@ -1705,7 +1828,8 @@ class TestMergeTimeseriesUpdateAndInsert:
                     pd.Timestamp("2024-01-02"),
                     pd.Timestamp("2024-01-02 01:00:00"),
                     pd.Timestamp("2024-01-03"),
-                ]
+                ],
+                name="ts",
             ),
         )
 
@@ -1719,70 +1843,17 @@ class TestMergeTimeseriesUpdateAndInsert:
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
     @pytest.mark.parametrize(
-        "slicing_policy",
-        [{"rows_per_segment": 2}, {"columns_per_segment": 2}, {"rows_per_segment": 2, "columns_per_segment": 2}],
-    )
-    def test_slicing(self, lmdb_library_factory, monkeypatch, slicing_policy):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
-        target = pd.DataFrame(
-            {"a": [1, 2, 3, 4, 5], "b": [1.0, 2.0, 3.0, 4.0, 5.0], "c": ["a", "b", "c", "d", "e"]},
-            index=pd.date_range("2024-01-01", periods=5),
-        )
-        lib.write("sym", target)
-
-        # Insertion pushes the row to be updated into a new segment
-        source = pd.DataFrame(
-            {"a": [-1, 40], "b": [-1.1, 40.4], "c": ["a", "f"]},
-            index=pd.DatetimeIndex([pd.Timestamp("2024-01-03 15:00:00"), pd.Timestamp("2024-01-04")]),
-        )
-        monkeypatch.setattr(lib.__class__, "merge_experimental", lambda *args, **kwargs: None, raising=False)
-        lib.merge_experimental("sym", source)
-
-        expected = pd.DataFrame(
-            {"a": [1, 2, 3, -1, 40, 5], "b": [1.0, 2.0, 3.0, -1.1, 40.4, 5.0], "c": ["a", "b", "c", "a", "f", "e"]},
-            index=pd.DatetimeIndex(
-                [
-                    pd.Timestamp("2024-01-01"),
-                    pd.Timestamp("2024-01-02"),
-                    pd.Timestamp("2024-01-03"),
-                    pd.Timestamp("2024-01-03 15:00:00"),
-                    pd.Timestamp("2024-01-04"),
-                    pd.Timestamp("2024-01-05"),
-                ]
-            ),
-        )
-        monkeypatch.setattr(lib, "read", lambda *args, **kwargs: VersionedItem("sym", "lib", expected, 2))
-        assert_frame_equal(lib.read("sym").data, expected)
-
-        lt = lib._dev_tools.library_tool()
-        if "rows_per_segment" in slicing_policy and "columns_per_segment" in slicing_policy:
-            expected_data_keys = 10
-        elif "rows_per_segment" in slicing_policy:
-            expected_data_keys = 5
-        elif "columns_per_segment" in slicing_policy:
-            expected_data_keys = 4
-        monkeypatch.setattr(
-            lt,
-            "find_keys_for_symbol",
-            mock_find_keys_for_symbol(
-                {KeyType.TABLE_DATA: expected_data_keys, KeyType.TABLE_INDEX: 2, KeyType.VERSION: 2}
-            ),
-        )
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == expected_data_keys
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
-        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
-
-    @pytest.mark.parametrize(
         "source",
         (
-            pd.DataFrame([], index=pd.DatetimeIndex([])),
-            pd.DataFrame({"a": []}, index=pd.DatetimeIndex([])),
-            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")])),
+            pd.DataFrame([], index=pd.DatetimeIndex([], name="ts")),
+            pd.DataFrame({"a": []}, index=pd.DatetimeIndex([], name="ts")),
+            pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts")),
         ),
     )
     @pytest.mark.parametrize("upsert", (True, False))
     @pytest.mark.parametrize("strategy", (MergeStrategy("update", "insert"), MergeStrategy("do_nothing", "insert")))
-    def test_target_symbol_does_not_exist(self, lmdb_library, monkeypatch, source, upsert, strategy):
+    @pytest.mark.parametrize("metadata", (None, {"meta": "data"}))
+    def test_target_symbol_does_not_exist(self, lmdb_library, source, upsert, strategy, metadata, source_format):
         # Model non-existing target after Library.update
         # There is an upsert parameter to control whether to create the index. If upsert=False exception is thrown.
         # Since we're doing a merge on non-existing data, I think it's logical to assume that nothing matches. No
@@ -1790,49 +1861,64 @@ class TestMergeTimeseriesUpdateAndInsert:
         lib = lmdb_library
 
         if not upsert:
-            monkeypatch.setattr(lib.__class__, "merge_experimental", raise_wrapper(StorageException), raising=False)
             with pytest.raises(StorageException):
-                lib.merge_experimental("sym", source, strategy=strategy, upsert=upsert)
+                run_merge(lib, source_format, "sym", source, strategy=strategy, upsert=upsert, metadata=metadata)
+            assert not lib.has_symbol("sym")
         else:
-            import datetime
-
-            monkeypatch.setattr(
-                lib.__class__,
-                "merge_experimental",
-                lambda *args, **kwargs: VersionedItem(
-                    symbol="sym",
-                    library=lmdb_library.name,
-                    data=None,
-                    version=0,
-                    metadata=None,
-                    host=lmdb_library._nvs.env,
-                    timestamp=pd.Timestamp(datetime.datetime.now()),
-                ),
-                raising=False,
+            merge_vit = run_merge(
+                lib, source_format, "sym", source, strategy=strategy, upsert=upsert, metadata=metadata
             )
-            merge_vit = lib.merge_experimental("sym", source, strategy=strategy, upsert=upsert)
-            expected = source
-            monkeypatch.setattr(
-                lib,
-                "read",
-                lambda *args, **kwargs: VersionedItem(
-                    symbol=merge_vit.symbol,
-                    library=merge_vit.library,
-                    data=expected,
-                    version=merge_vit.version,
-                    metadata=merge_vit.metadata,
-                    host=merge_vit.host,
-                    timestamp=merge_vit.timestamp,
-                ),
-            )
+            assert merge_vit.version == 0
+            assert merge_vit.metadata == metadata
+            assert lib.list_symbols() == ["sym"]
             read_vit = lib.read("sym")
             assert_vit_equals_except_data(merge_vit, read_vit)
-            assert_frame_equal(read_vit.data, expected)
+            assert_frame_equal(read_vit.data, source)
 
-    def test_on_index_and_column(self, lmdb_library):
+    def test_upsert_with_existing_symbol(self, lmdb_library, source_format):
+        # When the symbol exists upsert is irrelevant and a regular merge is performed.
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
+        lib.write("sym", target)
+        source = pd.DataFrame(
+            {"a": [20, 40]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-04")], name="ts")
+        )
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=self.strategy, upsert=True)
+        assert merge_vit.version == 1
+        expected = pd.DataFrame(
+            {"a": [1, 20, 3, 40]},
+            index=pd.DatetimeIndex(
+                [
+                    pd.Timestamp("2024-01-01"),
+                    pd.Timestamp("2024-01-02"),
+                    pd.Timestamp("2024-01-03"),
+                    pd.Timestamp("2024-01-04"),
+                ],
+                name="ts",
+            ),
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_upsert_recreates_symbol_after_delete(self, lmdb_library, source_format):
+        # Recreating a deleted symbol continues the version counter and adds a symbol list key.
+        lib = lmdb_library
+        lib.write("sym", pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts")))
+        lib.delete("sym")
+        lib_tool = lib._dev_tools.library_tool()
+        assert not len(lib.list_symbols())
+        num_symbol_list_keys = len(lib_tool.find_keys(KeyType.SYMBOL_LIST))
+        source = pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-05")], name="ts"))
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=self.strategy, upsert=True)
+        assert merge_vit.version == 1
+        assert_frame_equal(lib.read("sym").data, source)
+        assert len(lib_tool.find_keys(KeyType.SYMBOL_LIST)) == num_symbol_list_keys + 1
+        assert lib.list_symbols() == ["sym"]
+
+    def test_on_index_and_column(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
-            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]}, index=pd.date_range("2024-01-01", periods=3)
+            {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
+            index=pd.date_range("2024-01-01", periods=3, name="ts"),
         )
         lib.write("sym", target)
 
@@ -1844,10 +1930,11 @@ class TestMergeTimeseriesUpdateAndInsert:
                     pd.Timestamp("2024-01-02 01:00:00"),  # Matches column, but not index
                     pd.Timestamp("2024-01-03"),  # Matches index, but not column
                     pd.Timestamp("2024-01-04"),  # Does not match either
-                ]
+                ],
+                name="ts",
             ),
         )
-        lib.merge_experimental("sym", source, on=["a"])
+        run_merge(lib, source_format, "sym", source, on=["a"])
 
         expected = pd.DataFrame(
             {"a": [1, 2, 2, 3, 30, 40], "b": [10.0, 2.0, 20.0, 3.0, 30.0, 40.0], "c": ["A", "b", "B", "c", "A", "C"]},
@@ -1859,14 +1946,15 @@ class TestMergeTimeseriesUpdateAndInsert:
                     pd.Timestamp("2024-01-03"),
                     pd.Timestamp("2024-01-03"),
                     pd.Timestamp("2024-01-04"),
-                ]
+                ],
+                name="ts",
             ),
         )
         received = lib.read("sym").data
 
         assert_frame_equal(received, expected)
 
-    def test_on_multiple_columns(self, lmdb_library):
+    def test_on_multiple_columns(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {
@@ -1876,7 +1964,7 @@ class TestMergeTimeseriesUpdateAndInsert:
                 "d": [10.1, 20.2, 30.3, 40.4],
                 "e": [100, 200, 300, 400],
             },
-            index=pd.date_range("2024-01-01", periods=4),
+            index=pd.date_range("2024-01-01", periods=4, name="ts"),
         )
         lib.write("sym", target)
 
@@ -1895,11 +1983,12 @@ class TestMergeTimeseriesUpdateAndInsert:
                     "2024-01-03",  # index + b + d match, e differs (insert)
                     "2024-01-05",  # new index, b+d+e match (insert)
                     "2024-01-06",  # new index, new b, new d, new e (insert)
-                ]
+                ],
+                name="ts",
             ),
         )
 
-        lib.merge_experimental("sym", source, on=["b", "d", "e"])
+        run_merge(lib, source_format, "sym", source, on=["b", "d", "e"])
         expected = pd.DataFrame(
             {
                 "a": [10, 2, 20, 3, 30, 4, 40, 50],
@@ -1918,18 +2007,21 @@ class TestMergeTimeseriesUpdateAndInsert:
                     "2024-01-04",  # Original target row
                     "2024-01-05",  # Inserted: no match for b="d", d=40.4, e=400 (different index)
                     "2024-01-06",  # Inserted: completely new b="e", d=70.7, e=800
-                ]
+                ],
+                name="ts",
             ),
         )
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_target_is_empty(self, lmdb_library):
+    def test_target_is_empty(self, request, lmdb_library, source_format):
+        if source_format != SourceFormat.PANDAS:
+            request.applymarker(ARROW_SOURCE_INTO_EMPTY_PANDAS_TARGET_XFAIL)
         lib = lmdb_library
         target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([]))
         write_vit = lib.write("sym", target)
         source = pd.DataFrame({"a": np.array([1, 2], dtype=np.int64)}, index=pd.date_range("2024-01-01", periods=2))
-        merge_vit = lib.merge_experimental("sym", source)
+        merge_vit = run_merge(lib, source_format, "sym", source)
         expected = source
         read_vit = lib.read("sym")
         assert_vit_equals_except_data(merge_vit, read_vit)
@@ -1940,28 +2032,29 @@ class TestMergeTimeseriesUpdateAndInsert:
         [
             pytest.param(
                 pd.DataFrame(
-                    {"a": [10, 20], "b": [10.0, 20.0]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)])
+                    {"a": [10, 20], "b": [10.0, 20.0]},
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)], name="ts"),
                 ),
                 id="No_unmatched",
             ),
             pytest.param(
                 pd.DataFrame(
                     {"a": [10, 20, 30], "b": [10.0, 20.0, 30.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(2)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(2)], name="ts"),
                 ),
                 id="Contains_unmatched",
             ),
         ],
     )
-    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library, source):
+    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library, source, source_format):
         lib = lmdb_library
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
         )
         lib.write("sym", target)
         with pytest.raises(UserInputException):
-            lib.merge_experimental("sym", source, strategy=self.strategy)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
     @pytest.mark.parametrize(
         "source,expected",
@@ -1969,7 +2062,7 @@ class TestMergeTimeseriesUpdateAndInsert:
             pytest.param(
                 pd.DataFrame(
                     {"a": [0, 1, 100], "b": [100.0, 200.0, 300.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)], name="ts"),
                 ),
                 pd.DataFrame(
                     {"a": [0, 1, 2, 3, 4, 5, 100, 6], "b": [100.0, 200.0, 2.0, 3.0, 4.0, 5.0, 300.0, 6.0]},
@@ -1983,7 +2076,8 @@ class TestMergeTimeseriesUpdateAndInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(6),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Match_first_equal_run_Insert_in_second_equal_run",
@@ -1991,7 +2085,7 @@ class TestMergeTimeseriesUpdateAndInsert:
             pytest.param(
                 pd.DataFrame(
                     {"a": [0, 100, 3], "b": [100.0, 200.0, 300.0]},
-                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)]),
+                    index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)], name="ts"),
                 ),
                 pd.DataFrame(
                     {"a": [0, 1, 100, 2, 3, 4, 5, 6], "b": [100.0, 1.0, 200, 2.0, 300.0, 4.0, 5.0, 6.0]},
@@ -2005,7 +2099,8 @@ class TestMergeTimeseriesUpdateAndInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(6),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Match_in_second_equal_run_Insert_in_first",
@@ -2023,7 +2118,8 @@ class TestMergeTimeseriesUpdateAndInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(5),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 pd.DataFrame(
@@ -2042,14 +2138,15 @@ class TestMergeTimeseriesUpdateAndInsert:
                             pd.Timestamp(5),
                             pd.Timestamp(5),
                             pd.Timestamp(6),
-                        ]
+                        ],
+                        name="ts",
                     ),
                 ),
                 id="Match_in_both_equal_index_runs_and_insert_in_both",
             ),
         ],
     )
-    def test_within_single_segment_match_on_column(self, lmdb_library, source, expected):
+    def test_within_single_segment_match_on_column(self, lmdb_library, source, expected, source_format):
         lib = lmdb_library
         index = pd.DatetimeIndex(
             [
@@ -2060,56 +2157,66 @@ class TestMergeTimeseriesUpdateAndInsert:
                 pd.Timestamp(5),
                 pd.Timestamp(5),
                 pd.Timestamp(6),
-            ]
+            ],
+            name="ts",
         )
         target = pd.DataFrame({"a": range(len(index)), "b": np.linspace(0, len(index) - 1, len(index))}, index=index)
         lib.write("sym", target)
-        lib.merge_experimental("sym", source, self.strategy, on=["a"])
+        run_merge(lib, source_format, "sym", source, self.strategy, on=["a"])
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_before_first_segment_start_and_update_first_value(self, lmdb_library):
+    def test_insert_before_first_segment_start_and_update_first_value(self, lmdb_library, source_format):
         lib = lmdb_library
-        lib.write("sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)])))
-        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0)]))
-        lib.merge_experimental("sym", source, self.strategy)
+        lib.write(
+            "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
+        )
+        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0)], name="ts"))
+        run_merge(lib, source_format, "sym", source, self.strategy)
         expected = pd.DataFrame(
-            {"a": [10, 20, 2]}, index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0), pd.Timestamp(5)])
+            {"a": [10, 20, 2]}, index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0), pd.Timestamp(5)], name="ts")
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_before_first_segment_start_and_update_first_value_on(self, lmdb_library):
+    def test_insert_before_first_segment_start_and_update_first_value_on(self, lmdb_library, source_format):
         lib = lmdb_library
-        lib.write("sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)])))
-        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0)]))
-        lib.merge_experimental("sym", source, self.strategy, on=["a"])
+        lib.write(
+            "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
+        )
+        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0)], name="ts"))
+        run_merge(lib, source_format, "sym", source, self.strategy, on=["a"])
         expected = pd.DataFrame(
             {"a": [10, 1, 20, 2]},
-            index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)]),
+            index=pd.DatetimeIndex([pd.Timestamp(-5), pd.Timestamp(0), pd.Timestamp(0), pd.Timestamp(5)], name="ts"),
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_after_last_and_match_last(self, lmdb_library):
+    def test_insert_after_last_and_match_last(self, lmdb_library, source_format):
         lib = lmdb_library
-        lib.write("sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)])))
-        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(5), pd.Timestamp(10)]))
-        lib.merge_experimental("sym", source, self.strategy)
+        lib.write(
+            "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
+        )
+        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(5), pd.Timestamp(10)], name="ts"))
+        run_merge(lib, source_format, "sym", source, self.strategy)
         expected = pd.DataFrame(
-            {"a": [1, 10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)])
+            {"a": [1, 10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts")
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_after_last_and_match_last_on(self, lmdb_library):
+    def test_insert_after_last_and_match_last_on(self, lmdb_library, source_format):
         lib = lmdb_library
-        lib.write("sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)])))
-        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(5), pd.Timestamp(10)]))
-        lib.merge_experimental("sym", source, self.strategy, on=["a"])
+        lib.write(
+            "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
+        )
+        source = pd.DataFrame({"a": [10, 20]}, index=pd.DatetimeIndex([pd.Timestamp(5), pd.Timestamp(10)], name="ts"))
+        run_merge(lib, source_format, "sym", source, self.strategy, on=["a"])
         expected = pd.DataFrame(
             {"a": [1, 2, 10, 20]},
-            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(5), pd.Timestamp(10)]),
+            index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
 
+@source_format_param
 class TestMergeUpdateInsertIndexSpansMultipleSegments:
     """End-to-end translation of the C++ fixture ``MergeUpdateInsertIndexSpansMultipleSegments``
     (cpp/arcticdb/processing/test/test_merge_update.cpp): a single index value spans a segment boundary. The C++ tests
@@ -2119,13 +2226,15 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
 
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
 
-    def _run(self, lmdb_library_factory, target, source, expected, on):
+    def _run(self, lmdb_library_factory, source_format, target, source, expected, on):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=5, columns_per_segment=1))
         lib.write("sym", target)
-        lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_last_index_value_same_as_next_segment_first_two_overlapping_segments(self, lmdb_library_factory):
+    def test_last_index_value_same_as_next_segment_first_two_overlapping_segments(
+        self, lmdb_library_factory, source_format
+    ):
         target = pd.DataFrame(
             {"a": np.arange(27, dtype=np.int64), "b": np.arange(27, dtype=np.int32)},
             index=pd.DatetimeIndex(
@@ -2160,12 +2269,13 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                         23,
                         24,
                     ]
-                ]
+                ],
+                name="ts",
             ),
         )
         source = pd.DataFrame(
             {"a": np.array([10, 8, 120], dtype=np.int64), "b": np.array([100, 200, 300], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [9, 9, 9]]),
+            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [9, 9, 9]], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2269,19 +2379,23 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                         23,
                         24,
                     ]
-                ]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, target, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, target, source, expected, on=["a"])
 
-    def test_last_index_value_same_as_next_segment_first_three_overlapping_segments(self, lmdb_library_factory):
+    def test_last_index_value_same_as_next_segment_first_three_overlapping_segments(
+        self, lmdb_library_factory, source_format
+    ):
         target = pd.DataFrame(
             {"a": np.arange(27, dtype=np.int64), "b": np.arange(27, dtype=np.int32)},
             index=pd.DatetimeIndex(
                 [
                     pd.Timestamp(v)
                     for v in [1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-                ]
+                ],
+                name="ts",
             ),
         )
         source = pd.DataFrame(
@@ -2289,7 +2403,7 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                 "a": np.array([100, 10, 8, 120, 15, 17, 100], dtype=np.int64),
                 "b": np.array([100, 200, 300, 400, 500, 600, 700], dtype=np.int32),
             },
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [8, 9, 9, 9, 9, 10, 11]]),
+            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [8, 9, 9, 9, 9, 10, 11]], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2399,19 +2513,21 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                         18,
                         19,
                     ]
-                ]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, target, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, target, source, expected, on=["a"])
 
-    def test_two_groups_of_segments_with_matching_last_index_value(self, lmdb_library_factory):
+    def test_two_groups_of_segments_with_matching_last_index_value(self, lmdb_library_factory, source_format):
         target = pd.DataFrame(
             {"a": np.arange(27, dtype=np.int64), "b": np.arange(27, dtype=np.int32)},
             index=pd.DatetimeIndex(
                 [
                     pd.Timestamp(v)
                     for v in [1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 11, 12, 13, 14]
-                ]
+                ],
+                name="ts",
             ),
         )
         source = pd.DataFrame(
@@ -2419,7 +2535,9 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                 "a": np.array([100, 11, 16, 13, 100, 8, 200, 19, 100, 17, 20, 300, 400, 23, 500], dtype=np.int64),
                 "b": np.array([i * 100 for i in range(15)], dtype=np.int32),
             },
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [8, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 11, 11, 13]]),
+            index=pd.DatetimeIndex(
+                [pd.Timestamp(v) for v in [8, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 11, 11, 13]], name="ts"
+            ),
         )
         expected = pd.DataFrame(
             {
@@ -2541,12 +2659,14 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                         13,
                         14,
                     ]
-                ]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, target, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, target, source, expected, on=["a"])
 
 
+@source_format_param
 class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
     """End-to-end translation of the C++ fixture ``MergeUpdateInsertIndexSpansMultipleSegmentsChain``
     (cpp/arcticdb/processing/test/test_merge_update.cpp): the same index value chains across several segments. The C++
@@ -2562,19 +2682,19 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
     def _chain_target(self):
         return pd.DataFrame(
             {"a": np.arange(21, dtype=np.int64), "b": np.arange(21, dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in self._CHAIN_INDEX]),
+            index=pd.DatetimeIndex([pd.Timestamp(v) for v in self._CHAIN_INDEX], name="ts"),
         )
 
-    def _run(self, lmdb_library_factory, source, expected, on):
+    def _run(self, lmdb_library_factory, source_format, source, expected, on):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, columns_per_segment=1))
         lib.write("sym", self._chain_target())
-        lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_source_in_row_slice_0(self, lmdb_library_factory):
+    def test_source_in_row_slice_0(self, lmdb_library_factory, source_format):
         source = pd.DataFrame(
             {"a": np.array([0, 10], dtype=np.int64), "b": np.array([100, 200], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [0, 2]]),
+            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [0, 2]], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2586,15 +2706,19 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 ),
             },
             index=pd.DatetimeIndex(
-                [pd.Timestamp(v) for v in [0, 1, 2, 2, 4, 5, 6, 6, 6, 6, 6, 10, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]]
+                [
+                    pd.Timestamp(v)
+                    for v in [0, 1, 2, 2, 4, 5, 6, 6, 6, 6, 6, 10, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_1_value_is_not_in_multiple_segments(self, lmdb_library_factory):
+    def test_source_in_row_slice_1_value_is_not_in_multiple_segments(self, lmdb_library_factory, source_format):
         source = pd.DataFrame(
             {"a": np.array([4], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(5)]),
+            index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2603,14 +2727,14 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                     [0, 1, 2, 3, 100, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], dtype=np.int32
                 ),
             },
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in self._CHAIN_INDEX]),
+            index=pd.DatetimeIndex([pd.Timestamp(v) for v in self._CHAIN_INDEX], name="ts"),
         )
-        self._run(lmdb_library_factory, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_1_value_is_in_multiple_segments(self, lmdb_library_factory):
+    def test_source_in_row_slice_1_value_is_in_multiple_segments(self, lmdb_library_factory, source_format):
         source = pd.DataFrame(
             {"a": np.array([9, 5, 6, 100], dtype=np.int64), "b": np.array([100, 200, 300, 400], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [6, 6, 6, 6]]),
+            index=pd.DatetimeIndex([pd.Timestamp(v) for v in [6, 6, 6, 6]], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2623,15 +2747,19 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 ),
             },
             index=pd.DatetimeIndex(
-                [pd.Timestamp(v) for v in [0, 1, 2, 4, 5, 6, 6, 6, 6, 6, 6, 10, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]]
+                [
+                    pd.Timestamp(v)
+                    for v in [0, 1, 2, 4, 5, 6, 6, 6, 6, 6, 6, 10, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_3(self, lmdb_library_factory):
+    def test_source_in_row_slice_3(self, lmdb_library_factory, source_format):
         source = pd.DataFrame(
             {"a": np.array([100], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(11)]),
+            index=pd.DatetimeIndex([pd.Timestamp(11)], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2646,15 +2774,16 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 [
                     pd.Timestamp(v)
                     for v in [0, 1, 2, 4, 5, 6, 6, 6, 6, 6, 10, 11, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]
-                ]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_5(self, lmdb_library_factory):
+    def test_source_in_row_slice_5(self, lmdb_library_factory, source_format):
         source = pd.DataFrame(
             {"a": np.array([100], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(15)]),
+            index=pd.DatetimeIndex([pd.Timestamp(15)], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2669,16 +2798,17 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 [
                     pd.Timestamp(v)
                     for v in [0, 1, 2, 4, 5, 6, 6, 6, 6, 6, 10, 11, 11, 13, 15, 15, 15, 16, 17, 17, 19, 20]
-                ]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source, expected, on=["a"])
+        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
 
-    def test_insert_in_row_slice_3_without_column_matching(self, lmdb_library_factory):
+    def test_insert_in_row_slice_3_without_column_matching(self, lmdb_library_factory, source_format):
         # on=None matches on the index only; index 7 is absent from the target so the row is inserted.
         source = pd.DataFrame(
             {"a": np.array([100], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
-            index=pd.DatetimeIndex([pd.Timestamp(7)]),
+            index=pd.DatetimeIndex([pd.Timestamp(7)], name="ts"),
         )
         expected = pd.DataFrame(
             {
@@ -2690,29 +2820,27 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 ),
             },
             index=pd.DatetimeIndex(
-                [pd.Timestamp(v) for v in [0, 1, 2, 4, 5, 6, 6, 6, 6, 6, 7, 10, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]]
+                [
+                    pd.Timestamp(v)
+                    for v in [0, 1, 2, 4, 5, 6, 6, 6, 6, 6, 7, 10, 11, 11, 13, 15, 15, 16, 17, 17, 19, 20]
+                ],
+                name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source, expected, on=None)
+        self._run(lmdb_library_factory, source_format, source, expected, on=None)
 
 
+@source_format_param
 @pytest.mark.parametrize(
     "strategy",
     (
         MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING),
-        pytest.param(
-            MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
-            marks=pytest.mark.xfail(reason="Insert is not implemented"),
-        ),
-        pytest.param(
-            MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
-            marks=pytest.mark.xfail(reason="Insert is not implemented"),
-        ),
+        MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
+        MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
     ),
 )
 class TestMergeRowrangeCommon:
-
-    def test_merge_matched_update_with_metadata(self, lmdb_library, strategy):
+    def test_merge_matched_update_with_metadata(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
 
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
@@ -2722,7 +2850,7 @@ class TestMergeRowrangeCommon:
 
         metadata = {"meta": "data"}
 
-        merge_vit = lib.merge_experimental("sym", source, metadata=metadata, strategy=strategy, on=["a"])
+        merge_vit = run_merge(lib, source_format, "sym", source, metadata=metadata, strategy=strategy, on=["a"])
         assert merge_vit.version == 1
         assert merge_vit.symbol == write_vit.symbol
         assert merge_vit.metadata == metadata
@@ -2734,30 +2862,29 @@ class TestMergeRowrangeCommon:
         assert_vit_equals_except_data(merge_vit, read_vit)
 
         lt = lib._dev_tools.library_tool()
-
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 2
+        # +1 for the never-pruned v0 key, +1 per write path exercised (UPDATE rewrites in place, INSERT appends).
+        expected_data_keys = (
+            3 if strategy.not_matched_by_target == MergeAction.INSERT and strategy.matched == MergeAction.UPDATE else 2
+        )
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == expected_data_keys
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
     @pytest.mark.parametrize("metadata", ({"meta": "data"}, None))
-    def test_merge_does_not_write_new_version_with_empty_source(self, lmdb_library, metadata, strategy):
+    def test_merge_writes_new_version_with_empty_source(self, lmdb_library, metadata, strategy, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
-        write_vit = lib.write("sym", target)
-        merge_vit = lib.merge_experimental("sym", pd.DataFrame(), metadata=metadata, strategy=strategy, on=["a"])
-        # There's a bug in append, update, and merge when there's an empty source. All of them return the passed
-        # metadata even though it's not used.
-        merge_vit.metadata = write_vit.metadata
-        assert_vit_equals_except_data(write_vit, merge_vit)
-        assert merge_vit.data is None and write_vit.data is None
+        lib.write("sym", target)
+        merge_vit = run_merge(lib, source_format, "sym", pd.DataFrame(), metadata=metadata, strategy=strategy, on=["a"])
+        assert merge_vit.metadata is None if metadata is None else merge_vit.metadata == metadata
         lt = lib._dev_tools.library_tool()
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 1
-        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 1
-        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 1
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
+        assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
         read_vit = lib.read("sym")
-        assert read_vit.version == 0
-        assert read_vit.metadata is None
+        assert read_vit.version == 1
+        assert read_vit.metadata is None if metadata is None else read_vit.metadata == metadata
         assert_frame_equal(read_vit.data, target)
 
     @pytest.mark.parametrize(
@@ -2771,66 +2898,66 @@ class TestMergeRowrangeCommon:
             pd.DataFrame({"b": [1.0, 2.0, 3.0]}),
         ],
     )
-    def test_static_schema_merge_throws_when_schemas_differ(self, lmdb_library, strategy, source):
+    def test_static_schema_merge_throws_when_schemas_differ(self, lmdb_library, strategy, source, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
         lib.write("sym", target)
         with pytest.raises(SchemaException):
-            lib.merge_experimental("sym", source, strategy=strategy, on=["b"])
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["b"])
 
-    def test_requires_on_column_none(self, lmdb_library, strategy):
+    def test_requires_on_column_none(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]})
         lib.write("sym", target)
         source = pd.DataFrame({"a": [1], "b": [10.0]})
         with pytest.raises(UserInputException):
-            lib.merge_experimental("sym", source, strategy=strategy, on=None)
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
 
-    def test_requires_on_column_empty_list(self, lmdb_library, strategy):
+    def test_requires_on_column_empty_list(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]})
         lib.write("sym", target)
         source = pd.DataFrame({"a": [1], "b": [10.0]})
         with pytest.raises(UserInputException):
-            lib.merge_experimental("sym", source, strategy=strategy, on=[])
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=[])
 
-    def test_on_nonexistent_column_raises(self, lmdb_library, strategy):
+    def test_on_nonexistent_column_raises(self, lmdb_library, strategy, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]})
         lib.write("sym", target)
         source = pd.DataFrame({"a": [1], "b": [10.0]})
         with pytest.raises(UserInputException):
-            lib.merge_experimental("sym", source, strategy=strategy, on=["nonexistent"])
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["nonexistent"])
 
 
+@source_format_param
 class TestMergeRowrangeUpdate:
-
     def setup_method(self):
         self.strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
 
-    def test_basic(self, lmdb_library):
+    def test_basic(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["x", "y", "z"]})
         source = pd.DataFrame({"a": [1, 99, 3], "b": [10.0, 20.0, 30.0], "c": ["X", "Y", "Z"]})
         # a=1 matches row 0, a=99 no match, a=3 matches row 2
         expected = pd.DataFrame({"a": [1, 2, 3], "b": [10.0, 2.0, 30.0], "c": ["X", "y", "Z"]})
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_no_matches(self, lmdb_library):
+    def test_no_matches(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
         source = pd.DataFrame({"a": [10, 20, 30], "b": [10.0, 20.0, 30.0]})
         # No a values match → no updates
         expected = target.copy()
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_all_rows_match(self, lmdb_library):
+    def test_all_rows_match(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
         source = pd.DataFrame({"a": [3, 1, 2], "b": [30.0, 10.0, 20.0]})
         # All a values match: 1→10.0, 2→20.0, 3→30.0
         expected = pd.DataFrame({"a": [1, 2, 3], "b": [10.0, 20.0, 30.0]})
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
     @pytest.mark.parametrize(
         "target, source, expected",
@@ -2849,23 +2976,23 @@ class TestMergeRowrangeUpdate:
             ),
         ],
     )
-    def test_multiple_on_columns(self, lmdb_library, target, source, expected):
+    def test_multiple_on_columns(self, lmdb_library, target, source, expected, source_format):
         lib = lmdb_library
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a", "b"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "b"])
 
-    def test_one_source_row_matches_multiple_target_rows(self, lmdb_library):
+    def test_one_source_row_matches_multiple_target_rows(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 1, 2], "b": [10.0, 20.0, 30.0]})
         source = pd.DataFrame({"a": [1], "b": [99.0]})
         # a=1 matches rows 0 and 1
         expected = pd.DataFrame({"a": [1, 1, 2], "b": [99.0, 99.0, 30.0]})
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
     @pytest.mark.parametrize(
         "slicing_policy",
         [{"rows_per_segment": 2}, {"columns_per_segment": 2}, {"rows_per_segment": 2, "columns_per_segment": 2}],
     )
-    def test_row_and_column_slicing(self, lmdb_library_factory, slicing_policy):
+    def test_row_and_column_slicing(self, lmdb_library_factory, slicing_policy, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
         target = pd.DataFrame(
             {
@@ -2892,31 +3019,15 @@ class TestMergeRowrangeUpdate:
                 "d": ["a", "b", "C", "d", "E"],
             }
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_match_on_float_nan(self, lmdb_version_store_v1):
-        lib = lmdb_version_store_v1
-        target = pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 2, 3]})
-        source = pd.DataFrame({"a": [np.nan], "b": [20]})
-        # NaN matches NaN → update b=20
-        expected = pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 20, 3]})
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a"])
-
-    def test_match_on_string_none_nan_indistinguishable(self, lmdb_version_store_v1):
-        lib = lmdb_version_store_v1
-        target = pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [1, 2, 3, 4, 5]})
-        source = pd.DataFrame({"a": ["x", np.nan, None, None, np.nan], "b": [4, 5, 3, 2, 1], "c": [10, 20, 30, 40, 50]})
-        # Match on (a,b): (NaN,5)→row4, (NaN,3)→row2, (NaN,2)→row1; "x" b mismatch, (NaN,1) no match
-        expected = pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [1, 40, 30, 4, 20]})
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a", "b"])
-
-    def test_all_columns_in_on(self, lmdb_library):
+    def test_all_columns_in_on(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
         source = pd.DataFrame({"a": [1, 2, 3], "b": [99.0, 99.0, 99.0]})
         # When all columns are in on, b values differ → no matches
         expected = target.copy()
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["a", "b"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "b"])
 
     @pytest.mark.xfail(
         reason="In pandas 2 empty data frame is written it's index is datetime by default. The current implementation"
@@ -2924,31 +3035,35 @@ class TestMergeRowrangeUpdate:
         "target is empty, so it's not easy to do an early return. Ideally the empty index should be used"
     )
     @pytest.mark.parametrize("merge_metadata", (None, "meta"))
-    def test_target_is_empty(self, lmdb_library, merge_metadata):
+    def test_target_is_empty(self, lmdb_library, merge_metadata, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": np.array([], dtype=np.int64)})
         lib.write("sym", target)
         source = pd.DataFrame({"a": np.array([1, 2], dtype=np.int64)})
-        merge_vit = lib.merge_experimental("sym", source, strategy=self.strategy, metadata=merge_metadata, on=["a"])
+        merge_vit = run_merge(
+            lib, source_format, "sym", source, strategy=self.strategy, metadata=merge_metadata, on=["a"]
+        )
         expected = target
         read_vit = lib.read("sym")
         assert_vit_equals_except_data(merge_vit, read_vit)
         assert_frame_equal(read_vit.data, expected)
 
-    def test_target_symbol_does_not_exist(self, lmdb_library):
+    def test_target_symbol_does_not_exist(self, lmdb_library, source_format):
         lib = lmdb_library
         source = pd.DataFrame({"a": [1], "b": [10.0]})
         with pytest.raises(StorageException):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["a"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
 
     # The row slice is not re-emitted when unchanged, so no second data key is written regardless of dedup.
     @pytest.mark.parametrize("dedup, expected_data_keys", [(False, 1), (True, 1)])
-    def test_writes_new_version_even_if_nothing_is_changed(self, lmdb_library_factory, dedup, expected_data_keys):
+    def test_writes_new_version_even_if_nothing_is_changed(
+        self, lmdb_library_factory, dedup, expected_data_keys, source_format
+    ):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(dedup=dedup))
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
         lib.write("sym", target)
         source = pd.DataFrame({"a": [10, 20], "b": [10.0, 20.0]})
-        merge_vit = lib.merge_experimental("sym", source, strategy=self.strategy, on=["a"])
+        merge_vit = run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
         assert merge_vit.version == 1
 
         read_vit = lib.read("sym")
@@ -3008,7 +3123,7 @@ class TestMergeRowrangeUpdate:
             ),
         ],
     )
-    def test_on_column_with_column_slicing(self, lmdb_library_factory, slicing_policy, on, expected):
+    def test_on_column_with_column_slicing(self, lmdb_library_factory, slicing_policy, on, expected, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
         target = pd.DataFrame(
             {
@@ -3026,25 +3141,17 @@ class TestMergeRowrangeUpdate:
                 "d": [100, 200, 300, 400, 500],
             }
         )
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=on)
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=on)
 
-    def test_throws_when_multiple_source_rows_match_same_target_row(self, lmdb_library):
+    def test_throws_when_multiple_source_rows_match_same_target_row(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
         source = pd.DataFrame({"a": [2, 2], "b": [10.0, 20.0]})
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["a"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
 
-    def test_throws_when_multiple_source_rows_match_same_target_row_via_nan(self, lmdb_library):
-        lib = lmdb_library
-        target = pd.DataFrame({"a": [None, "x", "y"], "b": [1.0, 2.0, 3.0]})
-        source = pd.DataFrame({"a": np.array([np.nan, None], dtype=object), "b": [10.0, 20.0]})
-        lib.write("sym", target)
-        with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["a"])
-
-    def test_on_column_named_same_as_index(self, lmdb_library):
+    def test_on_column_named_same_as_index(self, lmdb_library, source_format):
         """Row-range index name is protobuf-only and does not collide with data columns.
         on=["col"] should match the data column and work without error."""
         lib = lmdb_library
@@ -3053,7 +3160,7 @@ class TestMergeRowrangeUpdate:
         source = pd.DataFrame({"col": [2], "val": [99.0]})
         source.index.name = "col"
         lib.write("sym", target)
-        lib.merge_experimental("sym", source, strategy=self.strategy, on=["col"])
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["col"])
         result = lib.read("sym").data
         expected = pd.DataFrame({"col": [1, 2, 3], "val": [10.0, 99.0, 30.0]})
         expected.index.name = "col"
@@ -3064,8 +3171,10 @@ class TestMergeRowrangeUpdate:
         ["col", None],
         ids=["row_range_index_name_same_as_duplicated_column_name", "row_range_index_does_not_have_a_name"],
     )
-    def test_on_duplicate_data_columns_raises(self, lmdb_library, index_name):
+    def test_on_duplicate_data_columns_raises(self, lmdb_library, index_name, source_format):
         """Two data columns with the same name: on=["col"] is ambiguous → UserInputException."""
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("pyarrow Table cannot have duplicate column names")
         lib = lmdb_library
         target = pd.DataFrame(
             np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]),
@@ -3077,18 +3186,18 @@ class TestMergeRowrangeUpdate:
             source.index.name = index_name
         lib.write("sym", target)
         with pytest.raises(UserInputException):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["col"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["col"])
 
     @pytest.mark.parametrize("on", ([None], ["a", None]))
-    def test_match_on_column_named_none(self, lmdb_library, on):
+    def test_match_on_column_named_none(self, lmdb_library, on, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], None: [1.0, 2.0, 3.0]})
         source = pd.DataFrame({"a": [10, 20, 30], None: [10.0, 20.0, 30.0]})
         lib.write("sym", target)
         with pytest.raises(TypeError):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
-    def test_row_range_index_name_is_not_an_actual_column(self, lmdb_library):
+    def test_row_range_index_name_is_not_an_actual_column(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.RangeIndex(start=0, stop=3))
         target.index.name = "my_index"
@@ -3096,11 +3205,11 @@ class TestMergeRowrangeUpdate:
         source.index.name = "my_index"
         lib.write("sym", target)
         with pytest.raises(UserInputException) as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=["my_index"])
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["my_index"])
         assert "E_COLUMN_NOT_FOUND" in str(exc_info.value)
         assert "my_index" in str(exc_info.value)
 
-    def test_row_range_index_name_does_not_count_as_duplicate(self, lmdb_library):
+    def test_row_range_index_name_does_not_count_as_duplicate(self, lmdb_library, source_format):
         lib = lmdb_library
         target = pd.DataFrame({"my_index": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.RangeIndex(start=0, stop=3))
         target.index.name = "my_index"
@@ -3109,9 +3218,955 @@ class TestMergeRowrangeUpdate:
         lib.write("sym", target)
         expected = pd.DataFrame({"my_index": [1, 2, 3], "b": [10.0, 2.0, 3.0]}, index=pd.RangeIndex(start=0, stop=3))
         expected.index.name = "my_index"
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["my_index"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["my_index"])
 
 
+@source_format_param
+class TestMergeRowrangeInsert:
+    """Row count indexed merge with strategy do_nothing/insert: unmatched source rows are appended to the target in
+    source order; matched source rows are left untouched (no in-place rewrite)."""
+
+    def setup_method(self):
+        self.strategy = MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
+
+    def test_basic_append_unmatched(self, in_memory_store_factory, source_format):
+        lib = in_memory_store_factory()
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
+        # a=1 matches (do_nothing leaves it untouched), a=99 and a=100 are unmatched and appended in source order.
+        source = pd.DataFrame({"a": [1, 99, 100], "b": [10.0, 99.0, 100.0]})
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        stats = qs.get_query_stats()
+        # a single-column-slice target's unmatched rows are appended as exactly one new data segment.
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 1
+        expected = pd.DataFrame({"a": [1, 2, 3, 99, 100], "b": [1.0, 2.0, 3.0, 99.0, 100.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_none_matched_appends_all(self, lmdb_library, source_format):
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
+        source = pd.DataFrame({"a": [10, 20], "b": [10.0, 20.0]})
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        expected = pd.DataFrame({"a": [1, 2, 3, 10, 20], "b": [1.0, 2.0, 3.0, 10.0, 20.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_all_matched_writes_no_new_data_keys(self, lmdb_library, source_format):
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
+        source = pd.DataFrame({"a": [3, 1, 2], "b": [30.0, 10.0, 20.0]})
+        lib.write("sym", target)
+        lt = lib._dev_tools.library_tool()
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 1
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        # do_nothing on matched means no row slice is rewritten, and every source row matched means nothing is
+        # inserted, so no new data key is created.
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 1
+        assert_frame_equal(lib.read("sym").data, target)
+
+    def test_match_in_one_row_slice_only_suppresses_insert(self, lmdb_library_factory, source_format):
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+        target = pd.DataFrame({"a": [1, 2, 3, 4], "b": [1.0, 2.0, 3.0, 4.0]})  # row slices [0,2) and [2,4)
+        # a=3 lives in the second row slice, so only that slice's processing unit matches it. The matched bitsets are
+        # ORed across all units, so a=3 must NOT be inserted even though the first slice's unit did not match it.
+        source = pd.DataFrame({"a": [3, 5], "b": [30.0, 50.0]})
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        expected = pd.DataFrame({"a": [1, 2, 3, 4, 5], "b": [1.0, 2.0, 3.0, 4.0, 50.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_duplicate_unmatched_source_rows_both_inserted(self, lmdb_library, source_format):
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1], "b": [1.0]})
+        source = pd.DataFrame({"a": [7, 7], "b": [70.0, 71.0]})
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        expected = pd.DataFrame({"a": [1, 7, 7], "b": [1.0, 70.0, 71.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_string_columns_inserted(self, lmdb_library, source_format):
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2], "s": ["x", "y"]})
+        # Non-ASCII string exercises the GIL/string-pool path of the row range insert.
+        source = pd.DataFrame({"a": [1, 3, 4], "s": ["x", "café", None]})
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        expected = pd.DataFrame({"a": [1, 2, 3, 4], "s": ["x", "y", "café", None]})
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_column_sliced_insert(self, lmdb_library_factory, source_format):
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(columns_per_segment=2))
+        target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0], "c": [10, 20]})  # column slices [a, b] and [c]
+        source = pd.DataFrame({"a": [1, 3], "b": [1.0, 30.0], "c": [10, 300]})
+        lib.write("sym", target)
+        lt = lib._dev_tools.library_tool()
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 2  # 1 row slice x 2 column slices
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        expected = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 30.0], "c": [10, 20, 300]})
+        assert_frame_equal(lib.read("sym").data, expected)
+        # One insert segment is appended per column slice; do_nothing leaves the matched rows untouched.
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 4
+
+
+@source_format_param
+class TestMergeRowrangeUpdateAndInsert:
+    """Row count indexed merge with strategy update/insert: matched source rows update the target in place and
+    unmatched source rows are appended in source order."""
+
+    def setup_method(self):
+        self.strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
+
+    def test_update_matched_and_append_unmatched(self, in_memory_store_factory, source_format):
+        lib = in_memory_store_factory(dynamic_strings=True)
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["x", "y", "z"]})
+        source = pd.DataFrame({"a": [1, 99, 3, 100], "b": [10.0, 99.0, 30.0, 100.0], "c": ["X", "N", "Z", "M"]})
+        # a=1 updates row 0, a=3 updates row 2; a=99 and a=100 are unmatched and appended in source order.
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        stats = qs.get_query_stats()
+        # update one segment in place and append one segment for insertion
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected = pd.DataFrame(
+            {
+                "a": [1, 2, 3, 99, 100],
+                "b": [10.0, 2.0, 30.0, 99.0, 100.0],
+                "c": ["X", "y", "Z", "N", "M"],
+            }
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_only_matches_no_insert_segment(self, lmdb_library, source_format):
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]})
+        source = pd.DataFrame({"a": [1, 2], "b": [10.0, 20.0]})
+        lib.write("sym", target)
+        lt = lib._dev_tools.library_tool()
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+        expected = pd.DataFrame({"a": [1, 2, 3], "b": [10.0, 20.0, 3.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+        # The update rewrites the single row slice (one new data key); nothing is inserted.
+        assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 2
+
+    def test_multiple_on_columns(self, lmdb_library, source_format):
+        lib = lmdb_library
+        target = pd.DataFrame({"a": [1, 2], "b": ["x", "y"], "c": [1.0, 2.0]})
+        source = pd.DataFrame({"a": [1, 3], "b": ["x", "q"], "c": [10.0, 30.0]})
+        # (a=1, b="x") matches row 0 and updates c; (a=3, b="q") is unmatched and appended.
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a", "b"])
+        expected = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "q"], "c": [10.0, 2.0, 30.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_ambiguous_multi_match_raises(self, lmdb_library, source_format):
+        lib = lmdb_library
+        # Two source rows match the same target row on "a"; an update strategy cannot resolve which value wins.
+        target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]})
+        source = pd.DataFrame({"a": [1, 1], "b": [10.0, 11.0]})
+        lib.write("sym", target)
+        with pytest.raises(UserInputException):
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
+
+
+@source_format_param
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT), MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)],
+    ids=["do_nothing_insert", "update_insert"],
+)
+class TestMergeInsertRowSlicingRowRange:
+    def test_insert_splits_into_multiple_row_slices(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": ["a", "b", "c", "d", "e", "f"]})
+        source = pd.DataFrame(
+            {
+                "a": [1, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+                "b": ["Z", "A", "B", "C", "D", "E", "F", "G", "H", "I"],
+            }
+        )
+        lib.write("sym", target)
+        # With update the first segment is rewritten
+        # Inserts slices unmatched rows and appends them at the back
+        expected_data_key_writes = 4 if strategy.matched == MergeAction.UPDATE else 3
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == expected_data_key_writes
+        if strategy.matched == MergeAction.UPDATE:
+            expected = pd.DataFrame(
+                {
+                    "a": [1, 2, 3, 4, 5, 6, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+                    "b": [
+                        "Z",
+                        "b",
+                        "c",
+                        "d",
+                        "e",
+                        "f",
+                        "A",
+                        "B",
+                        "C",
+                        "D",
+                        "E",
+                        "F",
+                        "G",
+                        "H",
+                        "I",
+                    ],
+                }
+            )
+        else:
+            expected = pd.DataFrame(
+                {
+                    "a": [1, 2, 3, 4, 5, 6, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+                    "b": [
+                        "a",
+                        "b",
+                        "c",
+                        "d",
+                        "e",
+                        "f",
+                        "A",
+                        "B",
+                        "C",
+                        "D",
+                        "E",
+                        "F",
+                        "G",
+                        "H",
+                        "I",
+                    ],
+                }
+            )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    @pytest.mark.parametrize(
+        "num_unmatched, source_a, source_b, expected_a, expected_b, expected_num_segments, expected_data_key_writes",
+        [
+            (
+                3,
+                [100, 101, 102],
+                ["A", "B", "C"],
+                [1, 2, 100, 101, 102],
+                ["a", "b", "A", "B", "C"],
+                2,
+                1,
+            ),
+            (
+                4,
+                [100, 101, 102, 103],
+                ["A", "B", "C", "D"],
+                [1, 2, 100, 101, 102, 103],
+                ["a", "b", "A", "B", "C", "D"],
+                2,
+                1,
+            ),
+            (
+                5,
+                [100, 101, 102, 103, 104],
+                ["A", "B", "C", "D", "E"],
+                [1, 2, 100, 101, 102, 103, 104],
+                ["a", "b", "A", "B", "C", "D", "E"],
+                3,
+                2,
+            ),
+        ],
+        ids=["max_minus_one", "max", "max_plus_one"],
+    )
+    def test_insert_at_max_boundary(
+        self,
+        mem_library_factory,
+        strategy,
+        num_unmatched,
+        source_a,
+        source_b,
+        expected_a,
+        expected_b,
+        expected_num_segments,
+        expected_data_key_writes,
+        source_format,
+    ):
+        """
+        Rows per segment is 3. Using the formula for max allowed rows for reslicing
+        max((4 * rows_per_segment) / 3, rows_per_segment + 1) the maximum allowed rows are 4. Test with row slice size
+        around that value (one less, exactly the same and one more) to catch off-by-one errors
+        """
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"a": [1, 2], "b": ["a", "b"]})
+        source = pd.DataFrame({"a": source_a, "b": source_b})
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == expected_data_key_writes
+        expected = pd.DataFrame({"a": expected_a, "b": expected_b})
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert len(index_df) == expected_num_segments
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_alternating_matched_unmatched(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame(
+            {"a": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "b": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]}
+        )
+        source = pd.DataFrame(
+            {
+                "a": [1, 101, 3, 103, 5, 105, 7, 107, 9, 109],
+                "b": ["Z", "A", "Y", "B", "X", "C", "W", "D", "V", "E"],
+            }
+        )
+        lib.write("sym", target)
+        # All four segments on disk are matched
+        # Inserted data is sliced into two segments and apended
+        expected_data_key_writes = 6 if strategy.matched == MergeAction.UPDATE else 2
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == expected_data_key_writes
+        if strategy.matched == MergeAction.UPDATE:
+            expected = pd.DataFrame(
+                {
+                    "a": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 103, 105, 107, 109],
+                    "b": [
+                        "a",
+                        "Z",
+                        "c",
+                        "Y",
+                        "e",
+                        "X",
+                        "g",
+                        "W",
+                        "i",
+                        "V",
+                        "A",
+                        "B",
+                        "C",
+                        "D",
+                        "E",
+                    ],
+                }
+            )
+        else:
+            expected = pd.DataFrame(
+                {
+                    "a": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 101, 103, 105, 107, 109],
+                    "b": [
+                        "a",
+                        "b",
+                        "c",
+                        "d",
+                        "e",
+                        "f",
+                        "g",
+                        "h",
+                        "i",
+                        "j",
+                        "A",
+                        "B",
+                        "C",
+                        "D",
+                        "E",
+                    ],
+                }
+            )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_all_source_rows_unmatched(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"a": [1, 2, 3, 4, 5, 6], "b": ["a", "b", "c", "d", "e", "f"]})
+        source = pd.DataFrame({"a": [101, 102, 103, 104, 105, 106, 107], "b": ["A", "B", "C", "D", "E", "F", "G"]})
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected = pd.DataFrame(
+            {
+                "a": [1, 2, 3, 4, 5, 6, 101, 102, 103, 104, 105, 106, 107],
+                "b": ["a", "b", "c", "d", "e", "f", "A", "B", "C", "D", "E", "F", "G"],
+            }
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_target_empty(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"a": np.array([], dtype=np.int64), "b": np.array([], dtype=np.float64)})
+        source = pd.DataFrame({"a": [10, 20, 30, 40, 50], "b": [10.0, 20.0, 30.0, 40.0, 50.0]})
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected = pd.DataFrame({"a": [10, 20, 30, 40, 50], "b": [10.0, 20.0, 30.0, 40.0, 50.0]})
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_with_column_slicing(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, columns_per_segment=2))
+        target = pd.DataFrame(
+            {
+                "a": [1, 2, 3, 4, 5, 6],
+                "b": ["a", "b", "c", "d", "e", "f"],
+                "c": [10, 20, 30, 40, 50, 60],
+                "d": ["aa", "bb", "cc", "dd", "ee", "ff"],
+                "e": [100, 200, 300, 400, 500, 600],
+                "f": ["aaa", "bbb", "ccc", "ddd", "eee", "fff"],
+            }
+        )
+        source = pd.DataFrame(
+            {
+                "a": [3, 101, 102, 103, 104, 105],
+                "b": ["Z", "A", "B", "C", "D", "E"],
+                "c": [3000, 110, 120, 130, 140, 150],
+                "d": ["ZZ", "AA", "BB", "CC", "DD", "EE"],
+                "e": [30000, 1100, 1200, 1300, 1400, 1500],
+                "f": ["ZZZ", "AAA", "BBB", "CCC", "DDD", "EEE"],
+            }
+        )
+        lib.write("sym", target)
+        expected_data_key_writes = 9 if strategy.matched == MergeAction.UPDATE else 6
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == expected_data_key_writes
+        if strategy.matched == MergeAction.UPDATE:
+            expected = pd.DataFrame(
+                {
+                    "a": [1, 2, 3, 4, 5, 6, 101, 102, 103, 104, 105],
+                    "b": ["a", "b", "Z", "d", "e", "f", "A", "B", "C", "D", "E"],
+                    "c": [10, 20, 3000, 40, 50, 60, 110, 120, 130, 140, 150],
+                    "d": ["aa", "bb", "ZZ", "dd", "ee", "ff", "AA", "BB", "CC", "DD", "EE"],
+                    "e": [100, 200, 30000, 400, 500, 600, 1100, 1200, 1300, 1400, 1500],
+                    "f": [
+                        "aaa",
+                        "bbb",
+                        "ZZZ",
+                        "ddd",
+                        "eee",
+                        "fff",
+                        "AAA",
+                        "BBB",
+                        "CCC",
+                        "DDD",
+                        "EEE",
+                    ],
+                }
+            )
+        else:
+            expected = pd.DataFrame(
+                {
+                    "a": [1, 2, 3, 4, 5, 6, 101, 102, 103, 104, 105],
+                    "b": ["a", "b", "c", "d", "e", "f", "A", "B", "C", "D", "E"],
+                    "c": [10, 20, 30, 40, 50, 60, 110, 120, 130, 140, 150],
+                    "d": ["aa", "bb", "cc", "dd", "ee", "ff", "AA", "BB", "CC", "DD", "EE"],
+                    "e": [100, 200, 300, 400, 500, 600, 1100, 1200, 1300, 1400, 1500],
+                    "f": ["aaa", "bbb", "ccc", "ddd", "eee", "fff", "AAA", "BBB", "CCC", "DDD", "EEE"],
+                }
+            )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_duplicate_unmatched_on_values_across_slice_boundary(self, mem_library_factory, strategy, source_format):
+        """Unmatched rows are inserted in order even when there are duplicates"""
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"a": [1], "b": ["a"]})
+        source = pd.DataFrame({"a": [7, 7, 7, 7, 7, 8], "b": ["A", "B", "C", "D", "E", "F"]})
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected = pd.DataFrame({"a": [1, 7, 7, 7, 7, 7, 8], "b": ["a", "A", "B", "C", "D", "E", "F"]})
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+
+@source_format_param
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT), MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)],
+    ids=["do_nothing_insert", "update_insert"],
+)
+class TestMergeDatetimeInsertRowSlicing:
+    def test_interleaved_insert_slices_touched_groups(self, mem_library_factory, strategy, source_format):
+        """
+        When inserting values in a middle of the segment, the segment must be split.
+        """
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame(
+            {"b": [1.0, 3.0, 5.0, 7.0, 9.0, 11.0], "s": ["a", "b", "c", "d", "e", "f"]},
+            index=pd.DatetimeIndex(
+                ["2024-01-01", "2024-01-03", "2024-01-05", "2024-01-07", "2024-01-09", "2024-01-11"], name="ts"
+            ),
+        )
+        source = pd.DataFrame(
+            {"b": [2.0, 6.0, 8.0, 10.0], "s": ["A", "B", "C", "D"]},
+            index=pd.DatetimeIndex(["2024-01-02", "2024-01-06", "2024-01-08", "2024-01-10"], name="ts"),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 4
+        expected = pd.DataFrame(
+            {
+                "b": [1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0],
+                "s": ["a", "A", "b", "c", "B", "d", "C", "e", "D", "f"],
+            },
+            index=pd.DatetimeIndex(
+                [
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-03",
+                    "2024-01-05",
+                    "2024-01-06",
+                    "2024-01-07",
+                    "2024-01-08",
+                    "2024-01-09",
+                    "2024-01-10",
+                    "2024-01-11",
+                ],
+                name="ts",
+            ),
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        # Each of the two touched row slices is resliced on its own. Reslicing the whole 10 row table at once would
+        # give [3, 3, 4] instead.
+        assert (index_df["end_row"] - index_df["start_row"]).tolist() == [2, 3, 2, 3]
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    @pytest.mark.parametrize(
+        "target_index, target_b, target_s, expected_index, expected_b, expected_s, expected_num_segments",
+        [
+            (
+                pd.date_range("2024-01-01", periods=6, name="ts"),
+                [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                ["a", "b", "c", "d", "e", "f"],
+                pd.DatetimeIndex(
+                    [
+                        "2024-01-01",
+                        "2024-01-02",
+                        "2024-01-03",
+                        "2024-01-04",
+                        "2024-01-05",
+                        "2024-01-06",
+                        "2024-01-10",
+                        "2024-01-11",
+                        "2024-01-12",
+                        "2024-01-13",
+                        "2024-01-14",
+                        "2024-01-15",
+                        "2024-01-16",
+                    ],
+                    name="ts",
+                ),
+                [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0],
+                ["a", "b", "c", "d", "e", "f", "A", "B", "C", "D", "E", "F", "G"],
+                4,
+            ),
+            (
+                pd.date_range("2024-01-01", periods=5, name="ts"),
+                [1.0, 2.0, 3.0, 4.0, 5.0],
+                ["a", "b", "c", "d", "e"],
+                pd.DatetimeIndex(
+                    [
+                        "2024-01-01",
+                        "2024-01-02",
+                        "2024-01-03",
+                        "2024-01-04",
+                        "2024-01-05",
+                        "2024-01-10",
+                        "2024-01-11",
+                        "2024-01-12",
+                        "2024-01-13",
+                        "2024-01-14",
+                        "2024-01-15",
+                        "2024-01-16",
+                    ],
+                    name="ts",
+                ),
+                [1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0],
+                ["a", "b", "c", "d", "e", "A", "B", "C", "D", "E", "F", "G"],
+                4,
+            ),
+        ],
+        ids=["full_last_segment", "partial_last_segment"],
+    )
+    def test_insert_after_last_timestamp_slices_tail(
+        self,
+        mem_library_factory,
+        strategy,
+        target_index,
+        target_b,
+        target_s,
+        expected_index,
+        expected_b,
+        expected_s,
+        expected_num_segments,
+        source_format,
+    ):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"b": target_b, "s": target_s}, index=target_index)
+        source = pd.DataFrame(
+            {"b": [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0], "s": ["A", "B", "C", "D", "E", "F", "G"]},
+            index=pd.date_range("2024-01-10", periods=7, name="ts"),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 3
+        expected = pd.DataFrame({"b": expected_b, "s": expected_s}, index=expected_index)
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert len(index_df) == expected_num_segments
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    @pytest.mark.parametrize(
+        "target_index, target_b, target_s, expected_index, expected_b, expected_s, expected_num_segments",
+        [
+            (
+                pd.date_range("2024-01-10", periods=6, name="ts"),
+                [10.0, 11.0, 12.0, 13.0, 14.0, 15.0],
+                ["a", "b", "c", "d", "e", "f"],
+                pd.DatetimeIndex(
+                    [
+                        "2024-01-01",
+                        "2024-01-02",
+                        "2024-01-03",
+                        "2024-01-04",
+                        "2024-01-05",
+                        "2024-01-10",
+                        "2024-01-11",
+                        "2024-01-12",
+                        "2024-01-13",
+                        "2024-01-14",
+                        "2024-01-15",
+                    ],
+                    name="ts",
+                ),
+                [1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0],
+                ["A", "B", "C", "D", "E", "a", "b", "c", "d", "e", "f"],
+                3,
+            ),
+            (
+                pd.DatetimeIndex(["2024-01-10", "2024-01-11"], name="ts"),
+                [10.0, 11.0],
+                ["a", "b"],
+                pd.DatetimeIndex(
+                    ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-10", "2024-01-11"],
+                    name="ts",
+                ),
+                [1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0],
+                ["A", "B", "C", "D", "E", "a", "b"],
+                2,
+            ),
+        ],
+        ids=["full_first_segment", "partial_first_segment"],
+    )
+    def test_insert_before_first_timestamp(
+        self,
+        mem_library_factory,
+        strategy,
+        target_index,
+        target_b,
+        target_s,
+        expected_index,
+        expected_b,
+        expected_s,
+        expected_num_segments,
+        source_format,
+    ):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame({"b": target_b, "s": target_s}, index=target_index)
+        source = pd.DataFrame(
+            {"b": [1.0, 2.0, 3.0, 4.0, 5.0], "s": ["A", "B", "C", "D", "E"]},
+            index=pd.date_range("2024-01-01", periods=5, name="ts"),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected = pd.DataFrame({"b": expected_b, "s": expected_s}, index=expected_index)
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert len(index_df) == expected_num_segments
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_index_value_spanning_two_slices(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3, 4, 5, 6], "b": ["a", "b", "c", "d", "e", "f"]},
+            index=pd.DatetimeIndex(
+                ["2024-01-01", "2024-01-02", "2024-01-02", "2024-01-02", "2024-01-03", "2024-01-04"], name="ts"
+            ),
+        )
+        # on=["a"] means the Jan2 source rows are unmatched despite the equal timestamps.
+        source = pd.DataFrame(
+            {"a": [20, 21, 22, 50], "b": ["A", "B", "C", "D"]},
+            index=pd.DatetimeIndex(["2024-01-02", "2024-01-02", "2024-01-02", "2024-01-05"], name="ts"),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 3
+        expected = pd.DataFrame(
+            {
+                "a": [1, 2, 3, 4, 20, 21, 22, 5, 6, 50],
+                "b": ["a", "b", "c", "d", "A", "B", "C", "e", "f", "D"],
+            },
+            index=pd.DatetimeIndex(
+                [
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-02",
+                    "2024-01-02",
+                    "2024-01-02",
+                    "2024-01-02",
+                    "2024-01-02",
+                    "2024-01-03",
+                    "2024-01-04",
+                    "2024-01-05",
+                ],
+                name="ts",
+            ),
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    @pytest.mark.parametrize("dedup", [True, False])
+    def test_index_value_spanning_three_slices(self, mem_library_factory, strategy, dedup, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dedup=dedup))
+        target = pd.DataFrame(
+            {"a": [1, 2, 3, 4, 5, 6, 7, 8, 9], "b": ["a", "b", "c", "d", "e", "f", "g", "h", "i"]},
+            index=pd.DatetimeIndex(
+                [
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-04",
+                ],
+                name="ts",
+            ),
+        )
+        source = pd.DataFrame({"a": [999], "b": ["A"]}, index=pd.DatetimeIndex(["2024-01-03"], name="ts"))
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == (2 if dedup else 4)
+        expected = pd.DataFrame(
+            {
+                "a": [1, 2, 3, 4, 5, 6, 7, 8, 999, 9],
+                "b": ["a", "b", "c", "d", "e", "f", "g", "h", "A", "i"],
+            },
+            index=pd.DatetimeIndex(
+                [
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-03",
+                    "2024-01-04",
+                ],
+                name="ts",
+            ),
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert (index_df["end_row"] - index_df["start_row"]).tolist() == [3, 3, 3, 1]
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_matched_update_inside_resliced_group(self, mem_library_factory, strategy, source_format):
+        """Update happens in a row slice that is being resliced"""
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        target = pd.DataFrame(
+            {"b": [1.0, 2.0, 5.0, 6.0, 7.0, 8.0], "s": ["a", "b", "c", "d", "e", "f"]},
+            index=pd.DatetimeIndex(
+                ["2024-01-01", "2024-01-02", "2024-01-05", "2024-01-06", "2024-01-07", "2024-01-08"], name="ts"
+            ),
+        )
+        source = pd.DataFrame(
+            {"b": [10.0, 1.25, 1.5], "s": ["Z", "A", "B"]},
+            index=pd.DatetimeIndex(["2024-01-01", "2024-01-01 06:00:00", "2024-01-01 12:00:00"], name="ts"),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected_index = pd.DatetimeIndex(
+            [
+                "2024-01-01",
+                "2024-01-01 06:00:00",
+                "2024-01-01 12:00:00",
+                "2024-01-02",
+                "2024-01-05",
+                "2024-01-06",
+                "2024-01-07",
+                "2024-01-08",
+            ],
+            name="ts",
+        )
+        if strategy.matched == MergeAction.UPDATE:
+            expected_b = [10.0, 1.25, 1.5, 2.0, 5.0, 6.0, 7.0, 8.0]
+            expected_s = ["Z", "A", "B", "b", "c", "d", "e", "f"]
+        else:
+            expected_b = [1.0, 1.25, 1.5, 2.0, 5.0, 6.0, 7.0, 8.0]
+            expected_s = ["a", "A", "B", "b", "c", "d", "e", "f"]
+        expected = pd.DataFrame({"b": expected_b, "s": expected_s}, index=expected_index)
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_with_column_slicing(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, columns_per_segment=2))
+        target = pd.DataFrame(
+            {
+                "a": [1, 4, 8],
+                "b": ["a", "b", "c"],
+                "c": [10, 40, 80],
+                "d": ["aa", "bb", "cc"],
+                "e": [100, 400, 800],
+                "f": ["aaa", "bbb", "ccc"],
+            },
+            index=pd.DatetimeIndex(["2024-01-01", "2024-01-04", "2024-01-08"], name="ts"),
+        )
+        source = pd.DataFrame(
+            {
+                "a": [2, 3, 400, 5, 6, 7],
+                "b": ["A", "B", "Z", "C", "D", "E"],
+                "c": [20, 30, 440, 50, 60, 70],
+                "d": ["AA", "BB", "ZZ", "CC", "DD", "EE"],
+                "e": [200, 300, 4400, 500, 600, 700],
+                "f": ["AAA", "BBB", "ZZZ", "CCC", "DDD", "EEE"],
+            },
+            index=pd.DatetimeIndex(
+                ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-06", "2024-01-07"], name="ts"
+            ),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 6
+        if strategy.matched == MergeAction.UPDATE:
+            expected = pd.DataFrame(
+                {
+                    "a": [1, 2, 3, 400, 5, 6, 7, 8],
+                    "b": ["a", "A", "B", "Z", "C", "D", "E", "c"],
+                    "c": [10, 20, 30, 440, 50, 60, 70, 80],
+                    "d": ["aa", "AA", "BB", "ZZ", "CC", "DD", "EE", "cc"],
+                    "e": [100, 200, 300, 4400, 500, 600, 700, 800],
+                    "f": ["aaa", "AAA", "BBB", "ZZZ", "CCC", "DDD", "EEE", "ccc"],
+                },
+                index=pd.date_range("2024-01-01", periods=8, name="ts"),
+            )
+        else:
+            expected = pd.DataFrame(
+                {
+                    "a": [1, 2, 3, 4, 5, 6, 7, 8],
+                    "b": ["a", "A", "B", "b", "C", "D", "E", "c"],
+                    "c": [10, 20, 30, 40, 50, 60, 70, 80],
+                    "d": ["aa", "AA", "BB", "bb", "CC", "DD", "EE", "cc"],
+                    "e": [100, 200, 300, 400, 500, 600, 700, 800],
+                    "f": ["aaa", "AAA", "BBB", "bbb", "CCC", "DDD", "EEE", "ccc"],
+                },
+                index=pd.date_range("2024-01-01", periods=8, name="ts"),
+            )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+    def test_merging_touches_only_first_row_slice(self, mem_library_factory, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        # Row slices [0,3) = [Jan1, Jan8, Jan9], [3,6) = [Jan20, Jan21, Jan22].
+        target = pd.DataFrame(
+            {"b": [1.0, 8.0, 9.0, 20.0, 21.0, 22.0], "s": ["a", "b", "c", "d", "e", "f"]},
+            index=pd.DatetimeIndex(
+                ["2024-01-01", "2024-01-08", "2024-01-09", "2024-01-20", "2024-01-21", "2024-01-22"], name="ts"
+            ),
+        )
+        # 5 unmatched rows, all inside the first group's index range. Second slice is untouched. The result from
+        # inserting in the first slice is resliced
+        source = pd.DataFrame(
+            {"b": [2.0, 3.0, 4.0, 5.0, 6.0], "s": ["A", "B", "C", "D", "E"]},
+            index=pd.DatetimeIndex(["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-06"], name="ts"),
+        )
+        lib.write("sym", target)
+        qs.reset_stats()
+        with qs.query_stats():
+            run_merge(lib, source_format, "sym", source, strategy=strategy)
+        stats = qs.get_query_stats()
+        assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_DATA") == 2
+        expected = pd.DataFrame(
+            {
+                "b": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 9.0, 20.0, 21.0, 22.0],
+                "s": ["a", "A", "B", "C", "D", "E", "b", "c", "d", "e", "f"],
+            },
+            index=pd.DatetimeIndex(
+                [
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-03",
+                    "2024-01-04",
+                    "2024-01-05",
+                    "2024-01-06",
+                    "2024-01-08",
+                    "2024-01-09",
+                    "2024-01-20",
+                    "2024-01-21",
+                    "2024-01-22",
+                ],
+                name="ts",
+            ),
+        )
+        assert_frame_equal(lib.read("sym").data, expected)
+        index_df = lib._dev_tools.library_tool().read_index("sym")
+        assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
+
+
+@source_format_param
 class TestMergeMultiindexUpdate:
     """MultiIndex with datetime first level behaves like datetime-indexed merge.
     MultiIndex without datetime first level behaves like row-range-indexed merge."""
@@ -3181,7 +4236,11 @@ class TestMergeMultiindexUpdate:
             ),
         ],
     )
-    def test_duplicate_on_column_raises_rowrange(self, lmdb_library, index_column_names, data_column_names, on):
+    def test_duplicate_on_column_raises_rowrange(
+        self, lmdb_library, index_column_names, data_column_names, on, source_format
+    ):
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("Index level and column names are not unique so the source cannot be a pyarrow Table")
         lib = lmdb_library
 
         target_index_values = [["A", "B"], [1, 2], [10.0, 20.0]]
@@ -3196,7 +4255,7 @@ class TestMergeMultiindexUpdate:
 
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="E_DUPLICATE_COLUMN") as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert '"my_duplicate"' in str(exc_info.value)
 
     @pytest.mark.parametrize(
@@ -3261,8 +4320,10 @@ class TestMergeMultiindexUpdate:
         ],
     )
     def test_cannot_contain_index_column_name_when_datetime(
-        self, lmdb_library, index_column_names, data_column_names, on
+        self, lmdb_library, index_column_names, data_column_names, on, source_format
     ):
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("Index level and column names are not unique so the source cannot be a pyarrow Table")
         lib = lmdb_library
 
         target_index_values = [pd.date_range("2025-01-01", "2025-01-02"), [1, 2], [10.0, 20.0]]
@@ -3277,10 +4338,10 @@ class TestMergeMultiindexUpdate:
 
         lib.write("sym", target)
         with pytest.raises(UserInputException) as exc_info:
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert "not contain the datetime index column" in str(exc_info.value)
 
-    def test_unnamed_datetime_index_on_contains_column_named_index_not_in_dataframe(self, lmdb_library):
+    def test_unnamed_datetime_index_on_contains_column_named_index_not_in_dataframe(self, lmdb_library, source_format):
         lib = lmdb_library
 
         index_column_names = [None, "secondary0", "secondary1"]
@@ -3298,8 +4359,11 @@ class TestMergeMultiindexUpdate:
         source = pd.DataFrame(source_data_values, columns=data_column_names, index=source_idx)
 
         lib.write("sym", target)
+        if source_format != SourceFormat.PANDAS:
+            lib.rename_columns_arrow_compat("sym")
+            source = with_arrow_compat_index_names(source)
         with pytest.raises(UserInputException, match="E_COLUMN_NOT_FOUND"):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
     @pytest.mark.parametrize(
         "index_column_names, data_column_names, on",
@@ -3371,8 +4435,10 @@ class TestMergeMultiindexUpdate:
         ],
     )
     def test_unnamed_datetime_index_and_on_contains_duplicate_colum(
-        self, lmdb_library, index_column_names, data_column_names, on
+        self, lmdb_library, index_column_names, data_column_names, on, source_format
     ):
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("Index level and column names are not unique so the source cannot be a pyarrow Table")
         lib = lmdb_library
 
         target_index_values = [pd.date_range("2025-01-01", "2025-01-02"), [1, 2], [10.0, 20.0]]
@@ -3387,9 +4453,9 @@ class TestMergeMultiindexUpdate:
 
         lib.write("sym", target)
         with pytest.raises(UserInputException, match="E_DUPLICATE_COLUMN"):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
-    def test_default_on_rowrange_raises(self, lmdb_library):
+    def test_default_on_rowrange_raises(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         primary_target_vals = ["P", "Q", "R"]
         primary_source_vals = ["Q", "Z"]
@@ -3399,13 +4465,15 @@ class TestMergeMultiindexUpdate:
         source = pd.DataFrame({"c": [1000, 2000], "d": [-1000.0, -2000.0]}, index=source_idx)
         lmdb_library.write("sym", target)
         with pytest.raises(UserInputException):
-            lmdb_library.merge_experimental("sym", source, strategy=self.strategy)
+            run_merge(lmdb_library, source_format, "sym", source, strategy=self.strategy)
 
     ####################################################################################################################
     # Happy paths
     ####################################################################################################################
 
-    def test_can_match_on_data_column_named_index_when_primary_is_unnamed_datetime_index(self, lmdb_library):
+    def test_can_match_on_data_column_named_index_when_primary_is_unnamed_datetime_index(
+        self, lmdb_library, source_format
+    ):
         lib = lmdb_library
         index_names = [None, "a", "b"]
         data_names = ["index", "d"]
@@ -3424,9 +4492,11 @@ class TestMergeMultiindexUpdate:
         expected_data = [[1.0, 10], [2.0, 888], [3.0, 30]]
         expected = pd.DataFrame(expected_data, columns=data_names, index=expected_idx)
 
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["index"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["index"])
 
-    def test_can_match_on_secondary_index_column_named_index_when_primary_is_unnamed_datetime_index(self, lmdb_library):
+    def test_can_match_on_secondary_index_column_named_index_when_primary_is_unnamed_datetime_index(
+        self, lmdb_library, source_format
+    ):
         lib = lmdb_library
         index_names = [None, "index", "b"]
         data_names = ["c", "d"]
@@ -3445,9 +4515,9 @@ class TestMergeMultiindexUpdate:
         expected_data = [[1.0, 10], [2.0, 888], [3.0, 30]]
         expected = pd.DataFrame(expected_data, columns=data_names, index=expected_idx)
 
-        generic_merge_test(lib, "sym", target, source, self.strategy, expected, on=["index"])
+        generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["index"])
 
-    def test_default_on_datetime(self, lmdb_library):
+    def test_default_on_datetime(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"], [1, 2, 3]], names=index_names)
@@ -3461,10 +4531,10 @@ class TestMergeMultiindexUpdate:
             [primary_target_vals, ["A", "a", "C"], [1, 200, 3]], names=["idx", "a", "b"]
         )
         expected = pd.DataFrame({"c": [1, 1000, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected)
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected)
 
-    def test_on_secondary_index_column_datetime(self, lmdb_library):
-        index_names = [None, "a", "b"]
+    def test_on_secondary_index_column_datetime(self, lmdb_library, source_format):
+        index_names = ["ts", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"], [1, 2, 3]], names=index_names)
         target = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -2.0, -3.0]}, index=target_idx)
@@ -3474,12 +4544,12 @@ class TestMergeMultiindexUpdate:
         source = pd.DataFrame({"c": [1000, 2000], "d": [-1000.0, -2000.0]}, index=source_idx)
 
         expected_idx = pd.MultiIndex.from_arrays(
-            [primary_target_vals, ["A", "B", "C"], [1, 200, 3]], names=[None, "a", "b"]
+            [primary_target_vals, ["A", "B", "C"], [1, 200, 3]], names=["ts", "a", "b"]
         )
         expected = pd.DataFrame({"c": [1, 1000, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_secondary_index_column_rowrange(self, lmdb_library):
+    def test_on_secondary_index_column_rowrange(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         target_idx = pd.MultiIndex.from_arrays(
             [np.array([-1, -2, -3], dtype=np.int8), ["A", "B", "C"], [1, 2, 3]], names=index_names
@@ -3496,10 +4566,10 @@ class TestMergeMultiindexUpdate:
             names=["idx", "a", "b"],
         )
         expected = pd.DataFrame({"c": [1, 1000, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_data_column_datetime(self, lmdb_library):
-        index_names = [None, "a", "b"]
+    def test_on_data_column_datetime(self, lmdb_library, source_format):
+        index_names = ["ts", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"], [1, 2, 3]], names=index_names)
         target = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -2.0, -3.0]}, index=target_idx)
@@ -3509,13 +4579,13 @@ class TestMergeMultiindexUpdate:
         source = pd.DataFrame({"c": [2, 2000], "d": [-1000.0, -2000.0]}, index=source_idx)
 
         expected_idx = pd.MultiIndex.from_arrays(
-            [primary_target_vals, ["A", "a", "C"], [1, 200, 3]], names=[None, "a", "b"]
+            [primary_target_vals, ["A", "a", "C"], [1, 200, 3]], names=["ts", "a", "b"]
         )
         expected = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["c"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["c"])
 
-    def test_on_data_column_rowrange(self, lmdb_library):
-        index_names = [None, "a", "b"]
+    def test_on_data_column_rowrange(self, lmdb_library, source_format):
+        index_names = ["ts", "a", "b"]
         target_idx = pd.MultiIndex.from_arrays(
             [np.array([-1, -2, -3], dtype=np.int8), ["A", "B", "C"], [1, 2, 3]], names=index_names
         )
@@ -3530,10 +4600,10 @@ class TestMergeMultiindexUpdate:
             [np.array([-1, -20, -3], dtype=np.int8), ["A", "b", "C"], [1, 300, 3]], names=index_names
         )
         expected = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -2000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["c"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["c"])
 
-    def test_on_secondary_index_and_data_column_datetime(self, lmdb_library):
-        index_names = [None, "a", "b"]
+    def test_on_secondary_index_and_data_column_datetime(self, lmdb_library, source_format):
+        index_names = ["ts", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"])
         target_idx = pd.MultiIndex.from_arrays(
             [primary_target_vals, ["A", "B", "C", "D"], [1, 2, 3, 4]], names=index_names
@@ -3549,9 +4619,9 @@ class TestMergeMultiindexUpdate:
             [primary_target_vals, ["A", "B", "C", "D"], [1, 200, 3, 4]], names=index_names
         )
         expected = pd.DataFrame({"c": [10, 20, 30, 40], "d": [-1.0, -200.0, -3.0, -4.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["a", "c"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a", "c"])
 
-    def test_on_secondary_index_and_data_column_rowrange(self, lmdb_library):
+    def test_on_secondary_index_and_data_column_rowrange(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         target_idx = pd.MultiIndex.from_arrays(
             [np.array([-1, -2, -3, -4], dtype=np.int8), ["A", "B", "C", "D"], [1, 2, 3, 4]], names=index_names
@@ -3566,9 +4636,9 @@ class TestMergeMultiindexUpdate:
             [np.array([-1, -10, -3, -4], dtype=np.int8), ["A", "B", "C", "D"], [1, 200, 3, 4]], names=index_names
         )
         expected = pd.DataFrame({"c": [10, 20, 30, 40], "d": [-1.0, -200.0, -3.0, -4.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["a", "c"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a", "c"])
 
-    def test_no_data_columns_datetime(self, lmdb_library):
+    def test_no_data_columns_datetime(self, lmdb_library, source_format):
         dates = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([dates, ["A", "B", "C"]], names=["idx", "a"])
         target = pd.DataFrame(index=target_idx)
@@ -3580,9 +4650,9 @@ class TestMergeMultiindexUpdate:
         # on=None matches by timestamp only. Jan2 matches → __idx__a updated from B to X. Jan5 no match.
         expected_idx = pd.MultiIndex.from_arrays([dates, ["A", "X", "C"]], names=["idx", "a"])
         expected = pd.DataFrame(index=expected_idx)
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected)
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected)
 
-    def test_no_data_columns_rowrange(self, lmdb_library):
+    def test_no_data_columns_rowrange(self, lmdb_library, source_format):
         target_idx = pd.MultiIndex.from_arrays([["A", "B", "C"], [1, 2, 3]], names=["a", "b"])
         target = pd.DataFrame(index=target_idx)
 
@@ -3590,14 +4660,14 @@ class TestMergeMultiindexUpdate:
         source = pd.DataFrame(index=source_idx)
         # a=B matches row 1, but b=2 same in source and target; no data columns → unchanged
         expected = target.copy()
-        generic_merge_test(lmdb_library, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
     @pytest.mark.parametrize("on", ([None], ["a", None]))
     @pytest.mark.parametrize("is_datetime", [True, False], ids=["datetime", "rowrange"])
     @pytest.mark.parametrize(
         "index_names, data_names", [([None, "a"], ["b"]), (["a", None], ["b"]), (["a", "b"], [None])]
     )
-    def test_match_on_column_named_none(self, lmdb_library, on, is_datetime, index_names, data_names):
+    def test_match_on_column_named_none(self, lmdb_library, on, is_datetime, index_names, data_names, source_format):
         lib = lmdb_library
         if is_datetime:
             idx = pd.MultiIndex.from_arrays(
@@ -3611,68 +4681,69 @@ class TestMergeMultiindexUpdate:
         source = pd.DataFrame({c: [99.0] for c in data_names}, index=src_idx)
         lib.write("sym", target)
         with pytest.raises(TypeError):
-            lib.merge_experimental("sym", source, strategy=self.strategy, on=on)
+            run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
 
+@source_format_param
 @pytest.mark.parametrize(
     "target_segments, source, expected",
     [
         pytest.param(
             [
-                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10])),
-                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30])),
-                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30])),
+                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10], name="ts")),
+                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30], name="ts")),
+                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30], name="ts")),
             ],
-            pd.DataFrame({"a": [1000, 1001, 1002, 1003]}, index=pd.DatetimeIndex([30, 40, 50, 60])),
+            pd.DataFrame({"a": [1000, 1001, 1002, 1003]}, index=pd.DatetimeIndex([30, 40, 50, 60], name="ts")),
             pd.DataFrame(
                 {"a": [0, 1, 2, 3, 4, 5, 1000, 1001, 1002, 1003]},
-                index=pd.DatetimeIndex([10, 10, 10, 30, 30, 30, 30, 40, 50, 60]),
+                index=pd.DatetimeIndex([10, 10, 10, 30, 30, 30, 30, 40, 50, 60], name="ts"),
             ),
             id="end_trailing",
         ),
         pytest.param(
             [
-                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10])),
-                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30])),
-                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30])),
-                pd.DataFrame({"a": [6]}, index=pd.DatetimeIndex([100])),
+                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10], name="ts")),
+                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30], name="ts")),
+                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30], name="ts")),
+                pd.DataFrame({"a": [6]}, index=pd.DatetimeIndex([100], name="ts")),
             ],
-            pd.DataFrame({"a": [1000, 1001, 1002]}, index=pd.DatetimeIndex([30, 40, 50])),
+            pd.DataFrame({"a": [1000, 1001, 1002]}, index=pd.DatetimeIndex([30, 40, 50], name="ts")),
             pd.DataFrame(
                 {"a": [0, 1, 2, 3, 4, 5, 1000, 1001, 1002, 6]},
-                index=pd.DatetimeIndex([10, 10, 10, 30, 30, 30, 30, 40, 50, 100]),
+                index=pd.DatetimeIndex([10, 10, 10, 30, 30, 30, 30, 40, 50, 100], name="ts"),
             ),
             id="middle_gap",
         ),
         pytest.param(
             [
-                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10])),
-                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30])),
-                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30])),
+                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10], name="ts")),
+                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30], name="ts")),
+                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30], name="ts")),
             ],
-            pd.DataFrame({"a": [1000, 1001, 1002]}, index=pd.DatetimeIndex([1, 2, 30])),
+            pd.DataFrame({"a": [1000, 1001, 1002]}, index=pd.DatetimeIndex([1, 2, 30], name="ts")),
             pd.DataFrame(
                 {"a": [1000, 1001, 0, 1, 2, 3, 4, 5, 1002]},
-                index=pd.DatetimeIndex([1, 2, 10, 10, 10, 30, 30, 30, 30]),
+                index=pd.DatetimeIndex([1, 2, 10, 10, 10, 30, 30, 30, 30], name="ts"),
             ),
             id="beginning_prepend",
         ),
         pytest.param(
             [
-                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10])),
-                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30])),
-                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30])),
+                pd.DataFrame({"a": [0]}, index=pd.DatetimeIndex([10], name="ts")),
+                pd.DataFrame({"a": [1, 2, 3]}, index=pd.DatetimeIndex([10, 10, 30], name="ts")),
+                pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 30], name="ts")),
             ],
-            pd.DataFrame({"a": [1000, 1001]}, index=pd.DatetimeIndex([20, 30])),
+            pd.DataFrame({"a": [1000, 1001]}, index=pd.DatetimeIndex([20, 30], name="ts")),
             pd.DataFrame(
                 {"a": [0, 1, 2, 1000, 3, 4, 5, 1001]},
-                index=pd.DatetimeIndex([10, 10, 10, 20, 30, 30, 30, 30]),
+                index=pd.DatetimeIndex([10, 10, 10, 20, 30, 30, 30, 30], name="ts"),
             ),
             id="within_span",
         ),
     ],
 )
-def test_merge_insert_with_repeated_boundary_timestamps(lmdb_library, target_segments, source, expected):
+def test_merge_insert_with_repeated_boundary_timestamps(lmdb_library, target_segments, source, expected, source_format):
     lib = lmdb_library
     lib.write("sym", target_segments[0])
     for segment in target_segments[1:]:
@@ -3681,41 +4752,1345 @@ def test_merge_insert_with_repeated_boundary_timestamps(lmdb_library, target_seg
     lt = lib._dev_tools.library_tool()
     assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == len(target_segments)
 
-    lib.merge_experimental("sym", source, strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT), on=["a"])
+    run_merge(
+        lib, source_format, "sym", source, strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT), on=["a"]
+    )
     assert_frame_equal(lib.read("sym").data, expected)
 
 
-def test_merge_insert_into_back_shared_middle_group(lmdb_library):
+@source_format_param
+def test_merge_insert_into_back_shared_middle_group(lmdb_library, source_format):
     lib = lmdb_library
-    lib.write("sym", pd.DataFrame({"a": [0, 1]}, index=pd.DatetimeIndex([10, 20])))
-    lib.append("sym", pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([20, 30])))
-    lib.append("sym", pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 40])))
-    lib.append("sym", pd.DataFrame({"a": [6, 7]}, index=pd.DatetimeIndex([40, 50])))
+    lib.write("sym", pd.DataFrame({"a": [0, 1]}, index=pd.DatetimeIndex([10, 20], name="ts")))
+    lib.append("sym", pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([20, 30], name="ts")))
+    lib.append("sym", pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 40], name="ts")))
+    lib.append("sym", pd.DataFrame({"a": [6, 7]}, index=pd.DatetimeIndex([40, 50], name="ts")))
     assert len(lib._dev_tools.library_tool().find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 4
 
-    source = pd.DataFrame({"a": [1000, 1001, 1002]}, index=pd.DatetimeIndex([15, 25, 35]))
-    lib.merge_experimental("sym", source, strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT), on=["a"])
+    source = pd.DataFrame({"a": [1000, 1001, 1002]}, index=pd.DatetimeIndex([15, 25, 35], name="ts"))
+    run_merge(
+        lib, source_format, "sym", source, strategy=MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT), on=["a"]
+    )
 
     expected = pd.DataFrame(
         {"a": [0, 1000, 1, 2, 1001, 3, 4, 1002, 5, 6, 7]},
-        index=pd.DatetimeIndex([10, 15, 20, 20, 25, 30, 30, 35, 40, 40, 50]),
+        index=pd.DatetimeIndex([10, 15, 20, 20, 25, 30, 30, 35, 40, 40, 50], name="ts"),
     )
     assert_frame_equal(lib.read("sym").data, expected)
 
 
-def test_merge_insert_only_into_chain_with_shared_boundaries(lmdb_library):
+@source_format_param
+def test_merge_insert_only_into_chain_with_shared_boundaries(lmdb_library, source_format):
     lib = lmdb_library
-    lib.write("sym", pd.DataFrame({"a": [0, 1]}, index=pd.DatetimeIndex([10, 20])))
-    lib.append("sym", pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([20, 30])))
-    lib.append("sym", pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 40])))
-    lib.append("sym", pd.DataFrame({"a": [6, 7]}, index=pd.DatetimeIndex([40, 50])))
+    lib.write("sym", pd.DataFrame({"a": [0, 1]}, index=pd.DatetimeIndex([10, 20], name="ts")))
+    lib.append("sym", pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([20, 30], name="ts")))
+    lib.append("sym", pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 40], name="ts")))
+    lib.append("sym", pd.DataFrame({"a": [6, 7]}, index=pd.DatetimeIndex([40, 50], name="ts")))
     assert len(lib._dev_tools.library_tool().find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 4
 
-    source = pd.DataFrame({"a": [1000]}, index=pd.DatetimeIndex([25]))
-    lib.merge_experimental("sym", source, strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT), on=["a"])
+    source = pd.DataFrame({"a": [1000]}, index=pd.DatetimeIndex([25], name="ts"))
+    run_merge(
+        lib,
+        source_format,
+        "sym",
+        source,
+        strategy=MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
+        on=["a"],
+    )
 
     expected = pd.DataFrame(
         {"a": [0, 1, 2, 1000, 3, 4, 5, 6, 7]},
-        index=pd.DatetimeIndex([10, 20, 20, 25, 30, 30, 40, 40, 50]),
+        index=pd.DatetimeIndex([10, 20, 20, 25, 30, 30, 40, 40, 50], name="ts"),
     )
     assert_frame_equal(lib.read("sym").data, expected)
+
+
+@source_format_param
+class TestMergeMultiindexInsert:
+    """MultiIndex insert tests for datetime and row-range merge strategies."""
+
+    @pytest.mark.parametrize(
+        "strategy",
+        [
+            MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
+            MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
+        ],
+        ids=["do_nothing_insert", "update_insert"],
+    )
+    def test_datetime_basic(self, lmdb_library, strategy, source_format):
+        lib = lmdb_library
+        index_names = ["ts", "sec"]
+        primary_target_vals = pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03"])
+        target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"]], names=index_names)
+        target = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -2.0, -3.0]}, index=target_idx)
+
+        primary_source_vals = pd.DatetimeIndex(["2023-12-31", "2024-01-02", "2024-01-02 10:00:00", "2024-01-05"])
+        source_idx = pd.MultiIndex.from_arrays([primary_source_vals, ["p", "q", "r", "s"]], names=index_names)
+        source = pd.DataFrame({"c": [10, 20, 30, 40], "d": [10.0, 20.0, 30.0, 40.0]}, index=source_idx)
+
+        if strategy.matched == MergeAction.DO_NOTHING:
+            expected_primary = pd.DatetimeIndex(
+                [
+                    "2023-12-31",
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-02 10:00:00",
+                    "2024-01-03",
+                    "2024-01-05",
+                ]
+            )
+            expected_secondary = ["p", "A", "B", "r", "C", "s"]
+            expected_c = [10, 1, 2, 30, 3, 40]
+            expected_d = [10.0, -1.0, -2.0, 30.0, -3.0, 40.0]
+        else:  # UPDATE
+            expected_primary = pd.DatetimeIndex(
+                [
+                    "2023-12-31",
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-02 10:00:00",
+                    "2024-01-03",
+                    "2024-01-05",
+                ]
+            )
+            expected_secondary = ["p", "A", "q", "r", "C", "s"]
+            expected_c = [10, 1, 20, 30, 3, 40]
+            expected_d = [10.0, -1.0, 20.0, 30.0, -3.0, 40.0]
+
+        expected_idx = pd.MultiIndex.from_arrays([expected_primary, expected_secondary], names=index_names)
+        expected = pd.DataFrame({"c": expected_c, "d": expected_d}, index=expected_idx)
+
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    @pytest.mark.parametrize(
+        "strategy",
+        [
+            MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
+            MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
+        ],
+        ids=["do_nothing_insert", "update_insert"],
+    )
+    def test_rowrange_basic(self, lmdb_library, strategy, source_format):
+        lib = lmdb_library
+        index_names = ["p", "s"]
+        target_idx = pd.MultiIndex.from_arrays([["P", "Q", "R"], [1, 2, 3]], names=index_names)
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=target_idx)
+
+        source_idx = pd.MultiIndex.from_arrays([["X", "Y"], [20, 90]], names=index_names)
+        source = pd.DataFrame({"a": [2, 9], "b": [20.0, 90.0]}, index=source_idx)
+
+        if strategy.matched == MergeAction.DO_NOTHING:
+            expected_idx = pd.MultiIndex.from_arrays([["P", "Q", "R", "Y"], [1, 2, 3, 90]], names=index_names)
+            expected = pd.DataFrame({"a": [1, 2, 3, 9], "b": [1.0, 2.0, 3.0, 90.0]}, index=expected_idx)
+        else:  # UPDATE
+            expected_idx = pd.MultiIndex.from_arrays([["P", "X", "R", "Y"], [1, 20, 3, 90]], names=index_names)
+            expected = pd.DataFrame({"a": [1, 2, 3, 9], "b": [1.0, 20.0, 3.0, 90.0]}, index=expected_idx)
+
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    @pytest.mark.parametrize(
+        "strategy",
+        [
+            MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT),
+            MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT),
+        ],
+        ids=["do_nothing_insert", "update_insert"],
+    )
+    def test_rowrange_requires_on(self, lmdb_library, strategy, source_format):
+        lib = lmdb_library
+        index_names = ["p", "s"]
+        target_idx = pd.MultiIndex.from_arrays([["P", "Q", "R"], [1, 2, 3]], names=index_names)
+        target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=target_idx)
+
+        source_idx = pd.MultiIndex.from_arrays([["X", "Y"], [20, 90]], names=index_names)
+        source = pd.DataFrame({"a": [2, 9], "b": [20.0, 90.0]}, index=source_idx)
+
+        lib.write("sym", target)
+        with pytest.raises(UserInputException):
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
+
+    @pytest.mark.parametrize(
+        "is_datetime",
+        [True, False],
+        ids=["datetime", "rowrange"],
+    )
+    def test_on_secondary_index_level(self, lmdb_library, is_datetime, source_format):
+        lib = lmdb_library
+        strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
+
+        if is_datetime:
+            index_names = ["ts", "a"]
+            primary_target_vals = pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03"])
+            target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"]], names=index_names)
+            target = pd.DataFrame({"c": [1, 2, 3]}, index=target_idx)
+
+            primary_source_vals = pd.DatetimeIndex(["2024-01-02", "2024-01-02", "2024-01-05"])
+            source_idx = pd.MultiIndex.from_arrays([primary_source_vals, ["B", "Z", "E"]], names=index_names)
+            source = pd.DataFrame({"c": [20, 99, 50]}, index=source_idx)
+
+            expected_primary = pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-02", "2024-01-03", "2024-01-05"])
+            expected_secondary = ["A", "B", "Z", "C", "E"]
+            expected_c = [1, 20, 99, 3, 50]
+        else:  # rowrange
+            index_names = ["p", "a"]
+            target_idx = pd.MultiIndex.from_arrays([["P", "Q", "R"], ["A", "B", "C"]], names=index_names)
+            target = pd.DataFrame({"c": [1, 2, 3]}, index=target_idx)
+
+            source_idx = pd.MultiIndex.from_arrays([["X", "Y"], ["B", "Z"]], names=index_names)
+            source = pd.DataFrame({"c": [20, 90]}, index=source_idx)
+
+            expected_primary = ["P", "X", "R", "Y"]
+            expected_secondary = ["A", "B", "C", "Z"]
+            expected_c = [1, 20, 3, 90]
+
+        expected_idx = pd.MultiIndex.from_arrays([expected_primary, expected_secondary], names=index_names)
+        expected = pd.DataFrame({"c": expected_c}, index=expected_idx)
+
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_string_secondary_level_insert(self, lmdb_library, source_format):
+        lib = lmdb_library
+        strategy = MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
+        index_names = ["ts", "s"]
+
+        primary_target_vals = pd.DatetimeIndex(["2024-01-01", "2024-01-02"])
+        target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["x", "y"]], names=index_names)
+        target = pd.DataFrame({"a": [1, 2]}, index=target_idx)
+
+        primary_source_vals = pd.DatetimeIndex(["2024-01-02", "2024-01-03", "2024-01-04"])
+        source_idx = pd.MultiIndex.from_arrays([primary_source_vals, ["y", "café", None]], names=index_names)
+        source = pd.DataFrame({"a": [2, 3, 4]}, index=source_idx)
+
+        expected_primary = pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"])
+        expected_secondary = ["x", "y", "café", None]
+        expected_idx = pd.MultiIndex.from_arrays([expected_primary, expected_secondary], names=index_names)
+        expected = pd.DataFrame({"a": [1, 2, 3, 4]}, index=expected_idx)
+
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    def test_datetime_insert_across_row_slices(self, lmdb_library_factory, source_format):
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+        strategy = MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
+        index_names = ["ts", "s"]
+
+        target_idx = pd.MultiIndex.from_arrays(
+            [
+                pd.to_datetime([10, 20, 30], unit="ns"),
+                [1, 2, 3],
+            ],
+            names=index_names,
+        )
+        target = pd.DataFrame({"a": [0, 1, 2]}, index=target_idx)
+
+        source_idx = pd.MultiIndex.from_arrays(
+            [
+                pd.to_datetime([15, 25], unit="ns"),
+                [15, 25],
+            ],
+            names=index_names,
+        )
+        source = pd.DataFrame({"a": [100, 101]}, index=source_idx)
+
+        expected_idx = pd.MultiIndex.from_arrays(
+            [
+                pd.to_datetime([10, 15, 20, 25, 30], unit="ns"),
+                [1, 15, 2, 25, 3],
+            ],
+            names=index_names,
+        )
+        expected = pd.DataFrame({"a": [0, 100, 1, 101, 2]}, index=expected_idx)
+
+        lib.write("sym", target)
+        run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
+        assert_frame_equal(lib.read("sym").data, expected)
+
+    @pytest.mark.parametrize(
+        "is_datetime",
+        [True, False],
+        ids=["datetime", "rowrange"],
+    )
+    def test_upsert_nonexistent_symbol(self, request, lmdb_library, is_datetime, source_format):
+        if source_format != SourceFormat.PANDAS:
+            pytest.skip("Upserting with multiindex cannot happen with pyarrow because it does not support multiindex")
+        lib = lmdb_library
+        strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
+
+        if is_datetime:
+            index_names = [None, "s"]
+            primary_vals = pd.DatetimeIndex(["2024-01-01", "2024-01-02"])
+            source_idx = pd.MultiIndex.from_arrays([primary_vals, ["A", "B"]], names=index_names)
+            source = pd.DataFrame({"a": [1, 2]}, index=source_idx)
+            on = None
+        else:  # rowrange
+            index_names = ["p", "s"]
+            source_idx = pd.MultiIndex.from_arrays([["P", "Q"], [1, 2]], names=index_names)
+            source = pd.DataFrame({"a": [1, 2]}, index=source_idx)
+            on = ["s"]
+
+        sym = f"nonexistent_{is_datetime}"
+        run_merge(lib, source_format, sym, source, strategy=strategy, upsert=True, on=on)
+        assert_frame_equal(lib.read(sym).data, source)
+
+
+# ---- match_na semantics (consolidated from TestMergeTimeseriesUpdate /
+# TestMergeRowrangeUpdate duplicates, plus requester-approved NaT and insert-path
+# additions) ----
+
+
+@source_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target, source, expected_match_na_true, expected_match_na_false",
+    [
+        (
+            pd.DataFrame(
+                {"a": [1.0, np.nan, 3.0], "b": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+            ),
+            pd.DataFrame(
+                {"a": [np.nan, 3.0], "b": [20, 30]},
+                index=pd.DatetimeIndex([pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")], name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": [1.0, np.nan, 3.0], "b": [1, 20, 30]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+            ),
+            pd.DataFrame(
+                {"a": [1.0, np.nan, 3.0], "b": [1, 2, 30]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
+            ),
+        ),
+        (
+            pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 2, 3]}),
+            pd.DataFrame({"a": [np.nan, 3.0], "b": [20, 30]}),
+            pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 20, 30]}),
+            pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 2, 30]}),
+        ),
+    ],
+    ids=["datetime", "rowrange"],
+)
+def test_match_on_float_nan(
+    lmdb_library, match_na, target, source, expected_match_na_true, expected_match_na_false, source_format
+):
+    lib = lmdb_library
+    strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
+    lib.write("sym", target)
+    run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"], match_na=match_na)
+    expected = expected_match_na_true if match_na else expected_match_na_false
+    assert_frame_equal(lib.read("sym").data, expected)
+    lt = lib._dev_tools.library_tool()
+    assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 2
+
+
+@source_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target, source, on, expected_match_na_true, expected_match_na_false",
+    [
+        (
+            pd.DataFrame(
+                {"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5]},
+                index=pd.date_range("2024-01-01", periods=5, name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": ["x", np.nan, None, None, np.nan], "b": [10, 20, 30, 40, 50]},
+                index=pd.date_range("2024-01-01", periods=5, name="ts"),
+            ),
+            ["a"],
+            pd.DataFrame(
+                {"a": ["x", np.nan, None, np.nan, None], "b": [10, 20, 30, 40, 50]},
+                index=pd.date_range("2024-01-01", periods=5, name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": ["x", np.nan, None, np.nan, None], "b": [10, 2, 3, 4, 5]},
+                index=pd.date_range("2024-01-01", periods=5, name="ts"),
+            ),
+        ),
+        (
+            pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [1, 2, 3, 4, 5]}),
+            pd.DataFrame({"a": ["x", np.nan, None, None, np.nan], "b": [1, 2, 3, 4, 5], "c": [10, 20, 30, 40, 50]}),
+            ["a", "b"],
+            pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [10, 20, 30, 40, 50]}),
+            pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [10, 2, 3, 4, 5]}),
+        ),
+    ],
+    ids=["datetime", "rowrange"],
+)
+def test_match_on_string_none_nan(
+    lmdb_version_store_v1,
+    match_na,
+    target,
+    source,
+    on,
+    expected_match_na_true,
+    expected_match_na_false,
+    source_format,
+):
+    lib = lmdb_version_store_v1
+    strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
+    lib.write("sym", target)
+    run_merge(lib, source_format, "sym", source, strategy=strategy, on=on, match_na=match_na)
+    expected = expected_match_na_true if match_na else expected_match_na_false
+    assert_frame_equal(lib.read("sym").data, expected)
+
+
+@source_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target, source",
+    [
+        (
+            pd.DataFrame(
+                {"a": [None, "x", "y"], "b": [1.0, 2.0, 3.0]},
+                index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": np.array([None, np.nan], dtype=object), "b": [10.0, 20.0]},
+                index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)], name="ts"),
+            ),
+        ),
+        (
+            pd.DataFrame({"a": [None, "x", "y"], "b": [1.0, 2.0, 3.0]}),
+            pd.DataFrame({"a": np.array([np.nan, None], dtype=object), "b": [10.0, 20.0]}),
+        ),
+    ],
+    ids=["datetime", "rowrange"],
+)
+def test_multiple_source_rows_match_via_missing(request, lmdb_library, match_na, target, source, source_format):
+    if source_format != SourceFormat.PANDAS:
+        request.applymarker(
+            pytest.mark.xfail(
+                raises=ArcticDbNotYetImplemented,
+                reason="Source column a has the Arrow null type, which is not supported yet",
+                strict=True,
+            )
+        )
+    lib = lmdb_library
+    strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
+    lib.write("sym", target)
+    if match_na:
+        with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
+            run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"], match_na=match_na)
+    else:
+        run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"], match_na=match_na)
+        assert_frame_equal(lib.read("sym").data, target)
+
+
+@source_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target, source, expected_match_na_true, expected_match_na_false",
+    [
+        (
+            pd.DataFrame(
+                {"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 3]},
+                index=pd.date_range("2024-06-01", periods=3, name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": [pd.NaT, pd.Timestamp("2024-01-03")], "b": [20, 30]},
+                index=pd.DatetimeIndex([pd.Timestamp("2024-06-02"), pd.Timestamp("2024-06-03")], name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 20, 30]},
+                index=pd.date_range("2024-06-01", periods=3, name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 30]},
+                index=pd.date_range("2024-06-01", periods=3, name="ts"),
+            ),
+        ),
+        (
+            pd.DataFrame({"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 3]}),
+            pd.DataFrame({"a": [pd.NaT, pd.Timestamp("2024-01-03")], "b": [20, 30]}),
+            pd.DataFrame({"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 20, 30]}),
+            pd.DataFrame({"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 30]}),
+        ),
+    ],
+    ids=["datetime", "rowrange"],
+)
+def test_match_on_datetime_nat(
+    lmdb_library, match_na, target, source, expected_match_na_true, expected_match_na_false, source_format
+):
+    lib = lmdb_library
+    strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
+    lib.write("sym", target)
+    run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"], match_na=match_na)
+    expected = expected_match_na_true if match_na else expected_match_na_false
+    assert_frame_equal(lib.read("sym").data, expected)
+
+
+@source_format_param
+@pytest.mark.parametrize(
+    "target, source, expected",
+    [
+        (
+            pd.DataFrame(
+                {"a": [1.0, np.nan], "b": [1, 2]},
+                index=pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"),
+            ),
+            pd.DataFrame(
+                {"a": [np.nan, 1.0], "b": [20, 10]},
+                index=pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01")], name="ts"),
+            ),
+            # the inserted NaN row follows the target row sharing its timestamp
+            pd.DataFrame(
+                {"a": [1.0, np.nan, np.nan], "b": [10, 20, 2]},
+                index=pd.DatetimeIndex(
+                    [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"
+                ),
+            ),
+        ),
+        (
+            pd.DataFrame({"a": [1.0, np.nan], "b": [1, 2]}),
+            pd.DataFrame({"a": [np.nan, 1.0], "b": [20, 10]}),
+            # unmatched rows append after all target rows in source order
+            pd.DataFrame({"a": [1.0, np.nan, np.nan], "b": [10, 2, 20]}),
+        ),
+    ],
+    ids=["datetime", "rowrange"],
+)
+def test_unmatched_nan_source_rows_inserted_default(lmdb_library, target, source, expected, source_format):
+    lib = lmdb_library
+    strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
+    lib.write("sym", target)
+    run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
+    assert_frame_equal(lib.read("sym").data, expected)
+
+
+class TestMergeUpdateSchemaCombine:
+    """What combining the target and source schemas rejects, and the one promotion it allows."""
+
+    def setup_method(self):
+        self.strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
+
+    def test_index_name_mismatch(self, mem_library):
+        lib = mem_library
+        target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="date"))
+        lib.write("sym", target)
+        source = pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")], name="other"))
+        with pytest.raises(SchemaException):
+            lib.merge("sym", source, strategy=self.strategy)
+
+    def test_index_type_mismatch(self, mem_library):
+        lib = mem_library
+        target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
+        lib.write("sym", target)
+        source = pd.DataFrame({"a": [10]})
+        with pytest.raises(SchemaException, match="DatetimeIndex and the other is a RangeIndex"):
+            lib.merge("sym", source, strategy=self.strategy, on=["a"])
+
+    def test_index_timezone_mismatch(self, mem_library):
+        lib = mem_library
+        target = pd.DataFrame(
+            {"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, tz="Europe/London", name="ts")
+        )
+        lib.write("sym", target)
+        source = pd.DataFrame(
+            {"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")], name="ts").tz_localize("America/New_York")
+        )
+        with pytest.raises(SchemaException, match="timezones for column"):
+            lib.merge("sym", source, strategy=self.strategy)
+
+    def test_series_source_onto_dataframe_target(self, mem_library):
+        lib = mem_library
+        target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
+        lib.write("sym", target)
+        source = pd.Series([10], name="a", index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")], name="ts"))
+        with pytest.raises(SchemaException, match="Series cannot be combined with a DataFrame"):
+            lib.merge("sym", source, strategy=self.strategy)
+
+    @pytest.mark.skipif(WINDOWS, reason="We do not support fixed-width strings on Windows")
+    def test_fixed_width_string_target_is_rejected(self, in_memory_store_factory):
+        """The combine promotes a fixed-width target column to dynamic strings, because merge always normalizes its
+        source with dynamic strings. Nothing observes that promotion: processing refuses fixed-width columns first."""
+        lib = in_memory_store_factory(dynamic_strings=False)
+        index = pd.date_range("2024-01-01", periods=3, name="ts")
+        lib.write("sym", pd.DataFrame({"a": ["x", "y", "z"]}, index=index))
+        with pytest.raises(UserInputException, match="Fixed string sequences are not supported for merge update"):
+            lib.merge("sym", pd.DataFrame({"a": ["q"]}, index=index[1:2]), strategy=self.strategy)
+
+
+########################################################################################
+################################## SPARSE COLUMNS ######################################
+########################################################################################
+
+# Nulls in Arrow data are stored as sparse columns. Unless a test is about pandas, the target, the source and the
+# expected result are all Arrow or Polars. The datetime index is the first column, named "ts".
+arrow_format_param = pytest.mark.parametrize(
+    "arrow_format", [OutputFormat.PYARROW, OutputFormat.POLARS], ids=["arrow", "polars"]
+)
+# For tests whose target is written from pandas
+arrow_source_format_param = pytest.mark.parametrize(
+    "source_format", [SourceFormat.ARROW, SourceFormat.POLARS], ids=["arrow_source", "polars_source"]
+)
+
+
+def ts(*days: int) -> pa.Array:
+    return pa.array([pd.Timestamp(2024, 1, day) for day in days], type=pa.timestamp("ns"))
+
+
+def write_arrow(lib, symbol: str, table: pa.Table, arrow_format: OutputFormat, index_column: bool):
+    lib.write(symbol, to_format(table, arrow_format), index_column=index_column)
+
+
+@arrow_format_param
+def test_timeseries_update_and_insert_sparse_source(arrow_library, arrow_format):
+    """Update and insert with a sparse source: target rows before, between and after source rows, update of a matched
+    row and insertion of unmatched rows.
+    """
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 3, 5), "a": pa.array([1.0, 3.0, 5.0]), "b": pa.array([1, 3, 5])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    source = pa.table({"ts": ts(2, 3, 4, 6), "a": pa.array([None, 30.0, None, 60.0]), "b": pa.array([2, 30, 40, 60])})
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=MergeStrategy("update", "insert"))
+    expected = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5, 6),
+            "a": pa.array([1.0, None, 30.0, None, 5.0, 60.0]),
+            "b": pa.array([1, 2, 30, 40, 5, 60]),
+        }
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@pytest.mark.parametrize(
+    "strategy, expected_b",
+    [(MergeStrategy("update", "insert"), [10, 2, 20]), (MergeStrategy("do_nothing", "insert"), [1, 2, 20])],
+    ids=["update_insert", "do_nothing_insert"],
+)
+def test_timeseries_unmatched_sparse_row_inserted_after_repeated_index(
+    arrow_library, arrow_format, strategy, expected_b
+):
+    """With repeated index values, the matched row is updated or left as it is depending on the strategy, and the
+    unmatched null source row is inserted after the target rows with the same index value.
+    """
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 1), "a": pa.array([1.0, 2.0]), "b": pa.array([1, 2])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    # The null source row matches nothing, so it is inserted after all target rows with the same index value
+    source = pa.table({"ts": ts(1, 1), "a": pa.array([1.0, None]), "b": pa.array([10, 20])})
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy, on=["a"])
+    expected = pa.table({"ts": ts(1, 1, 1), "a": pa.array([1.0, 2.0, None]), "b": pa.array(expected_b)})
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+def test_timeseries_update_and_insert_sparse_source_row_slicing(lmdb_library_factory, arrow_format):
+    """Update and insert with a sparse source with output resliced into several segments and several processing
+    groups, i.e. a non-zero source row offset.
+    """
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    target = pa.table(
+        {
+            "ts": ts(1, 3, 5, 7, 9, 11),
+            "a": pa.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+            "s": pa.array(["t1", "t2", "t3", "t4", "t5", "t6"]),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    # Source rows fall in every row slice so that each processing group starts at a non-zero source offset. Nulls are
+    # at different positions in each group to detect an offset error. Days 3, 7 and 11 update target rows.
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 6, 7, 10, 11),
+            "a": pa.array([10.0, None, 30.0, None, None, 60.0]),
+            "s": pa.array([None, "s2", "s3", None, "s5", None]),
+        }
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=MergeStrategy("update", "insert"))
+    expected = pa.table(
+        {
+            "ts": ts(1, 2, 3, 5, 6, 7, 9, 10, 11),
+            "a": pa.array([1.0, 10.0, None, 3.0, 30.0, None, 5.0, None, 60.0]),
+            "s": pa.array(["t1", None, "s2", "t3", "s3", None, "t5", "s5", None]),
+        }
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+    index_df = lib._dev_tools.library_tool().read_index("sym")
+    assert_index_key_structure_static_schema(index_df, rows_per_segment=2)
+
+
+@arrow_source_format_param
+def test_timeseries_update_and_insert_sparse_source_strings(arrow_library, source_format):
+    """Update and insert string handling with a sparse source: source strings moved to the new string pool, target NA
+    placeholders copied as they are. The target is written from pandas, because only pandas keeps None and NaN as
+    distinct string placeholders.
+    """
+    lib = arrow_library
+    target = pd.DataFrame(
+        {"s": ["x", None, np.nan]}, index=pd.DatetimeIndex(["2024-01-01", "2024-01-03", "2024-01-05"], name="ts")
+    )
+    lib.write("sym", target)
+    source = pd.DataFrame(
+        {"s": ["y", None, "café"]}, index=pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-04"], name="ts")
+    )
+    run_merge(lib, source_format, "sym", source, strategy=MergeStrategy("update", "insert"))
+    expected = pd.DataFrame(
+        {"s": ["y", None, None, "café", np.nan]},
+        index=pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"], name="ts"),
+    )
+    assert_frame_equal(lib.read("sym", output_format="pandas").data, expected)
+
+
+def test_timeseries_update_and_insert_sparse_target_pandas_source(arrow_library):
+    """Update and insert with a sparse target and a dense pandas source: missing target values stay missing and the
+    pandas NA placeholders are kept.
+    """
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 3, 5), "a": pa.array([1.0, None, 3.0]), "s": pa.array(["a", None, "c"])})
+    write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
+    source = pd.DataFrame(
+        {"a": [10.0, 20.0, 30.0], "s": ["u", None, np.nan]},
+        index=pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-04"], name="ts"),
+    )
+    lib.merge("sym", source, strategy=MergeStrategy("update", "insert"))
+    # Missing target values stay missing
+    expected = pd.DataFrame(
+        {"a": [10.0, 20.0, np.nan, 30.0, 3.0], "s": ["u", None, None, np.nan, "c"]},
+        index=pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"], name="ts"),
+    )
+    assert_frame_equal(lib.read("sym", output_format="pandas").data, expected)
+
+
+@arrow_format_param
+@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+@pytest.mark.parametrize("rows_per_segment", [100_000, 2])
+def test_update_sparse_source_non_on_column(lmdb_library_factory, arrow_format, index_type, rows_per_segment):
+    """Update with a sparse source: a matched missing value makes the target missing, unmatched target rows are
+    copied. With two rows per segment, the matched null and the matched value fall in different processing groups.
+    """
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=rows_per_segment))
+    datetime_index = index_type == "datetime"
+    target = {"a": pa.array([1, 2, 3]), "b": pa.array([1.0, 2.0, 3.0])}
+    # The matched null source value makes the target missing, the unmatched target row keeps its value
+    source = {"a": pa.array([2, 3]), "b": pa.array([None, 30.0])}
+    expected = {"a": pa.array([1, 2, 3]), "b": pa.array([1.0, None, 30.0])}
+    if datetime_index:
+        target, source, expected = (
+            {"ts": ts(*days), **cols} for days, cols in [((1, 2, 3), target), ((2, 3), source), ((1, 2, 3), expected)]
+        )
+    write_arrow(lib, "sym", pa.table(target), arrow_format, index_column=datetime_index)
+    lib.merge(
+        "sym",
+        to_format(pa.table(source), arrow_format),
+        index_column=datetime_index,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=None if datetime_index else ["a"],
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
+
+
+def test_update_sparse_target_pandas_source(arrow_library):
+    """Update with a sparse target and a dense pandas source: updating the only missing value makes the column
+    fully dense.
+    """
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 2, 3), "b": pa.array([1, None, 3])})
+    write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
+    source = pd.DataFrame({"b": [20]}, index=pd.DatetimeIndex(["2024-01-02"], name="ts"))
+    lib.merge("sym", source, strategy=MergeStrategy("update", "do_nothing"))
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"ts": ts(1, 2, 3), "b": pa.array([1, 20, 3])})),
+    )
+
+
+@arrow_source_format_param
+def test_update_sparse_strings_non_on_column(arrow_library, source_format):
+    """Update string handling with a sparse source. The target is written from pandas, because only pandas keeps
+    the NaN string placeholder of unmatched rows.
+    """
+    lib = arrow_library
+    index = pd.date_range("2024-01-01", periods=3, name="ts")
+    target = pd.DataFrame({"t": ["p", np.nan, "r"]}, index=index)
+    lib.write("sym", target)
+    source = pd.DataFrame({"t": [None, "Q"]}, index=index[[0, 2]])
+    run_merge(lib, source_format, "sym", source, strategy=MergeStrategy("update", "do_nothing"))
+    expected = pd.DataFrame({"t": [None, np.nan, "Q"]}, index=index)
+    assert_frame_equal(lib.read("sym", output_format="pandas").data, expected)
+
+
+@arrow_format_param
+def test_update_sparse_strings(arrow_library, arrow_format):
+    """Update string handling with both the target and the source sparse."""
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 2, 3), "t": pa.array(["p", None, "r"])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    source = pa.table({"ts": ts(1, 2, 3), "t": pa.array([None, "café", "R"])})
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=MergeStrategy("update", "do_nothing"))
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"ts": ts(1, 2, 3), "t": pa.array([None, "café", "R"])})),
+    )
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target_values, source_values",
+    [(pa.array([1.0, None, 3.0]), pa.array([None, 3.0])), (pa.array(["x", None, "z"]), pa.array([None, "z"]))],
+    ids=["float", "string"],
+)
+def test_match_on_sparse_target(arrow_library, arrow_format, match_na, target_values, source_values):
+    """Matching on a column of a sparse target with a sparse source: a missing value is equivalent to NA."""
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 2, 3), "a": target_values, "b": pa.array([1, 2, 3])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    source = pa.table({"ts": ts(2, 3), "a": source_values, "b": pa.array([20, 30])})
+    lib.merge(
+        "sym",
+        to_format(source, arrow_format),
+        index_column=True,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=["a"],
+        match_na=match_na,
+    )
+    # A missing target value is equivalent to NA, so it matches the missing source value only if match_na is true
+    expected_b = [1, 20, 30] if match_na else [1, 2, 30]
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"ts": ts(1, 2, 3), "a": target_values, "b": pa.array(expected_b)})),
+    )
+
+
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target_values, source_values",
+    [(pa.array([1.0, None, 3.0]), [np.nan, 3.0]), (pa.array(["x", None, "z"]), [None, "z"])],
+    ids=["float", "string"],
+)
+def test_match_on_sparse_target_pandas_source(arrow_library, match_na, target_values, source_values):
+    """Matching on a column of a sparse target with a dense pandas source: a missing target value matches the NA
+    source value only if match_na is true.
+    """
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 2, 3), "a": target_values, "b": pa.array([1, 2, 3])})
+    write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
+    source = pd.DataFrame(
+        {"a": source_values, "b": [20, 30]}, index=pd.DatetimeIndex(["2024-01-02", "2024-01-03"], name="ts")
+    )
+    lib.merge("sym", source, strategy=MergeStrategy("update", "do_nothing"), on=["a"], match_na=match_na)
+    expected_b = [1, 20, 30] if match_na else [1, 2, 30]
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"ts": ts(1, 2, 3), "a": target_values, "b": pa.array(expected_b)})),
+    )
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+@pytest.mark.parametrize(
+    "target_values, source_values",
+    [
+        (pa.array([1.0, None, 3.0, None]), pa.array([None, 3.0, 4.0])),
+        (pa.array(["x", None, "z", None]), pa.array([None, "z", "w"])),
+        # The last source value equals the last present target value, which must not match the missing target row
+        (pa.array([1, None, 3, None]), pa.array([None, 3, 3])),
+        (pa.array([True, None, False, None]), pa.array([None, False, False])),
+    ],
+    ids=["float", "string", "int64", "bool"],
+)
+def test_match_sparse_source_second_on_column(
+    arrow_library, arrow_format, match_na, index_type, target_values, source_values
+):
+    """Matching with a sparse source: the nullable column is second in "on", so it filters the matches found on the
+    first column.
+    """
+    lib = arrow_library
+    datetime_index = index_type == "datetime"
+    # The nullable column is second in "on", so it is filtered after the matches on "k" are found. The last source
+    # row matches on "k" but not on "a", which must discard the match.
+    target = {"k": pa.array([1, 2, 3, 4]), "a": target_values, "b": pa.array([1, 2, 3, 4])}
+    source = {"k": pa.array([2, 3, 4]), "a": source_values, "b": pa.array([20, 30, 40])}
+    expected = {**target, "b": pa.array([1, 20, 30, 4] if match_na else [1, 2, 30, 4])}
+    if datetime_index:
+        target = {"ts": ts(1, 2, 3, 4), **target}
+        source = {"ts": ts(2, 3, 4), **source}
+        expected = {"ts": ts(1, 2, 3, 4), **expected}
+    write_arrow(lib, "sym", pa.table(target), arrow_format, index_column=datetime_index)
+    lib.merge(
+        "sym",
+        to_format(pa.table(source), arrow_format),
+        index_column=datetime_index,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=["k", "a"],
+        match_na=match_na,
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+def test_match_sparse_source_second_on_column_row_slicing(lmdb_library_factory, arrow_format, match_na):
+    """Matching with a sparse source over several processing groups, i.e. a non-zero start of the source range."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5, 6),
+            "k": pa.array([1, 2, 3, 4, 5, 6]),
+            "a": pa.array([1.0, None, 3.0, None, 5.0, None]),
+            "b": pa.array([1, 2, 3, 4, 5, 6]),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    # Each row slice is a separate processing group. Groups after the first start at a non-zero source row, and the
+    # missing source values are at different positions in each group.
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 4, 5, 6),
+            "k": pa.array([2, 3, 4, 5, 6]),
+            "a": pa.array([None, 3.0, None, 50.0, None]),
+            "b": pa.array([20, 30, 40, 50, 60]),
+        }
+    )
+    lib.merge(
+        "sym",
+        to_format(source, arrow_format),
+        index_column=True,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=["k", "a"],
+        match_na=match_na,
+    )
+    expected_b = [1, 20, 30, 40, 5, 60] if match_na else [1, 2, 30, 4, 5, 6]
+    expected = target.set_column(target.schema.get_field_index("b"), "b", pa.array(expected_b))
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target_values, source_values",
+    [
+        (pa.array([1.0, None, 3.0, None, None]), pa.array([None, 7.0])),
+        (pa.array(["x", None, "z", None, None]), pa.array([None, "q"])),
+    ],
+    ids=["float", "string"],
+)
+def test_rowrange_match_sparse_target_trailing_missing(
+    arrow_library, arrow_format, match_na, target_values, source_values
+):
+    """Row range matching with a sparse target: missing rows, including the ones after the last present value,
+    are mapped to the NA key.
+    """
+    lib = arrow_library
+    # Trailing missing rows come after the last present value of the column
+    target = pa.table({"a": target_values, "b": pa.array([1, 2, 3, 4, 5])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=False)
+    # The second source row matches nothing
+    source = pa.table({"a": source_values, "b": pa.array([99, 100])})
+    lib.merge(
+        "sym",
+        to_format(source, arrow_format),
+        index_column=False,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=["a"],
+        match_na=match_na,
+    )
+    # One source row is allowed to match multiple target rows
+    expected_b = [1, 99, 3, 99, 99] if match_na else [1, 2, 3, 4, 5]
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"a": target_values, "b": pa.array(expected_b)})),
+    )
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize(
+    "target_values, source_values",
+    [(pa.array([1, None, 3]), pa.array([None, 3])), (pa.array([True, None, False]), pa.array([None, False]))],
+    ids=["int64", "bool"],
+)
+def test_rowrange_match_on_nullable_int_and_bool(arrow_library, arrow_format, match_na, target_values, source_values):
+    """Row range matching on nullable integer and bool columns."""
+    lib = arrow_library
+    target = pa.table({"a": target_values, "b": pa.array([1.0, 2.0, 3.0])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=False)
+    source = pa.table({"a": source_values, "b": pa.array([20.0, 30.0])})
+    lib.merge(
+        "sym",
+        to_format(source, arrow_format),
+        index_column=False,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=["a"],
+        match_na=match_na,
+    )
+    expected_b = [1.0, 20.0, 30.0] if match_na else [1.0, 2.0, 30.0]
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"a": target_values, "b": pa.array(expected_b)})),
+    )
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+def test_match_nan_against_missing(arrow_library, arrow_format, match_na, index_type):
+    """A NaN and a missing value are both NA, so they match each other only if match_na is true."""
+    lib = arrow_library
+    datetime_index = index_type == "datetime"
+    # The source swaps the target's NaN and missing value
+    target = {"k": pa.array([1, 2, 3, 4]), "a": pa.array([1.0, np.nan, None, 4.0]), "b": pa.array([1, 2, 3, 4])}
+    source = {"k": pa.array([2, 3]), "a": pa.array([None, np.nan]), "b": pa.array([20, 30])}
+    expected = {**target, "b": pa.array([1, 20, 30, 4] if match_na else [1, 2, 3, 4])}
+    if datetime_index:
+        target = {"ts": ts(1, 2, 3, 4), **target}
+        source = {"ts": ts(2, 3), **source}
+        expected = {"ts": ts(1, 2, 3, 4), **expected}
+    write_arrow(lib, "sym", pa.table(target), arrow_format, index_column=datetime_index)
+    lib.merge(
+        "sym",
+        to_format(pa.table(source), arrow_format),
+        index_column=datetime_index,
+        strategy=MergeStrategy("update", "do_nothing"),
+        on=["k", "a"],
+        match_na=match_na,
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
+
+
+@arrow_format_param
+@pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
+@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+def test_multiple_sparse_source_rows_match_via_missing(arrow_library, arrow_format, match_na, index_type):
+    """Two missing source values both match a missing target value if match_na is true, which is rejected."""
+    lib = arrow_library
+    datetime_index = index_type == "datetime"
+    target = {"a": pa.array([None, "x", "y"]), "b": pa.array([1.0, 2.0, 3.0])}
+    source = {"a": pa.array([None, None], type=pa.string()), "b": pa.array([10.0, 20.0])}
+    if datetime_index:
+        target = {"ts": ts(1, 2, 3), **target}
+        source = {"ts": ts(1, 1), **source}
+    write_arrow(lib, "sym", pa.table(target), arrow_format, index_column=datetime_index)
+    merge_kwargs = dict(
+        index_column=datetime_index, strategy=MergeStrategy("update", "do_nothing"), on=["a"], match_na=match_na
+    )
+    if match_na:
+        with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
+            lib.merge("sym", to_format(pa.table(source), arrow_format), **merge_kwargs)
+    else:
+        lib.merge("sym", to_format(pa.table(source), arrow_format), **merge_kwargs)
+        polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(target)))
+
+
+@arrow_format_param
+def test_rowrange_insert_sparse_source_all_inserted_present(arrow_library, arrow_format):
+    """Row range insert with a sparse source whose inserted rows are all present."""
+    lib = arrow_library
+    target = pa.table({"a": pa.array([1, 2]), "s": pa.array(["x", "y"])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=False)
+    # The only null source row is matched and not inserted, so every inserted value is present
+    source = pa.table({"a": pa.array([1, 3, 4]), "s": pa.array([None, "z", "w"])})
+    lib.merge(
+        "sym",
+        to_format(source, arrow_format),
+        index_column=False,
+        strategy=MergeStrategy("do_nothing", "insert"),
+        on=["a"],
+    )
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data,
+        pl.from_arrow(pa.table({"a": pa.array([1, 2, 3, 4]), "s": pa.array(["x", "y", "z", "w"])})),
+    )
+
+
+@arrow_format_param
+def test_rowrange_insert_sparse_source_row_and_column_slicing(lmdb_library_factory, arrow_format):
+    """Row range insert with a sparse source over several inserted row slices and column slices."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, columns_per_segment=2))
+    target = pa.table({"a": pa.array([1]), "b": pa.array([1.0]), "c": pa.array(["c1"])})
+    write_arrow(lib, "sym", target, arrow_format, index_column=False)
+    # The five unmatched rows are inserted as two row slices of 3 and 2 rows, in two column slices. The second
+    # inserted row slice of column "c" has only present values.
+    source = pa.table(
+        {
+            "a": pa.array([2, 3, 4, 5, 6]),
+            "b": pa.array([None, 3.0, None, None, 6.0]),
+            "c": pa.array([None, "c3", None, "c5", "c6"]),
+        }
+    )
+    lib.merge(
+        "sym",
+        to_format(source, arrow_format),
+        index_column=False,
+        strategy=MergeStrategy("do_nothing", "insert"),
+        on=["a"],
+    )
+    expected = pa.table(
+        {
+            "a": pa.array([1, 2, 3, 4, 5, 6]),
+            "b": pa.array([1.0, None, 3.0, None, None, 6.0]),
+            "c": pa.array(["c1", None, "c3", None, "c5", "c6"]),
+        }
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+    lt = lib._dev_tools.library_tool()
+    # The target row slice plus two inserted row slices, each in two column slices
+    assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 6
+
+
+@pytest.mark.parametrize("sparse_target", [False, True], ids=["dense_target", "sparse_target"])
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
+    ids=["update", "update_insert"],
+)
+def test_string_encoding_error_reports_source_row(lmdb_library_factory, sparse_target, strategy):
+    """The string encoding error reports the row of the whole source, also when the row falls in a processing group
+    other than the first one.
+    """
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    if sparse_target:
+        target = pa.table({"ts": ts(1, 2, 3, 4, 5, 6), "s": pa.array([None, "b", None, "d", None, "f"])})
+        write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
+    else:
+        lib.write(
+            "sym",
+            pd.DataFrame(
+                {"s": ["a", "b", "c", "d", "e", "f"]}, index=pd.date_range("2024-01-01", periods=6, name="ts")
+            ),
+        )
+    # A lone surrogate cannot be encoded as UTF-8. Source row 3 falls in the second row slice.
+    bad_string = b"\xff\xfe".decode("utf-8", "surrogateescape")
+    source = pd.DataFrame({"s": ["A", "B", "C", bad_string]}, index=pd.date_range("2024-01-01", periods=4, name="ts"))
+    with pytest.raises(UserInputException, match="row 3,"):
+        lib.merge("sym", source, strategy=strategy)
+
+
+@pytest.mark.parametrize("timeseries", [True, False], ids=["timeseries", "rowrange"])
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
+    ids=["update", "update_insert"],
+)
+def test_merge_source_with_fortran_styled_columns_work(lmdb_library, timeseries, strategy):
+    """A DataFrame built from a 2D numpy array stores its columns in Fortran style."""
+    lib = lmdb_library
+    index = pd.date_range("2024-01-01", periods=4, name="ts") if timeseries else None
+    target = pd.DataFrame({"a": [0, 1, 2, 3], "b": [10, 11, 12, 13]}, index=index)
+    lib.write("sym", target)
+    source_index = pd.DatetimeIndex(["2024-01-02", "2024-01-05"], name="ts") if timeseries else None
+    source = pd.DataFrame(np.array([[1, 100], [7, 200]]), columns=["a", "b"], index=source_index)
+    assert not source["b"].to_numpy().flags["C_CONTIGUOUS"]
+    lib.merge("sym", source, strategy=strategy, on=None if timeseries else ["a"])
+    expected_index = pd.date_range("2024-01-01", periods=4, name="ts") if timeseries else None
+    expected = pd.DataFrame({"a": [0, 1, 2, 3], "b": [10, 100, 12, 13]}, index=expected_index)
+    if normalize_merge_action(strategy.not_matched_by_target) == MergeAction.INSERT:
+        inserted_index = pd.DatetimeIndex(["2024-01-05"], name="ts") if timeseries else None
+        expected = pd.concat([expected, pd.DataFrame({"a": [7], "b": [200]}, index=inserted_index)])
+        if not timeseries:
+            expected = expected.reset_index(drop=True)
+    assert_frame_equal(lib.read("sym").data, expected)
+
+
+@pytest.mark.parametrize("sparse_target", [False, True], ids=["dense_target", "sparse_target"])
+def test_rowrange_update_insert_keeps_matching_string_column(arrow_library, sparse_target):
+    """The columns used for matching keep the target values when matched rows are updated. With match_na=True the
+    source NaN matches the target's missing value, which must not be overwritten.
+    """
+    lib = arrow_library
+    if sparse_target:
+        write_arrow(
+            lib, "sym", pa.table({"k": pa.array(["x", None]), "v": pa.array([1, 2])}), OutputFormat.PYARROW, False
+        )
+    else:
+        lib.write("sym", pd.DataFrame({"k": ["x", None], "v": [1, 2]}))
+    source = pd.DataFrame({"k": [np.nan, "q"], "v": [20, 30]})
+    lib.merge("sym", source, strategy=MergeStrategy("update", "insert"), on=["k"], match_na=True)
+    result = lib.read("sym", output_format="pandas").data
+    assert_frame_equal(result, pd.DataFrame({"k": ["x", None, "q"], "v": [1, 20, 30]}))
+    # assert_frame_equal treats None and NaN as equal, so check that the target's None was not replaced by NaN
+    assert result["k"][1] is None
+
+
+@arrow_format_param
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
+    ids=["update", "update_insert"],
+)
+def test_update_sparse_target_trailing_and_fully_missing_slice(lmdb_library_factory, arrow_format, strategy):
+    """Updates reach target rows after the last present value of a row slice, including a row slice with no values."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    # Row slices [1, 2], [3, 4] and [5, 6]. The first and the last end with a missing value, the second has none.
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5, 6),
+            "a": pa.array([1.0, None, None, None, 5.0, None]),
+            "s": pa.array(["t1", None, None, None, "t5", None]),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    source = pa.table(
+        {"ts": ts(2, 3, 4, 6), "a": pa.array([20.0, 30.0, 40.0, 60.0]), "s": pa.array(["s2", "s3", "s4", "s6"])}
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy)
+    expected = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5, 6),
+            "a": pa.array([1.0, 20.0, 30.0, 40.0, 5.0, 60.0]),
+            "s": pa.array(["t1", "s2", "s3", "s4", "t5", "s6"]),
+        }
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("do_nothing", "insert"), MergeStrategy("update", "insert")],
+    ids=["update", "insert", "update_insert"],
+)
+def test_merge_all_missing_source_column(arrow_library, arrow_format, index_type, strategy):
+    """A source column without any values updates matched rows to missing and inserts missing values."""
+    lib = arrow_library
+    datetime_index = index_type == "datetime"
+    target = {"k": pa.array([1, 2, 3]), "a": pa.array([1.0, 2.0, 3.0]), "s": pa.array(["x", "y", "z"])}
+    # Typed nulls, an untyped all-null column has the Arrow null type which cannot be written
+    source = {
+        "k": pa.array([2, 4]),
+        "a": pa.array([None, None], type=pa.float64()),
+        "s": pa.array([None, None], type=pa.string()),
+    }
+    update = normalize_merge_action(strategy.matched) == MergeAction.UPDATE
+    insert = normalize_merge_action(strategy.not_matched_by_target) == MergeAction.INSERT
+    expected_a = [1.0, None if update else 2.0, 3.0] + ([None] if insert else [])
+    expected_s = ["x", None if update else "y", "z"] + ([None] if insert else [])
+    expected = {
+        "k": pa.array([1, 2, 3, 4] if insert else [1, 2, 3]),
+        "a": pa.array(expected_a, type=pa.float64()),
+        "s": pa.array(expected_s, type=pa.string()),
+    }
+    if datetime_index:
+        target = {"ts": ts(1, 2, 3), **target}
+        source = {"ts": ts(2, 4), **source}
+        expected = {"ts": ts(1, 2, 3, 4) if insert else ts(1, 2, 3), **expected}
+    write_arrow(lib, "sym", pa.table(target), arrow_format, index_column=datetime_index)
+    lib.merge(
+        "sym",
+        to_format(pa.table(source), arrow_format),
+        index_column=datetime_index,
+        strategy=strategy,
+        on=None if datetime_index else ["k"],
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
+
+
+@arrow_format_param
+@pytest.mark.parametrize(
+    "strategy, expected_days, expected_a, expected_s",
+    [
+        (
+            MergeStrategy("update", "do_nothing"),
+            (1, 3, 5, 7, 9, 11),
+            [1.0, 3.0, None, 70.0, 9.0, 11.0],
+            ["a", "b", None, "s7", "e", "f"],
+        ),
+        (
+            MergeStrategy("update", "insert"),
+            (1, 3, 5, 6, 7, 9, 11),
+            [1.0, 3.0, None, 60.0, 70.0, 9.0, 11.0],
+            ["a", "b", None, "s6", "s7", "e", "f"],
+        ),
+    ],
+    ids=["update", "update_insert"],
+)
+def test_merge_target_column_missing_in_whole_row_slice(
+    lmdb_library_factory, arrow_format, strategy, expected_days, expected_a, expected_s
+):
+    """The target column has no values in a whole row slice. A null source value keeps a row missing, an inserted and
+    an updated value make the row slice partially present.
+    """
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    # Row slices [1, 3], [5, 7] and [9, 11]. The second has no values.
+    target = pa.table(
+        {
+            "ts": ts(1, 3, 5, 7, 9, 11),
+            "a": pa.array([1.0, 3.0, None, None, 9.0, 11.0]),
+            "s": pa.array(["a", "b", None, None, "e", "f"]),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    source = pa.table({"ts": ts(5, 6, 7), "a": pa.array([None, 60.0, 70.0]), "s": pa.array([None, "s6", "s7"])})
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy)
+    expected = pa.table({"ts": ts(*expected_days), "a": pa.array(expected_a), "s": pa.array(expected_s)})
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@pytest.mark.parametrize(
+    "target_values, value_type",
+    [(pa.array([1.0, None, 3.0]), pa.float64()), (pa.array(["x", None, "z"]), pa.string())],
+    ids=["float", "string"],
+)
+def test_merge_column_becomes_all_missing(arrow_library, arrow_format, target_values, value_type):
+    """Two updates with null values and an insertion of a null value leave the column without any values."""
+    lib = arrow_library
+    write_arrow(lib, "sym", pa.table({"ts": ts(1, 2, 3), "a": target_values}), arrow_format, index_column=True)
+    source = pa.table({"ts": ts(1, 3, 4), "a": pa.array([None] * 3, type=value_type)})
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=MergeStrategy("update", "insert"))
+    expected = pa.table({"ts": ts(1, 2, 3, 4), "a": pa.array([None] * 4, type=value_type)})
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
+    ids=["update", "update_insert"],
+)
+def test_update_sparse_target_with_pandas_nan(arrow_library, strategy):
+    """A pandas NaN or None updating a missing value of an Arrow target is stored as NaN or None, not as missing."""
+    lib = arrow_library
+    target = pa.table({"ts": ts(1, 2, 3), "s": pa.array(["a", None, "c"]), "f": pa.array([1.0, None, 3.0])})
+    write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
+    source = pd.DataFrame(
+        {"s": np.array([None, np.nan], dtype=object), "f": [10.0, np.nan]},
+        index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 1), pd.Timestamp(2024, 1, 2)], name="ts"),
+    )
+    lib.merge("sym", source, strategy=strategy)
+    result = lib.read("sym", output_format="pandas").data
+    expected = pd.DataFrame(
+        {"s": [None, np.nan, "c"], "f": [10.0, np.nan, 3.0]},
+        index=pd.DatetimeIndex([pd.Timestamp(2024, 1, day) for day in (1, 2, 3)], name="ts"),
+    )
+    assert_frame_equal(result, expected)
+    # assert_frame_equal treats None and NaN as equal
+    assert result["s"].iloc[0] is None
+    assert isinstance(result["s"].iloc[1], float) and np.isnan(result["s"].iloc[1])
+    polars_f = lib.read("sym", output_format="polars").data["f"]
+    assert polars_f.is_nan()[1] and not polars_f.is_null()[1]
+
+
+@arrow_format_param
+@pytest.mark.parametrize("upsert", [False, True])
+@pytest.mark.parametrize("source_index", [[None, 2, 3], [None, None]], ids=["leading_nat", "all_nat"])
+def test_merge_rejects_nat_in_source_index(lmdb_library, arrow_format, upsert, source_index):
+    lib = lmdb_library
+    nat = np.iinfo(np.int64).min
+    if not upsert:
+        write_arrow(
+            lib, "sym", pa.table({"ts": ts(1, 2, 3), "a": pa.array([1, 2, 3])}), arrow_format, index_column=True
+        )
+    index_values = [nat if day is None else pd.Timestamp(2024, 1, day).value for day in source_index]
+    source = pa.table(
+        {
+            "ts": pa.array(index_values, type=pa.int64()).cast(pa.timestamp("ns")),
+            "a": pa.array(range(len(source_index))),
+        }
+    )
+    with pytest.raises(UserInputException, match="NaT"):
+        lib.merge(
+            "sym",
+            to_format(source, arrow_format),
+            index_column=True,
+            strategy=MergeStrategy("update", "insert"),
+            upsert=upsert,
+        )

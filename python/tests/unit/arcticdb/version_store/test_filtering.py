@@ -18,13 +18,22 @@ import random
 import string
 
 from arcticdb import OutputFormat
-from arcticdb.exceptions import ArcticNativeException, InternalException, UserInputException, SchemaException
+from arcticdb.exceptions import (
+    ArcticNativeException,
+    ErrorCode,
+    InternalException,
+    UserInputException,
+    SchemaException,
+)
+from arcticdb_ext.storage import KeyType
 from arcticdb.version_store.processing import QueryBuilder
+import arcticdb.toolbox.query_stats as qs
 from arcticdb.util.test import (
     assert_frame_equal,
     config_context,
     get_wide_dataframe,
     make_dynamic,
+    query_stats_operation_count,
     regularize_dataframe,
     DYNAMIC_STRINGS_SUFFIX,
     FIXED_STRINGS_SUFFIX,
@@ -33,6 +42,7 @@ from arcticdb.util.test import (
     generic_filter_test_nans,
     unicode_symbols,
     equals,
+    assert_null_string,
 )
 from arcticdb.util._versions import IS_PANDAS_TWO, PANDAS_VERSION, IS_NUMPY_TWO
 
@@ -47,7 +57,7 @@ def test_filter_column_not_present(lmdb_version_store_v1, any_output_format):
     q = q[q["b"] < 5]
     symbol = "test_filter_column_not_present"
     lib.write(symbol, df)
-    with pytest.raises(InternalException):
+    with pytest.raises(SchemaException):
         _ = lib.read(symbol, query_builder=q)
 
 
@@ -91,7 +101,7 @@ def test_filter_date_range_row_indexed(lmdb_version_store_tiny_segment, any_outp
     symbol = "test_filter_date_range_row_indexed"
     df = pd.DataFrame({"a": np.arange(3)}, index=np.arange(3))
     lib.write(symbol, df)
-    with pytest.raises(InternalException):
+    with pytest.raises(SchemaException, match=ErrorCode.E_UNSUPPORTED_INDEX_TYPE.name):
         lib.read(symbol, date_range=(pd.Timestamp("2000-01-01"), pd.Timestamp("2000-01-02")))
 
 
@@ -448,8 +458,9 @@ def test_df_query_wrong_type(lmdb_version_store_v1, any_output_format):
     str_vals = np.array(["2", "3", "4", "5"])
     q = QueryBuilder()
     q = q[q["col1"].isin(str_vals)]
+
     with pytest.raises(
-        UserInputException, match="Cannot check membership 'IS IN' of col1.*type=INT.*in set of.*type=STRING"
+        UserInputException, match="Cannot check membership 'ISIN' of .*col1.*type=INT.*in set of.*type=STRING"
     ):
         lib.read(sym, query_builder=q)
 
@@ -457,25 +468,26 @@ def test_df_query_wrong_type(lmdb_version_store_v1, any_output_format):
     q = q[q["col1"] / q["col_str"] == 3]
     with pytest.raises(
         UserInputException,
-        match="Non-numeric column provided to binary operation: col1.*type=INT.*/.*col_str.*type=STRING",
+        match="Non-numeric operand provided to binary operation: .*col1.*type=INT.*DIV.*col_str.*type=STRING",
     ):
         lib.read(sym, query_builder=q)
 
     q = QueryBuilder()
     q = q[q["col1"] + "1" == 3]
     with pytest.raises(
-        UserInputException, match='Non-numeric type provided to binary operation: col1.*type=INT.*\+ "1".*type=STRING'
+        UserInputException,
+        match='Non-numeric operand provided to binary operation: .*col1.*type=INT.*ADD.*"1".*type=STRING',
     ):
         lib.read(sym, query_builder=q)
 
     q = QueryBuilder()
     q = q[-q["col_str"] == 3]
-    with pytest.raises(UserInputException, match="Cannot perform unary operation -\(col_str\).*type=STRING"):
+    with pytest.raises(UserInputException, match="Cannot perform unary operation NEG\(.*col_str.*\).*type=STRING"):
         lib.read(sym, query_builder=q)
 
     q = QueryBuilder()
     q = q[q["col1"] - 1 >= "1"]
-    with pytest.raises(UserInputException, match='Invalid comparison.*col1 - 1.*type=INT.*>=.*"1".*type=STRING'):
+    with pytest.raises(UserInputException, match='Invalid comparison.*col1.* SUB .*1.*type=INT.*GE.*"1".*type=STRING'):
         lib.read(sym, query_builder=q)
 
     q = QueryBuilder()
@@ -483,7 +495,7 @@ def test_df_query_wrong_type(lmdb_version_store_v1, any_output_format):
     # check that ((1 + (col1 * col2)) + col3) is generated as a column name and shown in the error message
     with pytest.raises(
         UserInputException,
-        match="Invalid comparison.*\(1 \+ \(col1 \* col2\)\) - col3.*type=INT.*==.*col_str .*type=STRING",
+        match="Invalid comparison.*\(.*1.* ADD \(.*col1.* MUL .*col2.*\)\) SUB .*col3.*type=INT.*EQ.*col_str.* .*type=STRING",
     ):
         lib.read(sym, query_builder=q)
 
@@ -790,14 +802,14 @@ def test_filter_nones_and_nans_retained_in_string_column(
     expected = df.query("filter_column == 1")
     received = lib.read(sym, query_builder=q).data
     assert np.array_equal(expected["filter_column"], received["filter_column"])
-    assert received["string_column"].iloc[0] == "1"
-    if any_output_format == OutputFormat.PANDAS:
-        assert np.isnan(received["string_column"].iloc[1])
-    else:
-        # When reading as arrow `None` vs `NaN` information is lost. It's all stored as arrow `null`s which then is
-        # converted to pandas `None`s
-        assert received["string_column"].iloc[1] is None
-    assert received["string_column"].iloc[2] is None
+    string_column = received["string_column"]
+    assert string_column.iloc[0] == "1"
+    # Under future.infer_string the column is the arrow-backed `str` dtype, whose only null sentinel is np.nan.
+    received_is_str_dtype = str(string_column.dtype) == "str"
+    # When reading as arrow `None` vs `NaN` information is lost. It's all stored as arrow `null`s which then is
+    # converted to pandas `None`s
+    assert_null_string(string_column.iloc[1], any_output_format == OutputFormat.PANDAS or received_is_str_dtype)
+    assert_null_string(string_column.iloc[2], received_is_str_dtype)
 
 
 # Tests that false matches aren't generated when list members truncate to column values
@@ -814,7 +826,24 @@ def test_filter_fixed_width_string_isin_truncation(lmdb_version_store_v1, any_ou
     generic_filter_test(lib, symbol, q, expected)
 
 
-def test_filter_stringpool_shrinking_basic(lmdb_version_store_tiny_segment, any_output_format):
+@pytest.mark.xfail(
+    reason="ascii_to_padded_utf32 widens the query string a byte at a time, so a non-ASCII value never "
+    "matches the UTF-32 stored in a fixed-width pool"
+)
+@pytest.mark.parametrize("predicate", ["==", "isin"])
+def test_filter_fixed_width_string_non_ascii(lmdb_version_store_v1, predicate):
+    lib = lmdb_version_store_v1
+    symbol = "test_filter_fixed_width_string_non_ascii"
+    df = pd.DataFrame({"a": ["é", "Ā", "ascii"]}, index=np.arange(3))
+    lib.write(symbol, df, dynamic_strings=False)
+    q = QueryBuilder()
+    q = q[q["a"] == "é"] if predicate == "==" else q[q["a"].isin(["é"])]
+    assert_frame_equal(df.iloc[[0]], lib.read(symbol, query_builder=q).data)
+
+
+def test_filter_stringpool_shrinking_basic(lmdb_version_store_tiny_segment, any_output_format, read_string_dtype):
+    if read_string_dtype and any_output_format != OutputFormat.PANDAS:
+        pytest.skip("infer_string only affects pandas output")
     # Construct a dataframe and QueryBuilder pair with the following properties:
     # - original dataframe spanning multiple segments horizontally and vertically (tiny segment == 2x2)
     # - strings of varying lengths to exercise fixed width strings more completely
@@ -839,10 +868,12 @@ def test_filter_stringpool_shrinking_basic(lmdb_version_store_tiny_segment, any_
     q = q[q["a"] != "a1"]
     q.optimise_for_memory()
     expected = df[df["a"] != "a1"]
-    generic_filter_test_strings(lib, base_symbol, q, expected)
+    generic_filter_test_strings(lib, base_symbol, q, expected, read_string_dtype)
 
 
-def test_filter_stringpool_shrinking_block_alignment(lmdb_version_store_v1, any_output_format):
+def test_filter_stringpool_shrinking_block_alignment(lmdb_version_store_v1, any_output_format, read_string_dtype):
+    if read_string_dtype and any_output_format != OutputFormat.PANDAS:
+        pytest.skip("infer_string only affects pandas output")
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
     base_symbol = "test_filter_stringpool_shrinking_block_alignment"
@@ -857,7 +888,7 @@ def test_filter_stringpool_shrinking_block_alignment(lmdb_version_store_v1, any_
     string_to_find = data[3]
     q = q[q["a"] == string_to_find]
     expected = df[df["a"] == string_to_find]
-    generic_filter_test_strings(lib, base_symbol, q, expected)
+    generic_filter_test_strings(lib, base_symbol, q, expected, read_string_dtype)
 
 
 def test_filter_explicit_type_promotion(
@@ -999,6 +1030,176 @@ def test_filter_with_multi_index(lmdb_version_store_v1, any_output_format, colum
     generic_filter_test(lib, symbol, q, expected)
 
 
+def reorder_index(index, sortedness):
+    if sortedness == "ascending":
+        return index
+    elif sortedness == "descending":
+        return index[::-1]
+    elif sortedness == "shuffled":
+        # Places the largest values in the first row slice
+        return index[[4, 5, 0, 1, 2, 3]]
+    raise ValueError(sortedness)
+
+
+SORTEDNESS = ["ascending", "descending", "shuffled"]
+
+
+@pytest.mark.parametrize("index_name", [None, "my_ts"], ids=["unnamed_index", "named_index"])
+@pytest.mark.parametrize("sortedness", SORTEDNESS)
+def test_filter_on_index_column(
+    in_memory_store_factory,
+    any_output_format,
+    column_stats_filtering_enabled_and_disabled,
+    index_name,
+    sortedness,
+):
+    """The primary index is referred to by its plain name, "index" when it has none. Results must
+    match pandas whatever the sortedness, and whether or not column stats are used for pruning."""
+    lib = in_memory_store_factory(column_group_size=2, segment_row_size=2)
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_filter_on_index_column"
+    index = reorder_index(pd.date_range("2000-01-01", periods=6), sortedness)
+    index.name = index_name
+    df = pd.DataFrame({"a": np.arange(6, dtype=np.int64)}, index=index)
+    lib.write(symbol, df, validate_index=False)
+    lib.create_column_stats_experimental(symbol)
+
+    queried_name = "index" if index_name is None else index_name
+    mid = pd.Timestamp("2000-01-04")
+    for description, build_query, expected_mask in [
+        ("greater than", lambda c: c > mid, df.index > mid),
+        ("less than or equal", lambda c: c <= mid, df.index <= mid),
+        ("equals", lambda c: c == mid, df.index == mid),
+        ("not equals", lambda c: c != mid, df.index != mid),
+        (
+            "between",
+            lambda c: (c > pd.Timestamp("2000-01-02")) & (c <= pd.Timestamp("2000-01-05")),
+            (df.index > pd.Timestamp("2000-01-02")) & (df.index <= pd.Timestamp("2000-01-05")),
+        ),
+    ]:
+        q = QueryBuilder()
+        q = q[build_query(q[queried_name])]
+        received = lib.read(symbol, query_builder=q).data
+        assert_frame_equal(df[expected_mask], received, obj=description)
+
+
+@pytest.mark.parametrize("sortedness", SORTEDNESS)
+def test_filter_on_index_column_nat(
+    in_memory_store_factory, any_output_format, column_stats_filtering_enabled_and_disabled, sortedness
+):
+    """Row slice 1 is entirely NaT
+    Slice 2 is partially NaT"""
+    lib = in_memory_store_factory(column_group_size=2, segment_row_size=2)
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_filter_on_index_column_nat"
+    nat = pd.NaT
+    index = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2000-01-01"),
+            pd.Timestamp("2000-01-02"),
+            nat,
+            nat,
+            nat,
+            pd.Timestamp("2000-01-06"),
+        ]
+    )
+    df = pd.DataFrame({"a": np.arange(6, dtype=np.int64)}, index=reorder_index(index, sortedness))
+    lib.write(symbol, df, validate_index=False)
+    lib.create_column_stats_experimental(symbol)
+
+    mid = pd.Timestamp("2000-01-03")
+    for build_query, expected_mask in [
+        (lambda c: c > mid, df.index > mid),
+        (lambda c: c <= mid, df.index <= mid),
+        (lambda c: c != mid, df.index != mid),
+    ]:
+        q = QueryBuilder()
+        q = q[build_query(q["index"])]
+        received = lib.read(symbol, query_builder=q).data
+        assert_frame_equal(df[expected_mask], received)
+
+
+def test_filter_on_index_column_with_date_range(
+    in_memory_store_factory, any_output_format, column_stats_filtering_enabled_and_disabled, clear_query_stats
+):
+    """date_range= is pruned by the index key rather than by column stats. The two mechanisms compose:
+    the date range excludes the outer row slices, then the filter's index stats exclude one of those
+    remaining."""
+    lib = in_memory_store_factory(column_group_size=2, segment_row_size=2)
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_filter_on_index_column_with_date_range"
+    df = pd.DataFrame({"a": np.arange(8, dtype=np.int64)}, index=pd.date_range("2000-01-01", periods=8))
+    lib.write(symbol, df)
+    lib.create_column_stats_experimental(symbol)
+    assert len(lib.library_tool().find_keys_for_symbol(KeyType.TABLE_DATA, symbol)) == 4
+
+    # Row slices are [01-01, 01-02], [01-03, 01-04], [01-05, 01-06] and [01-07, 01-08]. The date range
+    # excludes the first and last outright.
+    date_range = (pd.Timestamp("2000-01-03"), pd.Timestamp("2000-01-06"))
+    threshold = pd.Timestamp("2000-01-04")
+
+    def read_and_count(**kwargs):
+        qs.reset_stats()
+        data = lib.read(symbol, **kwargs).data
+        return data, query_stats_operation_count(qs.get_query_stats(), "Memory_GetObject", "TABLE_DATA")
+
+    qs.enable()
+    received, reads = read_and_count(date_range=date_range)
+    assert_frame_equal(df.loc[date_range[0] : date_range[1]], received)
+    assert reads == 2, "The date range prunes the two row slices it does not intersect"
+
+    q = QueryBuilder()
+    q = q[q["index"] > threshold]
+    received, reads = read_and_count(date_range=date_range, query_builder=q)
+    in_range = df.loc[date_range[0] : date_range[1]]
+    assert_frame_equal(in_range[in_range.index > threshold], received)
+    if column_stats_filtering_enabled_and_disabled:
+        # Of the two slices the date range keeps, [01-03, 01-04] ends on the threshold, so its index
+        # stats rule it out. Only [01-05, 01-06] is read.
+        assert reads == 1
+    else:
+        assert reads == 2, "Filtering is disabled, so both slices in the date range should be read"
+
+
+def test_filter_on_multi_index_primary_level(
+    in_memory_store_factory, any_output_format, column_stats_filtering_enabled_and_disabled
+):
+    """The primary level of a MultiIndex is referred to by its own name and carries stats,
+    alongside the __idx__-mangled inner level covered by test_filter_on_multi_index."""
+    lib = in_memory_store_factory(column_group_size=2, segment_row_size=2)
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_filter_on_multi_index_primary_level"
+    dates = [pd.Timestamp("2000-01-01"), pd.Timestamp("2000-01-02"), pd.Timestamp("2000-01-03")]
+    df = pd.DataFrame(
+        data={"a": np.arange(6, dtype=np.int64)},
+        index=pd.MultiIndex.from_arrays(
+            [[d for d in dates for _ in range(2)], [0, 1] * 3], names=["datetime", "level"]
+        ),
+    )
+    lib.write(symbol, df)
+    lib.create_column_stats_experimental(symbol)
+
+    # The primary level is stored under its own name, the inner level under a mangled one, even though
+    # a query refers to the inner level as q["level"].
+    assert lib.get_column_stats_info_experimental(symbol) == {
+        "datetime": {"MINMAX"},
+        "__idx__level": {"MINMAX"},
+        "a": {"MINMAX"},
+    }
+    stats_columns = set(lib.read_column_stats_experimental(symbol).column_names)
+    assert stats_columns == {"start_row", "end_row"} | {
+        f"v1_{stat}({col})"
+        for col in ("datetime", "__idx__level", "a")
+        for stat in ("MIN", "MAX", "NAN_COUNT", "NULL_COUNT")
+    }
+
+    threshold = pd.Timestamp("2000-01-01")
+    q = QueryBuilder()
+    q = q[q["datetime"] > threshold]
+    received = lib.read(symbol, query_builder=q).data
+    assert_frame_equal(df[df.index.get_level_values("datetime") > threshold], received)
+
+
 def test_filter_on_multi_index(lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
@@ -1074,9 +1275,9 @@ def test_filter_string_less_than(lmdb_version_store_v1, any_output_format):
     lib.write(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", df, dynamic_strings=False)
     q = QueryBuilder()
     q = q[q["a"] < "row2"]
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{DYNAMIC_STRINGS_SUFFIX}", query_builder=q).data
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", query_builder=q).data
 
 
@@ -1089,9 +1290,9 @@ def test_filter_string_less_than_equal(lmdb_version_store_v1, any_output_format)
     lib.write(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", df, dynamic_strings=False)
     q = QueryBuilder()
     q = q[q["a"] <= "row2"]
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{DYNAMIC_STRINGS_SUFFIX}", query_builder=q).data
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", query_builder=q).data
 
 
@@ -1104,9 +1305,9 @@ def test_filter_string_greater_than(lmdb_version_store_v1, any_output_format):
     lib.write(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", df, dynamic_strings=False)
     q = QueryBuilder()
     q = q[q["a"] > "row2"]
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{DYNAMIC_STRINGS_SUFFIX}", query_builder=q).data
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", query_builder=q).data
 
 
@@ -1119,9 +1320,9 @@ def test_filter_string_greater_than_equal(lmdb_version_store_v1, any_output_form
     lib.write(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", df, dynamic_strings=False)
     q = QueryBuilder()
     q = q[q["a"] >= "row2"]
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{DYNAMIC_STRINGS_SUFFIX}", query_builder=q).data
-    with pytest.raises(InternalException):
+    with pytest.raises(UserInputException):
         lib.read(f"{base_symbol}_{FIXED_STRINGS_SUFFIX}", query_builder=q).data
 
 
@@ -1519,32 +1720,6 @@ def test_head_tail_unfilterable_data(lmdb_version_store_v1, head, sym, data, all
 ################################
 # MIXED SCHEMA TESTS FROM HERE #
 ################################
-
-
-@pytest.mark.parametrize("lib_type", ["lmdb_version_store_v1", "lmdb_version_store_dynamic_schema_v1"])
-def test_filter_pickled_symbol(request, lib_type, any_output_format):
-    lib = request.getfixturevalue(lib_type)
-    lib._set_output_format_for_pipeline_tests(any_output_format)
-    symbol = "test_filter_pickled_symbol"
-    lib.write(symbol, np.arange(100).tolist())
-    assert lib.is_symbol_pickled(symbol)
-    q = QueryBuilder()
-    q = q[q.a == 0]
-    with pytest.raises(InternalException):
-        _ = lib.read(symbol, query_builder=q)
-
-
-@pytest.mark.parametrize("lib_type", ["lmdb_version_store_v1", "lmdb_version_store_dynamic_schema_v1"])
-def test_filter_date_range_pickled_symbol(request, lib_type, any_output_format):
-    lib = request.getfixturevalue(lib_type)
-    lib._set_output_format_for_pipeline_tests(any_output_format)
-    symbol = "test_filter_date_range_pickled_symbol"
-    idx = pd.date_range("2000-01-01", periods=4)
-    df = pd.DataFrame({"a": [[1, 2], [3, 4], [5, 6], [7, 8]]}, index=idx)
-    lib.write(symbol, df, pickle_on_failure=True)
-    assert lib.is_symbol_pickled(symbol)
-    with pytest.raises(InternalException):
-        lib.read(symbol, date_range=(idx[1], idx[2]))
 
 
 def test_filter_date_range_none_none(lmdb_version_store_v1, any_output_format):

@@ -10,11 +10,27 @@
 #include <arcticdb/pipeline/index_utils.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/test/test_container.hpp>
+#include <arcticdb/util/lossless_cast.hpp>
 
 namespace arcticdb::pipelines {
 
 using namespace arcticdb::stream;
 using namespace arcticdb::pipelines::index;
+
+std::vector<FrameSlice> PreloadedIndexQuery::get_layout() const {
+    schema::check<ErrorCode::E_OPERATION_NOT_SUPPORTED_WITH_RECURSIVE_NORMALIZED_DATA>(
+            index_key_.type() == entity::KeyType::TABLE_INDEX,
+            "get_layout() not supported with recursively normalized data"
+    );
+    // IndexSegmentReader owns its segment, so clone to keep index_seg_ reusable
+    IndexSegmentReader reader{index_seg_.clone()};
+    std::vector<FrameSlice> layout;
+    layout.reserve(reader.size());
+    for (const auto& entry : reader) {
+        layout.push_back(entry.slice());
+    }
+    return layout;
+}
 
 RowRange slice_row_range_at(const IndexSegmentReader& isr, std::size_t row) {
     auto start_row = isr.column(index::Fields::start_row).scalar_at<std::size_t>(row).value();
@@ -54,8 +70,8 @@ std::unique_ptr<util::BitSet> build_bitset_for_index(
 
     using IndexTagType = typename IdxType::TypeDescTag;
 
-    const auto& start_idx_col = container.seg().column(position_t(index::Fields::start_index));
-    const auto& end_idx_col = container.seg().column(position_t(index::Fields::end_index));
+    const auto& start_idx_col = container.seg().column(util::lossless_cast<size_t>(index::Fields::start_index));
+    const auto& end_idx_col = container.seg().column(util::lossless_cast<size_t>(index::Fields::end_index));
     ARCTICDB_DEBUG(log::version(), "Searching for match in index range {}", rg);
 
     auto end_index_col_begin = end_idx_col.template begin<IndexTagType>();

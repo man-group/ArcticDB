@@ -13,8 +13,11 @@
 #include <arcticdb/util/bitset.hpp>
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/column_store/block.hpp>
+#include <arcticdb/util/type_traits.hpp>
 
 #include <boost/iterator/iterator_facade.hpp>
+
+#include <ranges>
 
 namespace arcticdb {
 using namespace arcticdb::entity;
@@ -126,12 +129,13 @@ struct ColumnData {
   public:
     template<typename RawType>
     struct Enumeration {
+        using value_type = RawType;
         ssize_t idx_{0};
         RawType* ptr_{nullptr};
 
-        [[nodiscard]] inline ssize_t idx() const { return idx_; }
+        [[nodiscard]] ssize_t idx() const { return idx_; }
 
-        inline RawType& value() {
+        RawType& value() {
             ARCTICDB_DEBUG_CHECK(
                     ErrorCode::E_ASSERTION_FAILURE,
                     ptr_ != nullptr,
@@ -140,7 +144,7 @@ struct ColumnData {
             return *ptr_;
         };
 
-        inline const RawType& value() const {
+        const RawType& value() const {
             ARCTICDB_DEBUG_CHECK(
                     ErrorCode::E_ASSERTION_FAILURE,
                     ptr_ != nullptr,
@@ -148,6 +152,37 @@ struct ColumnData {
             );
             return *ptr_;
         };
+
+        // Structured binding support: [idx, value]
+        template<std::size_t N>
+        decltype(auto) get() & {
+            static_assert(N < 2);
+            if constexpr (N == 0) {
+                return idx();
+            } else {
+                return value();
+            }
+        }
+
+        template<std::size_t N>
+        decltype(auto) get() const& {
+            static_assert(N < 2);
+            if constexpr (N == 0) {
+                return idx();
+            } else {
+                return value();
+            }
+        }
+
+        template<std::size_t N>
+        decltype(auto) get() && {
+            static_assert(N < 2);
+            if constexpr (N == 0) {
+                return idx();
+            } else {
+                return value();
+            }
+        }
     };
 
     // Wrapper to keep code in iterator clean when differentiating between regular and enumerating iterators
@@ -159,6 +194,10 @@ struct ColumnData {
     template<class T, IteratorType iterator_type>
     using IteratorValueType_t =
             typename std::conditional_t<iterator_type == IteratorType::ENUMERATED, Enumeration<T>, PointerWrapper<T>>;
+
+    // value_type the iterators report, so REGULAR iterators satisfy std::indirectly_readable
+    template<class T, IteratorType iterator_type>
+    using IteratorFacadeValueType_t = std::conditional_t<iterator_type == IteratorType::ENUMERATED, Enumeration<T>, T>;
 
     template<class T, IteratorType iterator_type, bool constant>
     using IteratorReferenceType_t = typename std::conditional_t<
@@ -172,16 +211,17 @@ struct ColumnData {
     template<typename TDT, IteratorType iterator_type, IteratorDensity iterator_density, bool constant>
     using base_iterator_type = boost::iterator_facade<
             ColumnDataIterator<TDT, iterator_type, iterator_density, constant>,
-            IteratorValueType_t<typename TDT::DataTypeTag::raw_type, iterator_type>, boost::forward_traversal_tag,
+            IteratorFacadeValueType_t<typename TDT::DataTypeTag::raw_type, iterator_type>, boost::forward_traversal_tag,
             IteratorReferenceType_t<typename TDT::DataTypeTag::raw_type, iterator_type, constant>&>;
 
     template<typename TDT, IteratorType iterator_type, IteratorDensity iterator_density, bool constant>
     class ColumnDataIterator : public base_iterator_type<TDT, iterator_type, iterator_density, constant> {
         using base_type = base_iterator_type<TDT, iterator_type, iterator_density, constant>;
         using RawType = typename TDT::DataTypeTag::raw_type;
+        using TypeDescriptorTag = TDT;
 
       public:
-        ColumnDataIterator() = delete;
+        ColumnDataIterator() = default;
 
         // Used to construct [c]begin iterators
         explicit ColumnDataIterator(const ColumnData* parent) : parent_(parent), block_pos_(0) {
@@ -207,6 +247,17 @@ struct ColumnData {
             load_current_block();
             in_block_offset_ = in_block_offset;
             recalculate_enumeration();
+        }
+
+        // Construct an ENUMERATED SPARSE iterator pointing at element `in_block_offset` of block `block_pos`, which is
+        // the value of logical row `logical_row`. The caller provides both positions so no rank or select query is
+        // needed.
+        ColumnDataIterator(const ColumnData* parent, size_t block_pos, size_t in_block_offset, ssize_t logical_row)
+        requires(iterator_type == IteratorType::ENUMERATED && iterator_density == IteratorDensity::SPARSE)
+            : parent_(parent), block_pos_(block_pos) {
+            load_current_block();
+            in_block_offset_ = in_block_offset;
+            data_.idx_ = logical_row;
         }
 
         // Optimized constructor that can skip `load_current_block` if caller already has `block_data` and
@@ -331,7 +382,7 @@ struct ColumnData {
             );
             if constexpr (iterator_type == IteratorType::ENUMERATED) {
                 data_.ptr_ = const_cast<RawType*>(block_begin_ + in_block_offset_);
-                return *const_cast<typename base_type::value_type*>(&data_);
+                return *const_cast<IteratorValueType_t<RawType, iterator_type>*>(&data_);
             } else {
                 return *const_cast<RawType*>(block_begin_ + in_block_offset_);
             }
@@ -344,7 +395,7 @@ struct ColumnData {
         size_t in_block_offset_{0};
         size_t block_size_{0};
         // Mutable is to allow assigning `ptr_` lazily on dereference for ENUMERATED
-        mutable typename base_type::value_type data_;
+        mutable IteratorValueType_t<RawType, iterator_type> data_;
     };
 
     ColumnData(
@@ -417,6 +468,59 @@ struct ColumnData {
         );
     }
 
+    // Returns a const ENUMERATED SPARSE iterator pointing at the dense_idx-th existing value of the column, which is
+    // the value of logical row logical_row. The caller must provide both, so no rank or select query is done. Passing
+    // the number of existing values as dense_idx returns the end iterator. O(1) for single or regular blocks and
+    // O(log(number of blocks)) for irregular blocks.
+    template<typename TDT>
+    ColumnDataIterator<TDT, IteratorType::ENUMERATED, IteratorDensity::SPARSE, true> sparse_iterator_at(
+            size_t dense_idx, ssize_t logical_row
+    ) const {
+        using RawType = typename TDT::DataTypeTag::raw_type;
+        const size_t value_count = data_->bytes() / sizeof(RawType);
+        util::check(
+                dense_idx <= value_count,
+                "ColumnData::sparse_iterator_at: dense index {} out of range for column with {} values",
+                dense_idx,
+                value_count
+        );
+        ARCTICDB_DEBUG_CHECK(
+                ErrorCode::E_ASSERTION_FAILURE,
+                bit_vector_ != nullptr,
+                "ColumnData::sparse_iterator_at called on a column without a sparse map"
+        );
+        if (dense_idx == value_count) {
+            ARCTICDB_DEBUG_CHECK(
+                    ErrorCode::E_ASSERTION_FAILURE,
+                    [&] {
+                        util::BitSetSizeType next_row_with_value = 0;
+                        return logical_row >= 0 &&
+                               !bit_vector_->find(static_cast<util::BitSetSizeType>(logical_row), next_row_with_value);
+                    }(),
+                    "ColumnData::sparse_iterator_at: end iterator requested for logical row {}, but the column has a "
+                    "value at or after it",
+                    logical_row
+            );
+            return ColumnDataIterator<TDT, IteratorType::ENUMERATED, IteratorDensity::SPARSE, true>::make_end(this);
+        }
+        ARCTICDB_DEBUG_CHECK(
+                ErrorCode::E_ASSERTION_FAILURE,
+                logical_row >= 0 && bit_vector_->test(static_cast<util::BitSetSizeType>(logical_row)) &&
+                        (logical_row == 0
+                                 ? 0
+                                 : bit_vector_->count_range(0, static_cast<util::BitSetSizeType>(logical_row - 1))) ==
+                                dense_idx,
+                "ColumnData::sparse_iterator_at: logical row {} does not hold the existing value with dense index {}",
+                logical_row,
+                dense_idx
+        );
+        const auto resolved = data_->block_and_offset(dense_idx * sizeof(RawType));
+        const size_t in_block_elem = resolved.offset_ / sizeof(RawType);
+        return ColumnDataIterator<TDT, IteratorType::ENUMERATED, IteratorDensity::SPARSE, true>(
+                this, resolved.block_index_, in_block_elem, logical_row
+        );
+    }
+
     // Const variant of iterator_at.
     template<typename TDT, IteratorType iterator_type = IteratorType::REGULAR>
     ColumnDataIterator<TDT, iterator_type, IteratorDensity::DENSE, true> citerator_at(size_t idx) const {
@@ -434,6 +538,26 @@ struct ColumnData {
                 this, resolved.block_index_, in_block_elem
         );
     }
+
+    template<
+            util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
+            IteratorDensity density = IteratorDensity::DENSE>
+    std::ranges::subrange<ColumnDataIterator<TDT, type, density, false>> subrange() & {
+        return {begin<TDT, type, density>(), end<TDT, type, density>()};
+    }
+
+    template<
+            util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
+            IteratorDensity density = IteratorDensity::DENSE>
+    std::ranges::subrange<ColumnDataIterator<TDT, type, density, true>> subrange() const& {
+        return {cbegin<TDT, type, density>(), cend<TDT, type, density>()};
+    }
+
+    // The iterators point to this ColumnData, so a subrange of a temporary would dangle
+    template<
+            util::type_descriptor_tag TDT, IteratorType type = IteratorType::REGULAR,
+            IteratorDensity density = IteratorDensity::DENSE>
+    void subrange() const&& = delete;
 
     [[nodiscard]] TypeDescriptor type() const { return type_; }
 
@@ -578,3 +702,21 @@ struct ColumnData {
 };
 
 } // namespace arcticdb
+
+// After ColumnData is complete:
+namespace std {
+
+template<typename RawType>
+struct tuple_size<arcticdb::ColumnData::Enumeration<RawType>> : std::integral_constant<std::size_t, 2> {};
+
+template<typename RawType>
+struct tuple_element<0, arcticdb::ColumnData::Enumeration<RawType>> {
+    using type = ssize_t;
+};
+
+template<typename RawType>
+struct tuple_element<1, arcticdb::ColumnData::Enumeration<RawType>> {
+    using type = RawType; // the binding is a reference to this
+};
+
+} // namespace std

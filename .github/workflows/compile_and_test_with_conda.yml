@@ -36,14 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Configure sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: ./.github/actions/setup_sccache
         with:
-          version: v0.12.0
-          disable_annotations: 'true'
+          version: "0.12.0"
 
       - name: Get number of CPU cores
         uses: SimenB/github-actions-cpu-cores@v2.0.0
@@ -83,6 +82,15 @@ jobs:
           ARCTIC_CMAKE_PRESET: ${{inputs.preset}}
           CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
 
+      - name: Check the extension does not link against Homebrew
+        if: runner.os == 'macOS'
+        run: |
+          otool -L python/arcticdb_ext*.so
+          if otool -L python/arcticdb_ext*.so | grep -q /opt/homebrew; then
+            echo "::error::arcticdb_ext links against Homebrew libraries; it must use the conda environment's"
+            exit 1
+          fi
+
       - name: Show sccache stats
         run: ${SCCACHE_PATH} --show-stats || sccache --show-stats
 
@@ -99,7 +107,6 @@ jobs:
             python/**/*.pyd
 
   # ==================== JOB 2: C++ TESTS ====================
-  # C++ tests are disabled on Windows due to a linking issue with rapidcheck.
   cpp_tests:
     name: C++ Tests (${{inputs.platform}})
     needs: [compile]
@@ -115,18 +122,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx, mimalloc and rapidcheck submodules
+        # rapidcheck is built from the submodule on Windows only
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc cpp/third_party/rapidcheck
 
       - name: Configure sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: ./.github/actions/setup_sccache
         with:
-          version: v0.12.0
-          disable_annotations: 'true'
+          version: "0.12.0"
 
       - name: Free Disk Space
         if: inputs.free_disk_space
-        uses: jlumbroso/free-disk-space@v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           large-packages: false
@@ -152,6 +159,36 @@ jobs:
           cache-environment-key: conda-env-${{inputs.platform}}
           post-cleanup: 'none'
           micromamba-version: '2.1.0-0'
+
+      - name: Setup MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+
+      - name: Restore conda lib path for MSVC
+        if: runner.os == 'Windows'
+        shell: bash -l {0}
+        run: echo "LIB=$CONDA_PREFIX/Library/lib;$LIB" >> $GITHUB_ENV
+
+      - name: Clear conda CMake overrides (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          echo "CMAKE_GENERATOR_PLATFORM=" >> $GITHUB_ENV
+          echo "CMAKE_GENERATOR_TOOLSET=" >> $GITHUB_ENV
+
+      # Windows ships no IANA tz database, so the date library used by the C++ tests
+      # (via date::locate_zone) can't resolve named timezones without it. pyarrow's helper
+      # downloads it to %USERPROFILE%\Downloads\tzdata, where the date library looks.
+      - name: Windows tzdata cache
+        if: runner.os == 'Windows'
+        id: tzdata-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Downloads/tzdata
+          key: windows-tzdata-v1 # bump manually to pick up a new IANA tzdata release
+
+      - name: Download Windows timezone data for the C++ tests
+        if: runner.os == 'Windows' && steps.tzdata-cache.outputs.cache-hit != 'true'
+        run: python -c "from pyarrow.util import download_tzdata_on_windows; download_tzdata_on_windows()"
 
       - name: Configure C++ Tests
         run: |
@@ -203,7 +240,7 @@ jobs:
     steps:
       - name: Free Disk Space
         if: inputs.free_disk_space
-        uses: jlumbroso/free-disk-space@v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           large-packages: false
@@ -211,14 +248,13 @@ jobs:
 
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Configure sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: ./.github/actions/setup_sccache
         with:
-          version: v0.12.0
-          disable_annotations: 'true'
+          version: "0.12.0"
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -259,7 +295,18 @@ jobs:
       - name: Install MongoDB (ARM manual)
         if: inputs.install_mongodb && contains(inputs.platform, 'aarch64')
         run: |
-          curl --retry 5 --retry-delay 5 --retry-connrefused -LO https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-ubuntu2204-7.0.0.tgz
+          # Manual retry loop: curl's --retry doesn't cover connect failures (exit 7)
+          # or SSL handshake resets (exit 35), both seen in CI.
+          downloaded=0
+          for attempt in 1 2 3 4 5; do
+            if curl -fL --connect-timeout 30 -O https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-ubuntu2204-7.0.0.tgz; then
+              downloaded=1
+              break
+            fi
+            echo "MongoDB download attempt ${attempt} failed, retrying in 10s..."
+            sleep 10
+          done
+          [ "$downloaded" = 1 ]
           tar -xzf mongodb-linux-aarch64-ubuntu2204-7.0.0.tgz
           cp mongodb-linux-aarch64-ubuntu2204-7.0.0/bin/* /usr/local/bin/
           mongod --version
@@ -275,7 +322,7 @@ jobs:
         with:
           timeout_minutes: 10
           max_attempts: 3
-          command: npm install -g azurite
+          command: npm install -g azurite@3.36.0
 
       - name: Check no arcticdb file depend on tests package
         run: build_tooling/checks.sh
@@ -322,7 +369,7 @@ jobs:
               mkdir -p D:/temp
               BASETEMP_ARG="--basetemp=D:/temp/pytest"
             fi
-            python -m pytest --timeout=3600 -v --tb=line -n logical --dist worksteal \
+            python -m pytest --timeout=3600 -v --tb=line $PYTEST_XDIST_MODE \
               $BASETEMP_ARG \
               --junitxml=$RUNNER_TEMP/pytest.xml \
               tests/${{matrix.type}} $ARCTICDB_PYTEST_ARGS
@@ -332,6 +379,9 @@ jobs:
           COMMANDLINE: ${{inputs.run_commandline}}
           CI_MONGO_HOST: ${{inputs.install_mongodb && 'localhost' || ''}}
           HYPOTHESIS_PROFILE: ${{inputs.hypothesis_profile || 'dev'}}
+          # Match build_steps.yml: stress runs serially on macOS/Windows to avoid OOM (#3097); on Linux (16GB, 4 vCPU)
+          # 4 workers fit while stress_heavy_lock.py serialises heavy tests, and loadgroup avoids lock waits where xdist honours xdist_group.
+          PYTEST_XDIST_MODE: ${{ matrix.type != 'stress' && '-n logical --dist worksteal' || (runner.os == 'Linux' && '-n 4 --dist loadgroup' || '-n 0') }}
           ARCTICDB_PYTEST_ARGS: ${{inputs.run_custom_pytest_command}}
           STORAGE_TYPE: ${{inputs.persistent_storage == 'no' && 'LMDB' || inputs.persistent_storage}}
           NODE_OPTIONS: --openssl-legacy-provider
@@ -362,8 +412,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.1
 
-      - name: Initialise lmdb and lmdbxx submodules
-        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx
+      - name: Initialise lmdb, lmdbxx and mimalloc submodules
+        run: git -c core.autocrlf=false submodule update --init cpp/third_party/lmdb cpp/third_party/lmdbxx cpp/third_party/mimalloc
 
       - name: Runner environment
         run: |

@@ -15,8 +15,7 @@
 #include <arcticdb/storage/memory/memory_storage.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/stream/segment_aggregator.hpp>
-#include <arcticdb/python/python_to_tensor_frame.hpp>
-#include <random>
+#include <arcticdb/processing/clause_resample.hpp>
 
 namespace arcticdb {
 
@@ -423,7 +422,7 @@ inline auto python_version_store_in_memory(storage::LibraryDescriptor::VariantSt
     return std::make_tuple(std::move(pvs), replace_store);
 }
 
-inline constexpr ssize_t to_tensor_dim(Dimension dim) { return static_cast<int>(dim) + 1; }
+constexpr ssize_t to_tensor_dim(Dimension dim) { return static_cast<int>(dim) + 1; }
 
 inline NativeTensor tensor_from_column(const Column& column) {
     return column.type().visit_tag([&column](auto&& tag) {
@@ -460,20 +459,16 @@ struct SegmentToInputFrameAdapter {
     explicit SegmentToInputFrameAdapter(SegmentInMemory&& segment) : segment_(std::move(segment)) {
         input_frame_->num_rows = segment_.row_count();
         size_t col{0};
-        std::optional<entity::NativeTensor> index_tensor;
+        std::vector<entity::NativeTensor> field_tensors;
         if (segment_.descriptor().index().type() != IndexDescriptorImpl::Type::ROWCOUNT) {
             for (size_t i = 0; i < segment_.descriptor().index().field_count(); ++i) {
-                index_tensor = tensor_from_column(segment_.column(col));
+                field_tensors.emplace_back(tensor_from_column(segment_.column(col)));
                 ++col;
             }
         }
-
-        std::vector<entity::NativeTensor> field_tensors;
         while (col < segment_.num_columns())
             field_tensors.emplace_back(tensor_from_column(segment_.column(col++)));
-        input_frame_->set_from_tensors(
-                std::move(segment_.descriptor()), std::move(field_tensors), std::move(index_tensor)
-        );
+        input_frame_->set_from_tensors(std::move(segment_.descriptor()), std::move(field_tensors));
 
         input_frame_->set_index_range();
     }

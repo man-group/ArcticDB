@@ -14,6 +14,7 @@
 #include <arcticdb/column_store/string_pool.hpp>
 #include <arcticdb/pipeline/column_mapping.hpp>
 #include <arcticdb/util/constants.hpp>
+#include <arcticdb/util/decode_path_data.hpp>
 
 using namespace arcticdb;
 
@@ -26,8 +27,7 @@ static void BM_arrow_string_handler(benchmark::State& state) {
     const auto string_output_format = ArrowOutputStringFormat(state.range(3));
     const bool fixed_width_strings = state.range(4);
     auto read_options = ReadOptions{};
-    read_options.set_output_format(OutputFormat::ARROW);
-    read_options.set_arrow_output_default_string_format(string_output_format);
+    read_options.set_output_config(ArrowOutputConfig{.default_string_format_ = string_output_format});
 
     auto handler = ArrowStringHandler();
 
@@ -167,7 +167,7 @@ static void BM_arrow_timestamp_handler(benchmark::State& state) {
     const auto num_source_chunks = static_cast<size_t>(state.range(4));
 
     auto read_options = ReadOptions{};
-    read_options.set_output_format(OutputFormat::ARROW);
+    read_options.set_output_config(ArrowOutputConfig{});
 
     auto handler = ArrowTimestampHandler{};
     auto source_type_desc = make_scalar_type(DataType::NANOSECONDS_UTC64);
@@ -206,7 +206,7 @@ static void BM_arrow_timestamp_handler(benchmark::State& state) {
             source_type_desc, dest_type_desc, field_wrapper.field(), dest_size, num_rows, 0, 0, dest_size * num_rows, 0
     );
     if (truncate) {
-        mapping.set_truncate(ColumnTruncation(num_rows / 4, num_rows * 3 / 4));
+        mapping.set_truncate(FrameTruncation(num_rows / 4, num_rows * 3 / 4));
     }
     auto handler_data = std::any{};
     auto string_pool = std::make_shared<StringPool>();

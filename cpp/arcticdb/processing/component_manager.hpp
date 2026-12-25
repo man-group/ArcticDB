@@ -15,6 +15,7 @@
 
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/util/constructors.hpp>
+#include <arcticdb/util/preconditions.hpp>
 #include <folly/container/Enumerate.h>
 
 namespace arcticdb {
@@ -30,11 +31,28 @@ using namespace entt::literals;
 /// clause adding this entity and then after read_modify_write it reads it in order to compute the correct row ranges
 /// accounting for insertion. If any other piece of code adds this entity to the component manager the merge updates
 /// will iterate over them as well, producing wrong results. See merge_update_impl and Monday 12618296803
-struct MergeUpdateInsertedRowsEntity {
-    MergeUpdateInsertedRowsEntity() = default;
-    MergeUpdateInsertedRowsEntity(const size_t inserted_rows) : inserted_rows(inserted_rows) {}
-    operator size_t() const { return inserted_rows; }
-    size_t inserted_rows = 0;
+struct MergeUpdateRowSlicingInfoComponent {
+    MergeUpdateRowSlicingInfoComponent() = default;
+    MergeUpdateRowSlicingInfoComponent(int num_segments, int segment_index, size_t num_rows) :
+        num_segments_(num_segments),
+        segment_index_(segment_index),
+        num_rows_(num_rows) {}
+    int num_segments_ = 1;
+    int segment_index_ = 0;
+    size_t num_rows_ = 0;
+};
+
+/// Used only by the MergeUpdateClause, and only for row-count indexed targets. After the pipeline finishes,
+/// write_inserted_row_range_data (via source_rows_to_insert_for_row_range_merge_update) intersects this component
+/// across *all* entities that carry it to decide which source rows to append. If any other piece of code adds this
+/// component the intersection will silently drop bits and rows will not be inserted. All instances added within a
+/// single merge must have the same size.
+struct MergeUpdateNotMatchedSourceRowsComponent {
+    MergeUpdateNotMatchedSourceRowsComponent() = default;
+    MergeUpdateNotMatchedSourceRowsComponent(std::shared_ptr<util::BitSet> unmatched_source_rows) :
+        unmatched_source_rows(std::move(unmatched_source_rows)) {}
+    operator util::BitSet&() { return *unmatched_source_rows; }
+    std::shared_ptr<util::BitSet> unmatched_source_rows;
 };
 
 class ComponentManager {
@@ -44,12 +62,22 @@ class ComponentManager {
 
     std::vector<EntityId> get_new_entity_ids(size_t count);
 
-    // Add a single entity with the components defined by args
+    // Add components defined by args to entity id
     template<class... Args>
-    void add_entity(EntityId id, Args... args) {
+    void add_components(EntityId id, Args... args) {
         std::unique_lock lock(mtx_);
         (
                 [&] {
+                    // A double add trips a plain assert() deep inside EnTT, which aborts the process rather
+                    // than raising something a caller can catch. Debug only: this is a caller precondition,
+                    // and the lookup would otherwise run for every component of every entity added. EnTT's
+                    // own assert is compiled out in release builds anyway. See #3381.
+                    ARCTICDB_DEBUG_CHECK(
+                            ErrorCode::E_ASSERTION_FAILURE,
+                            !registry_.all_of<Args>(id),
+                            "ComponentManager::add_components: entity {} already has this component",
+                            static_cast<uint64_t>(id)
+                    );
                     registry_.emplace<Args>(id, args);
                     // Store the initial entity fetch count component as a "first-class" entity, accessible by
                     // registry_.get<EntityFetchCount>(id), as this is external facing (used by resample)
@@ -127,20 +155,30 @@ class ComponentManager {
 
     static_assert(sizeof(entt::entity) == sizeof(uint64_t));
 
-    // Get a collection of entities. Returns a tuple of vectors, one for each component requested via Args
+    // Get the requested components for a collection of entities. Returns a tuple of vectors, one for each component
+    // requested via Args
     template<class... Args>
-    std::tuple<std::vector<Args>...> get_entities_and_decrement_refcount(const std::vector<EntityId>& ids) {
-        return get_entities_impl<Args...>(ids, true);
+    std::tuple<std::vector<Args>...> get_components_and_decrement_refcount(const std::vector<EntityId>& ids) {
+        return get_components_impl<Args...>(ids, true, false);
     }
 
-    // Get a collection of entities. Returns a tuple of vectors, one for each component requested via Args
+    // Get the requested components for a collection of entities. Returns a tuple of vectors, one for each component
+    // requested via Args
     template<class... Args>
-    std::tuple<std::vector<Args>...> get_entities(const std::vector<EntityId>& ids) {
-        return get_entities_impl<Args...>(ids, false);
+    std::tuple<std::vector<Args>...> get_components(const std::vector<EntityId>& ids) {
+        return get_components_impl<Args...>(ids, false, false);
+    }
+
+    // Get the requested components for a collection of entities and remove them from the entities. Returns a tuple of
+    // vectors, one for each component requested via Args
+    template<class... Args>
+    requires(!std::same_as<Args, EntityFetchCount> && ...)
+    std::tuple<std::vector<Args>...> get_and_remove_components(const std::vector<EntityId>& ids) {
+        return get_components_impl<Args...>(ids, false, true);
     }
 
     template<typename ProcessComponents>
-    void process_entities(ProcessComponents&& process_fn) {
+    auto process_entities(ProcessComponents&& process_fn) const {
         using ArgTypes = util::function_arg_types<std::decay_t<ProcessComponents>>::args_t;
         // Derive the component tuple type (references stripped) without default-constructing it, as
         // the component types need not be default-constructible.
@@ -153,12 +191,21 @@ class ComponentManager {
         }(static_cast<NoRefArgs*>(nullptr));
     }
 
+    template<typename T>
+    requires(!std::same_as<T, EntityFetchCount>)
+    void remove_component(const EntityId entt) {
+        std::unique_lock lock(mtx_);
+        registry_.remove<T>(entt);
+    }
+
   private:
     void decrement_entity_fetch_count(EntityId id);
     void update_entity_fetch_count(EntityId id, EntityFetchCount count);
 
     template<class... Args>
-    std::tuple<std::vector<Args>...> get_entities_impl(const std::vector<EntityId>& ids, bool decrement_ref_count) {
+    std::tuple<std::vector<Args>...> get_components_impl(
+            const std::vector<EntityId>& ids, bool decrement_ref_count, bool remove_components
+    ) {
         std::vector<std::tuple<Args...>> tuple_res;
         ARCTICDB_SAMPLE_DEFAULT(GetEntities)
         tuple_res.reserve(ids.size());
@@ -167,14 +214,23 @@ class ComponentManager {
             // Using view.get theoretically and empirically faster than registry_.get
             auto view = registry_.view<const Args...>();
 
-            for (auto id : ids) {
-                tuple_res.emplace_back(std::move(view.get(id)));
-            }
+            std::ranges::transform(ids, std::back_inserter(tuple_res), [&](auto id) { return view.get(id); });
 
             if (decrement_ref_count) {
-                for (auto id : ids) {
+                for (const auto id : ids) {
                     decrement_entity_fetch_count(id);
                 }
+            }
+        }
+        if (remove_components) {
+            internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                    (!std::same_as<Args, EntityFetchCount> && ...),
+                    "Removing the EntityFetchCount component is not allowed yet and must be implemented"
+            );
+            // Safe to erase only after tuple_res has copied the component values out
+            std::unique_lock lock(mtx_);
+            for (const auto id : ids) {
+                registry_.remove<Args...>(id);
             }
         }
         // Convert vector of tuples into tuple of vectors

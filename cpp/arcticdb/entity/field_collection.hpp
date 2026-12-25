@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <util/cursored_buffer.hpp>
 #include <util/buffer.hpp>
@@ -126,27 +127,27 @@ class FieldCollection {
         std::swap(*this, result);
     }
 
-    inline shape_t* allocate_shapes(std::size_t bytes) {
+    shape_t* allocate_shapes(std::size_t bytes) {
         util::check(bytes != 0, "Allocate data called with zero size");
         shapes_.ensure_bytes(bytes);
         return reinterpret_cast<shape_t*>(shapes_.cursor());
     }
 
-    inline uint8_t* allocate_data(std::size_t bytes) {
+    uint8_t* allocate_data(std::size_t bytes) {
         util::check(bytes != 0, "Allocate data called with zero size");
         buffer_.ensure_bytes(bytes);
         return buffer_.cursor();
     }
 
-    inline shape_t* allocate_offsets(std::size_t bytes) {
+    shape_t* allocate_offsets(std::size_t bytes) {
         util::check(bytes != 0, "Allocate offsets called with zero size");
         offsets_.ensure_bytes(bytes);
         return reinterpret_cast<shape_t*>(offsets_.cursor());
     }
 
-    inline void advance_data(std::size_t size) { buffer_.advance(position_t(size)); }
+    void advance_data(std::size_t size) { buffer_.advance(position_t(size)); }
 
-    inline void advance_shapes(std::size_t size) { shapes_.advance(position_t(size)); }
+    void advance_shapes(std::size_t size) { shapes_.advance(position_t(size)); }
 
     std::string_view add(const FieldRef& field) { return add_field(field.type(), field.name()); }
 
@@ -175,7 +176,7 @@ class FieldCollection {
     }
 
     [[nodiscard]] std::optional<std::size_t> find_field(std::string_view view) const {
-        auto it = std::find_if(begin(), end(), [&](const auto& field) { return field.name() == view; });
+        auto it = std::ranges::find(*this, view, &Field::name);
 
         if (it == end())
             return std::nullopt;

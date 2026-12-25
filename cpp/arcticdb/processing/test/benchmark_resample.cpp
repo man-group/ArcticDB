@@ -9,12 +9,12 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/processing_unit.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/test/segment_generation_utils.hpp>
+#include <arcticdb/processing/clause_resample.hpp>
 
 using namespace arcticdb;
 using namespace arcticdb::pipelines;
@@ -146,7 +146,7 @@ std::vector<EntityId> register_segments(
         const auto rows = seg->row_count();
         auto rr = std::make_shared<RowRange>(row_offset, row_offset + rows);
         auto cr = std::make_shared<ColRange>(1, num_value_cols + 1);
-        component_manager.add_entity(ids[i], seg, rr, cr, EntityFetchCount{1});
+        component_manager.add_components(ids[i], seg, rr, cr, EntityFetchCount{1});
         row_offset += rows;
     }
     return ids;

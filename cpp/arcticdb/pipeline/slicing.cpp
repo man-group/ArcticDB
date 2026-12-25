@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/pipeline/write_options.hpp>
 #include <arcticdb/util/variant.hpp>
@@ -13,7 +14,7 @@
 
 namespace arcticdb::pipelines {
 
-std::pair<size_t, size_t> get_index_and_field_count(const arcticdb::pipelines::InputFrame& frame) {
+static std::pair<size_t, size_t> get_index_and_field_count(const arcticdb::pipelines::InputFrame& frame) {
     return {frame.desc().index().field_count(), frame.desc().fields().size()};
 }
 
@@ -44,14 +45,14 @@ std::vector<FrameSlice> slice(InputFrame& frame, const SlicingPolicy& arg) {
     );
 }
 
-void add_index_fields(const arcticdb::pipelines::InputFrame& frame, FieldCollection& current_fields) {
+static void add_index_fields(const arcticdb::pipelines::InputFrame& frame, FieldCollection& current_fields) {
     for (auto i = 0u; i < frame.desc().index().field_count(); ++i) {
         const auto& field = frame.desc().fields(0);
         current_fields.add({field.type(), field.name()});
     }
 }
 
-std::pair<size_t, size_t> get_first_and_last_row(const arcticdb::pipelines::InputFrame& frame) {
+static std::pair<size_t, size_t> get_first_and_last_row(const arcticdb::pipelines::InputFrame& frame) {
     return {frame.offset, frame.num_rows + frame.offset};
 }
 
@@ -146,7 +147,7 @@ std::vector<FrameSlice> HashedSlicer::operator()(const arcticdb::pipelines::Inpu
 
     std::vector<size_t> indices(buckets.size());
     std::iota(std::begin(indices), std::end(indices), index_count);
-    std::sort(std::begin(indices), std::end(indices), [&buckets, index_count = index_count](size_t left, size_t right) {
+    std::ranges::sort(indices, [&buckets, index_count = index_count](size_t left, size_t right) {
         return buckets[left - index_count] < buckets[right - index_count];
     });
 

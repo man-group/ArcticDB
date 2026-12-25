@@ -14,6 +14,7 @@ import pytest
 
 from arcticdb.exceptions import UnsortedDataException, UserInputException
 from arcticdb.util.test import dataframe_dump_to_log, assert_frame_equal
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 from arcticdb.util.test_utils import CachedDFGenerator, TimestampNumber, stage_chunks
 from arcticdb.version_store.library import Library, StagedDataFinalizeMethod
 from tests.stress.arcticdb.version_store.test_stress_finalize_staged_data import generate_chunk_sizes
@@ -22,24 +23,31 @@ from tests.stress.arcticdb.version_store.test_stress_finalize_staged_data import
 class CacheParts:
 
     def __init__(self, model_df: pd.DataFrame):
-        self.dataframe = copy_dataframe_structure(model_df)
+        self._parts = [copy_dataframe_structure(model_df)]
 
     def cache_samples_from(self, data_frame: pd.DataFrame):
-        self.dataframe = pd.concat([self.dataframe, data_frame.head(1), data_frame.tail(1)])
+        if data_frame.empty:
+            return
+        self._parts.append(data_frame.head(1))
+        if len(data_frame) > 1:
+            self._parts.append(data_frame.tail(1))
 
     def verify_finalized_data(self, lib: Library, symbol: str):
-        size = self.dataframe.shape[0]
-        print(f"We will inspect {size} rows from both dataframes")
-        for indx in range(size):
-            expected = self.dataframe.iloc[indx]
+        expected_df = pd.concat(self._parts)
+        size = expected_df.shape[0]
+        if size == 0:
+            return
+        full_df: pd.DataFrame = lib.read(symbol=symbol).data
+        assert_frame_equal(expected_df, full_df.loc[expected_df.index])
 
+        # Also spot-check point date_range reads across the span of finalized segments.
+        spot_indices = sorted({0, size // 4, size // 2, (3 * size) // 4, size - 1})
+        for indx in spot_indices:
+            expected = expected_df.iloc[indx]
             timestamp = expected.name
             actual_df: pd.DataFrame = lib.read(symbol=symbol, date_range=(timestamp, timestamp)).data
-
             assert 1 == actual_df.shape[0], "There is always one row matching"
-            actual_df.iloc[0]
             pd.testing.assert_series_equal(expected, actual_df.iloc[0])
-            print(f"Iter[{indx}] Timestamp {timestamp} row in both datatframe matches")
 
 
 def construct_sample_array(numpy_type: type):
@@ -100,8 +108,8 @@ def verify_dataframe_column(df: pd.DataFrame, row_name, max_type, expected_array
                     False == actual_value_from_df
                 ), f"When adding new boolean column, previous missing values should be False for row {row}"
             else:
-                assert (
-                    actual_value_from_df is None
+                assert actual_value_from_df is None or (
+                    _use_pyarrow_strings_in_pandas() and pd.isna(actual_value_from_df)
                 ), f"When adding str/object column, previous missing values should be None for row {row}"
         else:
             if "str" in str(max_type):
@@ -171,8 +179,8 @@ def test_finalize_empty_dataframe(basic_arctic_library, new_version):
     dataframe_dump_to_log("after write + append", lib.read(symbol).data)
     df = small_dataframe("2024-01-01")
     dataframe_dump_to_log("df to be staged", df)
-    lib.write(symbol, data=df, validate_index=True, staged=True)
-    lib.write(symbol, data=empty_df, validate_index=True, staged=True)
+    lib.stage(symbol, data=df, validate_index=True)
+    lib.stage(symbol, data=empty_df, validate_index=True)
     lib.finalize_staged_data(symbol=symbol, mode=StagedDataFinalizeMethod.APPEND)
 
 
@@ -222,9 +230,9 @@ def test_finalize_with_upcast_type(lmdb_library_dynamic_schema):
     arr_all_c = concat_all_arrays(arr_c1, arr_c2, arr_c3, arr_c4)
 
     lib.write(symbol, df)
-    lib.write(symbol, df1, staged=True)
-    lib.write(symbol, df2, staged=True)
-    lib.write(symbol, df3, staged=True)
+    lib.stage(symbol, df1)
+    lib.stage(symbol, df2)
+    lib.stage(symbol, df3)
     lib.finalize_staged_data(symbol=symbol, mode=StagedDataFinalizeMethod.APPEND)
 
     result: pd.DataFrame = lib.read(symbol).data
@@ -268,11 +276,11 @@ def test_finalize_with_unsorted_indexes(lmdb_library_dynamic_schema, mode, valid
 
     if validate_index:
         with pytest.raises(UnsortedDataException):
-            lib.write(symbol=symbol, staged=True, validate_index=True, data=df_unsorted)
+            lib.stage(symbol=symbol, validate_index=True, data=df_unsorted)
         with pytest.raises(UserInputException):
             lib.finalize_staged_data(symbol=symbol, mode=mode, validate_index=False)
     else:
-        lib.write(symbol=symbol, staged=True, validate_index=False, data=df_unsorted)
+        lib.stage(symbol=symbol, validate_index=False, data=df_unsorted)
         with pytest.raises(UnsortedDataException):
             lib.finalize_staged_data(symbol=symbol, mode=mode, validate_index=False)
 
@@ -358,10 +366,10 @@ def test_finalize_with_upcast_type_new_columns(lmdb_library_dynamic_schema):
 
     # We create 3 versions now
     lib.write(symbol, df)
-    lib.write(symbol, df1, staged=True)
+    lib.stage(symbol, df1)
     lib.finalize_staged_data(symbol=symbol, mode=StagedDataFinalizeMethod.APPEND)
-    lib.write(symbol, df2, staged=True)
-    lib.write(symbol, df3, staged=True)
+    lib.stage(symbol, df2)
+    lib.stage(symbol, df3)
     lib.finalize_staged_data(symbol=symbol, mode=StagedDataFinalizeMethod.APPEND)
 
     result: pd.DataFrame = lib.read(symbol).data
@@ -406,8 +414,8 @@ def test_finalize_with_upcast_type_new_columns(lmdb_library_dynamic_schema):
 
     # As final step we once again repeat staging op with same data
     # To arrive at final stage
-    lib.write(symbol, df2, staged=True)
-    lib.write(symbol, df3, staged=True)
+    lib.stage(symbol, df2)
+    lib.stage(symbol, df3)
     lib.finalize_staged_data(symbol=symbol, mode=StagedDataFinalizeMethod.APPEND)
 
     result: pd.DataFrame = lib.read(symbol).data
@@ -451,10 +459,10 @@ def test_finalize_staged_data_long_scenario(basic_arctic_library):
     chunk_list = generate_chunk_sizes(200, 900, 1100)
     for chunk_size in chunk_list:
         df = cachedDF.generate_dataframe_timestamp_indexed(chunk_size, total_number_rows, cachedDF.TIME_UNIT)
-        lib.write(symbol, data=df, validate_index=True, staged=True)
+        lib.stage(symbol, data=df, validate_index=True)
         ## Unfortunately there is a bug with empty dataframe with index
         ## Uncomment when this is solved
-        # lib.write(symbol, data=df.drop(df.index), validate_index=True, staged=True)
+        # lib.stage(symbol, data=df.drop(df.index), validate_index=True)
         total_number_rows = total_number_rows + chunk_size
         cachedParts.cache_samples_from(df)
     lib.finalize_staged_data(symbol=symbol, mode=StagedDataFinalizeMethod.APPEND)
@@ -468,7 +476,7 @@ def test_finalize_staged_data_mode_write(basic_arctic_library, mode):
     df_initial = sample_dataframe("2020-1-1", [1, 2, 3], [4, 5, 6])
     df_staged = sample_dataframe("2020-1-4", [7, 8, 9])
     lib.write(symbol, df_initial)
-    lib.write(symbol, df_staged, staged=True)
+    lib.stage(symbol, df_staged)
     assert_frame_equal(lib.read(symbol).data, df_initial)
 
     lib.finalize_staged_data(symbol="symbol", mode=mode)
@@ -482,7 +490,7 @@ def test_finalize_staged_data_mode_append(basic_arctic_library, mode):
     df_initial = sample_dataframe("2020-1-1", [1, 2, 3], [4, 5, 6])
     df_staged = sample_dataframe("2020-1-4", [7, 8, 9], [10, 11, 12])
     lib.write(symbol, df_initial)
-    lib.write(symbol, df_staged, staged=True)
+    lib.stage(symbol, df_staged)
     assert_frame_equal(lib.read(symbol).data, df_initial)
 
     lib.finalize_staged_data(symbol="symbol", mode=mode)

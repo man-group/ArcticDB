@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/storage/mock/s3_mock_client.hpp>
 #include <arcticdb/storage/s3/nfs_backed_storage.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
@@ -15,15 +16,15 @@
 #include <arcticdb/storage/s3/detail-inl.hpp>
 namespace arcticdb::storage::nfs_backed {
 
-std::string add_suffix_char(const std::string& str) { return fmt::format("{}*", str); }
+static std::string add_suffix_char(const std::string& str) { return fmt::format("{}*", str); }
 
-std::string remove_suffix_char(const std::string& str) {
+static std::string remove_suffix_char(const std::string& str) {
     util::check(!str.empty() && *str.rbegin() == '*', "Unexpected string passed to remove_suffix_char: {}", str);
     return str.substr(0, str.size() - 1);
 }
 
 template<typename MixedType, typename StringType, typename NumericType>
-MixedType encode_item(const MixedType& input, bool add_suffix) {
+static MixedType encode_item(const MixedType& input, bool add_suffix) {
     return util::variant_match(
             input,
             [add_suffix](const StringType& str) {
@@ -35,7 +36,7 @@ MixedType encode_item(const MixedType& input, bool add_suffix) {
 }
 
 template<typename MixedType, typename StringType, typename NumericType>
-MixedType decode_item(const MixedType& input, bool remove_suffix) {
+static MixedType decode_item(const MixedType& input, bool remove_suffix) {
     return util::variant_match(
             input,
             [remove_suffix](const StringType& str) {
@@ -45,7 +46,7 @@ MixedType decode_item(const MixedType& input, bool remove_suffix) {
     );
 }
 
-VariantKey encode_object_id(const VariantKey& key) {
+static VariantKey encode_object_id(const VariantKey& key) {
     return util::variant_match(
             key,
             [](const AtomKey& k) {
@@ -67,7 +68,7 @@ VariantKey encode_object_id(const VariantKey& key) {
     );
 }
 
-uint32_t id_to_number(const StreamId& stream_id) {
+static uint32_t id_to_number(const StreamId& stream_id) {
     return util::variant_match(
             stream_id,
             [](const NumericId& num_id) { return static_cast<uint32_t>(num_id); },
@@ -75,22 +76,22 @@ uint32_t id_to_number(const StreamId& stream_id) {
     );
 }
 
-uint32_t get_id_bucket(const StreamId& id) { return id_to_number(id) % 1000; }
+static uint32_t get_id_bucket(const StreamId& id) { return id_to_number(id) % 1000; }
 
-uint32_t get_hash_bucket(const AtomKey& atom) { return atom.content_hash() % 1000; }
+static uint32_t get_hash_bucket(const AtomKey& atom) { return atom.content_hash() % 1000; }
 
-std::string get_root_folder(const std::string& root_folder, const RefKey& ref) {
+static std::string get_root_folder(const std::string& root_folder, const RefKey& ref) {
     const auto id_bucket = get_id_bucket(ref.id());
     return fmt::format("{}/{:03}", root_folder, id_bucket);
 }
 
-std::string get_root_folder(const std::string& root_folder, const AtomKey& atom) {
+static std::string get_root_folder(const std::string& root_folder, const AtomKey& atom) {
     const auto id_bucket = get_id_bucket(atom.id());
     const auto hash_bucket = get_hash_bucket(atom);
     return fmt::format("{}/{:03}/{:03}", root_folder, id_bucket, hash_bucket);
 }
 
-std::string get_root_folder(const std::string& root_folder, const VariantKey& vk) {
+static std::string get_root_folder(const std::string& root_folder, const VariantKey& vk) {
     return util::variant_match(vk, [&root_folder](const auto& k) { return get_root_folder(root_folder, k); });
 }
 
@@ -100,7 +101,7 @@ std::string NfsBucketizer::bucketize(const std::string& root_folder, const Varia
 
 size_t NfsBucketizer::bucketize_length(KeyType key_type) { return is_ref_key_class(key_type) ? 4 : 8; }
 
-VariantKey unencode_object_id(const VariantKey& key) {
+static VariantKey unencode_object_id(const VariantKey& key) {
     return util::variant_match(
             key,
             [](const AtomKey& k) {
@@ -122,6 +123,16 @@ VariantKey unencode_object_id(const VariantKey& key) {
     );
 }
 
+namespace {
+Aws::Client::ClientConfiguration get_nfs_backed_client_configuration(const proto::nfs_backed_storage::Config& conf) {
+    auto client_configuration = s3::get_s3_config_and_set_env_var(conf);
+    // Not waiting for 100 Continue before sending the body was faster on NFS-backed (VAST) storage with few IO
+    // threads, so it is the default here unless S3Storage.DisableExpectHeader is set explicitly.
+    s3::set_disable_expect_header(client_configuration, true);
+    return client_configuration;
+}
+} // namespace
+
 NfsBackedStorage::NfsBackedStorage(const LibraryPath& library_path, OpenMode mode, const Config& conf) :
     Storage(library_path, mode),
     s3_api_(s3::S3ApiInstance::instance()), // make sure we have an initialized AWS SDK
@@ -135,7 +146,7 @@ NfsBackedStorage::NfsBackedStorage(const LibraryPath& library_path, OpenMode mod
     } else {
         s3_client_ = std::make_unique<s3::S3ClientImpl>(
                 s3::get_aws_credentials(conf),
-                s3::get_s3_config_and_set_env_var(conf),
+                get_nfs_backed_client_configuration(conf),
                 Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
                 false
         );
@@ -212,9 +223,7 @@ void NfsBackedStorage::do_remove(VariantKey&& variant_key, RemoveOpts) {
 void NfsBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts) {
     std::vector<VariantKey> enc;
     enc.reserve(variant_keys.size());
-    std::transform(std::begin(variant_keys), std::end(variant_keys), std::back_inserter(enc), [](auto&& key) {
-        return encode_object_id(key);
-    });
+    std::ranges::transform(variant_keys, std::back_inserter(enc), encode_object_id);
     s3::detail::do_remove_impl(std::span(enc), root_folder_, bucket_name_, *s3_client_, NfsBucketizer{});
 }
 

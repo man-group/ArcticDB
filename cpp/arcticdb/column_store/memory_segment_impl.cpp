@@ -6,9 +6,11 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/memory_segment_impl.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
+#include <arcticdb/util/segment_residency_tracker.hpp>
 #include <arcticdb/entity/type_utils.hpp>
 #include <arcticdb/pipeline/string_pool_utils.hpp>
 #include <arcticdb/util/preconditions.hpp>
@@ -52,7 +54,7 @@ void check_output_bitset(
 }
 } // namespace
 
-bool SegmentInMemoryImpl::Location::has_value() const { return parent_->has_value_at(row_id_, position_t(column_id_)); }
+bool SegmentInMemoryImpl::Location::has_value() const { return parent_->has_value_at(row_id_, column_id_); }
 
 bool SegmentInMemoryImpl::Location::operator==(const Location& other) const {
     return row_id_ == other.row_id_ && column_id_ == other.column_id_;
@@ -67,7 +69,7 @@ const StreamDescriptor& SegmentInMemoryImpl::Row::descriptor() const { return pa
 bool SegmentInMemoryImpl::Row::operator<(const Row& other) const {
     return entity::visit_field(parent_->field(0), [this, &other](auto type_desc_tag) {
         using RawType = typename decltype(type_desc_tag)::DataTypeTag::raw_type;
-        return parent_->scalar_at<RawType>(row_id_, 0) < other.parent_->scalar_at<RawType>(other.row_id_, 0);
+        return parent_->scalar_at<RawType>(row_id_, 0u) < other.parent_->scalar_at<RawType>(other.row_id_, 0u);
     });
 }
 
@@ -110,7 +112,7 @@ bool SegmentInMemoryImpl::Row::operator==(const Row& other) const {
 void SegmentInMemoryImpl::Row::swap_parent(const Row& other) { parent_ = other.parent_; }
 
 std::optional<std::string_view> SegmentInMemoryImpl::Row::string_at(std::size_t col) const {
-    return parent_->string_at(row_id_, position_t(col));
+    return parent_->string_at(row_id_, col);
 }
 
 SegmentInMemoryImpl::iterator SegmentInMemoryImpl::begin() { return iterator{this}; }
@@ -126,7 +128,7 @@ SegmentInMemoryImpl::const_iterator SegmentInMemoryImpl::begin() const {
 
 SegmentInMemoryImpl::const_iterator SegmentInMemoryImpl::end() const {
     util::check(row_id_ != -1, "End iterator called with negative row id, iterator will never terminate");
-    return const_iterator{const_cast<SegmentInMemoryImpl*>(this), row_id_};
+    return const_iterator{const_cast<SegmentInMemoryImpl*>(this), row_id_ + 1};
 }
 
 const Field& SegmentInMemoryImpl::column_descriptor(size_t col) { return (*descriptor_)[col]; }
@@ -151,69 +153,64 @@ ssize_t SegmentInMemoryImpl::offset() const { return offset_; }
 
 void SegmentInMemoryImpl::push_back(const Row& row) {
     for (auto it : folly::enumerate(row)) {
-        it->visit([&it, that = this](const auto& val) {
-            if (val)
-                that->set_scalar(it.index, val.value());
-        });
+        set_value(it.index, it.element);
     }
     end_row();
 }
 
-void SegmentInMemoryImpl::set_value(position_t idx, const Location& loc) {
+void SegmentInMemoryImpl::set_value(size_t idx, const Location& loc) {
     loc.visit([this, idx](const auto& val) {
         if (val)
             set_scalar(idx, val.value());
     });
 }
 
-void SegmentInMemoryImpl::set_sparse_block(position_t idx, ChunkedBuffer&& buffer, util::BitSet&& bitset) {
+void SegmentInMemoryImpl::set_sparse_block(size_t idx, ChunkedBuffer&& buffer, util::BitSet&& bitset) {
     column_unchecked(idx).set_sparse_block(std::move(buffer), std::move(bitset));
 }
 
-void SegmentInMemoryImpl::set_sparse_block(
-        position_t idx, ChunkedBuffer&& buffer, Buffer&& shapes, util::BitSet&& bitset
-) {
+void SegmentInMemoryImpl::set_sparse_block(size_t idx, ChunkedBuffer&& buffer, Buffer&& shapes, util::BitSet&& bitset) {
     column_unchecked(idx).set_sparse_block(std::move(buffer), std::move(shapes), std::move(bitset));
 }
 
-void SegmentInMemoryImpl::set_string(position_t pos, std::string_view str) {
+void SegmentInMemoryImpl::set_string(size_t pos, std::string_view str) {
     ARCTICDB_TRACE(log::version(), "Segment setting string {} at row {} column {}", str, row_id_ + 1, pos);
     OffsetString ofstr = string_pool_->get(str);
     column_unchecked(pos).set_scalar(row_id_ + 1, ofstr.offset());
 }
 
-void SegmentInMemoryImpl::set_string_at(position_t col, position_t row, const char* str, size_t size) {
+void SegmentInMemoryImpl::set_string_at(size_t col, position_t row, const char* str, size_t size) {
     OffsetString ofstr = string_pool_->get(str, size);
     column_unchecked(col).set_scalar(row, ofstr.offset());
 }
 
-void SegmentInMemoryImpl::set_string_array(position_t idx, size_t string_size, size_t num_strings, char* data) {
+void SegmentInMemoryImpl::set_string_array(size_t idx, size_t string_size, size_t num_strings, char* data) {
     check_column_index(idx);
     column_unchecked(idx).set_string_array(row_id_ + 1, string_size, num_strings, data, string_pool());
 }
 
-void SegmentInMemoryImpl::set_string_list(position_t idx, const std::vector<std::string>& input) {
+void SegmentInMemoryImpl::set_string_list(size_t idx, const std::vector<std::string>& input) {
     check_column_index(idx);
     column_unchecked(idx).set_string_list(row_id_ + 1, input, string_pool());
 }
 
-Column& SegmentInMemoryImpl::column_ref(position_t idx) { return column(idx); }
+Column& SegmentInMemoryImpl::column_ref(size_t idx) { return column(idx); }
 
-Column& SegmentInMemoryImpl::column(position_t idx) {
+Column& SegmentInMemoryImpl::column(size_t idx) {
     check_column_index(idx);
     return column_unchecked(idx);
 }
 
-const Column& SegmentInMemoryImpl::column(position_t idx) const {
+const Column& SegmentInMemoryImpl::column(size_t idx) const {
     check_column_index(idx);
     return column_unchecked(idx);
 }
 
-Column& SegmentInMemoryImpl::column_unchecked(position_t idx) { return *columns_[idx]; }
+Column& SegmentInMemoryImpl::column_unchecked(size_t idx) { return *columns_[idx]; }
 
-std::shared_ptr<Column> SegmentInMemoryImpl::column_ptr(position_t idx) const { return columns_[idx]; }
+std::shared_ptr<Column> SegmentInMemoryImpl::column_ptr(size_t idx) const { return columns_[idx]; }
 
-const Column& SegmentInMemoryImpl::column_unchecked(position_t idx) const { return *columns_[idx]; }
+const Column& SegmentInMemoryImpl::column_unchecked(size_t idx) const { return *columns_[idx]; }
 
 std::vector<std::shared_ptr<Column>>& SegmentInMemoryImpl::columns() { return columns_; }
 
@@ -231,7 +228,7 @@ void SegmentInMemoryImpl::sparsify() const {
         column->sparsify();
 }
 
-bool SegmentInMemoryImpl::has_value_at(position_t row, position_t col) const { return column(col).has_value_at(row); }
+bool SegmentInMemoryImpl::has_value_at(position_t row, size_t col) const { return column(col).has_value_at(row); }
 
 size_t SegmentInMemoryImpl::num_columns() const { return columns_.size(); }
 
@@ -250,8 +247,8 @@ bool SegmentInMemoryImpl::has_string_pool() const { return string_pool_size() > 
 
 const std::shared_ptr<StringPool>& SegmentInMemoryImpl::string_pool_ptr() const { return string_pool_; }
 
-void SegmentInMemoryImpl::check_column_index(position_t idx) const {
-    util::check_arg(idx < position_t(columns_.size()), "Column index {} out of bounds", idx);
+void SegmentInMemoryImpl::check_column_index(size_t idx) const {
+    util::check_arg(idx < columns_.size(), "Column index {} out of bounds", idx);
 }
 
 ColumnData SegmentInMemoryImpl::string_pool_data() const {
@@ -276,7 +273,10 @@ const std::shared_ptr<StreamDescriptor>& SegmentInMemoryImpl::descriptor_ptr() c
     return descriptor_;
 }
 
-void SegmentInMemoryImpl::attach_descriptor(std::shared_ptr<StreamDescriptor> desc) { descriptor_ = std::move(desc); }
+void SegmentInMemoryImpl::attach_descriptor(std::shared_ptr<StreamDescriptor> desc) {
+    descriptor_ = std::move(desc);
+    generate_column_map();
+}
 
 const Field& SegmentInMemoryImpl::field(size_t index) const { return descriptor()[index]; }
 
@@ -336,7 +336,25 @@ SegmentInMemoryImpl::SegmentInMemoryImpl(
     on_descriptor_change(desc, expected_column_size, allocation_type, allow_sparse, block_config_per_column);
 }
 
-SegmentInMemoryImpl::~SegmentInMemoryImpl() { ARCTICDB_TRACE(log::version(), "Destroying segment in memory"); }
+SegmentInMemoryImpl::~SegmentInMemoryImpl() {
+    ARCTICDB_TRACE(log::version(), "Destroying segment in memory");
+    if (from_disk_.value_) {
+        util::SegmentResidencyTracker::instance().on_segment_released();
+    }
+}
+
+void SegmentInMemoryImpl::mark_from_disk() {
+    // Only set the flag while tracking, so the destructor cannot release a segment that was never counted. The flag
+    // also makes this idempotent, so a second call cannot count one segment twice against a single destructor.
+    if (from_disk_.value_) {
+        return;
+    }
+    auto& residency_tracker = util::SegmentResidencyTracker::instance();
+    if (residency_tracker.enabled()) {
+        from_disk_.value_ = true;
+        residency_tracker.on_segment_resident();
+    }
+}
 
 // Append any columns that exist both in this segment and in the 'other' segment onto the
 // end of the column in this segment. Any columns that exist in this segment but not in the
@@ -357,7 +375,7 @@ void SegmentInMemoryImpl::append(const SegmentInMemoryImpl& other) {
         if (other_col_index.has_value()) {
             ARCTICDB_DEBUG(log::version(), "Appending column {} at index {}", col_name, *other_col_index);
             auto this_type = column_unchecked(col).type();
-            auto other_type = other.column_unchecked(static_cast<position_t>(*other_col_index)).type();
+            auto other_type = other.column_unchecked(*other_col_index).type();
             auto opt_common_type = has_valid_common_type(this_type, other_type);
             internal::check<ErrorCode::E_INVALID_ARGUMENT>(
                     opt_common_type.has_value(),
@@ -374,11 +392,11 @@ void SegmentInMemoryImpl::append(const SegmentInMemoryImpl& other) {
                 descriptor_->mutable_field(col).mutable_type().data_type_ = opt_common_type->data_type_;
             }
             if (other_type != *opt_common_type) {
-                auto type_promoted_col = other.column_unchecked(static_cast<position_t>(*other_col_index)).clone();
+                auto type_promoted_col = other.column_unchecked(*other_col_index).clone();
                 type_promoted_col.change_type(opt_common_type->data_type_);
                 column_unchecked(col).append(type_promoted_col, row_id_ + 1);
             } else {
-                column_unchecked(col).append(other.column(static_cast<position_t>(*other_col_index)), row_id_ + 1);
+                column_unchecked(col).append(other.column(*other_col_index), row_id_ + 1);
             }
         } else {
             ARCTICDB_DEBUG(log::version(), "Marking {} absent rows for column {}", other.row_count(), col_name);
@@ -474,7 +492,6 @@ size_t SegmentInMemoryImpl::on_descriptor_change(
 }
 
 std::optional<std::size_t> SegmentInMemoryImpl::column_index(std::string_view name) const {
-    util::check(!name.empty(), "Cannot get index of empty column name");
     util::check(static_cast<bool>(column_map_), "Uninitialized column map");
     return column_map_->column_index(name);
 }
@@ -511,6 +528,9 @@ SegmentInMemoryImpl SegmentInMemoryImpl::clone() const {
     output.compacted_ = compacted_;
     if (tsd_)
         output.set_timeseries_descriptor(tsd_->clone());
+    if (from_disk_.value_) {
+        output.mark_from_disk();
+    }
 
     return output;
 }
@@ -581,7 +601,7 @@ std::shared_ptr<SegmentInMemoryImpl> SegmentInMemoryImpl::filter(
             } else {
                 final_bitset = &filter_bitset;
             }
-            auto& output_col = output->column(position_t(output_col_idx));
+            auto& output_col = output->column(output_col_idx);
             if (sparse_map) {
                 output_col.opt_sparse_map() = std::make_optional<util::BitSet>();
                 if (final_bitset->count() == 0) {
@@ -728,9 +748,7 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
             row_count()
     );
     std::vector<std::shared_ptr<SegmentInMemoryImpl>> output(segment_counts.size());
-    if (std::all_of(segment_counts.begin(), segment_counts.end(), [](const size_t& segment_count) {
-            return segment_count == 0;
-        })) {
+    if (std::ranges::all_of(segment_counts, [](const size_t& segment_count) { return segment_count == 0; })) {
         return output;
     }
 
@@ -756,8 +774,7 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
                 for (const auto& segment : folly::enumerate(output)) {
                     if (static_cast<bool>(*segment)) {
                         (*segment)->add_column(field(column.index), 0, AllocationType::DYNAMIC);
-                        output_columns.at(segment.index) =
-                                (*segment)->column_ptr(static_cast<position_t>(column.index));
+                        output_columns.at(segment.index) = (*segment)->column_ptr(column.index);
                     }
                 }
                 for (const auto& segment_idx : folly::enumerate(row_to_segment)) {
@@ -779,9 +796,8 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
                                     field(column.index), segment_counts[segment.index], AllocationType::PRESIZED
                             );
                         }
-                        output_ptrs.at(segment.index) = reinterpret_cast<typename type_info::RawType*>(
-                                (*segment)->column(static_cast<position_t>(column.index)).ptr()
-                        );
+                        output_ptrs.at(segment.index) =
+                                reinterpret_cast<typename type_info::RawType*>((*segment)->column(column.index).ptr());
                     }
                 }
                 auto row_to_segment_it = row_to_segment.cbegin();
@@ -899,12 +915,12 @@ void SegmentInMemoryImpl::concatenate(SegmentInMemoryImpl&& other, bool unique_c
     );
     for (const auto& field : folly::enumerate(other.fields())) {
         if (!unique_column_names || !column_index(field->name()).has_value()) {
-            add_column(*field, other.column_ptr(static_cast<position_t>(field.index)));
+            add_column(*field, other.column_ptr(field.index));
         }
     }
 }
 
-position_t SegmentInMemoryImpl::add_column(FieldRef field, size_t num_rows, AllocationType presize) {
+size_t SegmentInMemoryImpl::add_column(FieldRef field, size_t num_rows, AllocationType presize) {
     util::check_arg(!field.name().empty(), "Empty name in field: {}", field);
     if (!column_map_)
         init_column_map();
@@ -914,14 +930,14 @@ position_t SegmentInMemoryImpl::add_column(FieldRef field, size_t num_rows, Allo
 
     std::lock_guard<std::mutex> lock{*column_map_mutex_};
     column_map_->insert(new_field_name, descriptor_->field_count() - 1);
-    return static_cast<position_t>(columns_.size() - 1);
+    return columns_.size() - 1;
 }
 
-position_t SegmentInMemoryImpl::add_column(const Field& field, size_t num_rows, AllocationType presize) {
+size_t SegmentInMemoryImpl::add_column(const Field& field, size_t num_rows, AllocationType presize) {
     return add_column(FieldRef{field.type(), field.name()}, num_rows, presize);
 }
 
-position_t SegmentInMemoryImpl::add_column(FieldRef field_ref, const std::shared_ptr<Column>& column) {
+size_t SegmentInMemoryImpl::add_column(FieldRef field_ref, const std::shared_ptr<Column>& column) {
     if (!column_map_)
         init_column_map();
 
@@ -930,14 +946,14 @@ position_t SegmentInMemoryImpl::add_column(FieldRef field_ref, const std::shared
 
     std::lock_guard<std::mutex> lock{*column_map_mutex_};
     column_map_->insert(new_field_name, descriptor_->field_count() - 1);
-    return static_cast<position_t>(columns_.size() - 1);
+    return columns_.size() - 1;
 }
 
-position_t SegmentInMemoryImpl::add_column(const Field& field, const std::shared_ptr<Column>& column) {
+size_t SegmentInMemoryImpl::add_column(const Field& field, const std::shared_ptr<Column>& column) {
     return add_column(FieldRef{field.type(), field.name()}, column);
 }
 
-position_t SegmentInMemoryImpl::add_column(std::string_view name, const std::shared_ptr<Column>& column) {
+size_t SegmentInMemoryImpl::add_column(std::string_view name, const std::shared_ptr<Column>& column) {
     return add_column(FieldRef{column->type(), name}, column);
 }
 
@@ -950,7 +966,7 @@ void SegmentInMemoryImpl::change_schema(StreamDescriptor descriptor) {
         auto col_index = column_index(col_name);
         const auto& other_type = descriptor.field(col).type();
         if (col_index) {
-            auto this_type = column_unchecked(static_cast<position_t>(*col_index)).type();
+            auto this_type = column_unchecked(*col_index).type();
             schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
                     this_type == other_type,
                     "Could not convert type {} to type {} for column {}, this index {}, other index {}",
@@ -972,7 +988,7 @@ void SegmentInMemoryImpl::change_schema(StreamDescriptor descriptor) {
     generate_column_map();
 }
 
-std::optional<std::string_view> SegmentInMemoryImpl::string_at(position_t row, position_t col) const {
+std::optional<std::string_view> SegmentInMemoryImpl::string_at(position_t row, size_t col) const {
     auto td = descriptor_->field(col).type();
     util::check(is_sequence_type(td.data_type()), "Not a sequence type");
     util::check_arg(size_t(row) < row_count(), "Segment index {} out of bounds in string", row);
@@ -1017,7 +1033,7 @@ size_t SegmentInMemoryImpl::num_blocks() const {
     });
 }
 
-std::optional<Column::StringArrayData> SegmentInMemoryImpl::string_array_at(position_t row, position_t col) {
+std::optional<Column::StringArrayData> SegmentInMemoryImpl::string_array_at(position_t row, size_t col) {
     util::check_arg(size_t(row) < row_count(), "Segment index {} out of bounds in string array", row);
     return column(col).string_array_at(row, *string_pool_);
 }
@@ -1032,7 +1048,7 @@ void SegmentInMemoryImpl::sort(const std::string& column_name) {
     init_column_map();
     auto idx = column_index(std::string_view(column_name));
     schema::check<ErrorCode::E_COLUMN_DOESNT_EXIST>(static_cast<bool>(idx), "Column {} not found in sort", column_name);
-    sort(static_cast<position_t>(idx.value()));
+    sort(idx.value());
 }
 
 void SegmentInMemoryImpl::sort(const std::vector<std::string>& column_names) {
@@ -1061,7 +1077,7 @@ void SegmentInMemoryImpl::sort(const std::vector<position_t>& positions) {
     }
 }
 
-void SegmentInMemoryImpl::sort(position_t idx) {
+void SegmentInMemoryImpl::sort(size_t idx) {
     auto& sort_col = column_unchecked(idx);
     util::check(
             !sort_col.is_sparse(),

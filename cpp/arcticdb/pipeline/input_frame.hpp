@@ -10,15 +10,14 @@
 
 #include "column_store/column.hpp"
 #include "entity/stream_descriptor.hpp"
-#include <sparrow/record_batch.hpp>
 #include <arcticdb/arrow/arrow_c_interface.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/native_tensor.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/entity/index_range.hpp>
+#include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/type_traits.hpp>
-#include <utility>
 
 namespace arcticdb::pipelines {
 
@@ -43,40 +42,20 @@ struct InputFrame {
     using FieldData = std::variant<NativeTensor, Column>;
 
     InputFrame();
+    ~InputFrame();
 
-    template<ValidIndex Index, typename DescriptorT>
-    requires std::same_as<std::decay_t<DescriptorT>, StreamDescriptor>
-    InputFrame(
-            DescriptorT&& desc, std::vector<NativeTensor>&& field_tensors, Index&& index,
-            std::optional<NativeTensor>&& index_tensor
-    ) :
-        index(std::forward<Index>(index)) {
-        if constexpr (std::same_as<Index, stream::TimeseriesIndex>) {
-            internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-                    index_tensor.has_value(), "Timeseries index tensor required"
-            );
-        }
-        set_from_tensors(std::forward<DescriptorT>(desc), std::move(field_tensors), std::move(index_tensor));
-    }
+    ARCTICDB_MOVE_ONLY_OUT_OF_LINE(InputFrame);
 
-    // Index, when present, is unified into columns_[0]; data tensors follow.
-    template<typename DescriptorT>
-    requires std::same_as<std::decay_t<DescriptorT>, StreamDescriptor>
-    void set_from_tensors(
-            DescriptorT&& desc, std::vector<NativeTensor>&& field_tensors, std::optional<NativeTensor>&& index_tensor
-    ) {
-        desc_ = std::forward<DescriptorT>(desc);
-        columns_.clear();
-        columns_.reserve(field_tensors.size() + (index_tensor.has_value() ? 1 : 0));
-        if (index_tensor.has_value()) {
-            columns_.emplace_back(std::move(*index_tensor));
-        }
-        columns_.insert(
-                columns_.end(),
-                std::make_move_iterator(field_tensors.begin()),
-                std::make_move_iterator(field_tensors.end())
-        );
-    };
+    template<ValidIndex Index>
+    InputFrame(StreamDescriptor&& desc, std::vector<NativeTensor>&& field_tensors, Index&& index);
+
+    // field_tensors are stored in order; the index column, when present, must be at field_tensors[0].
+    void set_from_tensors(StreamDescriptor&& desc, std::vector<NativeTensor>&& field_tensors);
+
+    void set_from_frame_data(
+            StreamDescriptor&& desc, std::vector<FieldData>&& columns,
+            std::vector<sparrow::record_batch>&& arrow_buffer_owners, bool has_only_tensors
+    );
 
     // With SortednessScan::SCAN_IF_UNKNOWN we do an O(n) verification of the sortedness of a timeseries index and
     // use it to populate SortedValue. Otherwise the sort order is left as SortedValue::UNKNOWN.
@@ -84,6 +63,7 @@ struct InputFrame {
             std::vector<Column>&& cols, StreamDescriptor&& desc,
             std::vector<sparrow::record_batch>&& arrow_buffer_owners, SortednessScan sortedness_scan
     );
+    [[nodiscard]] const StreamDescriptor* desc_ptr() const;
     StreamDescriptor& desc();
     const StreamDescriptor& desc() const;
     // The descriptor of the input frame can differ from that for the timeseries descriptor in the index key for

@@ -9,7 +9,7 @@ As of the Change Date specified in that file, in accordance with the Business So
 import enum
 import faulthandler
 import sys
-from typing import Callable, Generator, Iterable, Union
+from typing import Callable, Generator, Iterable, Optional, Union
 from arcticdb.util.logger import get_logger
 from arcticdb.version_store._store import NativeVersionStore
 from arcticdb.version_store.library import Library
@@ -26,12 +26,13 @@ import requests
 import uuid
 import multiprocessing
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from tempfile import mkdtemp
 
 from arcticdb import LibraryOptions
 from arcticdb.storage_fixtures.api import StorageFixture
 from arcticdb.storage_fixtures.azure import AzureContainer, AzureStorageFixtureFactory, AzuriteStorageFixtureFactory
+from arcticdb.storage_fixtures.file_backed import FileBackedStorageFixture
 from arcticdb.storage_fixtures.lmdb import LmdbStorageFixture
 from arcticdb.storage_fixtures.s3 import (
     BaseGCPStorageFixtureFactory,
@@ -58,12 +59,15 @@ from arcticdb_ext import set_config_int, unset_config_int
 import arcticdb_ext.cpp_async as adb_async
 from arcticdb_ext.cpp_async import reinit_task_scheduler
 from arcticdb.version_store._normalization import MsgPackNormalizer
+from arcticdb.version_store._string_dtype import _ARROW_BACKED_STR_DTYPE_SUPPORTED
 from arcticdb.util.test import create_df, CustomThing, TestCustomNormalizer
 from arcticdb.arctic import Arctic
 from tests.util.marking import Mark
+from tests.util.stress_heavy_lock import serialise_stress_heavy_tests  # noqa: F401 (autouse fixture)
 from .util.mark import (
     EXTENDED_MARKS,
     LMDB_TESTS_MARK,
+    FILE_TESTS_MARK,
     LOCAL_STORAGE_TESTS_ENABLED,
     MEM_TESTS_MARK,
     REAL_AZURE_TESTS_MARK,
@@ -142,6 +146,14 @@ _faulthandler_file = None  # kept open so faulthandler can write to the fd
 
 # silence warnings about custom markers
 def pytest_configure(config):
+    if os.environ.get("ARCTICDB_PYTEST_INFER_STRING") == "1":
+        if not _ARROW_BACKED_STR_DTYPE_SUPPORTED:
+            raise pytest.UsageError(
+                f"ARCTICDB_PYTEST_INFER_STRING=1 requires pandas>=2.3 for the arrow-backed str dtype, "
+                f"but found pandas {pd.__version__}"
+            )
+        pd.set_option("future.infer_string", True)
+
     config.addinivalue_line("markers", "storage: Mark tests related to storage functionality")
     config.addinivalue_line("markers", "authentication: Mark tests related to authentication functionality")
     config.addinivalue_line("markers", "pipeline: Mark tests related to pipeline functionality")
@@ -303,6 +315,18 @@ def encoding_version(request):
     return request.param
 
 
+@pytest.fixture(params=[False, True], ids=["read_object", "read_str"])
+def read_string_dtype(request):
+    if request.param and not _ARROW_BACKED_STR_DTYPE_SUPPORTED:
+        pytest.skip("pandas too old for the arrow-backed str dtype (StringDtype na_value, added in 2.3)")
+    return request.param
+
+
+@pytest.fixture(params=[False, True], ids=["consolidate", "skip_consolidation"])
+def skip_consolidation(request):
+    return request.param
+
+
 def check_local_storage_enabled():
     if not LOCAL_STORAGE_TESTS_ENABLED:
         pytest.skip("Local storage not enabled")
@@ -325,10 +349,15 @@ def lmdb_shared_storage(tmp_path_factory) -> Generator[LmdbStorageFixture, None,
         yield f
 
 
+@pytest.fixture
+def lmdb_map_size() -> Optional[str]:
+    return "128MB"
+
+
 @pytest.fixture(scope="function")
-def lmdb_storage(tmp_path) -> Generator[LmdbStorageFixture, None, None]:
+def lmdb_storage(tmp_path, lmdb_map_size) -> Generator[LmdbStorageFixture, None, None]:
     check_local_storage_enabled()
-    with LmdbStorageFixture(tmp_path) as f:
+    with LmdbStorageFixture(tmp_path, map_size=lmdb_map_size) as f:
         yield f
 
 
@@ -429,13 +458,18 @@ def test_prefix():
     return "test_bucket_prefix"
 
 
-@pytest.fixture(scope="function", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
-def s3_and_nfs_storage_bucket(test_prefix, request):
+@pytest.fixture(scope="session", params=[MotoNfsBackedS3StorageFixtureFactory, MotoS3StorageFixtureFactory])
+def _s3_and_nfs_storage_factory(test_prefix, request):
     with request.param(
         use_ssl=False, ssl_test_support=False, bucket_versioning=False, default_prefix=test_prefix
     ) as factory:
-        with factory.create_fixture() as bucket:
-            yield bucket
+        yield factory
+
+
+@pytest.fixture(scope="function")
+def s3_and_nfs_storage_bucket(_s3_and_nfs_storage_factory):
+    with _s3_and_nfs_storage_factory.create_fixture() as bucket:
+        yield bucket
 
 
 @pytest.fixture(scope="session")
@@ -629,14 +663,50 @@ def monkeypatch_session():
     m.undo()
 
 
+def _putenv_shared_with_extension(name, value):
+    # Off Windows the extension shares the process environment, so this stands in for arcticdb_ext.tools.putenv_s
+    if value:
+        os.putenv(name, value)
+    else:
+        os.unsetenv(name)
+
+
 @pytest.fixture
 def route_env_to_extension(monkeypatch):
     # We statically linked msvcrt which maintains a seprate copy of the environment
     if os.name == "nt":
         from arcticdb_ext.tools import putenv_s
 
-        monkeypatch.setattr(os, "putenv", putenv_s)
-        monkeypatch.setattr(os, "unsetenv", lambda n: putenv_s(n, ""))
+        routed = set()
+
+        def putenv(name, value):
+            routed.add(name)
+            putenv_s(name, value)
+
+        monkeypatch.setattr(os, "putenv", putenv)
+        monkeypatch.setattr(os, "unsetenv", lambda n: putenv(n, ""))
+
+        undo = monkeypatch.undo
+
+        # The undo wrapper is there because monkeypatch cleans up in two stages, in an unhelpful
+        # order for us: it restores patched functions first (unsetenv and putenv), then the
+        # environment variables. So by the time it's restoring env vars, the hooks are already gone
+        # and the restore has only been done on the Python's copy. The arcticdb binaries would keep
+        # the test's value for the rest of the session and leak it into later tests, causing flaky tests
+        def undo_and_resync():
+            undo()  # undo() restore only the Python's copy of the environment
+            for name in routed:
+                putenv_s(name, os.environ.get(name, ""))
+
+        monkeypatch.undo = undo_and_resync
+    else:
+        putenv_s = _putenv_shared_with_extension
+
+    # Opening an S3 library with neither of these set to when_supported makes configure_s3_checksum_validation set both
+    # to when_required in the extension's environment, where os.environ cannot see them. Resync both, so a test that
+    # sets only one does not inherit the other from an earlier test.
+    for name in ("AWS_RESPONSE_CHECKSUM_VALIDATION", "AWS_REQUEST_CHECKSUM_CALCULATION"):
+        putenv_s(name, os.environ.get(name, ""))
     yield
 
 
@@ -745,6 +815,13 @@ def mongo_storage(mongo_server):
 
 
 @pytest.fixture(scope="function")
+def file_storage(tmp_path) -> Generator[FileBackedStorageFixture, None, None]:
+    check_local_storage_enabled()
+    with FileBackedStorageFixture(tmp_path) as f:
+        yield f
+
+
+@pytest.fixture(scope="function")
 def mongo_server_fn_scope():
     with ManagedMongoDBServer() as s:
         yield s
@@ -791,6 +868,7 @@ def filter_out_unwanted_mark(request, current_param):
         # Make sure that mem and lmdb are first so we have faster startup
         pytest.param("mem", marks=MEM_TESTS_MARK),
         pytest.param("lmdb", marks=LMDB_TESTS_MARK),
+        pytest.param("file", marks=FILE_TESTS_MARK),
         pytest.param("s3", marks=SIM_S3_TESTS_MARK),
         pytest.param("nfs_backed_s3", marks=SIM_NFS_TESTS_MARK),
         pytest.param("gcp", marks=SIM_GCP_TESTS_MARK),
@@ -815,6 +893,7 @@ def arctic_client(request, encoding_version) -> Arctic:
         pytest.param("nfs_backed_s3", marks=SIM_NFS_TESTS_MARK),
         pytest.param("gcp", marks=SIM_GCP_TESTS_MARK),
         pytest.param("lmdb", marks=LMDB_TESTS_MARK),
+        pytest.param("file", marks=FILE_TESTS_MARK),
         pytest.param("mem", marks=MEM_TESTS_MARK),
         pytest.param("azurite", marks=AZURE_TESTS_MARK),
         pytest.param("mongo", marks=MONGO_TESTS_MARK),
@@ -896,11 +975,10 @@ def basic_arctic_client(request, encoding_version) -> Arctic:
 
 
 @pytest.fixture
-def arctic_client_lmdb_map_size_100gb(lmdb_storage) -> Arctic:
-    storage_fixture: LmdbStorageFixture = lmdb_storage
-    storage_fixture.arctic_uri = storage_fixture.arctic_uri + "?map_size=100GB"
-    ac = storage_fixture.create_arctic(encoding_version=EncodingVersion.V2)
-    return ac
+def arctic_client_lmdb_map_size_100gb(tmp_path_factory) -> Generator[Arctic, None, None]:
+    check_local_storage_enabled()
+    with LmdbStorageFixture(tmp_path_factory.mktemp("lmdb_100gb"), map_size="100GB") as storage_fixture:
+        yield storage_fixture.create_arctic(encoding_version=EncodingVersion.V2)
 
 
 @pytest.fixture
@@ -1058,11 +1136,6 @@ def real_s3_sts_version_store(real_s3_sts_store_factory) -> NativeVersionStore:
 @pytest.fixture
 def mock_s3_store_with_error_simulation(mock_s3_store_with_error_simulation_factory) -> NativeVersionStore:
     return mock_s3_store_with_error_simulation_factory()
-
-
-@pytest.fixture
-def mock_s3_store_with_mock_storage_exception(s3_store_factory_mock_storage_exception) -> NativeVersionStore:
-    return s3_store_factory_mock_storage_exception()
 
 
 @pytest.fixture
@@ -1283,7 +1356,6 @@ def lmdb_version_store_v2(version_store_factory, lib_name) -> NativeVersionStore
 def lmdb_version_store_arrow(lmdb_version_store_v1) -> NativeVersionStore:
     store = lmdb_version_store_v1
     store.set_output_format(OutputFormat.PYARROW)
-    store._set_allow_arrow_input()
     return store
 
 
@@ -1300,7 +1372,8 @@ def arrow_output_format(request) -> OutputFormat:
     return request.param
 
 
-@pytest.fixture(params=list(ArrowOutputStringFormat))
+# ArrowOutputStringFormat.UNSPECIFIED has its own specific tests
+@pytest.fixture(params=[f for f in ArrowOutputStringFormat if f is not ArrowOutputStringFormat.UNSPECIFIED])
 def any_arrow_string_format(request) -> ArrowOutputStringFormat:
     return request.param
 
@@ -1371,7 +1444,6 @@ def lmdb_version_store_dynamic_schema(
 def lmdb_version_store_dynamic_schema_arrow(lmdb_version_store_dynamic_schema_v1) -> NativeVersionStore:
     store = lmdb_version_store_dynamic_schema_v1
     store.set_output_format(OutputFormat.PYARROW)
-    store._set_allow_arrow_input()
     return store
 
 
@@ -1730,7 +1802,6 @@ def in_memory_version_store_tiny_segment_dynamic(in_memory_store_factory) -> Nat
 def in_memory_version_store_arrow(in_memory_store_factory) -> NativeVersionStore:
     store = in_memory_store_factory(dynamic_strings=True)
     store.set_output_format(OutputFormat.PYARROW)
-    store._set_allow_arrow_input()
     return store
 
 
@@ -1738,7 +1809,6 @@ def in_memory_version_store_arrow(in_memory_store_factory) -> NativeVersionStore
 def in_memory_version_store_dynamic_schema_arrow(in_memory_store_factory) -> NativeVersionStore:
     store = in_memory_store_factory(dynamic_schema=True, dynamic_strings=True)
     store.set_output_format(OutputFormat.PYARROW)
-    store._set_allow_arrow_input()
     return store
 
 
@@ -1746,7 +1816,6 @@ def in_memory_version_store_dynamic_schema_arrow(in_memory_store_factory) -> Nat
 def in_memory_version_store_tiny_segment_arrow(in_memory_store_factory) -> NativeVersionStore:
     store = in_memory_store_factory(column_group_size=2, segment_row_size=2, dynamic_strings=True)
     store.set_output_format(OutputFormat.PYARROW)
-    store._set_allow_arrow_input()
     return store
 
 
@@ -1769,7 +1838,6 @@ def in_memory_library_dynamic() -> Library:
 def arrow_library(in_memory_library) -> Library:
     """Static-schema in-memory V2 library configured for arrow input and arrow output."""
     in_memory_library._nvs.set_output_format(OutputFormat.PYARROW)
-    in_memory_library._nvs._set_allow_arrow_input()
     return in_memory_library
 
 
@@ -1777,7 +1845,6 @@ def arrow_library(in_memory_library) -> Library:
 def arrow_library_dynamic(in_memory_library_dynamic) -> Library:
     """Dynamic-schema in-memory V2 library configured for arrow input and arrow output."""
     in_memory_library_dynamic._nvs.set_output_format(OutputFormat.PYARROW)
-    in_memory_library_dynamic._nvs._set_allow_arrow_input()
     return in_memory_library_dynamic
 
 
@@ -1836,6 +1903,8 @@ def lmdb_or_in_memory_version_store_tiny_segment(request) -> Library:
         pytest.param("1.6.2", marks=VENV_COMPAT_TESTS_MARK),
         pytest.param("4.5.1", marks=VENV_COMPAT_TESTS_MARK),
         pytest.param("5.0.0", marks=VENV_COMPAT_TESTS_MARK),
+        pytest.param("6.27.1", marks=VENV_COMPAT_TESTS_MARK),
+        pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK),
     ],  # TODO: Extend this list with other old versions
 )
 def old_venv(request, tmp_path_factory):
@@ -2030,6 +2099,27 @@ class Marks:
         return [v for k, v in cls.__dict__.items() if isinstance(v, Mark)]
 
 
+def _pattern_matches(pattern, values) -> bool:
+    if isinstance(pattern, str):
+        p_lower = pattern.lower()
+        return any(p_lower in v_lower for _, v_lower in values)
+    return any(pattern.search(v) for v, _ in values)
+
+
+def _match_marks(source_values: Iterable[str], rules: dict) -> tuple:
+    values = [(v, v.lower()) for v in source_values]
+    return tuple(
+        mark_name
+        for mark_name, patterns in rules.items()
+        if any(_pattern_matches(pattern, values) for pattern in patterns)
+    )
+
+
+@lru_cache(maxsize=None)
+def _fixture_marks(fixture_set: frozenset) -> tuple:
+    return _match_marks(fixture_set, FIXTURES_TO_MARK)
+
+
 def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     """
     Apply marks to pytest item if any of the source_values matches a rule.
@@ -2038,26 +2128,16 @@ def apply_hybrid_marks(item, source_values: Iterable[str], rules: dict):
     :param source_values: values to search in (e.g., [item.name], item.fixturenames, [item.fspath])
     :param rules: dict of mark_name -> list[str | regex]
     """
-    for mark_name, patterns in rules.items():
+    marks = (
+        _fixture_marks(source_values if isinstance(source_values, frozenset) else frozenset(source_values))
+        if rules is FIXTURES_TO_MARK
+        else _match_marks(source_values, rules)
+    )
+    for mark_name in marks:
         # Deduplication guard
         if item.get_closest_marker(mark_name):
             continue
-
-        marked = False
-        for pattern in patterns:
-            if marked:
-                break
-            for value in source_values:
-                value_lower = value.lower()
-                if isinstance(pattern, str):
-                    if pattern.lower() in value_lower:
-                        item.add_marker(mark_name)
-                        marked = True
-                        break
-                elif pattern.search(value):
-                    item.add_marker(mark_name)
-                    marked = True
-                    break
+        item.add_marker(mark_name)
 
 
 # Define how fixtures map to marks
@@ -2196,6 +2276,25 @@ FIXTURES_TO_MARK = {
     ],
 }
 
+_PATH_MARKS = (
+    (Marks.unit.name, Marks.unit.mark),
+    (Marks.integration.name, Marks.integration.mark),
+    (Marks.stress.name, Marks.stress.mark),
+    (Marks.hypothesis.name, Marks.hypothesis.mark),
+    (Marks.nonreg.name, Marks.integration.mark),
+    (Marks.version_store.name, Marks.version_store.mark),
+    (Marks.toolbox.name, Marks.toolbox.mark),
+)
+
+
+@lru_cache(maxsize=None)
+def _path_marks(doc: Optional[str]) -> tuple:
+    if not doc:
+        return ()
+    doc_lower = doc.lower()
+    return tuple(mark for part_string, mark in _PATH_MARKS if part_string in doc_lower)
+
+
 ALL_FIXTURE_NAMES = set()
 
 
@@ -2203,15 +2302,6 @@ def pytest_collection_modifyitems(config, items):
     """This hook is useful for filtering in out tests and modifying tests
     as soon as pytest collects them before execution
     """
-
-    def evaluate_item(item, part_string: str, mark_to_add: Mark):
-        """Evaluate item(test) if its module path contains certain string
-        If there it will mark the test with specified mark
-        """
-        doc = item.module.__file__
-        if doc and part_string in doc.lower():
-            item.add_marker(mark_to_add)
-
     # Apply this process only when asked for
     if not EXTENDED_MARKS:
         return
@@ -2224,16 +2314,11 @@ def pytest_collection_modifyitems(config, items):
         ##
         ## Example:
         ##   pytest -s --co -m "toolbox and storage"
-        evaluate_item(item, Marks.unit.name, Marks.unit.mark)
-        evaluate_item(item, Marks.integration.name, Marks.integration.mark)
-        evaluate_item(item, Marks.stress.name, Marks.stress.mark)
-        evaluate_item(item, Marks.hypothesis.name, Marks.hypothesis.mark)
-        evaluate_item(item, Marks.nonreg.name, Marks.integration.mark)
-        evaluate_item(item, Marks.version_store.name, Marks.version_store.mark)
-        evaluate_item(item, Marks.toolbox.name, Marks.toolbox.mark)
+        for mark_to_add in _path_marks(item.module.__file__):
+            item.add_marker(mark_to_add)
 
         # --- Auto‑mark by fixtures ---
-        fixtures = set(item.fixturenames)
+        fixtures = frozenset(item.fixturenames)
         ALL_FIXTURE_NAMES.update(fixtures)
         apply_hybrid_marks(item, fixtures, FIXTURES_TO_MARK)
 

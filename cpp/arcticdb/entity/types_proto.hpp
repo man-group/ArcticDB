@@ -46,10 +46,6 @@ arcticdb::proto::descriptors::StreamDescriptor_FieldDescriptor field_proto(
         DataType dt, Dimension dim, std::string_view name
 );
 
-arcticdb::proto::descriptors::StreamDescriptor_FieldDescriptor field_proto(
-        DataType dt, Dimension dim, std::string_view name
-);
-
 const char* index_type_to_str(IndexDescriptor::Type type);
 
 void set_id(arcticdb::proto::descriptors::StreamDescriptor& pb_desc, StreamId id);
@@ -136,7 +132,7 @@ struct formatter<arcticdb::proto::descriptors::NormalizationMetadata::InputTypeC
             return fmt::format_to(ctx.out(), "Pickled data");
         case arcticdb::proto::descriptors::NormalizationMetadata::kNp:
             return fmt::format_to(ctx.out(), "Array");
-        case arcticdb::proto::descriptors::NormalizationMetadata::kExperimentalArrow:
+        case arcticdb::proto::descriptors::NormalizationMetadata::kArrow:
             return fmt::format_to(ctx.out(), "Arrow Table");
         default:
             return fmt::format_to(ctx.out(), "Unknown");

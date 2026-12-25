@@ -10,6 +10,7 @@
 
 #include <folly/hash/Hash.h>
 
+#include <arcticdb/codec/segment.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
@@ -153,7 +154,7 @@ struct FrameSlice {
     util::MagicNum<'F', 's', 'l', 'c'> magic_;
 };
 
-// Collection of these objects is the input to batch_read_uncompressed
+// Collection of these objects is the input to the uncompressed reader (Store::make_uncompressed_reader)
 struct RangesAndKey {
     explicit RangesAndKey(const FrameSlice& frame_slice, entity::AtomKey&& key, bool is_incomplete) :
         row_range_(frame_slice.rows()),
@@ -194,19 +195,24 @@ struct RangesAndKey {
 };
 
 /*
- * The return type of batch_read_uncompressed, the entry point to the processing pipeline.
+ * The return type of the [un]compressed reader (Store::make_uncompressed_reader/make_compressed_reader)
  * Intended as a replacement for SliceAndKey without the baggage that class has accumulated, use in preference where
  * possible.
  */
 struct SegmentAndSlice {
     explicit SegmentAndSlice(RangesAndKey&& ranges_and_key, SegmentInMemory&& segment_in_memory) :
         ranges_and_key_(std::move(ranges_and_key)),
-        segment_in_memory_(std::move(segment_in_memory)) {}
+        segment_(std::move(segment_in_memory)) {}
+    explicit SegmentAndSlice(RangesAndKey&& ranges_and_key, std::shared_ptr<Segment>&& segment) :
+        ranges_and_key_(std::move(ranges_and_key)),
+        segment_(std::move(segment)) {}
     SegmentAndSlice() = delete;
     ARCTICDB_MOVE_COPY_DEFAULT(SegmentAndSlice)
 
     RangesAndKey ranges_and_key_;
-    SegmentInMemory segment_in_memory_;
+    // This class must be trivially copyable for it to work nicely with folly future chaining. SegmentInMemory follows
+    // the pimpl pattern, but Segment does not, hence Segment being wrapped in a shared pointer
+    std::variant<SegmentInMemory, std::shared_ptr<Segment>> segment_;
 };
 
 /*
@@ -348,14 +354,14 @@ struct formatter<arcticdb::pipelines::RangesAndKey> {
 namespace std {
 template<>
 struct hash<arcticdb::pipelines::RowRange> {
-    inline arcticdb::HashedValue operator()(const arcticdb::pipelines::RowRange& row_range) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::pipelines::RowRange& row_range) const noexcept {
         return std::hash<std::pair<size_t, size_t>>{}(*reinterpret_cast<const std::pair<size_t, size_t>*>(&row_range));
     }
 };
 
 template<>
 struct hash<arcticdb::pipelines::ColRange> {
-    inline arcticdb::HashedValue operator()(const arcticdb::pipelines::ColRange& col_range) const noexcept {
+    arcticdb::HashedValue operator()(const arcticdb::pipelines::ColRange& col_range) const noexcept {
         return std::hash<std::pair<size_t, size_t>>{}(*reinterpret_cast<const std::pair<size_t, size_t>*>(&col_range));
     }
 };

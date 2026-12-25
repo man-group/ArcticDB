@@ -55,15 +55,8 @@ inline size_t get_max_string_size(
     return max_length;
 }
 
-TimeseriesDescriptor make_timeseries_descriptor(
-        size_t total_rows, const StreamDescriptor& desc,
-        const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,
-        std::optional<arcticdb::proto::descriptors::UserDefinedMetadata>&& um, std::optional<AtomKey>&& next_key,
-        bool bucketize_dynamic
-);
-
-// The overload above returns a TSD that shares a std::shared_ptr<FieldCollection> with the input StreamDescriptor,
-// which is error-prone. However, it is sometimes the desired behaviour, so needs to still be available.
+// The returned TSD shares a std::shared_ptr<FieldCollection> with the input StreamDescriptor, which is error-prone.
+// However, it is sometimes the desired behaviour.
 TimeseriesDescriptor make_timeseries_descriptor(
         size_t total_rows, const StreamDescriptor& desc,
         const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,
@@ -131,6 +124,21 @@ std::variant<position_t, convert::StringEncodingError> add_py_string_to_pool(
             internal::raise<ErrorCode::E_ASSERTION_FAILURE>("Unexpected variant alternative");
         }
     }
+}
+
+template<util::type_descriptor_tag TDT>
+position_t write_py_string_to_pool_or_throw(
+        PyObject* const py_string_object, const size_t row_in_segment, const pipelines::RowRange& row_range,
+        std::optional<ScopedGILLock>& gil_lock, StringPool& new_string_pool, const std::string_view column_name
+) {
+    return util::variant_match(
+            add_py_string_to_pool<TDT::data_type()>(py_string_object, gil_lock, new_string_pool),
+            [](position_t offset) { return offset; },
+            [&](convert::StringEncodingError&& err) -> position_t {
+                err.row_index_in_slice_ = row_in_segment;
+                err.raise(column_name, row_range.first);
+            }
+    );
 }
 
 template<typename TagType, typename RawType>

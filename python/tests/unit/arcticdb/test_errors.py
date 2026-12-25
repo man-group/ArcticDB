@@ -3,10 +3,12 @@ import pytest
 from arcticdb.util.errors import *
 import arcticdb.exceptions as ae
 from arcticdb.exceptions import *  # keep as wildcard so all_exception_types below includes everything
-from arcticdb_ext.exceptions import _ArcticLegacyCompatibilityException
-from tests.util.mark import SLOW_TESTS_MARK
+from arcticdb.exceptions import InternalException, _ArcticLegacyCompatibilityException
 
-test_raise_params = [(NormalizationError.E_UPDATE_NOT_SUPPORTED, NormalizationException)]
+test_raise_params = [
+    (NormalizationError.E_UNIMPLEMENTED_INPUT_TYPE, NormalizationException),
+    (SchemaError.E_UPDATE_NOT_SUPPORTED, SchemaException),
+]
 
 specific_exception_types = [
     InternalException,
@@ -44,7 +46,7 @@ def test_compat_exception():
 
 def test_pickling_error(lmdb_version_store):
     lmdb_version_store.write("sym", [1, 2, 3])
-    with pytest.raises(InternalException):
+    with pytest.raises(SchemaException):
         lmdb_version_store.append("sym", [4, 5, 6])
 
 
@@ -84,9 +86,19 @@ def test_no_such_version_exception(lmdb_version_store):
     assert issubclass(e.type, ArcticException)
 
 
-@SLOW_TESTS_MARK
 def test_symbol_list_exception_and_printout(
-    mock_s3_store_with_mock_storage_exception,
+    s3_store_factory_mock_storage_exception,
+    monkeypatch,
+    route_env_to_extension,
 ):  # moto is choosen just because it's easy to give storage error
-    with pytest.raises(InternalException, match="E_S3_RETRYABLE Retry-able error"):
-        mock_s3_store_with_mock_storage_exception.list_symbols()
+    # Cap AWS SDK internal retries (default 10 retries, ~25s each across 5 SymbolList backoff attempts = ~130s)
+    # before opening the store so S3 ClientConfiguration reads these env vars, while still exercising full
+    # SymbolList ExponentialBackoff retry exhaustion.
+    monkeypatch.setenv("AWS_RETRY_MODE", "standard")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    store = s3_store_factory_mock_storage_exception()
+    with pytest.raises(
+        InternalException,
+        match="Exhausted retry attempts, likely due to errors given by the storage: E_S3_RETRYABLE Retry-able error",
+    ):
+        store.list_symbols()

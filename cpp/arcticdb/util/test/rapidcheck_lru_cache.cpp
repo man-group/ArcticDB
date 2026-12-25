@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <unordered_map>
 #include <list>
 #include <optional>
@@ -12,7 +13,7 @@ RC_GTEST_PROP(LRUCacheTest, BehavesCorrectly, (const std::vector<int>& keys)) {
     using namespace arcticdb;
     const size_t capacity = 10;
     arcticdb::LRUCache<int, int> cache(capacity);
-    auto values = keys;
+    const auto& values = keys;
 
     RC_PRE(!keys.empty());
 
@@ -25,7 +26,7 @@ RC_GTEST_PROP(LRUCacheTest, BehavesCorrectly, (const std::vector<int>& keys)) {
         cache.put(key, value);
 
         if (reference.size() + 1 > capacity) {
-            auto oldest = std::min_element(reference.begin(), reference.end());
+            auto oldest = std::ranges::min_element(reference);
             reference.erase(oldest);
         }
 

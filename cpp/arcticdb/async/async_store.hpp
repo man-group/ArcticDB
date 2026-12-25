@@ -296,9 +296,11 @@ class AsyncStore : public Store {
             bytes->fetch_add(size, std::memory_order_relaxed);
         };
 
+        const auto start = std::chrono::steady_clock::now();
         return visit_object_sizes(type, stream_id_opt, std::move(visitor))
-                .thenValueInline([counter, bytes, type](folly::Unit&&) {
-                    return std::make_shared<storage::ObjectSizes>(type, *counter, *bytes);
+                .thenValueInline([counter, bytes, type, start](folly::Unit&&) {
+                    const std::chrono::nanoseconds elapsed = std::chrono::steady_clock::now() - start;
+                    return std::make_shared<storage::ObjectSizes>(type, *counter, *bytes, elapsed.count());
                 });
     }
 
@@ -400,14 +402,19 @@ class AsyncStore : public Store {
             return async::submit_io_task(RemoveBatchTask{std::move(keys), library_, opts});
         }
         auto chunks = chunk_keys(std::move(keys), *batch_size);
+        // Capture the library by value: window() keeps submitting chunks after an earlier one fails, which can
+        // outlive this store. collectAll() then waits for every chunk before rethrowing the first error.
         auto futs = folly::window(
                 std::move(chunks),
-                [this, opts](std::vector<entity::VariantKey>&& chunk) {
-                    return async::submit_io_task(RemoveBatchTask{std::move(chunk), library_, opts});
+                [lib = library_, opts](std::vector<entity::VariantKey>&& chunk) {
+                    return async::submit_io_task(RemoveBatchTask{std::move(chunk), lib, opts});
                 },
                 async::TaskScheduler::instance()->io_thread_count()
         );
-        return folly::collect(std::move(futs)).via(&async::io_executor()).thenValue([](auto&&) {
+        return folly::collectAll(std::move(futs)).via(&async::io_executor()).thenValue([](auto&& results) {
+            for (auto& result : results) {
+                result.throwUnlessValue();
+            }
             return folly::Unit{};
         });
     }
@@ -449,27 +456,24 @@ class AsyncStore : public Store {
         );
     }
 
-    std::vector<folly::Future<pipelines::SegmentAndSlice>> batch_read_uncompressed(
-            std::vector<pipelines::RangesAndKey>&& ranges_and_keys,
-            std::shared_ptr<std::unordered_set<std::string>> columns_to_decode
+    stream::SegmentReader make_uncompressed_reader(std::shared_ptr<std::unordered_set<std::string>> columns_to_decode
     ) override {
-        ARCTICDB_RUNTIME_DEBUG(log::version(), "Reading {} keys", ranges_and_keys.size());
-        // Window the reads for reasons detailed in the PR description https://github.com/man-group/ArcticDB/pull/3086
-        // x2 IO threadpool size is a balance to keep the IO workers busy, without reading data in faster than we can
-        // process it
-        return folly::window(
-                std::move(ranges_and_keys),
-                [this, columns_to_decode](pipelines::RangesAndKey&& ranges_and_key) {
-                    const auto key = ranges_and_key.key_;
-                    return read_and_continue(
-                            key,
-                            library_,
-                            storage::ReadKeyOpts{},
-                            DecodeSliceTask{std::move(ranges_and_key), columns_to_decode}
-                    );
-                },
-                2 * async::TaskScheduler::instance()->io_thread_count()
-        );
+        return [this, columns_to_decode](pipelines::RangesAndKey&& ranges_and_key) {
+            const auto key = ranges_and_key.key_;
+            return read_and_continue(
+                    key, library_, storage::ReadKeyOpts{}, DecodeSliceTask{std::move(ranges_and_key), columns_to_decode}
+            );
+        };
+    }
+
+    stream::SegmentReader make_compressed_reader() override {
+        return [this](pipelines::RangesAndKey&& ranges_and_key) {
+            const auto key = ranges_and_key.key_;
+            return read_compressed(key, storage::ReadKeyOpts{})
+                    .thenValueInline([ranges_and_key](storage::KeySegmentPair&& key_segment) mutable {
+                        return SegmentAndSlice{std::move(ranges_and_key), key_segment.segment_ptr()};
+                    });
+        };
     }
 
     std::vector<folly::Future<bool>> batch_key_exists(const std::vector<entity::VariantKey>& keys) override {
@@ -510,7 +514,9 @@ class AsyncStore : public Store {
                     return std::pair{lookup_match_in_dedup_map(de_dup_map, key_seg), std::move(slice)};
                 })
                 .via(&async::io_executor())
-                .thenValue([this](auto&& item) { return write_if_new(std::move(item)); });
+                .thenValue([this](std::pair<DeDupLookupResult, FrameSlice>&& item) {
+                    return write_if_new(std::move(item));
+                });
     }
 
     folly::Future<SliceAndKey> compress_and_schedule_async_write(

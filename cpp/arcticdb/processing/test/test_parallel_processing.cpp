@@ -10,6 +10,7 @@
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/processing/clause.hpp>
 #include <arcticdb/processing/component_manager.hpp>
+#include <arcticdb/version/admission_handler.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <ranges>
@@ -18,9 +19,9 @@ using namespace arcticdb;
 using namespace arcticdb::pipelines;
 
 // Initialising devices is costly. Create one and reuse it.
-std::random_device device{};
+static std::random_device device{};
 
-std::shared_ptr<ComponentManager> set_component_manager(const std::span<std::shared_ptr<Clause>> clauses) {
+static std::shared_ptr<ComponentManager> set_component_manager(const std::span<std::shared_ptr<Clause>> clauses) {
     auto component_manager = std::make_shared<ComponentManager>();
     for (auto& clause : clauses) {
         clause->set_component_manager(component_manager);
@@ -28,7 +29,29 @@ std::shared_ptr<ComponentManager> set_component_manager(const std::span<std::sha
     return component_manager;
 }
 
-void push_segments(const std::span<folly::Promise<SegmentAndSlice>> segment_and_slice_promises) {
+static std::shared_ptr<version_store::ProcessingUnitAdmissionHandler> make_admission_handler(
+        const std::span<folly::Promise<SegmentAndSlice>> segment_and_slice_promises
+) {
+    const size_t num_segments = segment_and_slice_promises.size();
+    std::vector<RangesAndKey> ranges;
+    std::vector<std::vector<size_t>> processing_unit_indexes;
+    for (size_t idx = 0; idx < num_segments; ++idx) {
+        ranges.emplace_back(RowRange{idx, idx + 1}, ColRange{0, 1}, entity::AtomKey{});
+        processing_unit_indexes.emplace_back(std::vector<size_t>{idx});
+    }
+    SegmentReader reader = [segment_and_slice_promises](RangesAndKey&& rk) {
+        return segment_and_slice_promises[rk.row_range().first].getFuture();
+    };
+    return std::make_shared<version_store::ProcessingUnitAdmissionHandler>(
+            std::move(reader),
+            std::move(ranges),
+            std::move(processing_unit_indexes),
+            /*max_processing_units_in_flight=*/num_segments,
+            /*read_window=*/num_segments
+    );
+}
+
+static void push_segments(const std::span<folly::Promise<SegmentAndSlice>> segment_and_slice_promises) {
     for (size_t idx = 0; idx < segment_and_slice_promises.size(); ++idx) {
         SegmentInMemory segment;
         segment.descriptor().set_id(static_cast<int64_t>(idx));
@@ -40,7 +63,7 @@ void push_segments(const std::span<folly::Promise<SegmentAndSlice>> segment_and_
 }
 
 template<size_t index, typename CurrentClause, typename... RestClauses>
-std::shared_ptr<Clause> create_clause(const size_t n) {
+static std::shared_ptr<Clause> create_clause(const size_t n) {
     if (index == n) {
         return std::make_shared<Clause>(CurrentClause{});
     } else if constexpr (sizeof...(RestClauses) > 0) {
@@ -51,7 +74,7 @@ std::shared_ptr<Clause> create_clause(const size_t n) {
 }
 
 template<typename... Clauses>
-std::shared_ptr<Clause> create_clause(const size_t n) {
+static std::shared_ptr<Clause> create_clause(const size_t n) {
     util::check(
             n < sizeof...(Clauses),
             "Trying to create clause with index {} but only {} clause types provided",
@@ -64,7 +87,7 @@ std::shared_ptr<Clause> create_clause(const size_t n) {
 /// Given the type of clauses as a template parameter pack, generate a vector composed of random selection of the
 /// clauses
 template<typename... ClauseTypes>
-std::shared_ptr<std::vector<std::shared_ptr<Clause>>> generate_random_clauses(int clause_count) {
+static std::shared_ptr<std::vector<std::shared_ptr<Clause>>> generate_random_clauses(int clause_count) {
     if constexpr (sizeof...(ClauseTypes) == 1) {
         using ClauseToCreate = std::tuple_element_t<0, std::tuple<ClauseTypes...>>;
         return std::make_shared<std::vector<std::shared_ptr<Clause>>>(
@@ -134,9 +157,9 @@ struct RowSliceClause {
         component_manager_ = std::move(component_manager);
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const { return {}; }
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const { return {}; }
 };
 
 struct RestructuringClause {
@@ -189,9 +212,9 @@ struct RestructuringClause {
         component_manager_ = std::move(component_manager);
     }
 
-    OutputSchema modify_schema(OutputSchema&& output_schema) const { return output_schema; }
+    FrameSchema modify_schema(FrameSchema&& schema) const { return schema; }
 
-    OutputSchema join_schemas(std::vector<OutputSchema>&&) const { return {}; }
+    FrameSchema join_schemas(std::vector<FrameSchema>&&) const { return {}; }
 };
 
 TEST(Clause, ScheduleClauseProcessingStress) {
@@ -208,19 +231,10 @@ TEST(Clause, ScheduleClauseProcessingStress) {
 
     constexpr static size_t num_segments{2};
     std::array<folly::Promise<SegmentAndSlice>, num_segments> segment_and_slice_promises;
-    std::vector<folly::Future<SegmentAndSlice>> segment_and_slice_futures;
-    std::vector<std::vector<size_t>> processing_unit_indexes;
-    for (size_t idx = 0; idx < num_segments; ++idx) {
-        segment_and_slice_futures.emplace_back(segment_and_slice_promises[idx].getFuture());
-        processing_unit_indexes.emplace_back(std::vector<size_t>{idx});
-    }
 
-    auto processed_entity_ids_fut = schedule_clause_processing(
-            component_manager,
-            std::move(segment_and_slice_futures),
-            std::move(processing_unit_indexes),
-            std::move(clauses)
-    );
+    auto admission = make_admission_handler(segment_and_slice_promises);
+
+    auto processed_entity_ids_fut = schedule_clause_processing(component_manager, admission, std::move(clauses));
     push_segments(segment_and_slice_promises);
     auto processed_entity_ids = std::move(processed_entity_ids_fut).get();
     const auto proc =
@@ -242,32 +256,23 @@ TEST(Clause, ScheduleRowSliceProcessingAndWrite) {
     auto clauses = generate_random_clauses<RowSliceClause>(num_clauses);
     auto store = std::make_shared<InMemoryStore>();
     clauses->push_back(std::make_shared<Clause>(WriteClause(
-            IndexPartialKey{"target", 0}, std::make_shared<DeDupMap>(), store, ProcessingStructure::ROW_SLICE
+            IndexPartialKey{"target", 0}, std::make_shared<DeDupMap>(), store, ProcessingStructure::ROW_SLICE, true
     )));
 
     const auto component_manager = set_component_manager(*clauses);
 
     constexpr static size_t num_segments{2};
     std::array<folly::Promise<SegmentAndSlice>, num_segments> segment_and_slice_promises;
-    std::vector<folly::Future<SegmentAndSlice>> segment_and_slice_futures;
-    std::vector<std::vector<size_t>> processing_unit_indexes;
-    for (size_t idx = 0; idx < num_segments; ++idx) {
-        segment_and_slice_futures.emplace_back(segment_and_slice_promises[idx].getFuture());
-        processing_unit_indexes.emplace_back(std::vector<size_t>{idx});
-    }
 
-    auto processed_entity_ids_fut = schedule_clause_processing(
-            component_manager,
-            std::move(segment_and_slice_futures),
-            std::move(processing_unit_indexes),
-            std::move(clauses)
-    );
+    auto admission = make_admission_handler(segment_and_slice_promises);
+
+    auto processed_entity_ids_fut = schedule_clause_processing(component_manager, admission, std::move(clauses));
     push_segments(segment_and_slice_promises);
     const auto processed_entity_ids = std::move(processed_entity_ids_fut).get();
     std::vector<folly::Future<SliceAndKey>> write_segments_futures;
     std::ranges::transform(
             std::get<0>(
-                    component_manager->get_entities<std::shared_ptr<folly::Future<SliceAndKey>>>(processed_entity_ids)
+                    component_manager->get_components<std::shared_ptr<folly::Future<SliceAndKey>>>(processed_entity_ids)
             ),
             std::back_inserter(write_segments_futures),
             [](const std::shared_ptr<folly::Future<SliceAndKey>>& fut) { return std::move(*fut); }

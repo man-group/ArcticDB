@@ -41,6 +41,9 @@ struct KeySizesInfo {
     size_t compressed_size; // bytes
 };
 
+/// What a size scan does with a key type it cannot list.
+enum class OnScanFailure { Raise, Skip };
+
 /**
  * These statistics record the number of deletions *attempted*. In particular note that we attempt
  * to delete column stats keys without checking whether they exist first.
@@ -105,6 +108,11 @@ R list_streams_internal_implementation(
 
 } // namespace details
 
+std::optional<VersionedItem> get_version_to_read(
+        const std::shared_ptr<Store>& store, const std::shared_ptr<VersionMap>& version_map, const StreamId& stream_id,
+        const VersionQuery& version_query
+);
+
 class LocalVersionedEngine : public VersionedEngine {
 
   public:
@@ -138,7 +146,7 @@ class LocalVersionedEngine : public VersionedEngine {
             const StreamId& stream_id, const std::shared_ptr<InputFrame>& frame, bool validate_index
     ) const override;
 
-    void remove_incomplete(const StreamId& stream_id) override;
+    void remove_incomplete(const std::variant<StreamId, std::vector<StageResult>>& id_or_stage_results) override;
 
     void remove_incompletes(const std::unordered_set<StreamId>& sids, const std::string& common_prefix);
 
@@ -224,21 +232,25 @@ class LocalVersionedEngine : public VersionedEngine {
     );
 
     folly::Future<std::pair<VariantKey, std::optional<google::protobuf::Any>>> get_metadata_async(
-            folly::Future<std::optional<AtomKey>>&& opt_index_key_fut, const StreamId& stream_id,
+            folly::Future<VersionQueryResult>&& version_result_fut, const StreamId& stream_id,
             const VersionQuery& version_query
     );
 
     folly::Future<DescriptorItem> get_descriptor(AtomKey&& key, bool include_index_segment = false);
 
     folly::Future<DescriptorItem> get_descriptor_async(
-            folly::Future<std::optional<AtomKey>>&& opt_index_key_fut, const StreamId& stream_id,
+            folly::Future<VersionQueryResult>&& version_result_fut, const StreamId& stream_id,
             const VersionQuery& version_query
     );
 
-    void create_column_stats_internal(const VersionedItem& versioned_item, const ReadOptions& read_options);
+    void create_column_stats_internal(
+            const VersionedItem& versioned_item, const ReadOptions& read_options,
+            const std::shared_ptr<ReadQuery>& read_query
+    );
 
     void create_column_stats_version_internal(
-            const StreamId& stream_id, const VersionQuery& version_query, const ReadOptions& read_options
+            const StreamId& stream_id, const VersionQuery& version_query, const ReadOptions& read_options,
+            const std::shared_ptr<ReadQuery>& read_query
     );
 
     void drop_column_stats_internal(const VersionedItem& versioned_item);
@@ -332,6 +344,11 @@ class LocalVersionedEngine : public VersionedEngine {
             const StreamId& stream_id, std::optional<uint64_t> rows_per_segment, bool prune_previous_versions
     ) override;
 
+    std::vector<std::variant<VersionedItem, DataError>> batch_compact_data_internal(
+            const std::vector<StreamId>& stream_ids, std::optional<uint64_t> rows_per_segment,
+            bool prune_previous_versions, bool throw_on_error
+    ) override;
+
     bool is_symbol_fragmented(const StreamId& stream_id, std::optional<size_t> segment_size) override;
 
     VersionedItem defragment_symbol_data(
@@ -382,7 +399,13 @@ class LocalVersionedEngine : public VersionedEngine {
             const std::vector<std::pair<StreamId, VersionId>>& symbols_to_delete
     );
 
-    std::vector<storage::ObjectSizes> scan_object_sizes();
+    /**
+     * Sizes and counts, one entry per key type scanned.
+     *
+     * With OnScanFailure::Skip a key type that cannot be listed is logged and left out of the result instead of
+     * failing the whole scan, so one bad key type costs only its own numbers.
+     */
+    std::vector<storage::ObjectSizes> scan_object_sizes(OnScanFailure on_failure = OnScanFailure::Raise);
 
     std::vector<storage::ObjectSizes> scan_object_sizes_for_stream(const StreamId& stream_id);
 
@@ -407,6 +430,28 @@ class LocalVersionedEngine : public VersionedEngine {
     VersionedItem merge_internal(
             const StreamId& stream_id, std::shared_ptr<InputFrame> source, bool prune_previous_versions,
             const bool upsert, const MergeStrategy& strategy, std::vector<std::string>&& on
+    ) override;
+
+    VersionedItem rename_columns_arrow_compat_internal(
+            const StreamId& stream_id, const std::optional<std::vector<std::string>>& index_columns,
+            const bool prune_previous_versions
+    ) override;
+
+    /**
+     * For each stream_id, locate all versions on disk and report amount of data, which is shared with
+     * earlier versions. The amounts are floats in the range 0 to 1. 0 indicates no segments are shared,
+     * 1 indicates the version consists entirely of segments shared with earlier versions.
+     *
+     * The calculation uses the segments' row and column sizes as a proxy for size on disk, which does
+     * not take into account compression or variable-length encodings such as strings.
+     *
+     * @param stream_ids
+     *
+     * @return Same length as `stream_ids` argument. Each element is either a propagated exception or a
+     *      vector of tuples (version_number, de-duplication measurement).
+     */
+    std::vector<std::variant<std::vector<std::tuple<VersionId, double>>, DataError>> batch_dedup_ratios_internal(
+            const std::vector<StreamId>& stream_ids
     ) override;
 
   protected:
@@ -453,7 +498,6 @@ class LocalVersionedEngine : public VersionedEngine {
     void add_to_symbol_list_on_compaction(
             const StreamId& stream_id, const CompactIncompleteParameters& parameters, const UpdateInfo& update_info
     );
-    UpdateInfo compact_data_preamble(const StreamId& stream_id);
 
     // Per-symbol modification pipelines shared by the single-symbol and batch entry points. Each takes the resolved
     // update_info, produces the new index key, and writes it to the version map. The single-symbol methods obtain
@@ -465,13 +509,13 @@ class LocalVersionedEngine : public VersionedEngine {
 
     folly::Future<VersionedItem> async_append_internal(
             const StreamId& stream_id, UpdateInfo&& update_info, const std::shared_ptr<pipelines::InputFrame>& frame,
-            const AppendOptions& append_options, const bool batch
+            const AppendOptions& append_options
     );
 
     folly::Future<VersionedItem> async_update_internal(
             const StreamId& stream_id, UpdateInfo&& update_info, const UpdateQuery& query,
             const std::shared_ptr<pipelines::InputFrame>& frame, bool upsert, bool dynamic_schema,
-            bool prune_previous_versions, const bool batch
+            bool prune_previous_versions
     );
 
     folly::Future<VersionedItem> async_write_versioned_metadata_internal(
@@ -481,6 +525,11 @@ class LocalVersionedEngine : public VersionedEngine {
 
     folly::Future<VersionedItem> async_compact_data_internal(
             UpdateInfo&& update_info, uint64_t rows_per_segment, bool prune_previous_versions
+    );
+
+    folly::Future<VersionedItem> async_rename_columns_arrow_compat_internal(
+            UpdateInfo&& update_info, const std::optional<std::vector<std::string>>& index_columns,
+            const bool prune_previous_versions
     );
 
     std::shared_ptr<Store> store_;

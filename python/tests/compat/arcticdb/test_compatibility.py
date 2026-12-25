@@ -8,13 +8,18 @@ if sys.version_info >= (3, 9):
 from packaging import version
 import pandas as pd
 import numpy as np
+import pyarrow as pa
+import polars as pl
+from polars.testing import assert_frame_equal as polars_assert_frame_equal
 from arcticdb import QueryBuilder, LibraryOptions
-from arcticdb.util.test import assert_frame_equal, assert_frame_equal_with_arrow, merge
+from arcticdb.util.test import assert_frame_equal, assert_frame_equal_with_arrow, merge, config_context
+from arcticdb.version_store._string_dtype import _use_pyarrow_strings_in_pandas
 from arcticdb.version_store.library import MergeStrategy, MergeAction
 from arcticdb.options import ModifiableEnterpriseLibraryOption, OutputFormat
 from arcticdb.toolbox.library_tool import LibraryTool
-from tests.util.mark import ARCTICDB_USING_CONDA, MACOS_WHEEL_BUILD, ZONE_INFO_MARK
+from tests.util.mark import ARCTICDB_USING_CONDA, MACOS_WHEEL_BUILD, VENV_COMPAT_TESTS_MARK, ZONE_INFO_MARK
 from arcticdb_ext.tools import StorageMover
+from arcticdb_ext.types import IndexKind
 
 from arcticdb.util.venv import CompatLibrary
 
@@ -64,6 +69,41 @@ def test_compat_write_read(old_venv_and_arctic_uri, lib_name, any_output_format)
             assert_frame_equal_with_arrow(read_df, df_2)
 
 
+@pytest.mark.parametrize("old_venv", [pytest.param("7.0.0", marks=VENV_COMPAT_TESTS_MARK)], indirect=True)
+def test_compat_arrow_source_format(old_venv_and_arctic_uri, lib_name):
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
+        # 7.0.0 did not record the source format, so its Arrow writes read back as Polars
+        compat.old_lib.execute(
+            [
+                "import polars as pl",
+                "import pyarrow as pa",
+                "lib.write('polars', pl.DataFrame({'a': [1, 2, 3]}))",
+                "lib.write('pyarrow', pa.table({'a': pa.array([1, 2, 3], pa.int64())}))",
+                "lib.write('chunked_array', pa.chunked_array([[1, 2], [3]]))",
+            ]
+        )
+        with compat.current_version() as curr:
+            expected = pl.DataFrame({"a": [1, 2, 3]})
+            polars_assert_frame_equal(curr.lib.read("polars").data, expected)
+            polars_assert_frame_equal(curr.lib.read("pyarrow").data, expected)
+            assert type(curr.lib.read("chunked_array").data) is pl.Series
+            curr.lib.write("current_polars", expected)
+            curr.lib.write("current_pyarrow", expected.to_arrow())
+
+        # 7.0.0 ignores the source format the current version records
+        compat.old_lib.execute(
+            [
+                "import polars as pl",
+                "import pyarrow as pa",
+                "from polars.testing import assert_frame_equal",
+                "expected = pl.DataFrame({'a': [1, 2, 3]})",
+                "assert_frame_equal(lib.read('current_polars', output_format='polars').data, expected)",
+                "assert lib.read('current_pyarrow', output_format='pyarrow').data.equals(expected.to_arrow())",
+            ]
+        )
+
+
 def test_modify_old_library_option_with_current(old_venv_and_arctic_uri, lib_name):
     old_venv, arctic_uri = old_venv_and_arctic_uri
     with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
@@ -98,6 +138,52 @@ def test_modify_old_library_option_with_current(old_venv_and_arctic_uri, lib_nam
             assert cfg_after_use == expected_cfg
 
 
+def test_compat_old_client_reads_pickle_on_failure_of_library_created_with_current(old_venv_and_arctic_uri, lib_name):
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    if (arctic_uri.startswith("s3") or arctic_uri.startswith("azure")) and "1.6.2" in old_venv.version:
+        pytest.skip("Reading the new library on s3 or azure with 1.6.2 requires some work arounds")
+    with CompatLibrary(old_venv, arctic_uri, lib_name, create_with_current_version=True) as compat:
+        # Old clients read WriteOptions.pickle_on_failure from the library config in Library.write
+        compat.old_lib.execute(
+            [
+                "assert lib._nvs._lib_cfg.lib_desc.version.write_options.pickle_on_failure is False",
+                "df = pd.DataFrame([[1]], columns=[pd.Timestamp(0)])",
+                """
+try:
+    lib.write('sym', df)
+except Exception:
+    pass
+else:
+    raise AssertionError('Write must not fall back to pickling')
+""",
+                "assert not lib.has_symbol('sym')",
+            ]
+        )
+
+
+def test_compat_old_client_respects_use_norm_failure_handler_known_types_set_with_current(
+    old_venv_and_arctic_uri, lib_name
+):
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    if (arctic_uri.startswith("s3") or arctic_uri.startswith("azure")) and "1.6.2" in old_venv.version:
+        pytest.skip("Reading the new library on s3 or azure with 1.6.2 requires some work arounds")
+    with CompatLibrary(old_venv, arctic_uri, lib_name, create_with_current_version=True) as compat:
+        with compat.current_version() as curr:
+            cfg = LibraryTool.read_unaltered_lib_cfg(curr.ac._library_manager, lib_name)
+            cfg.lib_desc.version.use_norm_failure_handler_known_types = True
+            curr.ac._library_manager.write_library_config(cfg, lib_name)
+
+        # The old client wraps the native normalizers in a pickling fallback when the library option is set
+        compat.old_lib.execute(
+            [
+                "assert lib._nvs._lib_cfg.lib_desc.version.use_norm_failure_handler_known_types is True",
+                "df = pd.DataFrame([[1]], columns=[pd.Timestamp(0)])",
+                "lib._nvs.write('sym', df)",
+                "pd.testing.assert_frame_equal(lib._nvs.read('sym').data, df)",
+            ]
+        )
+
+
 def test_pandas_pickling(pandas_v1_venv, s3_ssl_disabled_storage, lib_name, any_output_format):
     arctic_uri = s3_ssl_disabled_storage.arctic_uri
     with CompatLibrary(pandas_v1_venv, arctic_uri, lib_name) as compat:
@@ -122,6 +208,9 @@ lib.write("sym", df, metadata={{"abc": df}})
             expected_df = pd.DataFrame({"a": [1, 2, 3]})
             idx = pd.Index([1, 2, 3], dtype="int64")
             expected_df.index = idx
+            # The pickle was written by Pandas 1, so its columns index is object whatever future.infer_string
+            # would infer for a frame built here.
+            expected_df.columns = expected_df.columns.astype(object)
             assert_frame_equal(read_df, expected_df)
 
 
@@ -260,7 +349,7 @@ def test_compat_read_incomplete(old_venv_and_arctic_uri, lib_name, any_output_fo
             # In version 5.1.0 (with commit a3b7545) we moved the streaming incomplete python API to the library tool.
             compat.old_lib.execute(
                 ["""
-lib_tool = lib.library_tool()
+lib_tool = lib._dev_tools.library_tool()
 lib_tool.append_incomplete("sym", df_1)
 lib_tool.append_incomplete("sym", df_2)
 """],
@@ -299,7 +388,7 @@ lib._nvs.append("sym", df_2, incomplete=True)
 
 def test_storage_mover_clone_old_library(old_venv_and_arctic_uri, lib_name):
     old_venv, arctic_uri = old_venv_and_arctic_uri
-    dst_lib_name = "local.extra"
+    dst_lib_name = f"{lib_name}_dst"
     with CompatLibrary(old_venv, arctic_uri, [lib_name, dst_lib_name]) as compat:
         df = pd.DataFrame({"col": [1, 2, 3]})
         df_2 = pd.DataFrame({"col": [4, 5, 6]})
@@ -520,7 +609,7 @@ def test_compat_merge_old_updated_data(pandas_v1_venv, s3_ssl_disabled_storage, 
     # There was a bug where data written using update and old versions of ArcticDB produced data keys where the
     # end_index value was not 1 nanosecond larger than the last index value in the segment (as it should be), but
     # instead contained the start of the date_range passed into the update call.
-    # We want to verify merge_experimental works correctly with such data.
+    # We want to verify merge works correctly with such data.
     arctic_uri = s3_ssl_disabled_storage.arctic_uri
     with CompatLibrary(pandas_v1_venv, arctic_uri, lib_name) as compat:
         sym = "sym"
@@ -555,12 +644,122 @@ def test_compat_merge_old_updated_data(pandas_v1_venv, s3_ssl_disabled_storage, 
             target = curr.lib.read(sym).data
             expected = merge(target, source, strategy)
 
-            curr.lib.merge_experimental(sym, source, strategy=strategy)
+            curr.lib.merge(sym, source, strategy=strategy)
 
             result = curr.lib.read(sym).data
             assert_frame_equal(result, expected)
 
 
+def _stored_index_state(lib, sym):
+    """What a symbol's index key says about its index: the descriptor's index type and field count, and the
+    normalization metadata's is_physically_stored and RangeIndex step."""
+    nvs = lib._nvs
+    tsd = nvs.version_store.read_descriptor(sym, nvs._get_version_query(None)).timeseries_descriptor
+    descriptor_index = tsd.as_stream_descriptor.index
+    norm_index = tsd.normalization.df.common.index
+    return (descriptor_index.kind(), descriptor_index.field_count(), norm_index.is_physically_stored, norm_index.step)
+
+
+def test_compat_append_to_rowless_symbol(pandas_v1_venv, s3_ssl_disabled_storage, lib_name):
+    # Which index an empty DataFrame is stored with depends on the client that wrote it, so none of these says anything
+    # about the index its user had. Every one has to accept the non-empty frame that user meant to write.
+    arctic_uri = s3_ssl_disabled_storage.arctic_uri
+    rowrange_df = pd.DataFrame({"col": [1.0]})
+    datetime_df = pd.DataFrame({"col": [1.0]}, index=pd.DatetimeIndex([pd.Timestamp("2025-01-01")]))
+    with CompatLibrary(pandas_v1_venv, arctic_uri, lib_name) as compat:
+        compat.old_lib.execute(
+            [
+                "lib.write('old_rowrange', pd.DataFrame({'col': []}))",
+                "lib.write('old_datetime', pd.DataFrame({'col': []}, index=pd.DatetimeIndex([])))",
+            ]
+        )
+        with compat.current_version() as curr:
+            curr.lib.write("new_rowrange", pd.DataFrame({"col": []}))
+            curr.lib.write("new_datetime", pd.DataFrame({"col": []}, index=pd.DatetimeIndex([])))
+
+            # Only the old client stored an empty frame's own index.
+            assert _stored_index_state(curr.lib, "old_rowrange") == (IndexKind.ROWCOUNT, 0, False, 1)
+            assert _stored_index_state(curr.lib, "old_datetime") == (IndexKind.TIMESTAMP, 1, True, 0)
+            assert _stored_index_state(curr.lib, "new_rowrange") == (IndexKind.TIMESTAMP, 1, False, 0)
+            assert _stored_index_state(curr.lib, "new_datetime") == (IndexKind.TIMESTAMP, 1, False, 0)
+
+            for sym, to_append in [
+                ("old_rowrange", rowrange_df),
+                ("old_datetime", datetime_df),
+                ("new_rowrange", rowrange_df),
+                ("new_datetime", datetime_df),
+            ]:
+                curr.lib.append(sym, to_append)
+                assert_frame_equal(curr.lib.read(sym).data, to_append)
+                # The appended frame decides the index, so the descriptor and the metadata now agree.
+                expected = (
+                    (IndexKind.ROWCOUNT, 0, False, 1) if to_append is rowrange_df else (IndexKind.TIMESTAMP, 1, True, 0)
+                )
+                assert _stored_index_state(curr.lib, sym) == expected, sym
+
+
+# From 6.18.1 until 7.0.0 write(empty) followed by append(non_empty) can leave is_physically_stored False when it should
+# be True. This tests only 6.27.1 (which has the problem) and 5.0.0 (which doesn't have the bug) to save runtime
+@pytest.mark.parametrize(
+    "old_venv",
+    [pytest.param("5.0.0", marks=VENV_COMPAT_TESTS_MARK), pytest.param("6.27.1", marks=VENV_COMPAT_TESTS_MARK)],
+    indirect=True,
+)
+@pytest.mark.parametrize("first_modification", ["append", "update"])
+def test_compat_modify_symbol_first_written_empty(old_venv_and_arctic_uri, lib_name, first_modification):
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
+        # Built in the venv, as the CSV round trip of execute() loses the empty DatetimeIndex
+        compat.old_lib.execute(
+            [
+                "lib.write('sym', pd.DataFrame({'col': []}, index=pd.DatetimeIndex([])))",
+                f"lib.{first_modification}('sym', pd.DataFrame({{'col': [1.0]}}, index=pd.DatetimeIndex(['2025-01-01'])))",
+            ]
+        )
+        with compat.current_version() as curr:
+            # Test the output of get_description is correct
+            assert [c.name for c in curr.lib.get_description("sym").columns] == ["col"]
+
+            # Test that reading as arrow and converting to pandas works
+            arrow_table = curr.lib.read("sym", output_format=OutputFormat.PYARROW).data
+            expected = pd.DataFrame({"col": [1.0]}, index=pd.DatetimeIndex(["2025-01-01"]))
+            assert_frame_equal_with_arrow(arrow_table, expected)
+
+            # Test that we can append to the old symbol
+            curr.lib.append("sym", pd.DataFrame({"col": [2.0]}, index=pd.DatetimeIndex(["2025-01-02"])))
+            expected = pd.DataFrame({"col": [1.0, 2.0]}, index=pd.DatetimeIndex(["2025-01-01", "2025-01-02"]))
+            assert_frame_equal(curr.lib.read("sym").data, expected)
+
+
+# Before 7.0.0 write_pickle pickled Arrow input, and overwriting the symbol now normalizes it
+@pytest.mark.parametrize("old_venv", [pytest.param("6.27.1", marks=VENV_COMPAT_TESTS_MARK)], indirect=True)
+def test_compat_read_pickled_arrow_then_overwrite(old_venv_and_arctic_uri, lib_name, any_output_format):
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    table = pa.table({"col": pa.array([1, 2, 3], pa.int64())})
+    with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
+        compat.old_lib.execute(
+            [
+                "import pyarrow as pa",
+                "lib.write_pickle('sym', pa.table({'col': pa.array([1, 2, 3], pa.int64())}))",
+                "assert lib._nvs.is_symbol_pickled('sym')",
+            ]
+        )
+        with compat.current_version() as curr:
+            assert curr.lib._nvs.is_symbol_pickled("sym")
+            pickled = curr.lib.read("sym", output_format=any_output_format).data
+            assert table.equals(pickled)
+
+            curr.lib.write("sym", pickled)
+            assert not curr.lib._nvs.is_symbol_pickled("sym")
+            assert table.equals(curr.lib.read("sym", output_format=OutputFormat.PYARROW).data)
+            assert_frame_equal(curr.lib.read("sym", output_format=OutputFormat.PANDAS).data, table.to_pandas())
+
+
+@pytest.mark.skipif(
+    _use_pyarrow_strings_in_pandas(),
+    reason="merge update does not accept arrow-backed input, which the string column here is under "
+    "future.infer_string. Known limitation, same as for arrow input generally.",
+)
 def test_compat_merge_rowrange_write_new_read_old(old_venv_and_arctic_uri, lib_name):
     old_venv, arctic_uri = old_venv_and_arctic_uri
     sym = "sym"
@@ -600,12 +799,59 @@ def test_compat_merge_rowrange_write_new_read_old(old_venv_and_arctic_uri, lib_n
             curr.lib = curr.ac.get_library(lib_name)
 
             curr.lib.write(sym, target)
-            curr.lib.merge_experimental(sym, source, strategy=strategy, on=["a"])
+            curr.lib.merge(sym, source, strategy=strategy, on=["a"])
 
         if (arctic_uri.startswith("s3") or arctic_uri.startswith("azure")) and "1.6.2" in old_venv.version:
             pytest.skip("Reading the new library on s3 or azure with 1.6.2 requires some work arounds")
 
         compat.old_lib.assert_read(sym, expected)
+
+
+def test_compat_storage_lock_write_new_read_old(old_venv_and_arctic_uri, lib_name):
+    # The current version gains an optional, old-client-ignored metadata field on the lock segment. An old client
+    # reads only the timestamp scalar it always read, so it still sees a metadata-bearing lock as held. This is the
+    # "old clients can read new locks" direction.
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
+        with compat.current_version() as curr:
+            with config_context("StorageLock.WaitMs", 50):
+                lock = curr.lib._nvs.library_tool().get_storage_lock("compat_lock")
+                lock.lock(metadata={"job_name": "blah"})
+                # Deliberately left held on disk so the old client observes it. Release the in-memory mutex
+                # (without touching the on-disk lock) and drop our reference before leaving the block, so no
+                # current-version connection to the library remains open while the old venv runs.
+                lock._test_release_local_lock()
+                del lock
+
+        compat.old_lib.execute(
+            [
+                'lock = lib._nvs.version_store.get_storage_lock("compat_lock")',
+                'assert lock.try_lock() == False, "old client should see the metadata-bearing lock as held"',
+            ]
+        )
+
+
+def test_compat_storage_lock_write_old_read_new(old_venv_and_arctic_uri, lib_name):
+    # A lock created by an old client has no metadata field. The current version reads it via read_metadata and
+    # list_storage_locks and reports metadata None without error. This is the "new code reads old locks" direction.
+    old_venv, arctic_uri = old_venv_and_arctic_uri
+    with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
+        compat.old_lib.execute(
+            [
+                'lock = lib._nvs.version_store.get_storage_lock("compat_lock2")',
+                "lock.lock()",
+            ]
+        )
+
+        with compat.current_version() as curr:
+            lib_tool = curr.lib._nvs.library_tool()
+            lock = lib_tool.get_storage_lock("compat_lock2")
+            assert lock.read_metadata() is None
+            locks = {info["name"]: info for info in lib_tool.list_storage_locks()}
+            assert "compat_lock2" in locks
+            assert locks["compat_lock2"]["metadata"] is None
+            del lock
+            del lib_tool
 
 
 def test_norm_meta_column_and_index_names_write_old_read_new(old_venv_and_arctic_uri, lib_name):
@@ -649,6 +895,11 @@ def test_norm_meta_column_and_index_names_write_new_read_old(old_venv_and_arctic
     df.index.set_names(
         ["col_one"], inplace=True
     )  # specifically testing an odd behaviour when an index name matches a column name
+    # Clients before 6.0.0 describe the column by the name it is stored under.
+    if version.Version(old_venv.version) >= version.Version("6.0.0"):
+        expected_desc_cols = ["col_one", "col_two"]
+    else:
+        expected_desc_cols = ["__col_col_one__0", "col_two"]
 
     with CompatLibrary(old_venv, arctic_uri, lib_name) as compat:
         with compat.current_version() as curr:
@@ -658,7 +909,7 @@ def test_norm_meta_column_and_index_names_write_new_read_old(old_venv_and_arctic
             [
                 f"desc = lib.get_description('sym')",
                 "actual_desc_cols = [c.name for c in desc.columns]",
-                "assert ['__col_col_one__0', 'col_two'] == actual_desc_cols, f'Actual columns were {actual_desc_cols}'",
+                f"assert {expected_desc_cols!r} == actual_desc_cols, f'Actual columns were {{actual_desc_cols}}'",
                 "actual_desc_index_name = desc.index[0][0]",
                 "assert actual_desc_index_name == 'col_one', f'Actual index name was {actual_desc_index_name}'",
                 "actual_df = lib.read('sym').data",

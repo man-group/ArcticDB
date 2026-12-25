@@ -25,7 +25,12 @@ on:
       run_custom_pytest_command: {required: false, type: string,  default: '',    description: Run custom pytest command or additional arguments}
 
 jobs:
+  detect_changes:
+    uses: ./.github/workflows/detect_docs_only.yml
+
   linux_64:
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/compile_and_test_with_conda.yml
     secrets: inherit
     with:
@@ -40,6 +45,8 @@ jobs:
       run_custom_pytest_command: ${{format('{0}', inputs.run_custom_pytest_command)}}
 
   linux_aarch64:
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/compile_and_test_with_conda.yml
     secrets: inherit
     with:
@@ -53,6 +60,8 @@ jobs:
       run_custom_pytest_command: ${{format('{0}', inputs.run_custom_pytest_command)}}
 
   osx_arm64:
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/compile_and_test_with_conda.yml
     secrets: inherit
     with:
@@ -69,6 +78,8 @@ jobs:
       run_custom_pytest_command: ${{format('{0}', inputs.run_custom_pytest_command)}}
 
   win_64:
+    needs: [detect_changes]
+    if: ${{ !cancelled() && needs.detect_changes.outputs.docs_only != 'true' }}
     uses: ./.github/workflows/compile_and_test_with_conda.yml
     secrets: inherit
     with:
@@ -77,17 +88,18 @@ jobs:
       preset:                    windows-cl-conda-release
       install_mongodb:           false
       free_disk_space:           false
-      run_cpp_tests:             false  # C++ tests disabled on Windows (linking issue)
+      run_cpp_tests:             ${{inputs.disable_cpp_tests != true}}
       persistent_storage:        ${{inputs.persistent_storage || 'no'}}
       run_enable_logging:        ${{inputs.run_enable_logging == true}}
       run_commandline:           ${{format('{0}', inputs.run_commandline)}}
       run_custom_pytest_command: ${{format('{0}', inputs.run_custom_pytest_command)}}
 
   publish_pytest_data:
-    needs: [linux_64, linux_aarch64, osx_arm64, win_64]
+    needs: [detect_changes, linux_64, linux_aarch64, osx_arm64, win_64]
     if: |
       always() &&
-      !cancelled()
+      !cancelled() &&
+      needs.detect_changes.outputs.docs_only != 'true'
     uses: ./.github/workflows/publish_pytest_data.yml
     secrets: inherit
     permissions:

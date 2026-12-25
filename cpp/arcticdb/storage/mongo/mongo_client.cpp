@@ -8,6 +8,11 @@
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
 
+#include <cstddef>
+#include <iterator>
+#include <limits>
+#include <utility>
+
 #include <bsoncxx/string/to_string.hpp>
 #include <bsoncxx/builder/stream/document.hpp>
 #include <bsoncxx/types.hpp>
@@ -26,7 +31,7 @@ namespace arcticdb::storage::mongo {
 namespace detail {
 
 template<typename ElementType>
-std::string get_string_element(const ElementType& element) {
+static std::string get_string_element(const ElementType& element) {
 #if (MONGOCXX_VERSION_MAJOR * 1000 + MONGOCXX_VERSION_MINOR) >= 3007
     return bsoncxx::string::to_string(element.get_string().value);
 #else
@@ -35,7 +40,7 @@ std::string get_string_element(const ElementType& element) {
 }
 
 template<typename DocType>
-StreamId stream_id_from_document(DocType& doc, KeyType key_type) {
+static StreamId stream_id_from_document(DocType& doc, KeyType key_type) {
     StreamId stream_id;
     if (is_string_key_type(key_type))
         stream_id = get_string_element(doc["stream_id"]);
@@ -46,7 +51,7 @@ StreamId stream_id_from_document(DocType& doc, KeyType key_type) {
 }
 
 template<typename DocType>
-AtomKey atom_key_from_document(DocType& doc, KeyType key_type) {
+static AtomKey atom_key_from_document(DocType& doc, KeyType key_type) {
     auto index_type = IndexDescriptorImpl::Type(doc["index_type"].get_int32().value);
     IndexValue start_index, end_index;
     if (index_type == IndexDescriptorImpl::Type::TIMESTAMP) {
@@ -69,14 +74,14 @@ AtomKey atom_key_from_document(DocType& doc, KeyType key_type) {
 }
 
 template<typename DocType>
-RefKey ref_key_from_document(DocType& doc, KeyType key_type) {
+static RefKey ref_key_from_document(DocType& doc, KeyType key_type) {
     auto stream_id = stream_id_from_document(doc, key_type);
     bool is_old_type = key_type == KeyType::VERSION;
     return RefKey{stream_id, key_type, is_old_type};
 }
 
 template<typename DocType>
-entity::VariantKey variant_key_from_document(DocType& doc, const VariantKey& key) {
+static entity::VariantKey variant_key_from_document(DocType& doc, const VariantKey& key) {
     auto key_type = variant_key_type(key);
     if (std::holds_alternative<AtomKey>(key)) {
         return detail::atom_key_from_document(doc, key_type);
@@ -86,7 +91,7 @@ entity::VariantKey variant_key_from_document(DocType& doc, const VariantKey& key
 }
 
 template<typename KeyType>
-void add_common_key_values(bsoncxx::builder::basic::document& basic_builder, const KeyType& key) {
+static void add_common_key_values(bsoncxx::builder::basic::document& basic_builder, const KeyType& key) {
     using namespace bsoncxx::builder::basic;
     using namespace mongocxx;
     using namespace bsoncxx;
@@ -100,7 +105,7 @@ void add_common_key_values(bsoncxx::builder::basic::document& basic_builder, con
         basic_builder.append(kvp("stream_id", types::b_int64{int64_t(std::get<NumericId>(key.id()))}));
 }
 
-void add_atom_key_values(bsoncxx::builder::basic::document& basic_builder, const AtomKey& key) {
+static void add_atom_key_values(bsoncxx::builder::basic::document& basic_builder, const AtomKey& key) {
     using namespace bsoncxx::builder::basic;
     using namespace mongocxx;
     using namespace bsoncxx;
@@ -121,7 +126,7 @@ void add_atom_key_values(bsoncxx::builder::basic::document& basic_builder, const
     }
 }
 
-auto build_document(storage::KeySegmentPair& kv) {
+static auto build_document(storage::KeySegmentPair& kv) {
     using namespace bsoncxx::builder::basic;
     using namespace mongocxx;
     using namespace bsoncxx;
@@ -148,31 +153,105 @@ auto build_document(storage::KeySegmentPair& kv) {
 
     return basic_builder.extract();
 }
+
+// mongocxx::uri exposes no option setters, so we splice defaults into the URI string.
+// Mirrors libmongoc 1.x scan_to_unichar backslash skipping when scanning for '/', '@', and '?'.
+static std::size_t find_unescaped(std::string_view sv, std::size_t pos, char target) {
+    for (std::size_t i = pos; i < sv.size(); ++i) {
+        if (sv[i] == target) {
+            return i;
+        }
+        if (sv[i] == '\\') {
+            ++i;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static std::string build_missing_defaults(
+        const bsoncxx::document::view& uri_options, uint64_t min_pool_size, uint64_t max_pool_size,
+        uint64_t selection_timeout_ms
+) {
+    struct DefaultOption {
+        const char* uri_key;
+        const char* lower_key;
+        uint64_t value;
+    };
+    // libmongoc lowercases parsed option keys in mongocxx::uri::options() (mongoc-uri.c).
+    const DefaultOption defaults[] = {
+            {"minPoolSize", "minpoolsize", min_pool_size},
+            {"maxPoolSize", "maxpoolsize", max_pool_size},
+            {"serverSelectionTimeoutMS", "serverselectiontimeoutms", selection_timeout_ms},
+    };
+    std::string extra;
+    for (const auto& [uri_key, lower_key, value] : defaults) {
+        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                value <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()),
+                "MongoDB URI option {} value {} exceeds INT32_MAX",
+                uri_key,
+                value
+        );
+        if (uri_options.find(lower_key) == uri_options.end()) {
+            fmt::format_to(std::back_inserter(extra), "{}{}={}", extra.empty() ? "" : "&", uri_key, value);
+        }
+    }
+    return extra;
+}
+
+static void splice_query_options(std::string& uri, std::string extra) {
+    // mongocxx::uri already validated the "mongodb://" or "mongodb+srv://" scheme.
+    const auto authority_start = uri.find("://") + 3U;
+    const auto slash_pos = find_unescaped(uri, authority_start, '/');
+    auto query_search_start = authority_start;
+    if (slash_pos != std::string_view::npos) {
+        query_search_start = slash_pos + 1U;
+    } else if (const auto at_pos = find_unescaped(uri, authority_start, '@'); at_pos != std::string_view::npos) {
+        query_search_start = at_pos + 1U;
+    }
+
+    const auto query_pos = find_unescaped(uri, query_search_start, '?');
+    if (query_pos == std::string_view::npos) {
+        uri.append(slash_pos == std::string_view::npos ? "/?" : "?");
+        uri.append(extra);
+        return;
+    }
+
+    // Insert right after '?' so a trailing '\' in the user's last option (e.g. tlsCAFile=C:\certs\) cannot escape '&'.
+    if (query_pos + 1U < uri.size()) {
+        extra.push_back('&');
+    }
+    uri.insert(query_pos + 1U, extra);
+}
+
+std::string get_connection_string(
+        std::string_view uri, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
+) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            uri.find('\0') == std::string_view::npos, "MongoDB URI must not contain embedded NUL characters"
+    );
+
+    std::string result(uri);
+    const mongocxx::uri parsed_uri(result);
+    std::string extra =
+            build_missing_defaults(parsed_uri.options(), min_pool_size, max_pool_size, selection_timeout_ms);
+    if (!extra.empty()) {
+        splice_query_options(result, std::move(extra));
+    }
+    return result;
+}
 } // namespace detail
 
 class MongoClientImpl {
     using Config = arcticdb::proto::mongo_storage::Config;
-
-    static std::string get_connection_string(
-            std::string uri, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
-    ) {
-        const auto uri_options = mongocxx::uri(uri).options();
-        if (uri_options.find("minPoolSize") == uri_options.end())
-            uri += fmt::format("&minPoolSize={}", min_pool_size);
-        if (uri_options.find("maxPoolSize") == uri_options.end())
-            uri += fmt::format("&maxPoolSize={}", max_pool_size);
-        if (uri_options.find("serverSelectionTimeoutMS") == uri_options.end())
-            uri += fmt::format("&serverSelectionTimeoutMS={}", selection_timeout_ms);
-        return uri;
-    }
 
   public:
     explicit MongoClientImpl(
             const Config& config, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
     ) :
         instance_(MongoInstance::instance()),
-        connection_string_(get_connection_string(config.uri(), min_pool_size, max_pool_size, selection_timeout_ms)),
-        pool_(mongocxx::uri(connection_string_)),
+        pool_(mongocxx::uri(
+                detail::get_connection_string(config.uri(), min_pool_size, max_pool_size, selection_timeout_ms)
+        )),
         client_retry_wait_min_ms_(ConfigsMap::instance()->get_int("MongoClient.RetryWaitMinMs", 100)),
         client_retry_wait_max_ms_(ConfigsMap::instance()->get_int("MongoClient.RetryWaitMaxMs", 2000)) {}
 
@@ -221,7 +300,6 @@ class MongoClientImpl {
 
     // It is important for the MongoInstance to be first so that it gets destructed last.
     std::shared_ptr<MongoInstance> instance_;
-    std::string connection_string_;
     mongocxx::pool pool_;
     uint32_t client_retry_wait_min_ms_;
     uint32_t client_retry_wait_max_ms_;

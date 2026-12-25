@@ -11,19 +11,26 @@
 #include <arcticdb/storage/s3/s3_api.hpp>
 #include <arcticdb/storage/s3/s3_storage.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
+#include <arcticdb/storage/s3/detail-inl.hpp>
 #include <arcticdb/storage/s3/nfs_backed_storage.hpp>
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/storage/test/common.hpp>
 #include <arcticdb/util/test/gtest_utils.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 #include <arcticdb/log/log.hpp>
 
 #include <aws/core/Aws.h>
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
+#ifndef WIN32
+#include <aws/core/http/HttpClientFactory.h>
+#endif
 
 #include <spdlog/sinks/ostream_sink.h>
 
+#include <chrono>
+#include <set>
 #include <sstream>
 
 struct EnvFunctionShim : ::testing::Test {
@@ -145,6 +152,69 @@ TEST(TestS3Storage, test_s3_settings_default_value) {
     ASSERT_EQ(s3_settings.aws_auth(), arcticdb::storage::s3::AWSAuthMethod::DISABLED);
 }
 
+TEST(TestS3Storage, disable_expect_header_setting_unset_leaves_config_untouched) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    const auto unset_setting = arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+    for (const bool initial : {false, true}) {
+        Aws::Client::ClientConfiguration client_configuration;
+        client_configuration.disableExpectHeader = initial;
+        arcticdb::storage::s3::set_disable_expect_header(client_configuration);
+        ASSERT_EQ(client_configuration.disableExpectHeader, initial);
+    }
+}
+
+TEST(TestS3Storage, disable_expect_header_setting_overrides_config) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    for (const bool initial : {false, true}) {
+        Aws::Client::ClientConfiguration client_configuration;
+        client_configuration.disableExpectHeader = initial;
+        {
+            const arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 1);
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration);
+            ASSERT_TRUE(client_configuration.disableExpectHeader);
+        }
+        {
+            const arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 0);
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration);
+            ASSERT_FALSE(client_configuration.disableExpectHeader);
+        }
+    }
+}
+
+TEST(TestS3Storage, disable_expect_header_default_is_used_only_when_setting_unset) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    for (const bool default_when_unset : {false, true}) {
+        Aws::Client::ClientConfiguration client_configuration;
+        client_configuration.disableExpectHeader = !default_when_unset;
+        {
+            const auto unset_setting = arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration, default_when_unset);
+            ASSERT_EQ(client_configuration.disableExpectHeader, default_when_unset);
+        }
+        {
+            const arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", default_when_unset ? 0 : 1);
+            arcticdb::storage::s3::set_disable_expect_header(client_configuration, default_when_unset);
+            ASSERT_EQ(client_configuration.disableExpectHeader, !default_when_unset);
+        }
+    }
+}
+
+TEST(TestS3Storage, disable_expect_header_s3_config_follows_sdk_default_when_setting_unset) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    const auto unset_setting = arcticdb::ScopedConfig::unset_int("S3Storage.DisableExpectHeader");
+    arcticdb::proto::s3_storage::Config s3_config;
+    const auto ret_cfg = arcticdb::storage::s3::get_s3_config_and_set_env_var(s3_config);
+    ASSERT_EQ(ret_cfg.disableExpectHeader, Aws::Client::ClientConfiguration().disableExpectHeader);
+}
+
+TEST(TestS3Storage, disable_expect_header_can_be_set_for_s3_config) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    arcticdb::ScopedConfig scoped_config("S3Storage.DisableExpectHeader", 1);
+    arcticdb::proto::s3_storage::Config s3_config;
+    auto ret_cfg = arcticdb::storage::s3::get_s3_config_and_set_env_var(s3_config);
+    ASSERT_TRUE(ret_cfg.disableExpectHeader);
+}
+
 TEST_F(ProxyEnvVarSetHttpProxyForHttpsEndpointFixture, test_config_resolution_proxy) {
     arcticdb::proto::s3_storage::Config s3_config;
     s3_config.set_endpoint("https://test.endpoint.com");
@@ -216,13 +286,13 @@ using namespace arcticdb;
 using namespace storage;
 using namespace s3;
 
-proto::s3_storage::Config get_test_s3_config() {
+static proto::s3_storage::Config get_test_s3_config() {
     auto config = proto::s3_storage::Config();
     config.set_use_mock_storage_for_testing(true);
     return config;
 }
 
-S3Settings get_test_s3_settings() {
+static S3Settings get_test_s3_settings() {
     auto config = proto::s3_storage::Config();
     auto s3_settings = S3Settings(arcticdb::storage::s3::AWSAuthMethod::DISABLED, "", true);
     s3_settings.update(config);
@@ -246,7 +316,7 @@ class WrapperS3StorageFixture : public testing::Test {
 
     void TearDown() override { ConfigsMap::instance()->unset_int("S3ClientTestWrapper.EnableFailures"); }
 };
-arcticdb::storage::nfs_backed::NfsBackedStorage::Config get_test_nfs_config() {
+static arcticdb::storage::nfs_backed::NfsBackedStorage::Config get_test_nfs_config() {
     arcticdb::storage::nfs_backed::NfsBackedStorage::Config cfg;
     cfg.set_use_mock_storage_for_testing(true);
     return cfg;
@@ -301,7 +371,7 @@ TEST_P(S3AndNfsStorageFixture, test_key_path) {
     auto store = get_storage();
     store->iterate_type(KeyType::TABLE_DATA, [&](VariantKey&& found_key) { res.emplace_back(found_key); }, "");
 
-    for (auto vk : res) {
+    for (const auto& vk : res) {
         auto key_path = store->key_path(vk);
         ASSERT_TRUE(key_path.size() > 0);
         ASSERT_TRUE(key_path.starts_with(get_root_folder(store->library_path())));
@@ -392,6 +462,133 @@ TEST_F(S3StorageFixture, test_remove) {
     ASSERT_EQ(list_in_store(store), remaining);
 }
 
+TEST_F(S3StorageFixture, delay_trigger_delays_the_operation) {
+    using namespace std::chrono_literals;
+    const auto symbol = S3ClientTestWrapper::get_delay_trigger("symbol", StorageOperation::DELETE, 200ms);
+    write_in_store(store, symbol);
+
+    const auto start = std::chrono::steady_clock::now();
+    remove_in_store(store, {symbol});
+
+    ASSERT_GE(std::chrono::steady_clock::now() - start, 200ms);
+    ASSERT_TRUE(list_in_store(store).empty());
+}
+
+TEST_F(S3StorageFixture, delay_and_failure_triggers_combine_in_either_order) {
+    using namespace std::chrono_literals;
+    const auto delay = [](const std::string& name) {
+        return S3ClientTestWrapper::get_delay_trigger(name, StorageOperation::DELETE, 200ms);
+    };
+    const auto fail = [](const std::string& name) {
+        return S3ClientTestWrapper::get_failure_trigger(
+                name, StorageOperation::DELETE, Aws::S3::S3Errors::NETWORK_CONNECTION, false
+        );
+    };
+
+    for (const auto& symbol : {fail(delay("symbol")), delay(fail("symbol"))}) {
+        const auto start = std::chrono::steady_clock::now();
+        ASSERT_THROW(remove_in_store(store, {symbol}), UnexpectedS3ErrorException);
+        ASSERT_GE(std::chrono::steady_clock::now() - start, 200ms);
+    }
+}
+
+static std::vector<std::string> numbered_symbols(size_t count) {
+    std::vector<std::string> symbols;
+    symbols.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        symbols.emplace_back(fmt::format("symbol_{}", i));
+    }
+    return symbols;
+}
+
+TEST_F(S3StorageFixture, failed_delete_objects_request_names_a_bounded_sample_of_objects) {
+    auto symbols = numbered_symbols(s3::detail::DELETE_OBJECTS_LIMIT);
+    symbols.back() = S3ClientTestWrapper::get_failure_trigger(
+            symbols.back(), StorageOperation::DELETE, Aws::S3::S3Errors::NETWORK_CONNECTION, false
+    );
+
+    try {
+        remove_in_store(store, symbols);
+        FAIL() << "Expected the DeleteObjects request to fail";
+    } catch (const UnexpectedS3ErrorException& e) {
+        const std::string message = e.what();
+        ASSERT_LT(message.size(), 2000) << message;
+        ASSERT_NE(message.find(fmt::format("{} objects", s3::detail::DELETE_OBJECTS_LIMIT)), std::string::npos)
+                << message;
+    }
+}
+
+// S3 can accept a DeleteObjects request but reject some of the objects in it
+class S3AndNfsRemoveRetryFixture : public S3AndNfsStorageFixture {
+  protected:
+    void SetUp() override {
+        storage = get_storage();
+        if (auto* s3_storage = dynamic_cast<S3Storage*>(storage.get())) {
+            client = dynamic_cast<S3ClientTestWrapper*>(&s3_storage->client());
+        } else if (auto* nfs_storage = dynamic_cast<nfs_backed::NfsBackedStorage*>(storage.get())) {
+            client = dynamic_cast<S3ClientTestWrapper*>(&nfs_storage->client());
+        }
+        ASSERT_NE(client, nullptr);
+        for (int i = 0; i < 3; ++i) {
+            write_in_store(*storage, fmt::format("symbol_{}", i));
+        }
+    }
+
+    std::unique_ptr<Storage> storage;
+    S3ClientTestWrapper* client = nullptr;
+};
+
+TEST_P(S3AndNfsRemoveRetryFixture, retries_objects_rejected_with_retryable_error) {
+    client->add_delete_objects_failure("symbol_1", "InternalError", 1);
+
+    remove_in_store(*storage, {"symbol_0", "symbol_1", "symbol_2"});
+
+    ASSERT_TRUE(list_in_store(*storage).empty());
+}
+
+TEST_P(S3AndNfsRemoveRetryFixture, deletes_object_rejected_on_every_attempt_but_the_last) {
+    client->add_delete_objects_failure("symbol_1", "InternalError", s3::detail::DELETE_OBJECTS_MAX_ATTEMPTS - 1);
+
+    remove_in_store(*storage, {"symbol_0", "symbol_1", "symbol_2"});
+
+    ASSERT_TRUE(list_in_store(*storage).empty());
+}
+
+TEST_P(S3AndNfsRemoveRetryFixture, raises_if_object_is_rejected_on_every_attempt) {
+    // Would succeed on one more attempt, so this also checks we stop after DELETE_OBJECTS_MAX_ATTEMPTS
+    client->add_delete_objects_failure("symbol_1", "InternalError", s3::detail::DELETE_OBJECTS_MAX_ATTEMPTS);
+
+    ASSERT_THROW(remove_in_store(*storage, {"symbol_0", "symbol_1", "symbol_2"}), UnexpectedS3ErrorException);
+
+    ASSERT_EQ(list_in_store(*storage), std::set<std::string>{"symbol_1"});
+}
+
+TEST_P(S3AndNfsRemoveRetryFixture, does_not_retry_objects_rejected_with_non_retryable_error) {
+    // Fails only once, so if we retried the delete would succeed and nothing would be raised
+    client->add_delete_objects_failure("symbol_1", "AccessDenied", 1);
+
+    ASSERT_THROW(remove_in_store(*storage, {"symbol_0", "symbol_1", "symbol_2"}), UnexpectedS3ErrorException);
+
+    ASSERT_EQ(list_in_store(*storage), std::set<std::string>{"symbol_1"});
+}
+
+TEST_P(S3AndNfsRemoveRetryFixture, objects_rejected_by_delete_objects_are_named_in_a_bounded_sample) {
+    const auto symbols = numbered_symbols(s3::detail::DELETE_OBJECTS_LIMIT);
+    client->add_delete_objects_failure("symbol_", "AccessDenied", symbols.size());
+
+    try {
+        remove_in_store(*storage, symbols);
+        FAIL() << "Expected the rejected objects to raise";
+    } catch (const UnexpectedS3ErrorException& e) {
+        const std::string message = e.what();
+        ASSERT_LT(message.size(), 2000) << message;
+        ASSERT_NE(message.find(fmt::format("{} objects", s3::detail::DELETE_OBJECTS_LIMIT)), std::string::npos)
+                << message;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(S3AndNfs, S3AndNfsRemoveRetryFixture, testing::Values("s3", "nfs"));
+
 TEST_F(S3StorageFixture, test_list) {
     auto symbols = std::set<std::string>();
     for (int i = 10; i < 25; ++i) {
@@ -433,7 +630,7 @@ TEST_F(S3StorageFixture, test_list_directory_bucket_success) {
         write_in_store(store, symbol_matching_prefix);
         symbols.emplace(symbol_matching_prefix);
         auto symbol_not_matching_prefix = fmt::format("blah_{}_{}", prefix, i);
-        write_in_store(store, symbol_matching_prefix);
+        write_in_store(store, symbol_not_matching_prefix);
     }
     ASSERT_EQ(list_in_store(store, KeyType::TABLE_DATA, prefix), symbols);
     ASSERT_TRUE(store.directory_bucket());
@@ -452,7 +649,7 @@ TEST_F(S3StorageFixture, test_list_directory_bucket_failure) {
         write_in_store(store, symbol_matching_prefix);
         symbols.emplace(symbol_matching_prefix);
         auto symbol_not_matching_prefix = fmt::format("blah_{}_{}", prefix, i);
-        write_in_store(store, symbol_matching_prefix);
+        write_in_store(store, symbol_not_matching_prefix);
     }
     ASSERT_THROW(list_in_store(store, KeyType::TABLE_DATA, prefix), UnexpectedS3ErrorException);
     ASSERT_FALSE(store.directory_bucket());
@@ -499,3 +696,54 @@ TEST(S3LogSystem, RoutesToSpdlogWithLevelAndTag) {
     ASSERT_NE(out.find("trace|[TraceTag] msg-TraceTag"), std::string::npos);
     ASSERT_NE(out.find("error|[FmtTag] value=42"), std::string::npos);
 }
+
+#ifndef WIN32
+TEST(TestS3Storage, curl_http_client_factory_is_registered) {
+    arcticdb::storage::s3::S3ApiInstance::instance();
+    Aws::Client::ClientConfiguration client_configuration;
+    auto http_client = Aws::Http::CreateHttpClient(client_configuration);
+    ASSERT_NE(dynamic_cast<arcticdb::storage::s3::ArcticCurlHttpClient*>(http_client.get()), nullptr);
+}
+
+TEST(TestS3Storage, dns_shuffle_addresses_disabled_by_default) {
+    using namespace arcticdb::storage::s3;
+    ScopedConfig::unset_int("S3Storage.DnsShuffleAddresses");
+    ASSERT_FALSE(dns_shuffle_addresses_enabled());
+}
+
+TEST(TestS3Storage, dns_shuffle_addresses_can_be_disabled_via_config) {
+    using namespace arcticdb::storage::s3;
+    ScopedConfig scoped_config("S3Storage.DnsShuffleAddresses", 0);
+    ASSERT_FALSE(dns_shuffle_addresses_enabled());
+}
+
+TEST(TestS3Storage, curl_http_client_captures_dns_shuffle_config_at_construction) {
+    using namespace arcticdb::storage::s3;
+    S3ApiInstance::instance();
+
+    Aws::Client::ClientConfiguration client_configuration;
+    client_configuration.endpointOverride = "s3.us-east-1.amazonaws.com";
+
+    {
+        ScopedConfig scoped_config("S3Storage.DnsShuffleAddresses", 1);
+        auto http_client = Aws::Http::CreateHttpClient(client_configuration);
+        auto* arctic_curl_http_client = dynamic_cast<ArcticCurlHttpClient*>(http_client.get());
+        ASSERT_NE(arctic_curl_http_client, nullptr);
+
+        // Flipping the config after construction must not affect a client that already exists, since the value
+        // is captured once in the constructor rather than read live on every request.
+        ConfigsMap::instance()->set_int("S3Storage.DnsShuffleAddresses", 0);
+        ASSERT_TRUE(arctic_curl_http_client->should_shuffle_dns_addresses());
+    }
+
+    {
+        ScopedConfig scoped_config("S3Storage.DnsShuffleAddresses", 0);
+        auto http_client = Aws::Http::CreateHttpClient(client_configuration);
+        auto* arctic_curl_http_client = dynamic_cast<ArcticCurlHttpClient*>(http_client.get());
+        ASSERT_NE(arctic_curl_http_client, nullptr);
+
+        ConfigsMap::instance()->set_int("S3Storage.DnsShuffleAddresses", 1);
+        ASSERT_FALSE(arctic_curl_http_client->should_shuffle_dns_addresses());
+    }
+}
+#endif // WIN32

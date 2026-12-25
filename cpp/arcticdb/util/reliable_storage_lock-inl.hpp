@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include <arcticdb/util/reliable_storage_lock.hpp>
+#include <algorithm>
 
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/entity/types.hpp>
@@ -30,7 +30,7 @@ inline StreamDescriptor lock_stream_descriptor(const StreamId& stream_id) {
 
 inline SegmentInMemory lock_segment(const StreamId& name, timestamp expiration) {
     SegmentInMemory output{lock_stream_descriptor(name)};
-    output.set_scalar(0, expiration);
+    output.set_scalar(0u, expiration);
     output.end_row();
     return output;
 }
@@ -94,15 +94,14 @@ std::pair<std::vector<AcquiredLockId>, std::optional<AcquiredLockId>> ReliableSt
             base_name_ + SEPARATOR
     );
     std::optional<AcquiredLockId> latest =
-            lock_ids.size() == 0 ? std::nullopt
-                                 : std::make_optional<>(*std::max_element(lock_ids.begin(), lock_ids.end()));
+            lock_ids.size() == 0 ? std::nullopt : std::make_optional<>(*std::ranges::max_element(lock_ids));
     return {lock_ids, latest};
 }
 
 template<class ClockType>
 timestamp ReliableStorageLock<ClockType>::get_expiration(RefKey lock_key) const {
     auto kv = store_->read_sync(lock_key, storage::ReadKeyOpts{});
-    return kv.second.template scalar_at<timestamp>(0, 0).value();
+    return kv.second.template scalar_at<timestamp>(0, 0u).value();
 }
 
 template<class ClockType>

@@ -42,6 +42,7 @@ The `Clause` type is an alias for `folly::Poly<IClause>`.
 | `SortClause` | Row sorting | `sort_values("timestamp")` |
 | `DateRangeClause` | Date filtering | `date_range=(start, end)` |
 | `RowRangeClause` | Row range selection | `head(100)`, `tail(50)` |
+| `MergeUpdateClause` | Merge a source into a symbol (`Library.merge`) | `merge(sym, source, strategy, on=["k"])` |
 
 ### Clause Pipeline
 
@@ -203,6 +204,66 @@ A processing unit holds data being processed through the clause pipeline.
 
 Key methods: `set_segments()`, `set_row_ranges()`, `set_col_ranges()`, `set_atom_keys()`, `apply_filter()`, `truncate()`.
 
+## Merge Update
+
+### Location
+
+`MergeUpdateClause` is declared in `cpp/arcticdb/processing/clause.hpp` and implemented in
+`cpp/arcticdb/processing/clause_merge_update.cpp`. The row-range insert path is in
+`cpp/arcticdb/version/version_core.cpp` (`write_inserted_row_range_data`,
+`create_segment_for_merge_update_row_range_insert`).
+
+### Flow
+
+`process()` handles one processing group of target row slices:
+1. `MatchRecord` hashes the target rows on the columns to match (the timestamp index, if any, then the `on`
+   columns) and looks each row up in a `HashedSource`, a hash map from the distinct source rows to all source
+   rows with the same values. On a hash match the values are compared. It records, per target row slice, the source
+   row that updates each matched target row, and which source rows are matched. A target row matched by more than one
+   source row is rejected when matched rows are updated.
+2. Update-only strategies rewrite the matched columns in place (`update()`). Strategies that insert rebuild the
+   output row slices (`update_and_insert()`); row-range inserts are written separately after the clause runs.
+
+Source rows in `MatchRecord` are relative to the first source row of the processing group.
+
+### Source hashing
+
+- Timestamp index: each processing group builds a `HashedSource` of only the source rows it owns
+  (`get_source_start_end`). Only target rows within the group's owned target range and within the group's first and
+  last source index values are hashed.
+- Row range index: every group matches against the whole source, so `structure_for_processing` builds one
+  `HashedSource` that all groups share read-only.
+- The source field indices of the `on` columns are resolved once in `structure_for_processing`.
+- ankerl's map takes the bucket from the top bits of the hash, so each value's hash must be avalanching. Integral
+  values use `ankerl::unordered_dense::hash` (folly's hash of integers narrower than 64 bits fits in 32 bits),
+  floating point values use `folly::hasher` (ankerl has no floating point hash) and strings use ankerl's wyhash.
+  Columns are combined with `folly::hash::hash_combine`, and the map's hasher is marked as avalanching.
+
+### Source
+
+The source is a `SegmentInMemory` built from the input frame by `WriteToSegmentTask`. `get_source_column()` returns
+the whole source column; its row indices are absolute and the group's first source row is passed separately.
+
+### Dense and sparse columns
+
+Each output column is written by a dense or a sparse writer, chosen from the sparsity of the source and target
+columns:
+
+| Path | Dense | Sparse |
+|------|-------|--------|
+| Update only | `update_column` (in place) | `update_sparse` (rebuilds the column) |
+| Update and insert | `merge` | `merge` |
+
+The sparse writers walk the rows in order and read sparse columns with an enumerated sparse iterator.
+`ColumnData::sparse_iterator_at(dense_idx, logical_row)` positions it at a start row without a rank or select query.
+
+### Missing values
+
+A value absent from a sparse column (for example an Arrow or Polars null) is equivalent to NA. In `on` columns, NA
+values (NaN, string None/NaN, NaT and absent values) never match unless `match_na` is true, in which case they all
+match each other. All NA values hash the same. When `match_na` is false, rows with an NA in an `on` column are neither
+inserted into the source map nor looked up. When matched rows are updated, the `on` columns keep the target's values.
+
 ## Component Manager
 
 ### Location
@@ -216,8 +277,86 @@ Key methods: `set_segments()`, `set_row_ranges()`, `set_col_ranges()`, `set_atom
 Key methods:
 - `get_new_entity_ids(count)` - Allocate new entity IDs
 - `add_entity(id, args...)` / `add_entities(ids, tuples)` - Add entities with components
-- `get_entities_and_decrement_refcount(ids)` - Get entities (removed when fetch count reaches 0)
+- `get_components_and_decrement_refcount(ids)` - Get entities (removed when fetch count reaches 0)
 - `get<T>(id)` - Get a single component for an entity
+
+## Read Admission Control
+
+### Location
+
+`cpp/arcticdb/version/admission_handler.hpp`, `cpp/arcticdb/version/admission_handler.cpp`
+
+### Purpose
+
+`ProcessingUnitAdmissionHandler` decides when each row-slice read is submitted to the IO pool. Reads used
+to be submitted eagerly for every slice at once, so if clause processing could not keep up, decoded
+`SegmentInMemory` objects accumulated ahead of it — for a whole-symbol operation such as manual column
+stats creation, up to the entire symbol.
+
+The handler is created in `read_and_schedule_processing()` and drives the futures that
+`schedule_clause_processing()` chains clause execution onto. It applies two independent limits:
+
+| Limit | Unit | Freed when | Config |
+|-------|------|-----------|--------|
+| Residency budget | processing units admitted but not yet processed | a unit finishes processing (`on_processing_unit_complete`) | `VersionStore.NumProcessingUnitsLive` |
+| Read window | segment reads submitted but not yet decoded | a read completes (`on_read_complete`) | `VersionStore.SegmentReadWindow` |
+
+The residency budget is what bounds memory: a unit's segments are decoded and held until its
+`MemSegmentProcessingTask` completes. The read window reproduces the `folly::window(2*io_threads)`
+behaviour the eager path had, and matters when the budget is much larger than the window — submitting all
+the IO up front gives poor queue fairness, because the Folly IO pool schedules round-robin across threads.
+
+### Mechanism
+
+Reads are backed by promises created up front, so the whole downstream future chain can be built before
+any work starts:
+
+```
+futures()                    ← one Future per row slice, from an unfulfilled Promise
+   │                            (schedule_first_iteration builds the clause chain on these)
+   ▼
+admit_initial_processing_units()   ← makes the first K units' segments eligible
+   │
+   ▼
+fill_read_window()           ← drains the eligible queue into the IO pool, up to read_window
+   │
+   ▼  read completes → promise fulfilled → slot freed → fill_read_window()
+   │
+   ▼  unit processed → .ensure → on_processing_unit_complete() → admit next unit
+```
+
+Two ordering constraints are load-bearing:
+
+- `admit_initial_processing_units()` must be called *after* `schedule_first_iteration()`, so the
+  `.ensure` release path exists before any unit can complete.
+- `on_processing_unit_complete()` must not block. It runs inline on a CPU pool thread at the end of a
+  processing task, and only submits IO work.
+
+A segment shared by two units (resample bucket boundaries, for example) is enqueued once, tracked by
+`i_th_segment_enqueued_`, and consumed by both units via `folly::splitFuture`. Because window slots are
+freed on read completion rather than unit completion, a unit never waits on a segment it has itself
+blocked, so any budget >= 1 and window >= 1 makes progress regardless of unit shape.
+
+Because two units can complete their reads of a shared segment at the same time, the components for a
+segment must be added to the `ComponentManager` exactly once, and the unit that does not add them must
+not start processing the entity until they are there. `schedule_first_iteration` keeps one `std::mutex`
+and one `uint8_t` flag per segment: the first unit to arrive at a position runs the add while holding
+that position's mutex, so a later unit blocks until the add has finished and then sees the flag set.
+Both properties are load-bearing — the unit that skips the add goes straight on to
+`MemSegmentProcessingTask`, which gathers those components. The flags are `uint8_t` and not `bool`
+because `std::vector<bool>` is bit-packed, so neighbouring positions share a word and their
+read-modify-writes under different mutexes lose each other; that was the bug in #3381. In debug builds
+a second add of a component an entity already has raises an `InternalException` from
+`ComponentManager::add_components` instead of aborting inside EnTT.
+
+### Test instrumentation
+
+`util::SegmentResidencyTracker` (`cpp/arcticdb/util/segment_residency_tracker.hpp`) counts segments
+decoded from storage that are live in memory, and records a high-water mark. `DecodeSliceTask` calls
+`SegmentInMemory::mark_from_disk()`; the `SegmentInMemoryImpl` destructor releases the count. Clause
+outputs and `clone()` results are deliberately unmarked, so the tracker measures exactly what admission
+controls. It is compiled into release builds but disabled by default, costing one relaxed atomic load per
+segment destruction.
 
 ## Query Building (C++)
 
@@ -239,6 +378,8 @@ Build filters using `ExpressionNode` with `ExpressionNodeType::BINARY_OP` and co
 | `aggregation_utils.cpp` | Aggregation helpers |
 | `operation_types.hpp` | Operator structs, `StatsComparison`, `ValueRange` |
 | `query_planner.cpp` | `plan_query()`, `and_filter_expression_contexts()` |
+| `../version/admission_handler.hpp` | `ProcessingUnitAdmissionHandler`, residency budget and read window defaults |
+| `../util/segment_residency_tracker.hpp` | Test-only decoded-segment residency high-water mark |
 
 ## Python Integration
 
