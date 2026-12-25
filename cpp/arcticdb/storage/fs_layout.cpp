@@ -159,11 +159,7 @@ VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
     const size_t prefix_length = sizeof(KeyDescriptor) + 1;
     util::check(file_name.size() >= prefix_length, "File name {} is not a valid serialized key");
 
-    // TODO: This reinterpret cast is scary. It's undefined behavior unless the pointer is aligned, and
-    // while in practice, a string's internal buffer is aligned, it still feels wrong.
-    // It's certainly wrong to try to reinterpret cast the string_view file_name.
-    std::string aligned_copy{file_name};
-    const auto* descr = reinterpret_cast<const KeyDescriptor*>(aligned_copy.data());
+    const KeyDescriptor* descr = reinterpret_cast<const KeyDescriptor*>(file_name.data());
     util::check(
             descr->identifier == KEY_DESCRIPTOR_IDENTIFIER,
             "Tokenized key {} does not have correct prefix byte '{}'",

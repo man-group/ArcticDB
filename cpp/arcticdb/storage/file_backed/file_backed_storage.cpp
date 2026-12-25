@@ -297,7 +297,7 @@ class Directory : public FdHolder {
 
     // Can be used in the event of a file ENOENT in order to refresh the directory file descriptor. Code paths
     // which write would set a mode_if_not_exist since they need it to exist. reopen() will recreate the
-    // directory if it's deleted.
+    // directory if it's deleted, but we don't rely on that.
     void reopen() {
         close();
         Directory fresh(posix_, storage_dir_, pathname_, mode_if_not_exist_);
@@ -605,21 +605,6 @@ bool remove_impl(Directory& containing_dir, const fs::path& directory_path, cons
     raise_io_error(errno, fmt::format("Failed to remove file {}: {}", full_path.c_str(), std::strerror(errno)));
 }
 
-// Removes the shard directories a delete has just emptied, stopping at the first one still in use. `shard_subpath`
-// begins with the key-type directory, which is never removed.
-void prune_empty_shards(PosixInterface& posix, const fs::path& storage_dir, const fs::path& shard_subpath) {
-    const fs::path key_type_dir = storage_dir / *shard_subpath.begin();
-    for (fs::path current = storage_dir / shard_subpath; current != key_type_dir; current = current.parent_path()) {
-        if (posix.rmdir(current.c_str()) == 0)
-            continue;
-
-        // EEXIST is what POSIX specifies for a non-empty directory, ENOTEMPTY what Linux returns.
-        if (errno != ENOTEMPTY && errno != EEXIST && errno != ENOENT)
-            log::storage().warn("Failed to remove empty directory {}: {}", current.c_str(), std::strerror(errno));
-        return;
-    }
-}
-
 } // namespace
 
 namespace arcticdb::storage::file_backed {
@@ -726,9 +711,7 @@ void FileBackedStorage::do_remove(VariantKey&& key, RemoveOpts opts) {
         const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(key));
         directory.sync();
         directory.close();
-        if (success)
-            prune_empty_shards(*posix_, storage_dir_, shard_subpath);
-        else if (!opts.ignores_missing_key_)
+        if (!success && !opts.ignores_missing_key_)
             throw KeyNotFoundException(key);
     } catch (const FileNotFoundException&) {
         // Directory doesn't exist, which is okay. It implies the key is missing.
@@ -751,22 +734,14 @@ void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts
         const fs::path shard_dir = storage_dir_ / shard_subpath;
         auto cur_key = keys.begin();
         try {
-            bool all_success = true;
-            {
-                Directory directory(*posix_, storage_dir_, shard_dir);
-                for (; cur_key != keys.end(); ++cur_key) {
-                    const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(*cur_key));
-                    if (!success) {
-                        all_success = false;
-                        if (!opts.ignores_missing_key_)
-                            failed_deletes.emplace_back(std::move(*cur_key));
-                    }
-                }
-                directory.sync();
-                directory.close();
+            Directory directory(*posix_, storage_dir_, shard_dir);
+            for (; cur_key != keys.end(); ++cur_key) {
+                const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(*cur_key));
+                if (!success && !opts.ignores_missing_key_)
+                    failed_deletes.emplace_back(std::move(*cur_key));
             }
-            if (all_success)
-                prune_empty_shards(*posix_, storage_dir_, shard_subpath);
+            directory.sync();
+            directory.close();
         } catch (const FileNotFoundException&) {
             // Directory doesn't exist or stopped existing while we were iterating, which is okay.
             // It implies all remaining keys are missing.
