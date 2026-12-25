@@ -1096,7 +1096,7 @@ if(ARCTICDB_MIMALLOC_NEW_DELETE)
 endif()
 
 if (HIDE_LINKED_SYMBOLS AND NOT WIN32)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    if(APPLE)
         # ld64 has no --exclude-libs,ALL. Restrict exports to the Python module init
         # symbol so statically-linked deps (AWS SDK, folly, ...) are localized and
         # cannot be coalesced/preempted by another extension's copy — e.g. pyarrow's
