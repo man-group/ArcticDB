@@ -18,6 +18,7 @@
 #include <arcticdb/entity/protobufs.hpp>
 #include <arcticdb/util/configs_map.hpp>
 #include <cstdlib>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -271,6 +272,18 @@ inline void configure_s3_checksum_validation() {
     }
 }
 
+// Applies S3Storage.DisableExpectHeader when it is set. Otherwise the config keeps its current value, or takes
+// default_when_unset if one is given.
+inline void set_disable_expect_header(
+        Aws::Client::ClientConfiguration& client_configuration, std::optional<bool> default_when_unset = std::nullopt
+) {
+    if (const auto setting = ConfigsMap::instance()->get_int("S3Storage.DisableExpectHeader")) {
+        client_configuration.disableExpectHeader = *setting != 0;
+    } else if (default_when_unset) {
+        client_configuration.disableExpectHeader = *default_when_unset;
+    }
+}
+
 template<typename ConfigType>
 auto get_s3_config_and_set_env_var(const ConfigType& conf) {
     configure_s3_checksum_validation();
@@ -307,6 +320,8 @@ auto get_s3_config_and_set_env_var(const ConfigType& conf) {
             "S3Storage.RequestTimeoutMs", conf.request_timeout() == 0 ? 200000 : conf.request_timeout()
     );
     client_configuration.lowSpeedLimit = ConfigsMap::instance()->get_int("S3Storage.LowSpeedLimit", 1);
+
+    set_disable_expect_header(client_configuration);
 
     const bool use_win_inet = ConfigsMap::instance()->get_int("S3Storage.UseWinINet", 0);
     if (use_win_inet) {
