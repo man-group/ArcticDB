@@ -11,9 +11,11 @@
 
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
+#include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/pipeline/value.hpp>
 #include <arcticdb/processing/clauses/date_range.hpp>
 #include <arcticdb/processing/clauses/filter.hpp>

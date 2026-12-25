@@ -7,6 +7,8 @@
  */
 
 #pragma once
+
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/processing/clause_utils.hpp>
 #include <arcticdb/version/merge_options.hpp>
 #include <arcticdb/util/string_utils.hpp>

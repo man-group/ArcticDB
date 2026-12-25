@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/expression_context.hpp>
 #include <arcticdb/processing/expression_node.hpp>
@@ -18,6 +17,7 @@
 
 namespace arcticdb {
 enum class PipelineOptimisation : uint8_t { SPEED, MEMORY };
+class SegmentInMemory;
 
 namespace pipelines {
 struct SliceAndKey;
@@ -61,19 +61,7 @@ struct ProcessingUnit {
     ProcessingUnit(
             SegmentInMemory&& seg, std::optional<pipelines::RowRange>&& row_range = std::nullopt,
             std::optional<pipelines::ColRange>&& col_range = std::nullopt
-    ) {
-        auto segment_in_memory = std::move(seg);
-        auto rows = row_range.value_or(pipelines::RowRange(0, segment_in_memory.row_count()));
-        auto cols = col_range.value_or(pipelines::ColRange(
-                0,
-                segment_in_memory.is_null() ? 0
-                                            : segment_in_memory.descriptor().field_count() -
-                                                      segment_in_memory.descriptor().index().field_count()
-        ));
-        segments_.emplace({std::make_shared<SegmentInMemory>(std::move(segment_in_memory))});
-        row_ranges_.emplace({std::make_shared<pipelines::RowRange>(std::move(rows))});
-        col_ranges_.emplace({std::make_shared<pipelines::ColRange>(std::move(cols))});
-    }
+    );
 
     void set_segments(std::vector<std::shared_ptr<SegmentInMemory>>&& segments) {
         segments_.emplace(std::move(segments));

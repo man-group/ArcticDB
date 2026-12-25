@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/processing/clauses/split.hpp>
 
 namespace arcticdb {

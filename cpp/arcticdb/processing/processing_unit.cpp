@@ -14,6 +14,23 @@
 
 namespace arcticdb {
 
+ProcessingUnit::ProcessingUnit(
+        SegmentInMemory&& seg, std::optional<pipelines::RowRange>&& row_range,
+        std::optional<pipelines::ColRange>&& col_range
+) {
+    auto segment_in_memory = std::move(seg);
+    auto rows = row_range.value_or(pipelines::RowRange(0, segment_in_memory.row_count()));
+    auto cols = col_range.value_or(pipelines::ColRange(
+            0,
+            segment_in_memory.is_null() ? 0
+                                        : segment_in_memory.descriptor().field_count() -
+                                                  segment_in_memory.descriptor().index().field_count()
+    ));
+    segments_.emplace({std::make_shared<SegmentInMemory>(std::move(segment_in_memory))});
+    row_ranges_.emplace({std::make_shared<pipelines::RowRange>(std::move(rows))});
+    col_ranges_.emplace({std::make_shared<pipelines::ColRange>(std::move(cols))});
+}
+
 void ProcessingUnit::apply_filter(util::BitSet&& bitset, PipelineOptimisation optimisation) {
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
             segments_.has_value() && row_ranges_.has_value() && col_ranges_.has_value(),

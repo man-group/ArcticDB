@@ -8,12 +8,8 @@
 
 #pragma once
 
-#include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/pipeline/query.hpp>
 #include <arcticdb/processing/clause.hpp>
-#include <arcticdb/column_store/memory_segment.hpp>
-#include <arcticdb/storage/key_segment_pair.hpp>
-#include <arcticdb/util/bitset.hpp>
 
 #include <memory>
 #include <optional>
