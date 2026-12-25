@@ -85,7 +85,7 @@ TEST(FsLayoutFieldEncoding, RoundTripsEveryAdjacentBytePair) {
     }
 }
 
-TEST(FsLayoutFieldEncoding, LayerOneNeverEmitsTheLayerTwoMarker) {
+TEST(FsLayoutFieldEncoding, EncoderNeverEmitsTheSeparator) {
     for (int value = 1; value < 256; ++value) {
         const std::string encoded = fs_layout::encode_field_value(std::string(1, static_cast<char>(value)));
         ASSERT_EQ(encoded.find('%'), std::string::npos) << value;

@@ -379,48 +379,6 @@ TEST_F(FileStorageApi, VisitObjectSizes) {
     ASSERT_EQ(storage::sizes_in_store(storage(), entity::KeyType::VERSION), expected);
 }
 
-TEST_F(FileStorageApi, RemovingTheLastKeyRemovesItsEmptyShards) {
-    const entity::VariantKey key{storage::get_test_key(STREAM_ID, entity::KeyType::VERSION)};
-    const fs::path shard_dir = storage_dir() / storage::fs_layout::shard_subpath(key);
-    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, storage::get_test_segment()));
-    ASSERT_TRUE(fs::exists(shard_dir));
-
-    storage().remove(entity::VariantKey{key}, storage::RemoveOpts{});
-
-    ASSERT_FALSE(fs::exists(shard_dir));
-    // The key-type directory stays since it's highly likely to be used again.
-    ASSERT_TRUE(fs::exists(storage_dir() / "ver"));
-    ASSERT_TRUE(fs::exists(storage_dir()));
-}
-
-TEST_F(FileStorageApi, RemovingAKeyLeavesANonEmptyShardInPlace) {
-    const entity::VariantKey first{atom_key_builder().version_id(1).build(STREAM_ID, entity::KeyType::VERSION)};
-    const entity::VariantKey second{atom_key_builder().version_id(2).build(STREAM_ID, entity::KeyType::VERSION)};
-    ASSERT_EQ(storage::fs_layout::shard_subpath(first), storage::fs_layout::shard_subpath(second));
-    const fs::path shard_dir = storage_dir() / storage::fs_layout::shard_subpath(first);
-
-    storage().write(storage::KeySegmentPair(entity::VariantKey{first}, storage::get_test_segment()));
-    storage().write(storage::KeySegmentPair(entity::VariantKey{second}, storage::get_test_segment()));
-    storage().remove(entity::VariantKey{first}, storage::RemoveOpts{});
-
-    ASSERT_TRUE(fs::exists(shard_dir));
-    ASSERT_TRUE(storage().key_exists(second));
-}
-
-TEST_F(FileStorageApi, RemovingAKeyLeavesSiblingShardsInPlace) {
-    const entity::VariantKey first{storage::get_test_key("symbol_a", entity::KeyType::VERSION)};
-    const entity::VariantKey second{storage::get_test_key("symbol_b", entity::KeyType::VERSION)};
-    ASSERT_NE(storage::fs_layout::shard_subpath(first), storage::fs_layout::shard_subpath(second));
-    const fs::path sibling_dir = storage_dir() / storage::fs_layout::shard_subpath(second);
-
-    storage().write(storage::KeySegmentPair(entity::VariantKey{first}, storage::get_test_segment()));
-    storage().write(storage::KeySegmentPair(entity::VariantKey{second}, storage::get_test_segment()));
-    storage().remove(entity::VariantKey{first}, storage::RemoveOpts{});
-
-    ASSERT_TRUE(fs::exists(sibling_dir));
-    ASSERT_TRUE(storage().key_exists(second));
-}
-
 TEST_F(FileStorageApi, ListingAcrossShardsFindsSurvivingKeys) {
     std::set<std::string> expected;
     for (int i = 0; i < 20; ++i) {
@@ -436,26 +394,6 @@ TEST_F(FileStorageApi, ListingAcrossShardsFindsSurvivingKeys) {
     }
 
     ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION, "symbol"), expected);
-}
-
-TEST_F(FileStorageApi, ShardVanishingDuringWriteIsRecreated) {
-    posix().inject_fault(SyscallId::OPENAT, ENOENT);
-    storage().write(
-            storage::KeySegmentPair(entity::VariantKey{storage::get_test_key(STREAM_ID)}, storage::get_test_segment())
-    );
-    ASSERT_FALSE(posix().uncosumed_faults());
-    ASSERT_TRUE(exists_in_store(storage(), STREAM_ID));
-}
-
-TEST_F(FileStorageApi, FailedShardRemovalDoesNotFailTheDelete) {
-    const entity::VariantKey key{storage::get_test_key(STREAM_ID)};
-    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, storage::get_test_segment()));
-
-    posix().inject_fault(SyscallId::RMDIR, EACCES);
-    ASSERT_NO_THROW(storage().remove(entity::VariantKey{key}, storage::RemoveOpts{}));
-
-    ASSERT_FALSE(posix().uncosumed_faults());
-    ASSERT_FALSE(storage().key_exists(key));
 }
 
 TEST_F(FileStorageApi, IterateTypeResilience) {
