@@ -26,6 +26,7 @@
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/error_code.hpp>
 
+#include <ankerl/unordered_dense.h>
 #include <boost/iterator/iterator_facade.hpp>
 #include <fmt/format.h>
 
@@ -43,6 +44,15 @@
 #include <sys/stat.h>
 
 namespace fs = std::filesystem;
+
+template<>
+struct ankerl::unordered_dense::hash<arcticdb::storage::fs_layout::ShardId> {
+    using is_avalanching = void;
+
+    [[nodiscard]] uint64_t operator()(const arcticdb::storage::fs_layout::ShardId& shard) const noexcept {
+        return ankerl::unordered_dense::detail::wyhash::hash(&shard, sizeof(shard));
+    }
+};
 
 namespace {
 
@@ -723,15 +733,15 @@ void FileBackedStorage::do_remove(VariantKey&& key, RemoveOpts opts) {
 void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts opts) {
     // Group keys into buckets, so that we can cache the directory fd. This avoids path resolution
     // on potentially thousands of files, while also calling sync() once we're done.
-    using Bucket = fs::path;
-    std::unordered_map<Bucket, std::vector<VariantKey>> keys_by_directory;
+    ankerl::unordered_dense::map<fs_layout::ShardId, std::vector<VariantKey>> keys_by_directory;
     for (const VariantKey& key : variant_keys) {
-        keys_by_directory[storage::fs_layout::shard_subpath(key)].emplace_back(key);
+        fs_layout::ShardId bucket = fs_layout::to_shard_id(key);
+        keys_by_directory[bucket].emplace_back(key);
     }
 
     std::vector<VariantKey> failed_deletes;
-    for (auto&& [shard_subpath, keys] : keys_by_directory) {
-        const fs::path shard_dir = storage_dir_ / shard_subpath;
+    for (auto&& [shard_id, keys] : keys_by_directory) {
+        const fs::path shard_dir = storage_dir_ / fs_layout::shard_to_subpath(shard_id);
         auto cur_key = keys.begin();
         try {
             Directory directory(*posix_, storage_dir_, shard_dir);
