@@ -15,7 +15,6 @@
 #include <entt/entity/registry.hpp>
 
 #include <arcticdb/entity/performance_tracing.hpp>
-#include <arcticdb/util/bitset.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/type_traits.hpp>
@@ -28,34 +27,6 @@ using EntityFetchCount = uint64_t;
 using bucket_id = uint8_t;
 
 using namespace entt::literals;
-
-/// Used only by the MergeUpdateClause. Do not use in other clauses. The merge update clause expects it's the only
-/// clause adding this entity and then after read_modify_write it reads it in order to compute the correct row ranges
-/// accounting for insertion. If any other piece of code adds this entity to the component manager the merge updates
-/// will iterate over them as well, producing wrong results. See merge_update_impl and Monday 12618296803
-struct MergeUpdateRowSlicingInfoComponent {
-    MergeUpdateRowSlicingInfoComponent() = default;
-    MergeUpdateRowSlicingInfoComponent(int num_segments, int segment_index, size_t num_rows) :
-        num_segments_(num_segments),
-        segment_index_(segment_index),
-        num_rows_(num_rows) {}
-    int num_segments_ = 1;
-    int segment_index_ = 0;
-    size_t num_rows_ = 0;
-};
-
-/// Used only by the MergeUpdateClause, and only for row-count indexed targets. After the pipeline finishes,
-/// write_inserted_row_range_data (via source_rows_to_insert_for_row_range_merge_update) intersects this component
-/// across *all* entities that carry it to decide which source rows to append. If any other piece of code adds this
-/// component the intersection will silently drop bits and rows will not be inserted. All instances added within a
-/// single merge must have the same size.
-struct MergeUpdateNotMatchedSourceRowsComponent {
-    MergeUpdateNotMatchedSourceRowsComponent() = default;
-    MergeUpdateNotMatchedSourceRowsComponent(std::shared_ptr<util::BitSet> unmatched_source_rows) :
-        unmatched_source_rows(std::move(unmatched_source_rows)) {}
-    operator util::BitSet&() { return *unmatched_source_rows; }
-    std::shared_ptr<util::BitSet> unmatched_source_rows;
-};
 
 class ComponentManager {
   public:
