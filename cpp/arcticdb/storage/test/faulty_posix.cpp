@@ -57,7 +57,7 @@ int FaultyPosix::open(const char* pathname, int flags, mode_t mode) const {
 }
 
 int FaultyPosix::openat(int dirfd, const char* pathname, int flags, mode_t mode) const {
-    int fault_res = propagate_fault_if_exists(SyscallId::OPEN, 0);
+    int fault_res = propagate_fault_if_exists(SyscallId::OPENAT, 0);
     if (fault_res != 0)
         return fault_res;
     int res = ::openat(dirfd, pathname, flags, mode);
@@ -122,6 +122,11 @@ int FaultyPosix::mkdir(const char* pathname, mode_t mode) const {
 int FaultyPosix::mkdirat(int fd, const char* pathname, mode_t mode) const {
     int res = ::mkdirat(fd, pathname, mode);
     return propagate_fault_if_exists(SyscallId::MKDIR, res);
+}
+
+int FaultyPosix::rmdir(const char* pathname) const {
+    int res = ::rmdir(pathname);
+    return propagate_fault_if_exists(SyscallId::RMDIR, res);
 }
 
 int FaultyPosix::stat(const char* pathname, struct stat* statbuf) const {

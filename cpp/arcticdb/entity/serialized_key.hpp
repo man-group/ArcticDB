@@ -188,6 +188,18 @@ struct KeyDescriptor {
         index_type(to_type_char(IndexDescriptorImpl::Type::UNKNOWN)),
         format_type(format_type) {}
 
+    KeyDescriptor(char identifier, const AtomKey& key, FormatType format_type) :
+        identifier(identifier),
+        id_type(variant_type_from_id(key.id())),
+        index_type(to_type_char(stream::get_index_value_type(key))),
+        format_type(format_type) {}
+
+    KeyDescriptor(char identifier, const RefKey& key, FormatType format_type) :
+        identifier(identifier),
+        id_type(variant_type_from_id(key.id())),
+        index_type(to_type_char(IndexDescriptorImpl::Type::UNKNOWN)),
+        format_type(format_type) {}
+
     char identifier;
     VariantType id_type;
     IndexDescriptorImpl::TypeChar index_type;

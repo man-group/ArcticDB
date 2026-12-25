@@ -19,7 +19,20 @@
 
 namespace arcticdb::storage::file_backed {
 
-enum class SyscallId : std::uint8_t { OPEN, CLOSE, WRITE, READ, SYNC, RENAME, LINK, MKDIR, STAT, UNLINK };
+enum class SyscallId : std::uint8_t {
+    OPEN,
+    OPENAT,
+    CLOSE,
+    WRITE,
+    READ,
+    SYNC,
+    RENAME,
+    LINK,
+    MKDIR,
+    RMDIR,
+    STAT,
+    UNLINK
+};
 
 using PosixError = int;
 
@@ -41,6 +54,7 @@ class FaultyPosix : public PosixInterface {
     int link(const char* oldpath, const char* newpath) const override;
     int mkdir(const char* pathname, mode_t mode) const override;
     int mkdirat(int fd, const char* pathname, mode_t mode) const override;
+    int rmdir(const char* pathname) const override;
     int stat(const char* pathname, struct stat* statbuf) const override;
     int fstat(int fd, struct stat* statbuf) const override;
     DIR* opendir(const char* name) const override;

@@ -21,6 +21,7 @@
 
 #include <arcticdb/storage/file_backed/file_backed_storage.hpp>
 #include <arcticdb/storage/file_backed/real_posix.hpp>
+#include <arcticdb/storage/fs_layout.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/storage/test/common.hpp>
 #include <arcticdb/storage/test/faulty_posix.hpp>
@@ -191,15 +192,14 @@ TEST_F(FileStorageApi, WritesAreVisibleAndReadable) {
 }
 
 TEST_F(FileStorageApi, ForwardSlashAllowedInSymbol) {
-    GTEST_SKIP() << "Known shortcoming. Need to escape forward slashes.";
     const std::string symbol("market/price");
     Segment segment{storage::get_test_segment()};
     auto key = storage::get_test_key(symbol, entity::KeyType::VERSION);
     storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
-    ASSERT_TRUE(exists_in_store(storage(), STREAM_ID, entity::KeyType::VERSION));
+    ASSERT_TRUE(exists_in_store(storage(), symbol, entity::KeyType::VERSION));
 
     auto result = storage().read(entity::VariantKey{key}, {});
-    ASSERT_EQ(std::get<StringId>(result.atom_key().id()), STREAM_ID);
+    ASSERT_EQ(std::get<StringId>(result.atom_key().id()), symbol);
     ASSERT_TRUE(segments_are_identical(segment, result.segment()));
 }
 
@@ -277,13 +277,13 @@ INSTANTIATE_TEST_SUITE_P(
 // An early bug in file path generation led to files being overwritten. Write a few different segments
 // to four files and then try to reread them and match them to original data.
 TEST_F(FileStorageApi, KeysDoNotCollide) {
-    static const std::array<Segment, 4> segments{
+    const std::array<Segment, 4> segments{
             storage::get_test_segment(10),
             storage::get_test_segment(20),
             storage::get_test_segment(30),
             storage::get_test_segment(40)
     };
-    static const std::array<entity::AtomKey, 4> keys = {
+    const std::array<entity::AtomKey, 4> keys = {
             atom_key_builder().build(STREAM_ID, entity::KeyType::TABLE_DATA),
             atom_key_builder().build(STREAM_ID, entity::KeyType::TABLE_INDEX),
             atom_key_builder().build(STREAM_ID, entity::KeyType::VERSION),
@@ -379,15 +379,29 @@ TEST_F(FileStorageApi, VisitObjectSizes) {
     ASSERT_EQ(storage::sizes_in_store(storage(), entity::KeyType::VERSION), expected);
 }
 
+TEST_F(FileStorageApi, ListingAcrossShardsFindsSurvivingKeys) {
+    std::set<std::string> expected;
+    for (int i = 0; i < 20; ++i) {
+        const std::string symbol = fmt::format("symbol_{}", i);
+        storage::write_in_store(storage(), symbol, entity::KeyType::VERSION);
+        expected.insert(symbol);
+    }
+    storage::populate_store(storage(), "other", 0, 5, entity::KeyType::VERSION);
+
+    for (const char* symbol : {"symbol_3", "symbol_7", "symbol_19"}) {
+        storage().remove(storage::get_test_key(symbol, entity::KeyType::VERSION), storage::RemoveOpts{});
+        expected.erase(symbol);
+    }
+
+    ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION, "symbol"), expected);
+}
+
 TEST_F(FileStorageApi, IterateTypeResilience) {
     // Dropping a strange unrecognized kind of file in the directory shouldn't stymie the code.
-    const fs::path keys_dir = storage_dir() / "ver";
-    int res = ::mkdir(keys_dir.c_str(), 0755);
-    ASSERT_EQ(res, 0);
-    // TODO: This file name triggers exception in particular kind of key tokenization scheme we use today, but
-    //       that will change. This test will become useless if it doesn't exercise the exception handling inside
-    //       iterate_type.
-    const fs::path file_path = storage_dir() / "ver" / "*invalid_file_name";
+    const fs::path keys_dir = storage_dir() / "ver" / "042";
+    ASSERT_TRUE(fs::create_directories(keys_dir));
+    // A name the traversal does not recognise, in a directory it does.
+    const fs::path file_path = keys_dir / "%invalid_file_name";
     int fd = ::open(file_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     ASSERT_GE(fd, 0);
     BOOST_SCOPE_EXIT(&fd) { ::close(fd); }
@@ -457,6 +471,7 @@ INSTANTIATE_TEST_SUITE_P(
                 FaultParam(SyscallId::READ, ESTALE, "StaleFdOnRead"sv),
                 FaultParam(SyscallId::WRITE, ESTALE, "StaleFdOnWrite"sv),
                 FaultParam(SyscallId::OPEN, ESTALE, "StaleOnKeyDirOpen"sv),
+                FaultParam(SyscallId::OPENAT, ESTALE, "StaleOnKeyDirReopen"sv),
                 // mkdir doesn't even need to be retried, we just need resilience.
                 FaultParam(SyscallId::MKDIR, EEXIST, "KeyDirExistsOnWrite"sv)
                 // FaultParam(SyscallId::OPEN, EEXIST, "TmpAlreadyExistsOnWrite"sv)
