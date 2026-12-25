@@ -13,9 +13,12 @@
 #include <util/cursored_buffer.hpp>
 #include <util/buffer.hpp>
 #include <entity/types.hpp>
-#include <arcticdb/column_store/column_data.hpp>
+
+#include <boost/iterator/iterator_facade.hpp>
 
 namespace arcticdb {
+
+struct ColumnData;
 
 class FieldCollection {
     CursoredBuffer<ChunkedBuffer> buffer_;
@@ -186,7 +189,7 @@ class FieldCollection {
 
     [[nodiscard]] size_t size() const { return (offsets_.bytes() / sizeof(shape_t)); }
 
-    [[nodiscard]] ColumnData column_data() const { return {&buffer_.buffer(), &shapes_.buffer(), type_, nullptr}; }
+    [[nodiscard]] ColumnData column_data() const;
 
     size_t num_blocks() const { return buffer_.buffer().num_blocks(); }
 

@@ -6,8 +6,9 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <arcticdb/util/cursored_buffer.hpp>
+#include <arcticdb/column_store/column_data.hpp>
 #include <arcticdb/entity/field_collection.hpp>
+#include <arcticdb/util/cursored_buffer.hpp>
 
 namespace arcticdb {
 
@@ -25,6 +26,10 @@ std::string_view FieldCollection::add_field(const TypeDescriptor& type, std::str
     shapes_.commit();
     util::check(field->name() == name, "Name mismatch in field: {} != {}", field->name(), name);
     return field->name();
+}
+
+[[nodiscard]] ColumnData FieldCollection::column_data() const {
+    return {&buffer_.buffer(), &shapes_.buffer(), type_, nullptr};
 }
 
 void FieldCollection::regenerate_offsets() {
