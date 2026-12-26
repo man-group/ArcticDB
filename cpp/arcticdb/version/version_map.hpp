@@ -32,8 +32,7 @@
 
 namespace arcticdb {
 
-template<class Clock = util::SysClock>
-class VersionMapImpl {
+class VersionMap {
     /*
      * VersionMap at it's core is an in-memory map of {StreamId: VersionMapEntry}.
      *
@@ -92,11 +91,6 @@ class VersionMapImpl {
      *
      */
 
-    /**
-     * If we one day replace the String in StreamId with something cheap to copy again, we can easily drop the & here.
-     *
-     * Methods already declared with const& were not touched during this change.
-     */
     using MapType = std::map<StreamId, std::shared_ptr<VersionMapEntry>>;
 
     static constexpr uint64_t DEFAULT_CLOCK_UNSYNC_TOLERANCE = ONE_MILLISECOND * 200;
@@ -109,9 +103,9 @@ class VersionMapImpl {
     std::shared_ptr<LockTable> lock_table_ = std::make_shared<LockTable>();
 
   public:
-    VersionMapImpl() = default;
+    VersionMap() = default;
 
-    ARCTICDB_NO_MOVE_OR_COPY(VersionMapImpl)
+    ARCTICDB_NO_MOVE_OR_COPY(VersionMap)
 
     void set_validate(bool value) { validate_ = value; }
 
@@ -344,62 +338,63 @@ class VersionMapImpl {
         }
     }
 
-    void compact_and_remove_deleted_indexes(std::shared_ptr<Store> store, const StreamId& stream_id) {
-        // This method has no API, and is not tested in the rapidcheck tests, but could easily be enabled there.
-        // It compacts the version map but skips any keys which have been deleted (to free up space).
-        ARCTICDB_DEBUG(log::version(), "Version map compacting versions for stream {}", stream_id);
-        auto entry = check_reload(
-                store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
-        );
-        if (!requires_compaction(entry))
-            return;
+    // TODO: No longer compiles. There are hints that there were big hopes for this method.
+    // void compact_and_remove_deleted_indexes(std::shared_ptr<Store> store, const StreamId& stream_id) {
+    //     // This method has no API, and is not tested in the rapidcheck tests, but could easily be enabled there.
+    //     // It compacts the version map but skips any keys which have been deleted (to free up space).
+    //     ARCTICDB_DEBUG(log::version(), "Version map compacting versions for stream {}", stream_id);
+    //     auto entry = check_reload(
+    //             store, stream_id, LoadStrategy{LoadType::ALL, LoadObjective::INCLUDE_DELETED}, __FUNCTION__
+    //     );
+    //     if (!requires_compaction(entry))
+    //         return;
 
-        auto latest_version = std::find_if(std::begin(entry->keys_), std::end(entry->keys_), [](const auto& key) {
-            return is_index_key_type(key.type());
-        });
-        const auto new_version_id = latest_version->version_id();
+    //     auto latest_version = std::find_if(std::begin(entry->keys_), std::end(entry->keys_), [](const auto& key) {
+    //         return is_index_key_type(key.type());
+    //     });
+    //     const auto new_version_id = latest_version->version_id();
 
-        auto new_entry = std::make_shared<VersionMapEntry>(stream_id);
-        new_entry->keys_.push_front(*latest_version);
+    //     auto new_entry = std::make_shared<VersionMapEntry>(stream_id);
+    //     new_entry->keys_.push_front(*latest_version);
 
-        if (const auto first_is_tombstone = entry->get_tombstone(new_version_id); first_is_tombstone)
-            new_entry->keys_.emplace_front(std::move(*first_is_tombstone));
+    //     if (const auto first_is_tombstone = entry->get_tombstone(new_version_id); first_is_tombstone)
+    //         new_entry->keys_.emplace_front(std::move(*first_is_tombstone));
 
-        std::advance(latest_version, 1);
+    //     std::advance(latest_version, 1);
 
-        for (const auto& key : std::ranges::subrange{latest_version, entry->keys_.end()}) {
-            if (is_index_key_type(key.type())) {
-                const auto tombstone = entry->get_tombstone(key.version_id());
-                if (tombstone) {
-                    if (!store->key_exists(key).get())
-                        ARCTICDB_DEBUG(log::version(), "Removing deleted key {}", key);
-                    else {
-                        if (tombstone->type() == KeyType::TOMBSTONE_ALL)
-                            new_entry->try_set_tombstone_all(*tombstone);
-                        else {
-                            util::check(
-                                    key.id() == new_entry->stream_id_,
-                                    "compact_and_remove_deleted_indexes found mismatching stream ids {} != {}",
-                                    key.id(),
-                                    new_entry->stream_id_
-                            );
-                            new_entry->try_set_tombstone(*tombstone);
-                        }
+    //     for (const auto& key : std::ranges::subrange{latest_version, entry->keys_.end()}) {
+    //         if (is_index_key_type(key.type())) {
+    //             const auto tombstone = entry->get_tombstone(key.version_id());
+    //             if (tombstone) {
+    //                 if (!store->key_exists(key).get())
+    //                     ARCTICDB_DEBUG(log::version(), "Removing deleted key {}", key);
+    //                 else {
+    //                     if (tombstone->type() == KeyType::TOMBSTONE_ALL)
+    //                         new_entry->try_set_tombstone_all(*tombstone);
+    //                     else {
+    //                         util::check(
+    //                                 key.id() == new_entry->stream_id_,
+    //                                 "compact_and_remove_deleted_indexes found mismatching stream ids {} != {}",
+    //                                 key.id(),
+    //                                 new_entry->stream_id_
+    //                         );
+    //                         new_entry->try_set_tombstone(*tombstone);
+    //                     }
 
-                        new_entry->keys_.push_back(key);
-                    }
-                } else {
-                    new_entry->keys_.push_back(key);
-                }
-            }
-        }
-        new_entry->head_ = write_entry_to_storage(store, stream_id, new_version_id, new_entry);
-        remove_entry_version_keys(store, entry, stream_id);
-        if (validate_)
-            new_entry->validate();
+    //                     new_entry->keys_.push_back(key);
+    //                 }
+    //             } else {
+    //                 new_entry->keys_.push_back(key);
+    //             }
+    //         }
+    //     }
+    //     new_entry->head_ = write_entry_to_storage(store, stream_id, new_version_id, new_entry);
+    //     remove_entry_version_keys(store, entry, stream_id);
+    //     if (validate_)
+    //         new_entry->validate();
 
-        std::swap(*entry, *new_entry);
-    }
+    //     std::swap(*entry, *new_entry);
+    // }
 
     VariantKey journal_key(
             std::shared_ptr<Store> store, const VersionId& version_id, const StreamId& stream_id,
@@ -940,7 +935,7 @@ class VersionMapImpl {
         entry->clear();
         const auto clock_unsync_tolerance =
                 ConfigsMap::instance()->get_int("VersionMap.UnsyncTolerance", DEFAULT_CLOCK_UNSYNC_TOLERANCE);
-        entry->last_reload_time_ = Clock::nanos_since_epoch() - clock_unsync_tolerance;
+        entry->last_reload_time_ = util::SysClock::nanos_since_epoch() - clock_unsync_tolerance;
 
         auto temp = std::make_shared<VersionMapEntry>(*entry);
         load_via_ref_key(store, stream_id, load_strategy, temp);
@@ -953,7 +948,7 @@ class VersionMapImpl {
         return entry;
     }
 
-    timestamp now() const { return Clock::nanos_since_epoch(); }
+    timestamp now() const { return util::SysClock::nanos_since_epoch(); }
 
     std::shared_ptr<VersionMapEntry> rewrite_entry(
             std::shared_ptr<Store> store, const StreamId& stream_id, const std::shared_ptr<VersionMapEntry>& entry
@@ -1173,7 +1168,5 @@ class VersionMapImpl {
         return tombstone_key;
     }
 };
-
-using VersionMap = VersionMapImpl<>;
 
 } // namespace arcticdb

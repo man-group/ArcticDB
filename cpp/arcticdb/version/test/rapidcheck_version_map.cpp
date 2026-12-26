@@ -136,22 +136,23 @@ struct Compact : rc::state::Command<Model, MapStorePair> {
     void show(std::ostream& os) const override { os << "Compact(" << symbol_ << ")"; }
 };
 
-template<typename Model>
-struct CompactAndRemoveDeleted : rc::state::Command<Model, MapStorePair> {
-    std::string symbol_;
+// TODO: No longer compiles due to VersionMap::compact_and_remove_deleted_indexes call.
+// template<typename Model>
+// struct CompactAndRemoveDeleted : rc::state::Command<Model, MapStorePair> {
+//     std::string symbol_;
 
-    explicit CompactAndRemoveDeleted(const Model& s0) ARCTICDB_UNUSED : symbol_(*rc::gen::elementOf(s0.symbols_)) {}
+//     explicit CompactAndRemoveDeleted(const Model& s0) ARCTICDB_UNUSED : symbol_(*rc::gen::elementOf(s0.symbols_)) {}
 
-    void apply(Model&) const override {}
+//     void apply(Model&) const override {}
 
-    void run(const Model& s0, MapStorePair& sut) const override {
-        ARCTICDB_DEBUG(log::version(), "MapStorePair: compact and remove deleted");
-        sut.map_->compact_and_remove_deleted_indexes(sut.store_, symbol_);
-        check_latest_versions(s0, sut, symbol_);
-    }
+//     void run(const Model& s0, MapStorePair& sut) const override {
+//         ARCTICDB_DEBUG(log::version(), "MapStorePair: compact and remove deleted");
+//         sut.map_->compact_and_remove_deleted_indexes(sut.store_, symbol_);
+//         check_latest_versions(s0, sut, symbol_);
+//     }
 
-    void show(std::ostream& os) const override { os << "Compact(" << symbol_ << ")"; }
-};
+//     void show(std::ostream& os) const override { os << "Compact(" << symbol_ << ")"; }
+// };
 
 template<typename Model>
 struct GetAllVersions : rc::state::Command<Model, MapStorePair> {
