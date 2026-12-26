@@ -307,7 +307,7 @@ std::vector<std::shared_ptr<Column>> merge(
             );
             if (target_row_slice == target.columns.size() - 1 &&
                 target.range.end_row_in_last_row_slice !=
-                        static_cast<size_t>(target.columns.back().column_->row_count())) [[unlikely]] {
+                        static_cast<size_t>(target.indexes.back().column_->row_count())) [[unlikely]] {
                 target_index_end =
                         std::next(target_index_it, static_cast<std::ptrdiff_t>(target.range.end_row_in_last_row_slice));
             }
