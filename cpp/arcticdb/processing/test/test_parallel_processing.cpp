@@ -12,6 +12,7 @@
 #include <arcticdb/processing/clauses/write.hpp>
 #include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/version/admission_handler.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 

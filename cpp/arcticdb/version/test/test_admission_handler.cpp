@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <arcticdb/version/de_dup_map.hpp>
 #include <arcticdb/version/version_store_api.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/admission_handler.hpp>

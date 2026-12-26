@@ -13,6 +13,7 @@
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/stream/stream_reader.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
+#include <arcticdb/util/configs_map.hpp>
 
 namespace arcticdb {
 

@@ -682,6 +682,7 @@ set(arcticdb_srcs
         stream/piloted_clock.cpp
         stream/protobuf_mappings.cpp
         stream/schema.cpp
+        stream/stream_source.cpp
         toolbox/library_tool.cpp
         toolbox/query_stats.cpp
         util/allocator.cpp

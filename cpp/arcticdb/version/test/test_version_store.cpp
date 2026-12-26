@@ -15,6 +15,7 @@
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/util/allocator.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/version/snapshot.hpp>

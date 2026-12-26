@@ -9,6 +9,7 @@
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/codec/default_codecs.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/async/async_store.hpp>
 #include <arcticdb/log/log.hpp>

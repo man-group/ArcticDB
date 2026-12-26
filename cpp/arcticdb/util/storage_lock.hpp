@@ -9,7 +9,9 @@
 #pragma once
 
 #include <arcticdb/storage/store.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/entity/types.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/exponential_backoff.hpp>
@@ -18,6 +20,7 @@
 #include <arcticdb/util/pb_util.hpp>
 
 #include <fmt/std.h>
+#include <folly/Executor.h>
 #include <mutex>
 #include <thread>
 

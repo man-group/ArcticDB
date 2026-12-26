@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <arcticdb/entity/atom_key.hpp>
 
+#include <fmt/ranges.h>
+
 #include <deque>
 #include <functional>
 #include <vector>

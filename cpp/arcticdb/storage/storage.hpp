@@ -6,6 +6,7 @@
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/entity/variant_key.hpp>
 #include <arcticdb/storage/library_path.hpp>
+#include <arcticdb/storage/object_sizes.hpp>
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/storage/storage_options.hpp>
@@ -18,49 +19,11 @@ namespace arcticdb::storage {
 
 class AsyncStorage;
 
-using CompressedSize = uint64_t;
-using ObjectSizesVisitor = std::function<void(const VariantKey&, CompressedSize)>;
 using ReadVisitor = std::function<void(const entity::VariantKey&, Segment&&)>;
 
 // '*', '<' and '>' are problematic for S3 and are rejected by every backend, so they form the default set of
 // characters disallowed in names. Backends extend this set by overriding Storage::do_unsupported_*_chars().
 inline const std::set<char> GLOBALLY_UNSUPPORTED_CHARS{'*', '<', '>'};
-
-struct ObjectSizes {
-    // scan_duration_ns has no default: every caller that copies an ObjectSizes has to say what it does with the
-    // duration, so a new copy site cannot silently drop it and report a scan that apparently took no time.
-    ObjectSizes(KeyType key_type, uint64_t count, CompressedSize compressed_size, uint64_t scan_duration_ns) :
-        key_type_(key_type),
-        count_(count),
-        compressed_size_(compressed_size),
-        scan_duration_ns_(scan_duration_ns) {}
-
-    explicit ObjectSizes(KeyType key_type) noexcept : ObjectSizes(key_type, 0, 0, 0) {}
-
-    ObjectSizes(const ObjectSizes& other) noexcept :
-        key_type_(other.key_type_),
-        count_(other.count_.load()),
-        compressed_size_(other.compressed_size_.load()),
-        scan_duration_ns_(other.scan_duration_ns_.load()) {}
-
-    ObjectSizes& operator=(const ObjectSizes& that) noexcept {
-        if (this != &that) {
-            key_type_ = that.key_type_;
-            count_ = that.count_.load();
-            compressed_size_ = that.compressed_size_.load();
-            scan_duration_ns_ = that.scan_duration_ns_.load();
-        }
-
-        return *this;
-    }
-
-    KeyType key_type_;
-    std::atomic_uint64_t count_;
-    std::atomic_uint64_t compressed_size_;
-    // Wall-clock time AsyncStore::get_object_sizes took to scan this key type, from submission to completion.
-    // Zero on an ObjectSizes that was not produced by a scan, e.g. one default constructed to accumulate into.
-    std::atomic_uint64_t scan_duration_ns_;
-};
 
 enum class SupportsAtomicWrites {
     NO,

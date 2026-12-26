@@ -10,20 +10,40 @@
 
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/entity/variant_key.hpp>
-#include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/storage_options.hpp>
-#include <arcticdb/version/de_dup_map.hpp>
-#include <arcticdb/pipeline/frame_slice.hpp>
 
-#include <folly/synchronization/NativeSemaphore.h>
-#include <folly/futures/Future.h>
-// FIXME: winnt.h is included by folly/futures/Future.h at some point and adds unwanted macros
-#ifdef DELETE
-#undef DELETE
-#endif
+#include <set>
+
+namespace arcticdb {
+class DeDupMap;
+class SegmentInMemory;
+} // namespace arcticdb
+
+namespace arcticdb::pipelines {
+struct FrameSlice;
+struct SliceAndKey;
+} // namespace arcticdb::pipelines
+
+namespace arcticdb::storage {
+class KeySegmentPair;
+struct RemoveOpts;
+struct UpdateOpts;
+} // namespace arcticdb::storage
+
+namespace folly {
+class NativeSemaphore;
+struct Unit;
+template<class T>
+class Future;
+} // namespace folly
 
 namespace arcticdb::stream {
 
+using entity::AtomKey;
+using entity::ContentHash;
+using entity::timestamp;
+using entity::VariantKey;
+using entity::VersionId;
 using KeyType = entity::KeyType;
 using IndexValue = entity::IndexValue;
 

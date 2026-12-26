@@ -8,8 +8,11 @@
 
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/processing/clauses/write.hpp>
+#include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/stream/index.hpp>
+
+#include <folly/futures/Future.h>
 
 namespace arcticdb {
 

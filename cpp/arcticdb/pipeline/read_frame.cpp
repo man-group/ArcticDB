@@ -8,6 +8,7 @@
 
 #include <arcticdb/util/variant.hpp>
 
+#include <arcticdb/async/batch_read_args.hpp>
 #include <arcticdb/codec/encoding_sizes.hpp>
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
@@ -16,6 +17,7 @@
 #include <arcticdb/pipeline/pipeline_context.hpp>
 #include <arcticdb/pipeline/frame_utils.hpp>
 #include <arcticdb/pipeline/frame_slice_map.hpp>
+#include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/util/type_handler.hpp>
 #include <arcticdb/entity/type_utils.hpp>

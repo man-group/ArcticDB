@@ -8,13 +8,16 @@
 
 #pragma once
 
+#include <arcticdb/async/batch_read_args.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
 #include <arcticdb/util/clock.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/storage/library.hpp>
-#include <folly/futures/Future.h>
 #include <arcticdb/async/tasks.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
+
+#include <folly/futures/Future.h>
+#include <folly/synchronization/NativeSemaphore.h>
 
 namespace arcticdb::toolbox::apy {
 class LibraryTool;

@@ -26,6 +26,9 @@
 #include <arcticdb/storage/file/file_store.hpp>
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/codec/default_codecs.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
+#include <arcticdb/version/symbol_list.hpp>
+#include <arcticdb/version/version_core.hpp>
 
 #include <spdlog/common.h>
 

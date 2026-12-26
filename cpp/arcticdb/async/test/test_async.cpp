@@ -18,6 +18,7 @@
 #include <arcticdb/util/test/config_common.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 
 #include <folly/executors/ThreadPoolExecutor.h>
 #include <arcticdb/log/log.hpp>

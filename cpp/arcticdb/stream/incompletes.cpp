@@ -27,6 +27,7 @@
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/pipeline/read_query.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 #include <iterator>
 #include <ranges>
 

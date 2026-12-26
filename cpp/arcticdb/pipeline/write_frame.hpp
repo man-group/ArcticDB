@@ -13,7 +13,6 @@
 
 #include <arcticdb/async/base_task.hpp>
 #include <arcticdb/pipeline/input_frame.hpp>
-#include <arcticdb/stream/index.hpp>
 #include <folly/futures/Future.h>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/index_segment_reader.hpp>

@@ -8,21 +8,50 @@
 
 #pragma once
 
-#include <arcticdb/entity/timeseries_descriptor.hpp>
-#include <arcticdb/storage/storage.hpp>
-#include <arcticdb/storage/storage_exceptions.hpp>
-#include <arcticdb/async/batch_read_args.hpp>
+#include <arcticdb/storage/object_sizes.hpp>
+#include <arcticdb/storage/storage_options.hpp>
 
-#include <folly/futures/Future.h>
-#include <folly/Function.h>
-#include <google/protobuf/any.pb.h>
+#include <unordered_set>
+
+namespace arcticdb {
+struct BatchReadArgs;
+struct TimeseriesDescriptor;
+class SegmentInMemory;
+} // namespace arcticdb
+
+namespace arcticdb::entity {
+enum class KeyType : int;
+struct StreamDescriptor;
+} // namespace arcticdb::entity
 
 namespace arcticdb::pipelines {
 struct RangesAndKey;
 struct SegmentAndSlice;
 } // namespace arcticdb::pipelines
 
+namespace arcticdb::storage {
+class KeySegmentPair;
+}
+
+namespace folly {
+struct Unit;
+}
+namespace google::protobuf {
+class Any;
+} // namespace google::protobuf
+
+namespace folly {
+class NativeSemaphore;
+struct Unit;
+template<class T>
+class Future;
+} // namespace folly
+
 namespace arcticdb::stream {
+
+using entity::IterateTypePredicate;
+using entity::KeyType;
+using entity::VariantKey;
 
 using SegmentReader = std::function<folly::Future<pipelines::SegmentAndSlice>(pipelines::RangesAndKey&&)>;
 
@@ -65,7 +94,7 @@ struct StreamSource {
     [[nodiscard]] virtual bool supports_prefix_matching() const = 0;
     [[nodiscard]] virtual bool fast_delete() = 0;
 
-    using ReadContinuation = folly::Function<VariantKey(storage::KeySegmentPair&&)>;
+    using ReadContinuation = std::function<VariantKey(storage::KeySegmentPair&&)>;
     using KeySizeCalculators = std::vector<std::pair<VariantKey, ReadContinuation>>;
 
     virtual std::vector<folly::Future<VariantKey>> batch_read_compressed(
@@ -84,7 +113,7 @@ struct StreamSource {
             const entity::VariantKey& key, storage::ReadKeyOpts opts = storage::ReadKeyOpts{}
     ) = 0;
 
-    virtual folly::Future<std::tuple<VariantKey, std::optional<google::protobuf::Any>, StreamDescriptor>>
+    virtual folly::Future<std::tuple<VariantKey, std::optional<google::protobuf::Any>, entity::StreamDescriptor>>
     read_metadata_and_descriptor(const entity::VariantKey& key, storage::ReadKeyOpts opts = storage::ReadKeyOpts{}) = 0;
 
     virtual folly::Future<std::pair<VariantKey, TimeseriesDescriptor>> read_timeseries_descriptor(
@@ -95,20 +124,7 @@ struct StreamSource {
             const entity::VariantKey& key, storage::ReadKeyOpts opts = storage::ReadKeyOpts{}
     ) = 0;
 
-    virtual void read_ignoring_key_not_found(KeySizeCalculators&& calculators) {
-        if (calculators.empty()) {
-            return;
-        }
-
-        std::vector<folly::Future<folly::Unit>> res;
-        for (auto&& fut : batch_read_compressed(std::move(calculators), BatchReadArgs{})) {
-            // Ignore some exceptions, someone might be deleting while we scan
-            res.push_back(std::move(fut).thenValue([](auto&&) { return folly::Unit{}; }
-            ).thenError(folly::tag_t<storage::KeyNotFoundException>{}, [](auto&&) { return folly::Unit{}; }));
-        }
-
-        folly::collect(res).get();
-    }
+    virtual void read_ignoring_key_not_found(KeySizeCalculators&& calculators);
 };
 
 } // namespace arcticdb::stream

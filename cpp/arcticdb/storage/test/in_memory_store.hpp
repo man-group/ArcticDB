@@ -131,9 +131,7 @@ class InMemoryStore : public Store {
     storage::KeySegmentPair read_compressed_sync(const entity::VariantKey& key, storage::ReadKeyOpts) override;
 
     folly::Future<std::pair<VariantKey, SegmentInMemory>> read(const VariantKey& key, storage::ReadKeyOpts opts)
-            override {
-        return folly::makeFutureWith([&]() { return read_sync(key, opts); });
-    }
+            override;
 
     folly::Future<folly::Unit> write_compressed(storage::KeySegmentPair key_segment) override {
         return folly::makeFutureWith([&]() { return write_compressed_sync(key_segment); });

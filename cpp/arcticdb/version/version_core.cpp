@@ -37,6 +37,7 @@
 #include <arcticdb/stream/schema.hpp>
 #include <arcticdb/pipeline/index_writer.hpp>
 #include <arcticdb/pipeline/index_utils.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 #include <arcticdb/version/schema_checks.hpp>
 #include <arcticdb/version/version_utils.hpp>
 #include <arcticdb/processing/component_manager.hpp>
@@ -56,6 +57,8 @@
 #include <optional>
 #include <aws/core/utils/stream/ResponseStream.h>
 #include <arcticdb/util/bitset.hpp>
+
+#include <folly/synchronization/NativeSemaphore.h>
 
 namespace arcticdb::version_store {
 

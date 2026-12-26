@@ -10,10 +10,13 @@
 #include <arcticdb/entity/key.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/storage/failure_simulation.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/storage_utils.hpp>
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/stream/piloted_clock.hpp>
 #include <arcticdb/util/variant.hpp>
+
+#include <folly/synchronization/NativeSemaphore.h>
 
 namespace arcticdb {
 
@@ -185,6 +188,12 @@ storage::KeySegmentPair InMemoryStore::read_compressed_sync(const entity::Varian
     Segment segment = encode_dispatch(std::move(segment_in_memory), codec_, EncodingVersion::V1);
     (void)segment.calculate_size();
     return {VariantKey{key}, std::move(segment)};
+}
+
+folly::Future<std::pair<VariantKey, SegmentInMemory>> InMemoryStore::read(
+        const VariantKey& key, storage::ReadKeyOpts opts
+) {
+    return folly::makeFutureWith([&]() { return read_sync(key, opts); });
 }
 
 void InMemoryStore::write_compressed_sync(storage::KeySegmentPair key_segment) {

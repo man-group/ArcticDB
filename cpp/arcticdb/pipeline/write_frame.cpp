@@ -13,14 +13,12 @@
 #include <arcticdb/pipeline/slicing.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
-#include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/pipeline/frame_utils.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/async/task_scheduler.hpp>
-#include <arcticdb/async/tasks.hpp>
-#include <arcticdb/util/format_date.hpp>
+#include <arcticdb/version/de_dup_map.hpp>
 #include <arcticdb/python/string_encoding_error.hpp>
 
 #include <ankerl/unordered_dense.h>
