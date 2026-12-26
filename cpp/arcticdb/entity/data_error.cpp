@@ -12,36 +12,15 @@
 namespace arcticdb::entity {
 
 DataError::DataError(
-        StreamId symbol, std::string&& exception_string,
-        const std::optional<pipelines::VersionQueryType>& version_query_type, std::optional<ErrorCode> error_code
+        StreamId symbol, std::string&& exception_string, std::optional<VersionRequestType> version_request_type,
+        std::optional<std::variant<std::monostate, int64_t, SnapshotId>> version_request_data,
+        std::optional<ErrorCode> error_code
 ) :
     symbol_(std::move(symbol)),
+    version_request_type_(version_request_type),
+    version_request_data_(version_request_data),
     exception_string_(std::move(exception_string)),
-    error_code_(error_code) {
-    if (version_query_type.has_value()) {
-        util::variant_match(
-                *version_query_type,
-                [this](const pipelines::SnapshotVersionQuery& query) {
-                    version_request_type_ = VersionRequestType::SNAPSHOT;
-                    version_request_data_ = query.name_;
-                },
-                [this](const pipelines::TimestampVersionQuery& query) {
-                    version_request_type_ = VersionRequestType::TIMESTAMP;
-                    version_request_data_ = query.timestamp_;
-                },
-                [this](const pipelines::SpecificVersionQuery& query) {
-                    version_request_type_ = VersionRequestType::SPECIFIC;
-                    version_request_data_ = query.version_id_;
-                },
-                [](const std::shared_ptr<pipelines::PreloadedIndexQuery>&) {
-                    // PreloadedIndexQuery is for _collect_schema() usages in the Polars plugin, which does not support
-                    // batch reading with joins yet
-                    util::raise_rte("_collect_schema() not supported with batch methods");
-                },
-                [this](const std::monostate&) { version_request_type_ = VersionRequestType::LATEST; }
-        );
-    }
-}
+    error_code_(error_code) {}
 
 void DataError::set_error_code(ErrorCode error_code) { error_code_ = error_code; }
 

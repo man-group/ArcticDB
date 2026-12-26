@@ -8,9 +8,13 @@
 
 #pragma once
 
-#include <string>
+#include <arcticdb/entity/types.hpp>
+#include <arcticdb/util/constructors.hpp>
+#include <arcticdb/util/error_code.hpp>
 
-#include <arcticdb/pipeline/query.hpp>
+#include <optional>
+#include <string>
+#include <variant>
 
 namespace arcticdb::entity {
 
@@ -20,7 +24,8 @@ class DataError {
   public:
     DataError(
             StreamId symbol, std::string&& exception_string,
-            const std::optional<pipelines::VersionQueryType>& version_query_type = std::nullopt,
+            std::optional<VersionRequestType> version_request_type = std::nullopt,
+            std::optional<std::variant<std::monostate, int64_t, SnapshotId>> version_request_data = std::nullopt,
             std::optional<ErrorCode> error_code = std::nullopt
     );
 

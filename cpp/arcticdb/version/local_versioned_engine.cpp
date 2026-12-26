@@ -137,6 +137,35 @@ struct TransformBatchResultsFlags {
     bool convert_no_data_found_to_key_not_found_{false};
 };
 
+static DataError make_data_error(
+        const StreamId& stream_id, std::string&& exception_string, const pipelines::VersionQueryType& version_query_type
+) {
+    return util::variant_match(
+            version_query_type,
+            [&stream_id, &exception_string](const pipelines::SnapshotVersionQuery& query) {
+                return DataError(stream_id, std::move(exception_string), VersionRequestType::SNAPSHOT, query.name_);
+            },
+            [&stream_id, &exception_string](const pipelines::TimestampVersionQuery& query) {
+                return DataError(
+                        stream_id, std::move(exception_string), VersionRequestType::TIMESTAMP, query.timestamp_
+                );
+            },
+            [&stream_id, &exception_string](const pipelines::SpecificVersionQuery& query) {
+                return DataError(
+                        stream_id, std::move(exception_string), VersionRequestType::SPECIFIC, query.version_id_
+                );
+            },
+            [](const std::shared_ptr<pipelines::PreloadedIndexQuery>&) -> DataError {
+                // PreloadedIndexQuery is for _collect_schema() usages in the Polars plugin, which does not support
+                // batch reading with joins yet
+                util::raise_rte("_collect_schema() not supported with batch methods");
+            },
+            [&stream_id, &exception_string](const std::monostate&) {
+                return DataError(stream_id, std::move(exception_string), VersionRequestType::LATEST);
+            }
+    );
+}
+
 /// Used by batch_[append/update/read/append] methods to process the individual results of a batch query.
 /// @param stream_ids i-th element of stream_ids corresponds to i-th element of batch_request_versions
 /// @param flags Flags that control the exception handling on batch operations
@@ -167,7 +196,7 @@ static std::vector<std::variant<ResultValueType, DataError>> transform_batch_ite
                 DataError data_error =
                         version_queries.empty()
                                 ? DataError(stream_ids[idx], exception.what().toStdString())
-                                : DataError(
+                                : make_data_error(
                                           stream_ids[idx], exception.what().toStdString(), version_queries[idx].content_
                                   );
                 // SymbolNotFoundException currently only raised by compact_data_batch, for consistency with other batch
