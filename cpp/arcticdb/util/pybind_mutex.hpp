@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pybind11/pybind11.h>
+#include <pybind11/gil.h>
 
 /*
 Why this mutex is necessary?

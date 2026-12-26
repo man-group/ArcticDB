@@ -27,6 +27,8 @@
 #include <arcticdb/version/test/store_fixture.hpp>
 #include <arcticdb/version/test/in_memory_store_fixture.hpp>
 
+#include <pybind11/gil.h>
+
 #include <chrono>
 #include <future>
 #include <optional>

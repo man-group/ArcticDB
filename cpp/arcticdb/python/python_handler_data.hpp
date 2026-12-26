@@ -12,7 +12,7 @@
 #include <limits>
 #include <memory>
 
-#include <pybind11/pybind11.h>
+#include <pybind11/gil_safe_call_once.h>
 
 // Python 3.12 (PEP 683) made Py_None immortal: Py_INCREF on it is a no-op, so we no longer
 // need to track how many times it was used and replay the INCREFs at end-of-read.

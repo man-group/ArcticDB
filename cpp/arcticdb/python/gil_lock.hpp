@@ -1,5 +1,8 @@
 #pragma once
-#include <pybind11/pybind11.h>
+
+#include <Python.h>
+#include <pystate.h>
+
 namespace arcticdb {
 
 struct GILLock {

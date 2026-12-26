@@ -19,7 +19,16 @@
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/local_versioned_engine.hpp>
 #include <arcticdb/entity/read_result.hpp>
-#include <arcticdb/python/python_to_tensor_frame.hpp>
+#include <pybind11/pytypes.h>
+
+namespace arcticdb {
+struct RecordBatchData;
+}
+
+namespace arcticdb::convert {
+struct PandasData;
+using InputItemFwd = std::variant<std::shared_ptr<convert::PandasData>, std::vector<std::shared_ptr<RecordBatchData>>>;
+} // namespace arcticdb::convert
 
 namespace arcticdb::version_store {
 
@@ -49,7 +58,7 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     VersionedItem write_versioned_dataframe(
-            const StreamId& stream_id, const convert::InputItem& item, const py::object& norm,
+            const StreamId& stream_id, const convert::InputItemFwd& item, const py::object& norm,
             const py::object& user_meta, bool prune_previous_versions, bool allow_sparse, bool validate_index
     );
 
@@ -59,7 +68,7 @@ class PythonVersionStore : public LocalVersionedEngine {
 
     VersionedItem write_versioned_composite_data(
             const StreamId& stream_id, const py::object& metastruct, const std::vector<StreamId>& sub_keys,
-            const std::vector<convert::InputItem>& items, const std::vector<py::object>& norm_metas,
+            const std::vector<convert::InputItemFwd>& items, const std::vector<py::object>& norm_metas,
             const py::object& user_meta, bool prune_previous_versions
     );
 
@@ -73,14 +82,15 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     VersionedItem append(
-            const StreamId& stream_id, const convert::InputItem& item, const py::object& norm,
+            const StreamId& stream_id, const convert::InputItemFwd& item, const py::object& norm,
             const py::object& user_meta, bool upsert, bool prune_previous_versions, bool validate_index,
             bool compact_data
     );
 
     VersionedItem update(
-            const StreamId& stream_id, const UpdateQuery& query, const convert::InputItem& item, const py::object& norm,
-            const py::object& user_meta, bool upsert, bool dynamic_schema, bool prune_previous_versions
+            const StreamId& stream_id, const UpdateQuery& query, const convert::InputItemFwd& item,
+            const py::object& norm, const py::object& user_meta, bool upsert, bool dynamic_schema,
+            bool prune_previous_versions
     );
 
     VersionedItem delete_range(
@@ -88,7 +98,7 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     void append_incomplete(
-            const StreamId& stream_id, const convert::InputItem& item, const py::object& norm,
+            const StreamId& stream_id, const convert::InputItemFwd& item, const py::object& norm,
             const py::object& user_meta, bool validate_index
     ) const;
 
@@ -100,7 +110,7 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     StageResult write_parallel(
-            const StreamId& stream_id, const convert::InputItem& item, const py::object& norm, bool validate_index,
+            const StreamId& stream_id, const convert::InputItemFwd& item, const py::object& norm, bool validate_index,
             bool sort_on_index, std::optional<std::vector<std::string>> sort_columns
     ) const;
 
@@ -213,7 +223,7 @@ class PythonVersionStore : public LocalVersionedEngine {
 
     // Batch methods
     std::vector<VersionedItemOrError> batch_write(
-            const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItem>& items,
+            const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItemFwd>& items,
             const std::vector<py::object>& norms, const std::vector<py::object>& user_metas,
             bool prune_previous_versions, bool validate_index, bool throw_on_error
     );
@@ -224,7 +234,7 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     std::vector<VersionedItemOrError> batch_append(
-            const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItem>& items,
+            const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItemFwd>& items,
             const std::vector<py::object>& norms, const std::vector<py::object>& user_metas,
             bool prune_previous_versions, bool validate_index, bool upsert, bool throw_on_error, bool compact_data
     );
@@ -240,7 +250,7 @@ class PythonVersionStore : public LocalVersionedEngine {
     );
 
     std::vector<VersionedItemOrError> batch_update(
-            const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItem>& items,
+            const std::vector<StreamId>& stream_ids, const std::vector<convert::InputItemFwd>& items,
             const std::vector<py::object>& norms, const std::vector<py::object>& user_metas,
             const std::vector<UpdateQuery>& update_qeries, bool prune_previous_versions, bool upsert
     );
@@ -295,7 +305,7 @@ class PythonVersionStore : public LocalVersionedEngine {
     std::vector<AtomKey> get_version_history(const StreamId& stream_id);
 
     VersionedItem merge(
-            const StreamId& stream_id, const convert::InputItem& source, const py::object& norm,
+            const StreamId& stream_id, const convert::InputItemFwd& source, const py::object& norm,
             const py::object& user_meta, const bool prune_previous_versions, const bool upsert,
             const py::tuple& py_strategy, std::vector<std::string> on, const bool match_na
     );
