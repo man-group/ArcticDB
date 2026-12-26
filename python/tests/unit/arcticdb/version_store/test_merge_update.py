@@ -5416,6 +5416,35 @@ def test_timeseries_update_and_insert_sparse_source_row_slicing(lmdb_library_fac
     assert_index_key_structure_static_schema(index_df, rows_per_segment=2)
 
 
+@pytest.mark.parametrize(
+    "strategy, matched_a",
+    [(MergeStrategy("update", "insert"), 20.0), (MergeStrategy("do_nothing", "insert"), 2.0)],
+    ids=["update_insert", "do_nothing_insert"],
+)
+@pytest.mark.parametrize("last_slice_values", [[3.0, None], [None, 4.0]], ids=["owned_row", "neighbour_row"])
+def test_timeseries_insert_sparse_target_index_value_spans_row_slices(
+    lmdb_library_factory, strategy, matched_a, last_slice_values
+):
+    """Two processing groups share the last row slice because day 3 spans both row slices. The first group owns one row
+    of it, which equals the number of values the sparse column "a" stores in that row slice.
+    """
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    target = pa.table(
+        {"ts": ts(1, 3, 3, 5), "a": pa.array([1.0, 2.0, *last_slice_values]), "b": pa.array([1, 2, 3, 4])}
+    )
+    write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
+    source = pa.table({"ts": ts(3, 3, 6), "a": pa.array([20.0, 30.0, 60.0]), "b": pa.array([2, 30, 60])})
+    lib.merge("sym", source, index_column=True, strategy=strategy, on=["b"])
+    expected = pa.table(
+        {
+            "ts": ts(1, 3, 3, 3, 5, 6),
+            "a": pa.array([1.0, matched_a, last_slice_values[0], 30.0, last_slice_values[1], 60.0]),
+            "b": pa.array([1, 2, 3, 30, 4, 60]),
+        }
+    )
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
 @arrow_source_format_param
 def test_timeseries_update_and_insert_sparse_source_strings(arrow_library, source_format):
     """Update and insert string handling with a sparse source: source strings moved to the new string pool, target NA
