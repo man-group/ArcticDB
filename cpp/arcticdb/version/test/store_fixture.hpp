@@ -9,22 +9,36 @@
 #pragma once
 
 #include <gtest/gtest.h>
-#include <arcticdb/storage/library.hpp>
+#include <arcticdb/storage/test/temp_dir.hpp>
 #include <arcticdb/version/version_store_api.hpp>
 
 #include <string>
 
 namespace arcticdb {
 
+// Engine backed by LMDB. Maybe should just rename it.
 struct TestStore : ::testing::Test {
+  public:
+    TestStore();
+
   protected:
     virtual std::string get_name() = 0;
 
     void SetUp() override;
-    void TearDown() override;
 
-    std::shared_ptr<arcticdb::storage::Library> library_;
-    std::shared_ptr<arcticdb::version_store::PythonVersionStore> test_store_;
+    TempDir temp_dir_;
+    std::shared_ptr<version_store::PythonVersionStore> test_store_;
+};
+
+// Creates a PythonVersionedEngine backed by MemoryStorage.
+version_store::PythonVersionStore get_in_memory_engine(const storage::LibraryDescriptor::VariantStoreConfig& cfg = {});
+
+// Engine backed by MemoryStorage
+struct InMemoryTestStore : ::testing::Test {
+  protected:
+    void SetUp() override;
+
+    std::shared_ptr<version_store::PythonVersionStore> test_store_;
 };
 
 } // namespace arcticdb

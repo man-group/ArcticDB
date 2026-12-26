@@ -9,11 +9,11 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/util/test/generators.hpp>
-#include <arcticdb/version/test/in_memory_store_fixture.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 TEST(Append, OutOfOrder) {
     using namespace arcticdb;
-    auto engine = get_test_engine();
+    auto engine = get_in_memory_engine();
 
     SegmentsSink sink;
     auto commit_func = [&](SegmentInMemory&& mem) { sink.segments_.push_back(std::move(mem)); };

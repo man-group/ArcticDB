@@ -10,7 +10,6 @@
 
 #include <arcticdb/version/version_map.hpp>
 #include <arcticdb/version/symbol_list.hpp>
-#include <arcticdb/storage/library.hpp>
 #include <arcticdb/version/snapshot.hpp>
 #include <arcticdb/entity/protobufs/descriptors.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
@@ -23,6 +22,10 @@
 #include <arcticdb/version/version_functions.hpp>
 #include <arcticdb/entity/descriptor_item.hpp>
 #include <arcticdb/entity/data_error.hpp>
+
+namespace arcticdb::storage {
+class Library;
+};
 
 namespace arcticdb::version_store {
 

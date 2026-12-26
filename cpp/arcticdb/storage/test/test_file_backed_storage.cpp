@@ -24,11 +24,10 @@
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/storage/test/common.hpp>
 #include <arcticdb/storage/test/faulty_posix.hpp>
+#include <arcticdb/storage/test/temp_dir.hpp>
 #include <arcticdb/storage/storage_exceptions.hpp>
-#include <arcticdb/util/clock.hpp>
 #include <arcticdb/util/error_code.hpp>
 
-#include <boost/algorithm/string/replace.hpp>
 #include <boost/scope_exit.hpp>
 #include <fmt/format.h>
 
@@ -53,28 +52,6 @@ static const std::string TEST_LIBRARY_NAME{"test_lib"};
 // In GitHub actions, the test suite is run as root, which means all expectations about file permissions
 // are overruled. Root is allowed to do anything to files.
 bool permissions_are_enforced() { return ::geteuid() != 0; }
-
-// TODO: This really needs a good home.
-class TempDir {
-  public:
-    TempDir(const ::testing::TestInfo& info) {
-        std::string subdir = fmt::format(
-                "arcticdb_{}_{}_{}", info.test_suite_name(), info.name(), util::SysClock::nanos_since_epoch()
-        );
-        // Instantiated test suites contain slashes.
-        boost::algorithm::replace_all(subdir, "/", "_");
-        temp_path_ = fs::temp_directory_path() / subdir;
-        fs::remove_all(temp_path_);
-        fs::create_directories(temp_path_);
-    }
-
-    ~TempDir() { fs::remove_all(temp_path_); }
-
-    const fs::path& get() const noexcept { return temp_path_; }
-
-  private:
-    fs::path temp_path_;
-};
 
 FileBackedStorage get_storage(
         const fs::path& dir, storage::OpenMode open_mode = storage::OpenMode::DELETE,

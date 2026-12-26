@@ -38,9 +38,7 @@ class ScanFailsStore : public InMemoryStore {
 };
 
 version_store::LocalVersionedEngine engine_where_scan_fails(std::function<bool(KeyType)> fails) {
-    auto engine = get_test_engine();
-    engine._test_set_store(std::make_shared<ScanFailsStore>(std::move(fails)));
-    return engine;
+    return version_store::PythonVersionStore(std::make_shared<ScanFailsStore>(std::move(fails)));
 }
 
 bool scanned(const std::vector<storage::ObjectSizes>& sizes, KeyType key_type) {

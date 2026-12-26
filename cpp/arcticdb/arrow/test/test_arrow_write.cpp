@@ -17,7 +17,7 @@
 #include <arcticdb/python/python_to_tensor_frame.hpp>
 #include <arcticdb/util/allocator.hpp>
 #include <arcticdb/util/native_handler.hpp>
-#include <arcticdb/version/test/in_memory_store_fixture.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 using namespace arcticdb;
 
@@ -479,7 +479,7 @@ TEST(ArrowWriteMemoryLifetime, InputFrameKeepsBufferAlive) {
     constexpr auto num_record_batches = 5;
     constexpr auto num_rows_per_record_batch = 100;
     AllocationCounter counter;
-    auto engine = get_test_engine();
+    auto engine = get_in_memory_engine();
     const std::string symbol = "input_frame_keeps_buffer_alive";
 
     auto record_batches = std::vector<std::shared_ptr<RecordBatchData>>();

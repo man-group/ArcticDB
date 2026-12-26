@@ -9,7 +9,7 @@
 #include <gtest/gtest.h>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/native_handler.hpp>
-#include <arcticdb/version/test/in_memory_store_fixture.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 TEST(InMemory, ReadTwice) {
     using namespace arcticdb;
@@ -19,7 +19,7 @@ TEST(InMemory, ReadTwice) {
     size_t num_rows{100};
     size_t start_val{0};
 
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     std::vector<FieldRef> fields{
             scalar_field(DataType::UINT8, "thing1"),
     };

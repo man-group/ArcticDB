@@ -32,6 +32,7 @@
 #include <arcticdb/python/numpy_buffer_holder.hpp>
 #include <arcticdb/version/schema_checks.hpp>
 #include <arcticdb/util/pybind_mutex.hpp>
+#include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/entity/python_bindings_common.hpp>
@@ -563,10 +564,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
 
     py::class_<StageResult>(version, "StageResult", R"pbdoc(
         Result returned by the stage method containing information about staged segments.
-        
+
         StageResult objects can be passed to finalization methods to specify which staged data to finalize.
         This enables selective finalization of staged data when multiple stage operations have been performed.
-        
+
         Attributes
         ----------
         staged_segments : List[AtomKey]

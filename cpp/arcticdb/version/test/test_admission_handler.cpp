@@ -19,7 +19,7 @@
 #include <arcticdb/version/version_core.hpp>
 #include <arcticdb/version/admission_handler.hpp>
 #include <arcticdb/version/test/store_fixture.hpp>
-#include <arcticdb/version/test/in_memory_store_fixture.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
@@ -591,7 +591,7 @@ TEST(ColumnStatsMixedColSlicing, ResidencyBoundedWithUnevenUnits) {
     arcticdb::proto::storage::VersionStoreConfig cfg;
     cfg.mutable_write_options()->set_segment_row_size(2);
     cfg.mutable_write_options()->set_column_group_size(2); // 4 cols -> 2 column slices per row slice
-    auto engine = get_test_engine<version_store::PythonVersionStore>({cfg});
+    auto engine = get_in_memory_engine({cfg});
 
     const StreamId stream_id{"uneven"};
     const size_t num_rows = 8;
@@ -649,7 +649,7 @@ TEST(ColumnStatsMixedColSlicing, ResidencyBoundedWithUnevenUnitsWiderFirst) {
     arcticdb::proto::storage::VersionStoreConfig cfg;
     cfg.mutable_write_options()->set_segment_row_size(2);
     cfg.mutable_write_options()->set_column_group_size(4); // 4 cols -> 1 column slice per row slice
-    auto engine = get_test_engine<version_store::PythonVersionStore>({cfg});
+    auto engine = get_in_memory_engine({cfg});
 
     const StreamId stream_id{"uneven_wider_first"};
     const size_t num_rows = 8;

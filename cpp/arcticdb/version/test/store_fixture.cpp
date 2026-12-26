@@ -1,4 +1,6 @@
 #include <arcticdb/entity/protobufs/lmdb_storage.hpp>
+#include <arcticdb/storage/library.hpp>
+#include <arcticdb/storage/memory/memory_storage.hpp>
 #include <arcticdb/version/test/store_fixture.hpp>
 
 #include <filesystem>
@@ -7,12 +9,13 @@ namespace {
 
 using namespace arcticdb;
 
-std::pair<storage::LibraryPath, arcticdb::proto::storage::LibraryConfig> test_config(const std::string& lib_name) {
+std::pair<storage::LibraryPath, arcticdb::proto::storage::LibraryConfig> get_lmdb_config(
+        const std::filesystem::path& temp_path, const std::string& lib_name
+) {
     auto unique_lib_name = fmt::format("{}_{}", lib_name, util::SysClock::nanos_since_epoch());
     arcticdb::proto::storage::LibraryConfig config;
 
     config.mutable_lib_desc()->set_name(unique_lib_name);
-    auto temp_path = std::filesystem::temp_directory_path();
     // on windows, path is only implicitly converted to wstring, not string
     arcticdb::proto::storage::VariantStorage lmdb_config;
     arcticdb::proto::lmdb_storage::Config cfg;
@@ -52,20 +55,50 @@ std::shared_ptr<storage::Library> test_library_from_config(
  * Note: the VariantStoreConfig will be monostate. If you need a version store with special config, then inline this
  * function and modify the config.
  */
-std::shared_ptr<storage::Library> test_library(const std::string& lib_name) {
-    auto [lib_path, config] = test_config(lib_name);
+std::shared_ptr<storage::Library> get_lmdb_test_library(
+        const std::filesystem::path& temp_path, const std::string& lib_name
+) {
+    auto [lib_path, config] = get_lmdb_config(temp_path, lib_name);
     return test_library_from_config(lib_path, config);
+}
+
+/**
+ * Creates the first two c'tor arguments needed to create a MemoryStorage-backed Library.
+ */
+std::tuple<storage::LibraryPath, std::shared_ptr<storage::Storages>> get_in_memory_config(
+        const std::string& name = "test"
+) {
+    using namespace arcticdb::storage;
+    LibraryPath path{name.c_str(), "store"};
+    auto storages = create_storages(path, OpenMode::DELETE, {memory::pack_config()});
+    return std::make_tuple(path, std::move(storages));
+}
+
+std::shared_ptr<arcticdb::storage::Library> get_in_memory_test_library(
+        storage::LibraryDescriptor::VariantStoreConfig cfg = {}, const std::string& name = "test"
+) {
+    auto [path, storages] = get_in_memory_config(name);
+    auto library = std::make_shared<arcticdb::storage::Library>(path, std::move(storages), std::move(cfg));
+    return library;
 }
 
 } // namespace
 
 namespace arcticdb {
 
+TestStore::TestStore() : temp_dir_(*::testing::UnitTest::GetInstance()->current_test_info()) {}
+
 void TestStore::SetUp() {
-    library_ = test_library(get_name());
-    test_store_ = std::make_shared<version_store::PythonVersionStore>(library_);
+    test_store_ =
+            std::make_shared<version_store::PythonVersionStore>(get_lmdb_test_library(temp_dir_.get(), get_name()));
 }
 
-void TestStore::TearDown() { library_->cleanup(); }
+version_store::PythonVersionStore get_in_memory_engine(const storage::LibraryDescriptor::VariantStoreConfig& cfg) {
+    return version_store::PythonVersionStore(get_in_memory_test_library(cfg));
+}
+
+void InMemoryTestStore::SetUp() {
+    test_store_ = std::make_shared<version_store::PythonVersionStore>(get_in_memory_test_library());
+}
 
 } // namespace arcticdb

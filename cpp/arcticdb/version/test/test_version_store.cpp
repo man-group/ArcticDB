@@ -63,7 +63,7 @@ static auto write_version_frame(
 
 TEST(PythonVersionStore, FreesMemory) {
     {
-        auto version_store = get_test_engine<version_store::PythonVersionStore>();
+        auto version_store = get_in_memory_engine();
         write_version_frame({"test_versioned_engine_write"}, 0, version_store, 10);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -662,7 +662,7 @@ TEST(VersionStore, AppendRefKeyOptimisation) {
 
     PilotedClock::reset();
     StreamId symbol("append_test");
-    auto version_store = get_test_engine<version_store::PythonVersionStore>();
+    auto version_store = get_in_memory_engine();
     auto version_map = version_store._test_get_version_map();
     auto store = version_store._test_get_store();
     size_t num_rows{5};
@@ -732,7 +732,7 @@ TEST(VersionStore, UpdateWithin) {
 
     PilotedClock::reset();
     const StreamId symbol("update_schema");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
     constexpr size_t start_val{0};
 
@@ -771,7 +771,7 @@ TEST(VersionStore, UpdateWithin) {
 TEST(VersionStore, UpdateBefore) {
     PilotedClock::reset();
     const StreamId symbol("update_schema");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
     constexpr size_t start_val{10};
 
@@ -811,7 +811,7 @@ TEST(VersionStore, UpdateBefore) {
 TEST(VersionStore, UpdateAfter) {
     PilotedClock::reset();
     const StreamId symbol("update_schema");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
     constexpr size_t start_val{0};
 
@@ -851,7 +851,7 @@ TEST(VersionStore, UpdateAfter) {
 TEST(VersionStore, UpdateIntersectBefore) {
     PilotedClock::reset();
     const StreamId symbol("update_schema");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
     constexpr size_t start_val{5};
 
@@ -891,7 +891,7 @@ TEST(VersionStore, UpdateIntersectBefore) {
 TEST(VersionStore, UpdateIntersectAfter) {
     PilotedClock::reset();
     const StreamId symbol("update_schema");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
     constexpr size_t start_val{0};
 
@@ -931,7 +931,7 @@ TEST(VersionStore, UpdateIntersectAfter) {
 TEST(VersionStore, UpdateWithinSchemaChange) {
     PilotedClock::reset();
     const StreamId symbol("update_schema");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
     constexpr size_t start_val{0};
 
@@ -991,7 +991,7 @@ TEST(VersionStore, UpdateWithinTypeAndSchemaChange) {
     const StreamId symbol("update_schema");
     arcticdb::proto::storage::VersionStoreConfig version_store_cfg;
     version_store_cfg.mutable_write_options()->set_dynamic_schema(true);
-    auto version_store = get_test_engine({version_store_cfg});
+    auto version_store = get_in_memory_engine({version_store_cfg});
     constexpr size_t num_rows{100};
     constexpr size_t start_val{0};
 
@@ -1049,7 +1049,7 @@ TEST(VersionStore, UpdateWithinTypeAndSchemaChange) {
 TEST(VersionStore, TestWriteAppendMapHead) {
     PilotedClock::reset();
     const StreamId symbol("append");
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     constexpr size_t num_rows{100};
 
     const std::array fields{
@@ -1150,7 +1150,7 @@ struct DeleteTreesStatsFixture {
 };
 
 DeleteTreesStatsFixture make_three_version_fixture(const std::string& library_name) {
-    auto pvs = arcticdb::get_test_engine<arcticdb::version_store::PythonVersionStore>({}, library_name);
+    auto pvs = arcticdb::get_in_memory_engine();
     auto store = pvs._test_get_store();
     auto version_map = pvs._test_get_version_map();
     arcticdb::StreamId sym{library_name + "_sym"};
@@ -1230,7 +1230,7 @@ TEST(DeleteTreesResponsiblyStats, DryRunReportsCountsButDoesNotDelete) {
 }
 
 TEST(DeleteTreesResponsiblyStats, IndexKeyWithMultipleDataKeys) {
-    auto pvs = get_test_engine<version_store::PythonVersionStore>({}, "dtr_stats_multi_data");
+    auto pvs = get_in_memory_engine();
     auto store = pvs._test_get_store();
     auto version_map = pvs._test_get_version_map();
 
@@ -1256,7 +1256,7 @@ TEST(DeleteTreesResponsiblyStats, IndexKeyWithMultipleDataKeys) {
 }
 
 TEST(DeleteTreesResponsiblyStats, DataKeysConsideredCountsBeforeExclusion) {
-    auto pvs = get_test_engine<version_store::PythonVersionStore>({}, "store");
+    auto pvs = get_in_memory_engine();
     auto store = pvs._test_get_store();
     auto version_map = pvs._test_get_version_map();
 

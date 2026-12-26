@@ -15,7 +15,7 @@
 #include <arcticdb/storage/test/in_memory_store.hpp>
 #include <arcticdb/stream/piloted_clock.hpp>
 #include <arcticdb/version/test/symbol_list_backwards_compat.hpp>
-#include <arcticdb/version/test/in_memory_store_fixture.hpp>
+#include <arcticdb/version/test/store_fixture.hpp>
 
 #include <folly/executors/FutureExecutor.h>
 #include <folly/executors/CPUThreadPoolExecutor.h>
@@ -258,7 +258,7 @@ TEST_F(SymbolListSuite, InitialCompactConcurent) {
     ConfigsMap::instance()->set_int("VersionStore.NumIOThreads", 1);
     async::TaskScheduler::reattach_instance();
 
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     const auto& store = version_store._test_get_store();
     int64_t n = 20;
 
@@ -670,7 +670,7 @@ static bool all_symbols_match(
 
 TEST_F(SymbolListSuite, BackwardsCompatInterleave) {
     ConfigsMap::instance()->set_int("SymbolList.MaxDelta", 1);
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     const auto& store = version_store._test_get_store();
     auto version_map = std::make_shared<VersionMap>();
     SymbolList symbol_list{version_map};
@@ -690,7 +690,7 @@ TEST_F(SymbolListSuite, BackwardsCompatInterleave) {
 
 TEST_F(SymbolListSuite, ExtremelyBackwardsCompatInterleavedWithSomewhatBackwardsCompat) {
     ConfigsMap::instance()->set_int("SymbolList.MaxDelta", 1);
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     const auto& store = version_store._test_get_store();
     auto version_map = std::make_shared<VersionMap>();
     SymbolList symbol_list{version_map};
@@ -709,7 +709,7 @@ TEST_F(SymbolListSuite, ExtremelyBackwardsCompatInterleavedWithSomewhatBackwards
 
 TEST_F(SymbolListSuite, ExtremelyBackwardsCompatInterleavedWithNewStyle) {
     ConfigsMap::instance()->set_int("SymbolList.MaxDelta", 1);
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     const auto& store = version_store._test_get_store();
     auto version_map = std::make_shared<VersionMap>();
     SymbolList symbol_list{version_map};
@@ -727,7 +727,7 @@ TEST_F(SymbolListSuite, ExtremelyBackwardsCompatInterleavedWithNewStyle) {
 
 TEST_F(SymbolListSuite, BackwardsCompat) {
     ConfigsMap::instance()->set_int("SymbolList.MaxDelta", 5);
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     const auto& store = version_store._test_get_store();
     auto version_map = std::make_shared<VersionMap>();
     SymbolList symbol_list{version_map};
@@ -901,7 +901,7 @@ TEST_F(SymbolListSuite, CompactionThresholdRandomChoice) {
 }
 
 TEST_F(SymbolListSuite, KeyHashIsDifferent) {
-    auto version_store = get_test_engine();
+    auto version_store = get_in_memory_engine();
     const auto& store = version_store._test_get_store();
 
     SymbolList::add_symbol(store, symbol_1, 0);
