@@ -1,9 +1,7 @@
 #include <benchmark/benchmark.h>
 
 #include <arcticdb/codec/codec.hpp>
-#include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/lmdb/lmdb_storage.hpp>
-#include <arcticdb/storage/test/common.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 
 using namespace arcticdb;

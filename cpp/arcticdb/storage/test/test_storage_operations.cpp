@@ -8,10 +8,6 @@
 
 #include <gtest/gtest.h>
 
-#include <arcticdb/codec/codec.hpp>
-
-#include <arcticdb/entity/atom_key.hpp>
-#include <arcticdb/util/random.h>
 #include <arcticdb/storage/test/common.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
 

@@ -8,12 +8,9 @@
 
 #include <gtest/gtest.h>
 
-#include <arcticdb/codec/codec.hpp>
-#include <arcticdb/storage/storage_factory.hpp>
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/library_index.hpp>
 #include <arcticdb/storage/config_resolvers.hpp>
-#include <arcticdb/util/pb_util.hpp>
 #include <arcticdb/util/test/config_common.hpp>
 
 #include <vector>
