@@ -26,8 +26,6 @@
 #include <arcticdb/util/lossless_cast.hpp>
 
 #include <folly/gen/Base.h>
-#include <folly/Function.h>
-#include <folly/Range.h>
 #include <folly/futures/Future.h>
 #include <boost/circular_buffer.hpp>
 

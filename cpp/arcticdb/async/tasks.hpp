@@ -13,7 +13,6 @@
 #include <arcticdb/storage/library.hpp>
 #include <arcticdb/storage/storage_options.hpp>
 #include <arcticdb/storage/store.hpp>
-#include <arcticdb/storage/storage.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
@@ -23,7 +22,9 @@
 #include <arcticdb/async/base_task.hpp>
 #include <arcticdb/async/bit_rate_stats.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/processing/component_manager.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_info.hpp>
 #include <arcticdb/util/constructors.hpp>
 #include <arcticdb/codec/codec.hpp>
 #include <arcticdb/util/test/random_throw.hpp>

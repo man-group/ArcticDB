@@ -2,6 +2,7 @@
 #include <arcticdb/entity/performance_tracing.hpp>
 #include <arcticdb/pipeline/read_pipeline.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_info.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
 #include <arcticdb/util/simple_string_hash.hpp>

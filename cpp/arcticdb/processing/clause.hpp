@@ -8,15 +8,25 @@
 
 #pragma once
 
-#include <arcticdb/processing/clause_utils.hpp>
+#include <arcticdb/entity/frame_schema.hpp>
+#include <entt/entity/fwd.hpp>
 #include <folly/Poly.h>
 
 #include <vector>
 #include <memory>
 
+namespace arcticdb::pipelines {
+struct RangesAndKey;
+}
+
 namespace arcticdb {
 
-using RangesAndKey = pipelines::RangesAndKey;
+struct ClauseInfo;
+struct ProcessingConfig;
+class ComponentManager;
+using EntityIdFwd = entt::entity;
+using entity::FrameSchema;
+using pipelines::RangesAndKey;
 
 struct IClause {
     template<class Base>
@@ -30,13 +40,13 @@ struct IClause {
             return folly::poly_call<0>(*this, ranges_and_keys);
         }
 
-        [[nodiscard]] std::vector<std::vector<EntityId>> structure_for_processing(
-                std::vector<std::vector<EntityId>>&& entity_ids_vec
+        [[nodiscard]] std::vector<std::vector<EntityIdFwd>> structure_for_processing(
+                std::vector<std::vector<EntityIdFwd>>&& entity_ids_vec
         ) {
             return folly::poly_call<1>(*this, std::move(entity_ids_vec));
         }
 
-        [[nodiscard]] std::vector<EntityId> process(std::vector<EntityId>&& entity_ids) const {
+        [[nodiscard]] std::vector<EntityIdFwd> process(std::vector<EntityIdFwd>&& entity_ids) const {
             return folly::poly_call<2>(*this, std::move(entity_ids));
         }
 
@@ -60,7 +70,7 @@ struct IClause {
     template<class T>
     using Members = folly::PolyMembers<
             folly::sig<std::vector<std::vector<size_t>>(std::vector<RangesAndKey>&)>(&T::structure_for_processing),
-            folly::sig<std::vector<std::vector<EntityId>>(std::vector<std::vector<EntityId>>&&)>(
+            folly::sig<std::vector<std::vector<EntityIdFwd>>(std::vector<std::vector<EntityIdFwd>>&&)>(
                     &T::structure_for_processing
             ),
             &T::process, &T::clause_info, &T::set_processing_config, &T::set_component_manager, &T::modify_schema,

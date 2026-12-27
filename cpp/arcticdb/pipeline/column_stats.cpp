@@ -5,6 +5,7 @@
 #include <arcticdb/processing/clauses/stats_generation.hpp>
 #include <arcticdb/entity/timeseries_descriptor.hpp>
 #include <arcticdb/entity/type_utils.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/util/preconditions.hpp>
 

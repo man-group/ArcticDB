@@ -21,6 +21,8 @@
 
 namespace arcticdb {
 
+struct ExpressionContext;
+
 struct ColumnStatsValues {
     std::optional<Value> min;
     std::optional<Value> max;

@@ -18,7 +18,9 @@
 
 #include <algorithm>
 #include <tuple>
-#include <unordered_set>
+#include <unordered_map>
+
+#include <folly/container/Enumerate.h>
 
 namespace arcticdb {
 

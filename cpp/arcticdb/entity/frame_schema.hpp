@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <arcticdb/entity/field_collection.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/pipeline/value.hpp>
 #include <arcticdb/entity/normalization_utils.hpp>

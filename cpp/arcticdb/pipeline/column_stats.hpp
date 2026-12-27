@@ -13,6 +13,7 @@
 namespace arcticdb {
 
 struct TimeseriesDescriptor;
+class SegmentInMemory;
 
 SegmentInMemory build_column_stats_segment(
         std::vector<ColumnStatsRow>&& column_stats_rows, const StreamDescriptor& descriptor

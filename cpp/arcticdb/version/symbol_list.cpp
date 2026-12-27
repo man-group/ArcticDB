@@ -22,6 +22,7 @@
 #include <arcticdb/async/task_scheduler.hpp>
 
 #include <ankerl/unordered_dense.h>
+#include <folly/container/Enumerate.h>
 
 namespace arcticdb {
 

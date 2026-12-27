@@ -31,6 +31,8 @@
 #include <iterator>
 #include <ranges>
 
+#include <folly/container/Enumerate.h>
+
 namespace arcticdb {
 
 using namespace pipelines;

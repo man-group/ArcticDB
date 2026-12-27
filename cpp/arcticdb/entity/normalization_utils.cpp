@@ -11,7 +11,6 @@
 #include <arcticdb/entity/normalization_utils.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/util/preconditions.hpp>
-#include <arcticdb/util/pb_util.hpp>
 #undef GetMessage // defined as GetMessageA on Windows
 
 namespace arcticdb {

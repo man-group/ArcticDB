@@ -20,6 +20,7 @@
 #include <arcticdb/processing/clauses/date_range.hpp>
 #include <arcticdb/processing/clauses/filter.hpp>
 #include <arcticdb/processing/clauses/row_range.hpp>
+#include <arcticdb/processing/expression_context.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/util/configs_map.hpp>
