@@ -8,16 +8,24 @@
 
 #pragma once
 
-#include <algorithm>
-#include <arcticdb/util/bitset.hpp>
+#include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/entity/index_range.hpp>
-#include <arcticdb/pipeline/frame_slice.hpp>
+#include <arcticdb/column_store/memory_segment.hpp>
+#include <arcticdb/pipeline/ranges_and_key.hpp>
+#include <arcticdb/util/bitset.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <vector>
 #include <string>
 #include <variant>
 
+namespace arcticdb {
+class Segment;
+}
+
 namespace arcticdb::pipelines {
+
+struct FrameSlice;
+struct SliceAndKey;
 
 namespace index {
 struct IndexSegmentReader;
@@ -39,7 +47,9 @@ struct SpecificVersionQuery {
 
 // Similar to IndexInformation. See comment on IndexInformation for why both are useful.
 struct PreloadedIndexQuery {
-    PreloadedIndexQuery(AtomKey index_key, SegmentInMemory index_seg, std::shared_ptr<Segment> column_stats_seg = {}) :
+    PreloadedIndexQuery(
+            entity::AtomKey index_key, SegmentInMemory index_seg, std::shared_ptr<Segment> column_stats_seg = {}
+    ) :
         index_key_(std::move(index_key)),
         index_seg_(std::move(index_seg)),
         column_stats_seg_(std::move(column_stats_seg)) {}
@@ -47,7 +57,7 @@ struct PreloadedIndexQuery {
     std::vector<FrameSlice> get_layout() const;
 
     // Key is just needed for constructing the VersionedItem to return
-    const AtomKey index_key_;
+    const entity::AtomKey index_key_;
     const SegmentInMemory index_seg_;
     const std::shared_ptr<Segment> column_stats_seg_;
 };
