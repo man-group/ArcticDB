@@ -26,6 +26,7 @@
 #include <arcticdb/version/version_map_batch_methods.hpp>
 #include <arcticdb/util/container_filter_wrapper.hpp>
 #include <arcticdb/version/version_functions.hpp>
+#include <arcticdb/pipeline/frame_utils.hpp>
 #include <arcticdb/pipeline/read_query.hpp>
 #include <arcticdb/pipeline/write_frame.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
