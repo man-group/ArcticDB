@@ -633,12 +633,36 @@ auto visit_mergeable_type(const TypeDescriptor& type, Callable&& callable) {
     });
 }
 
-TypeDescriptor merge_write_type(const std::span<const TypeDescriptor> local_types, const TypeDescriptor& global_type) {
+bool is_64_bit_integer(const DataType type) { return is_integer_type(type) && get_type_size(type) == 8; }
+
+void check_no_64_bit_integer_stored_as_float(
+        const std::string_view name, const std::span<const TypeDescriptor> merged_types,
+        const TypeDescriptor& stored_type
+) {
+    schema::check<ErrorCode::E_DESCRIPTOR_MISMATCH>(
+            !is_floating_point_type(stored_type.data_type()) ||
+                    std::ranges::none_of(
+                            merged_types, [](const TypeDescriptor& type) { return is_64_bit_integer(type.data_type()); }
+                    ),
+            "Cannot merge column \"{}\": the types {} would be stored as {}, which cannot hold every 64 bit integer",
+            name,
+            fmt::join(merged_types, ", "),
+            stored_type
+    );
+}
+
+TypeDescriptor merge_write_type(
+        const std::string_view name, const std::span<const TypeDescriptor> local_types,
+        const TypeDescriptor& global_type
+) {
     std::optional<TypeDescriptor> local = local_types.front();
     for (const TypeDescriptor& type : local_types.subspan(1)) {
         local = local ? has_valid_common_type(*local, type) : std::nullopt;
     }
-    return local && is_valid_type_promotion_to_target(*local, global_type) ? *local : global_type;
+    const TypeDescriptor write_type =
+            local && is_valid_type_promotion_to_target(*local, global_type) ? *local : global_type;
+    check_no_64_bit_integer_stored_as_float(name, local_types, write_type);
+    return write_type;
 }
 
 struct MatchedTargetRows {
@@ -1270,8 +1294,6 @@ std::vector<ColumnToMatch> source_columns_to_match(
     return columns;
 }
 
-bool is_64_bit_integer(const DataType type) { return is_integer_type(type) && get_type_size(type) == 8; }
-
 void check_on_column_type(const std::string_view name, const TypeDescriptor& type, const TypeDescriptor& match_type) {
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             !(is_floating_point_type(match_type.data_type()) && is_64_bit_integer(type.data_type())),
@@ -1578,6 +1600,25 @@ void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
                 .match_type = field.type()
         });
         output_columns_[output_field - output_index_field_count].on = true;
+    }
+    for (size_t i = output_index_field_count; i < target_descriptor.field_count(); ++i) {
+        const OutputColumn& output_column = output_columns_[i - output_index_field_count];
+        const Field& target_field = target_descriptor.field(i);
+        ARCTICDB_DEBUG_CHECK(
+                ErrorCode::E_ASSERTION_FAILURE,
+                target_field.name() == output_column.name,
+                "Expected target column \"{}\" at position {} of the output schema of merge update, got \"{}\"",
+                target_field.name(),
+                i,
+                output_column.name
+        );
+        if (output_column.source_field) {
+            check_no_64_bit_integer_stored_as_float(
+                    output_column.name,
+                    std::array{target_field.type(), source_descriptor.field(*output_column.source_field).type()},
+                    output_column.type
+            );
+        }
     }
     no_match_possible_ = !strategy_.match_na && ranges::any_of(on_columns_, [](const MergeOnColumn& on_column) {
         return !on_column.source_field || !on_column.in_target;
@@ -2109,7 +2150,7 @@ void MergeUpdateClause::merge_dynamic_schema_columns(
         if (source_column) {
             local_types.push_back(source_column->column_->type());
         }
-        const TypeDescriptor write_type = merge_write_type(local_types, output_column.type);
+        const TypeDescriptor write_type = merge_write_type(output_column.name, local_types, output_column.type);
         const TypeDescriptor target_type = same_target_type ? local_types.front() : write_type;
         has_string_column |= is_sequence_type(write_type.data_type());
 
@@ -2331,7 +2372,8 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_dynamic_schema(
         }
         const ColumnWithStrings source = get_source_column(*output_column.source_field);
         const TypeDescriptor source_type = source.column_->type();
-        const TypeDescriptor write_type = merge_write_type(std::array{segment_type, source_type}, output_column.type);
+        const TypeDescriptor write_type =
+                merge_write_type(output_column.name, std::array{segment_type, source_type}, output_column.type);
         if (write_type != segment_type) {
             segment.columns()[field_pos] = widen_column(segment.column(field_pos), write_type);
             segment.descriptor().mutable_field(field_pos).mutable_type() = write_type;

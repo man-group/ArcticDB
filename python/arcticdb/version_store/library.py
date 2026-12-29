@@ -3741,7 +3741,10 @@ class Library:
         See [Merge Notebook](../notebooks/ArcticDB_merge.ipynb) for usage examples.
 
         !!! warning
-            Dynamic schema is supported only for datetime-indexed data. Fortran styled data is not supported.
+            Dynamic schema is supported only for datetime-indexed data. With dynamic schema, an int64 or uint64 column
+            cannot be merged with a floating point column, an int64 column cannot be merged with a uint64 column, and a
+            uint64 column cannot be merged with any signed integer column.
+            Fortran styled data is not supported.
 
         Parameters
         ----------
@@ -3825,7 +3828,9 @@ class Library:
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
-            If source's schema is incompatible with target's schema
+            If source's schema is incompatible with target's schema. With dynamic schema, also if an int64 or uint64
+            column would be merged with a floating point column, an int64 column with a uint64 column, or a uint64 column
+            with any signed integer column
 
         Examples
         --------
