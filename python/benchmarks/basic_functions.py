@@ -168,6 +168,7 @@ class ShortWideWrite:
 class ShortWideRead:
     rows = [1, 5_000]
     COLS = 30_000
+    timeout = 600
 
     params = [rows, STORAGES]
     param_names = ["num_rows", "storage"]
