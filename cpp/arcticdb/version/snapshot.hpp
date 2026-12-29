@@ -14,6 +14,7 @@
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/stream/stream_utils.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/store.hpp>
 
 namespace arcticdb {

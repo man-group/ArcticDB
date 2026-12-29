@@ -11,23 +11,15 @@
 #include <arcticdb/entity/types.hpp>
 #include <arcticdb/entity/atom_key.hpp>
 #include <arcticdb/stream/stream_source.hpp>
-#include <arcticdb/util/timeouts.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/stream/schema.hpp>
 #include <arcticdb/storage/key_segment_pair.hpp>
-#include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/util/regex_filter.hpp>
-#include <arcticdb/storage/storage_options.hpp>
-#include <arcticdb/util/constructors.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/pipeline/index_fields.hpp>
 #include <arcticdb/pipeline/index_utils.hpp>
 #include <arcticdb/pipeline/required_field_info.hpp>
 #include <arcticdb/util/lossless_cast.hpp>
-
-#include <folly/gen/Base.h>
-#include <folly/futures/Future.h>
-#include <boost/circular_buffer.hpp>
 
 #include <optional>
 
@@ -177,198 +169,6 @@ inline entity::AtomKey read_key_row(const SegmentInMemory& seg, ssize_t i) {
 }
 
 using KeyMemSegmentPair = std::pair<VariantKey, SegmentInMemory>;
-
-class IndexRangeFilter {
-  public:
-    explicit IndexRangeFilter(IndexRange index_range) : index_range_(std::move(index_range)) {}
-
-    bool accept_index(const IndexValue& index) { return index_range_.accept(index); }
-
-    // TODO are we interested in the end field?
-    bool key_within_index_range(const entity::AtomKey& key) { return accept_index(key.start_index()); }
-
-  private:
-    IndexRange index_range_;
-};
-
-template<class KeyIt>
-class KeyRangeIterator : public IndexRangeFilter {
-  public:
-    KeyRangeIterator(const IndexRange& index_range, std::ranges::subrange<KeyIt> rg) :
-        IndexRangeFilter(index_range),
-        key_rg_(rg),
-        current_(rg.begin()) {}
-
-    std::optional<typename KeyIt::value_type> next(folly::Duration) {
-        while (true) {
-            if (current_ == key_rg_.end())
-                return std::nullopt;
-            auto res = *current_;
-            ++current_;
-            if (key_within_index_range(res))
-                return res; // TODO keep track of first / last case
-        }
-    }
-
-  private:
-    std::ranges::subrange<KeyIt> key_rg_;
-    KeyIt current_;
-};
-
-inline auto generate_segments_from_keys(
-        arcticdb::stream::StreamSource& read_store, std::size_t prefetch_window, const storage::ReadKeyOpts& opts
-) {
-    using namespace folly::gen;
-    return map([&read_store](auto&& key) {
-               ARCTICDB_DEBUG(log::inmem(), "Getting segment for key {}: {}", key.type(), key.view());
-               return read_store.read_sync(std::forward<decltype(key)>(key));
-           }) |
-           window(prefetch_window) | move | map([opts](auto&& key_seg) {
-               try {
-                   return std::make_optional(std::forward<decltype(key_seg)>(key_seg));
-               } catch (storage::KeyNotFoundException& e) {
-                   if (opts.ignores_missing_key_) {
-                       return std::optional<std::pair<entity::VariantKey, SegmentInMemory>>();
-                   }
-                   throw storage::KeyNotFoundException(std::move(e.keys()));
-               }
-           }) |
-           filter() // By default removes falsy
-           | map([](auto&& opt) { return std::forward<decltype(opt)>(opt).value(); });
-}
-
-inline auto generate_keys_from_segments(
-        arcticdb::stream::StreamSource& read_store, entity::KeyType expected_key_type,
-        std::optional<entity::KeyType> expected_index_type = std::nullopt
-) {
-    return folly::gen::map([expected_key_type, expected_index_type, &read_store](auto&& key_seg) {
-               return folly::gen::detail::GeneratorBuilder<entity::AtomKey>() + [&](auto&& yield) {
-                   std::stack<std::pair<entity::VariantKey, SegmentInMemory>> key_segs;
-                   key_segs.push(std::forward<decltype(key_seg)>(key_seg));
-                   while (!key_segs.empty()) {
-                       auto [key, seg] = std::move(key_segs.top());
-                       key_segs.pop();
-                       for (ssize_t i = 0; i < ssize_t(seg.row_count()); ++i) {
-                           auto read_key = read_key_row(seg, i);
-                           if (read_key.type() != expected_key_type) {
-                               util::check_arg(
-                                       expected_index_type && read_key.type() == *expected_index_type,
-                                       "Found unsupported key type in index segment. Expected {} or (index) {}, actual "
-                                       "{}",
-                                       expected_key_type,
-                                       expected_index_type.value_or(KeyType::UNDEFINED),
-                                       read_key
-                               );
-                               key_segs.push(read_store.read_sync(read_key));
-                           }
-                           yield(read_key);
-                       }
-                   }
-               };
-           }) |
-           folly::gen::concat;
-}
-
-template<typename SegmentIteratorType>
-std::optional<KeyMemSegmentPair> next_non_empty_segment(
-        SegmentIteratorType& iterator_segments, folly::Duration timeout
-) {
-    std::optional<KeyMemSegmentPair> ks_pair;
-    while (!ks_pair) {
-        ks_pair = std::move(iterator_segments.next(timeout));
-        if (!ks_pair)
-            return std::nullopt;
-        if (ks_pair->second.row_count() == 0)
-            ks_pair.reset();
-    }
-    return ks_pair;
-}
-
-template<class KeyIt, int prefetch_capacity>
-class SegmentIterator : public IndexRangeFilter {
-  public:
-    SegmentIterator(const IndexRange& index_range, KeyIt&& key_it, std::shared_ptr<StreamSource> read_store) :
-        IndexRangeFilter(index_range),
-        key_it_(std::move(key_it)),
-        read_store_(std::move(read_store)) {
-        init_prefetch();
-    }
-
-    SegmentIterator(const TimestampRange& ts_rg, KeyIt&& key_it, const std::shared_ptr<StreamSource>& read_store) :
-        SegmentIterator(ts_rg.first, ts_rg.second, std::move(key_it), read_store) {}
-
-    ARCTICDB_MOVE_ONLY_DEFAULT(SegmentIterator)
-
-    std::optional<KeyMemSegmentPair> next(folly::Duration timeout) {
-        while (true) {
-            if (prefetch_buffer_.empty())
-                return std::nullopt;
-
-            auto res = std::move(prefetch_buffer_.front()).get(timeout);
-            prefetch_buffer_.pop_front();
-            enqueue_next_key_read_request(timeout);
-
-            if (key_within_index_range(to_atom(res.first)))
-                return std::make_optional(std::move(res));
-        }
-    }
-
-  private:
-    void init_prefetch() {
-        for (int p = prefetch_capacity; p != 0 && enqueue_next_key_read_request(); --p) {
-            // Do nothing
-        }
-    }
-
-    bool enqueue_next_key_read_request(folly::Duration timeout = util::timeout::get_default()) {
-        if (auto opt_key = key_it_.next(timeout); opt_key) {
-            prefetch_buffer_.push_back(std::move(read_store_->read(opt_key.value())));
-            return true;
-        } else {
-            return false;
-        }
-    }
-
-    KeyIt key_it_;
-    std::shared_ptr<StreamSource> read_store_;
-    using CircularBuffer = boost::circular_buffer<folly::Future<KeyMemSegmentPair>>;
-    CircularBuffer prefetch_buffer_ = CircularBuffer{prefetch_capacity};
-};
-
-template<class SegmentIt>
-class KeysFromSegIterator : public IndexRangeFilter {
-  public:
-    KeysFromSegIterator(const IndexRange& index_range, SegmentIt&& seg_it) :
-        IndexRangeFilter(index_range),
-        seg_it_(std::move(seg_it)) {}
-
-    KeysFromSegIterator(const IndexRange& index_range, SegmentIt&& seg_it, std::optional<KeyMemSegmentPair>& key_seg) :
-        IndexRangeFilter(index_range),
-        seg_it_(std::move(seg_it)),
-        key_seg_(std::move(key_seg)) {}
-
-    ARCTICDB_MOVE_ONLY_DEFAULT(KeysFromSegIterator)
-
-    std::optional<entity::AtomKey> next(folly::Duration timeout) {
-        while (true) {
-            if (!key_seg_ && !(row_id = 0, key_seg_ = next_non_empty_segment(seg_it_, timeout)))
-                return std::nullopt;
-
-            auto val = read_key_row(key_seg_->second, row_id);
-            ++row_id;
-            if (row_id == key_seg_.value().second.row_count()) {
-                key_seg_ = std::nullopt;
-            }
-            if (key_within_index_range(val))
-                return std::optional<entity::AtomKey>{val};
-        }
-    }
-
-  private:
-    SegmentIt seg_it_;
-    std::optional<KeyMemSegmentPair> key_seg_;
-    std::size_t row_id = 0;
-};
 
 template<typename T>
 concept StreamIdSet = std::same_as<std::decay_t<T>, std::set<StreamId>> ||

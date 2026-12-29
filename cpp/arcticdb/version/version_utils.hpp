@@ -10,6 +10,7 @@
 
 #include <arcticdb/entity/key.hpp>
 #include <arcticdb/entity/types.hpp>
+#include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/storage/store.hpp>
 #include <arcticdb/stream/stream_sink.hpp>
 #include <arcticdb/stream/index_aggregator.hpp>
