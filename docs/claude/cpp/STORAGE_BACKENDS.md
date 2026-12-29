@@ -190,10 +190,6 @@ Names mimic the existing NfsBackedStorage scheme with some modifications.
    leaves ~ unescaped and does not pad its hex digits, so "a~2Fb" and "a/b" share an encoding. That's a
    pre-existing collision shortcoming that does not carry over to the new storage engine.
 
-The leading byte of every name is the key descriptor's identifier, which is itself `*`, so every name begins
-with `%2A`. `key_from_file_name` reverses the two passes and hands the result to
-`entity::variant_key_from_bytes`. Names beginning with anything else are not keys and are skipped by iteration.
-
 ### Limitations
 
 The current implementation is experimental and on-disk format is subject to change. It should not be used

@@ -17,9 +17,6 @@ namespace arcticdb::storage::fs_layout {
 
 namespace {
 
-// Directories per shard level. See STORAGE_BACKENDS.md
-constexpr uint32_t NUM_SHARDS = 1000;
-
 // KeyDescriptor is the leading prefix for the file name, and the identifier is the first byte.
 constexpr char KEY_DESCRIPTOR_IDENTIFIER = '%';
 // Separates file name components such as KeyDescriptor, content hash, timestamp, etc
@@ -43,7 +40,6 @@ int hex_value(unsigned char c) noexcept {
     return -1;
 }
 
-// TODO: What's the point of the zero padding?
 std::string shard_name(uint64_t number) { return fmt::format("{:03}", number % NUM_SHARDS); }
 
 uint32_t id_shard(const StreamId& id) {
@@ -169,7 +165,12 @@ std::filesystem::path key_subpath(const VariantKey& key) { return shard_subpath(
 
 VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
     const size_t prefix_length = sizeof(KeyDescriptor) + 1;
-    util::check(file_name.size() >= prefix_length, "File name {} is not a valid serialized key");
+    util::check(
+            file_name.size() >= prefix_length,
+            "File name {} is too short. Expected at least {} characters.",
+            file_name,
+            prefix_length
+    );
 
     const KeyDescriptor* descr = reinterpret_cast<const KeyDescriptor*>(file_name.data());
     util::check(
