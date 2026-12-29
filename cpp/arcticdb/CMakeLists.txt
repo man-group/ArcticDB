@@ -1309,7 +1309,6 @@ if(${TEST})
             version/test/test_version_map_batch.cpp
             version/test/test_version_store.cpp
             version/test/version_map_model.hpp
-            python/python_handlers.cpp
             python/test/test_python_handler_data.cpp
     )
     set_pdb_name_per_translation_unit(${unit_test_srcs})
@@ -1398,10 +1397,12 @@ if(${TEST})
 
     # In order for the custom formatting to work the ODR must be satisfied and every TU that uses gtest must include
     # the gtest_custom_formatters.hpp https://github.com/google/googletest/issues/1149
-    target_compile_options(test_unit_arcticdb PRIVATE
-            $<$<CXX_COMPILER_ID:MSVC>:/FIutil/test/gtest_custom_formatters.hpp>
-            $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-include util/test/gtest_custom_formatters.hpp>
-    )
+    if(MSVC)
+        set(_gtest_formatters_force_include /FIutil/test/gtest_custom_formatters.hpp)
+    else()
+        set(_gtest_formatters_force_include -include;util/test/gtest_custom_formatters.hpp)
+    endif()
+    set_source_files_properties(${unit_test_srcs} PROPERTIES COMPILE_OPTIONS "${_gtest_formatters_force_include}")
     target_compile_definitions(
             test_unit_arcticdb
             PRIVATE
