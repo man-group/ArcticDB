@@ -29,6 +29,7 @@
 #include <ankerl/unordered_dense.h>
 #include <boost/iterator/iterator_facade.hpp>
 #include <fmt/format.h>
+#include <folly/hash/Hash.h>
 
 #include <cerrno>
 #include <cstring>
@@ -50,7 +51,13 @@ struct ankerl::unordered_dense::hash<arcticdb::storage::fs_layout::ShardId> {
     using is_avalanching = void;
 
     [[nodiscard]] uint64_t operator()(const arcticdb::storage::fs_layout::ShardId& shard) const noexcept {
-        return ankerl::unordered_dense::detail::wyhash::hash(&shard, sizeof(shard));
+        const std::uint64_t key_hash = ankerl::unordered_dense::hash<arcticdb::entity::KeyType>{}(shard.key_type);
+        const ankerl::unordered_dense::hash<std::uint16_t> small_int_hasher;
+        const std::uint64_t stream_hash = small_int_hasher(shard.stream_shard);
+        const std::uint64_t content_hash = small_int_hasher(
+                shard.content_shard.has_value() ? *shard.content_shard : arcticdb::storage::fs_layout::NUM_SHARDS
+        );
+        return folly::hash::hash_combine(key_hash, stream_hash, content_hash);
     }
 };
 

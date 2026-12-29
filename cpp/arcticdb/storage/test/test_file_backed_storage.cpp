@@ -396,16 +396,22 @@ TEST_F(FileStorageApi, ListingAcrossShardsFindsSurvivingKeys) {
     ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION, "symbol"), expected);
 }
 
+static void create_file(const fs::path& dir, std::string_view file_name) {
+    const fs::path file_path = dir / file_name;
+    int fd = ::open(file_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    ASSERT_GE(fd, 0);
+    ::close(fd);
+}
+
 TEST_F(FileStorageApi, IterateTypeResilience) {
     // Dropping a strange unrecognized kind of file in the directory shouldn't stymie the code.
     const fs::path keys_dir = storage_dir() / "ver" / "042";
     ASSERT_TRUE(fs::create_directories(keys_dir));
     // A name the traversal does not recognise, in a directory it does.
-    const fs::path file_path = keys_dir / "%invalid_file_name";
-    int fd = ::open(file_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    ASSERT_GE(fd, 0);
-    BOOST_SCOPE_EXIT(&fd) { ::close(fd); }
-    BOOST_SCOPE_EXIT_END
+    create_file(keys_dir, "%invalid_file_name");
+    // Names that are too short to accommodate a KeyDescriptor.
+    create_file(keys_dir, "%");
+    create_file(keys_dir, "%sUt");
 
     ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{});
 }
