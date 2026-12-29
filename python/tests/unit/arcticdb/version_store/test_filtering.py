@@ -14,6 +14,7 @@ from packaging.version import Version
 import pandas as pd
 import pytest
 from pytz import timezone
+from zoneinfo import ZoneInfo
 import random
 import string
 
@@ -26,7 +27,7 @@ from arcticdb.exceptions import (
     SchemaException,
 )
 from arcticdb_ext.storage import KeyType
-from arcticdb.version_store.processing import QueryBuilder
+from arcticdb.version_store.processing import QueryBuilder, value_list_from_args
 import arcticdb.toolbox.query_stats as qs
 from arcticdb.util.test import (
     assert_frame_equal,
@@ -391,6 +392,46 @@ def test_filter_datetime_isin(lmdb_version_store_v1, any_output_format, column_s
         q = q[q["a"] == [ts]]
         expected = df[df["a"].isin([ts])]
         generic_filter_test(lib, symbol, q, expected)
+
+
+def _dst_fold_instants():
+    # 01:30 on 2025-11-02 in New York happens twice. The two datetimes share a ZoneInfo, so Python considers them equal
+    # even though they are different instants (05:30 UTC and 06:30 UTC).
+    first = datetime(2025, 11, 2, 1, 30, tzinfo=ZoneInfo("America/New_York"), fold=0)
+    second = first.replace(fold=1)
+    assert first == second
+    assert pd.Timestamp(first) != pd.Timestamp(second)
+    return first, second
+
+
+@pytest.mark.parametrize("function", ("isin", "isnotin"))
+def test_filter_datetime_isin_dst_fold(lmdb_version_store_v1, any_output_format, function):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_filter_datetime_isin_dst_fold"
+    df = pd.DataFrame({"a": pd.date_range("2025-11-02 05:30", periods=3, freq="h")})
+    lib.write(symbol, df)
+    first, second = _dst_fold_instants()
+    for vals in ([first], [second], [first, second], [second, first]):
+        q = QueryBuilder()
+        q = q[getattr(q["a"], function)(vals)]
+        in_set = df["a"].isin([pd.Timestamp(v).tz_convert("UTC").tz_localize(None) for v in vals])
+        expected = df[in_set if function == "isin" else ~in_set]
+        generic_filter_test(lib, symbol, q, expected)
+
+
+def test_value_list_from_args_keeps_distinct_instants_that_compare_equal():
+    first, second = _dst_fold_instants()
+    expected = [pd.Timestamp(first).value, pd.Timestamp(second).value]
+    assert value_list_from_args([first, second]).tolist() == expected
+    assert value_list_from_args([second, first]).tolist() == expected[::-1]
+    assert value_list_from_args(first, second).tolist() == expected
+
+
+def test_value_list_from_args_deduplicates_equivalent_time_representations():
+    ts = pd.Timestamp("2025-11-02 05:30", tz="UTC")
+    values = [ts, ts.to_pydatetime(), ts.tz_convert("America/New_York"), ts]
+    assert value_list_from_args(values).tolist() == [ts.value]
 
 
 def test_filter_datetime_timedelta(
