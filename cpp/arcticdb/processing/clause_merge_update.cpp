@@ -13,6 +13,7 @@
 #include <arcticdb/util/offset_string.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/frame_utils.hpp>
+#include <arcticdb/pipeline/index_utils.hpp>
 #include <arcticdb/version/schema_checks.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/column_store/column_reslicer.hpp>
@@ -21,7 +22,10 @@
 #include <boost/container/small_vector.hpp>
 #include <boost/regex.hpp>
 
+#include <algorithm>
 #include <array>
+#include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -141,9 +145,10 @@ struct InsertTargetData {
     TypeDescriptor type;
     TargetRange range;
     std::span<StringPool> new_string_pools;
+    size_t max_values = std::numeric_limits<size_t>::max();
 };
 
-/// The column was allocated as a single block for num_rows dense values and the sparse map was filled while writing.
+/// The column was allocated as a single block for at most num_rows values and the sparse map was filled while writing.
 /// Shrink the logical size to the written values (the block is not reallocated, so no memory is freed) and set the row
 /// count. The sparse map is dropped if all values are present.
 void finalize_sparse_column(Column& column, size_t num_rows) {
@@ -236,9 +241,12 @@ enum MergeSparsity : uint8_t { UNKNOWN = 0, SOURCE_DENSE = 1, TARGET_DENSE = 1 <
 /// rows. The target is composed of multiple row slices. The following holds: is_sorted(index in row slice i) &&
 /// all(index values in row slice i) <= all(index values in row slice j) for i < j. The source is a single row
 /// slice.  Insertion is stable and all new values are inserted after all existing values with the same index value.
-/// The source and target must have the same index type. Both source and target columns can be dense or sparse.
-template<util::scalar_type_descriptor_tag TargetTDT, util::scalar_type_descriptor_tag SourceTDT, MergeSparsity sparsity>
-requires std::same_as<TargetTDT, SourceTDT>
+/// The source and target must have the same index type. Both source and target columns can be dense or sparse. Values
+/// are converted to OutputTDT, which is the type of the new columns.
+template<
+        util::scalar_type_descriptor_tag OutputTDT, util::scalar_type_descriptor_tag TargetTDT,
+        util::scalar_type_descriptor_tag SourceTDT, MergeSparsity sparsity>
+requires promotes_to<TargetTDT, OutputTDT> && promotes_to<SourceTDT, OutputTDT>
 std::vector<std::shared_ptr<Column>> merge(
         const InsertSourceData& source, const InsertTargetData& target,
         const MergeUpdateClause::MatchRecord& match_record, const MergeStrategy& strategy,
@@ -265,14 +273,15 @@ std::vector<std::shared_ptr<Column>> merge(
         }
     }();
     for (size_t i = 0; i < reslicing_info.num_segments(); ++i) {
-        // Allocate a single block for the worst case (fully dense) and trim at the end. Writing through the iterator
-        // requires the bytes to be present in the buffer.
+        // Allocate a single block for the worst case (fully dense or holding max_values values) and trim at the end.
+        // Writing through the iterator requires the bytes to be present in the buffer.
         const size_t max_rows = reslicing_info.rows_in_slice(i);
+        const size_t capacity = all_dense ? max_rows : std::max<size_t>(1, std::min(max_rows, target.max_values));
         new_columns.push_back(
-                std::make_shared<Column>(target.type, max_rows, new_column_allocation_type, new_column_sparsity)
+                std::make_shared<Column>(target.type, capacity, new_column_allocation_type, new_column_sparsity)
         );
         if constexpr (!all_dense) {
-            new_columns.back()->buffer().ensure(max_rows * get_type_size(target.type.data_type()));
+            new_columns.back()->buffer().ensure(capacity * get_type_size(target.type.data_type()));
         }
         new_column_datas.emplace_back(new_columns.back()->data());
     }
@@ -282,7 +291,7 @@ std::vector<std::shared_ptr<Column>> merge(
     // Position in the combined [0, total_rows()) output
     size_t output_row_idx{};
     size_t rows_in_current_slice = reslicing_info.rows_in_slice(0);
-    auto new_column_it = new_column_datas.front().begin<TargetTDT>();
+    auto new_column_it = new_column_datas.front().begin<OutputTDT>();
 
     size_t target_row_slice = 0;
     ColumnData target_index_data = target.indexes[target_row_slice].column_->data();
@@ -351,7 +360,7 @@ std::vector<std::shared_ptr<Column>> merge(
             ++new_column_row_slice_index;
             rows_in_current_slice = reslicing_info.rows_in_slice(new_column_row_slice_index);
             new_column_row_idx = 0;
-            new_column_it = new_column_datas[new_column_row_slice_index].begin<TargetTDT>();
+            new_column_it = new_column_datas[new_column_row_slice_index].begin<OutputTDT>();
         }
         new_column_row_idx += step_size;
     };
@@ -366,7 +375,7 @@ std::vector<std::shared_ptr<Column>> merge(
                         source_value, *source.column.string_pool_, target.new_string_pools[new_column_row_slice_index]
                 );
             } else {
-                *new_column_it = source_value;
+                *new_column_it = static_cast<typename OutputTDT::RawType>(source_value);
             }
             has_value = true;
             ++new_column_it;
@@ -386,7 +395,7 @@ std::vector<std::shared_ptr<Column>> merge(
                         target.new_string_pools[new_column_row_slice_index]
                 );
             } else {
-                *new_column_it = *target_value;
+                *new_column_it = static_cast<typename OutputTDT::RawType>(*target_value);
             }
             has_value = true;
             ++new_column_it;
@@ -678,6 +687,61 @@ std::shared_ptr<Column> widen_column(const Column& column, const TypeDescriptor&
                     }
                 }
         );
+    });
+}
+
+std::shared_ptr<Column> all_missing_column(const TypeDescriptor& type, const size_t num_rows) {
+    auto column = std::make_shared<Column>(type, 0, AllocationType::DYNAMIC, Sparsity::PERMITTED);
+    column->set_sparse_map(util::BitSet(static_cast<util::BitSetSizeType>(num_rows)));
+    column->set_row_data(num_rows - 1);
+    return column;
+}
+
+std::vector<std::shared_ptr<Column>> merge_column(
+        const InsertSourceData& source, const InsertTargetData& target, const TypeDescriptor& target_type,
+        const MergeUpdateClause::MatchRecord& match_record, const MergeStrategy& strategy,
+        const ReslicingInfo& reslicing_info
+) {
+    using Result = std::vector<std::shared_ptr<Column>>;
+    const TypeDescriptor source_type = source.column.column_->type();
+    if (target.type == target_type && source_type == target_type) {
+        return details::visit_scalar(target_type, [&]<util::scalar_type_descriptor_tag TDT>(TDT) -> Result {
+            if constexpr (is_arrow_output_only_type(TDT::data_type())) {
+                internal::raise<ErrorCode::E_ASSERTION_FAILURE>("Incompatible types");
+            } else {
+                const bool all_target_dense = std::ranges::none_of(target.columns, [](const ColumnWithStrings& col) {
+                    return col.column_->is_sparse();
+                });
+                if (!all_target_dense) {
+                    return merge<TDT, TDT, TDT, MergeSparsity::UNKNOWN>(
+                            source, target, match_record, strategy, reslicing_info
+                    );
+                }
+                if (source.column.column_->is_sparse()) {
+                    return merge<TDT, TDT, TDT, MergeSparsity::TARGET_DENSE>(
+                            source, target, match_record, strategy, reslicing_info
+                    );
+                }
+                constexpr auto sparsity = MergeSparsity(MergeSparsity::SOURCE_DENSE | MergeSparsity::TARGET_DENSE);
+                return merge<TDT, TDT, TDT, sparsity>(source, target, match_record, strategy, reslicing_info);
+            }
+        });
+    }
+    return visit_mergeable_type(target.type, [&]<util::scalar_type_descriptor_tag OutputTDT>(OutputTDT) {
+        return visit_mergeable_type(target_type, [&]<util::scalar_type_descriptor_tag TargetTDT>(TargetTDT) {
+            return visit_mergeable_type(
+                    source_type,
+                    [&]<util::scalar_type_descriptor_tag SourceTDT>(SourceTDT) -> Result {
+                        if constexpr (promotes_to<TargetTDT, OutputTDT> && promotes_to<SourceTDT, OutputTDT>) {
+                            return merge<OutputTDT, TargetTDT, SourceTDT, MergeSparsity::UNKNOWN>(
+                                    source, target, match_record, strategy, reslicing_info
+                            );
+                        } else {
+                            internal::raise<ErrorCode::E_ASSERTION_FAILURE>("Incompatible types");
+                        }
+                    }
+            );
+        });
     });
 }
 
@@ -1265,14 +1329,38 @@ std::vector<ColumnToMatch> target_columns_to_match_static_schema(
     return columns;
 }
 
+std::optional<size_t> find_non_index_field(
+        const StreamDescriptor& descriptor, const std::string_view name, const size_t num_index_fields
+) {
+    const std::ranges::subrange non_index_fields{
+            std::next(descriptor.fields().begin(), num_index_fields), descriptor.fields().end()
+    };
+    const auto field_it = std::ranges::find(non_index_fields, name, &Field::name);
+    return field_it == non_index_fields.end()
+                   ? std::nullopt
+                   : std::optional<size_t>{std::distance(descriptor.fields().begin(), field_it)};
+}
+
+std::optional<size_t> position_in_target_segment(
+        const SegmentInMemory& segment, const std::string_view name, const std::optional<size_t> source_field,
+        const size_t num_index_fields
+) {
+    if (source_field && *source_field < num_index_fields) {
+        return source_field;
+    }
+    const std::optional<size_t> position = segment.column_index(name);
+    return position && *position >= num_index_fields ? position : std::nullopt;
+}
+
 std::vector<ColumnToMatch> target_columns_to_match_dynamic_schema(
-        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns
+        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const size_t num_index_fields
 ) {
     auto columns = util::reserve_vector<ColumnToMatch>(on_columns.size());
     const SegmentInMemory& segment = *row_slice.segments_->front();
     segment.init_column_map();
     for (const MergeOnColumn& on_column : on_columns) {
-        const std::optional<size_t> position = segment.column_index(on_column.name);
+        const std::optional<size_t> position =
+                position_in_target_segment(segment, on_column.name, on_column.source_field, num_index_fields);
         if (!position) {
             columns.push_back(ColumnToMatch{std::nullopt, std::nullopt, on_column.match_type});
             continue;
@@ -1297,11 +1385,13 @@ std::vector<ColumnToMatch> target_columns_to_match_dynamic_schema(
 }
 
 /// The columns to match of a target row slice, in the order of on_columns. Under static schema the target fields are at
-/// the same positions as the source fields. Under dynamic schema they are found by name and can be missing.
+/// the same positions as the source fields. Under dynamic schema this holds only for the first num_index_fields fields,
+/// the other fields are found by name and can be missing.
 std::vector<ColumnToMatch> target_columns_to_match(
-        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema
+        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema,
+        const size_t num_index_fields
 ) {
-    return dynamic_schema ? target_columns_to_match_dynamic_schema(row_slice, on_columns)
+    return dynamic_schema ? target_columns_to_match_dynamic_schema(row_slice, on_columns, num_index_fields)
                           : target_columns_to_match_static_schema(row_slice, on_columns);
 }
 
@@ -1377,6 +1467,16 @@ struct HashedSource {
     ankerl::unordered_dense::map<Key, boost::container::small_vector<size_t, 1>, Hasher, Comparator> map_;
 };
 
+struct UpsertContext {
+    std::span<const timestamp> source_index;
+    std::pair<size_t, size_t> source_start_end;
+    std::span<ColumnWithStrings> target_index_datas;
+    TargetRange target_range;
+    const ReslicingInfo& reslicing_info;
+    std::span<const std::shared_ptr<Column>> new_indexes;
+    std::vector<StringPool>& new_string_pools;
+};
+
 MergeUpdateClause::MergeUpdateClause(
         std::vector<std::string>&& on, MergeStrategy strategy, FrameSchema source_output_schema,
         size_t rows_per_segment, bool dynamic_schema
@@ -1417,9 +1517,29 @@ void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
             "The target schema of merge update must be set only under dynamic schema and after the source is set"
     );
     const StreamDescriptor target_descriptor = target_schema.stream_descriptor();
-    output_descriptor_ = modify_schema(std::move(target_schema)).stream_descriptor();
+    const FrameSchema output_schema = modify_schema(std::move(target_schema));
+    output_descriptor_ = output_schema.stream_descriptor();
+    num_index_fields_ = pipelines::index::required_fields_info(output_schema).num_physical_indices;
     const StreamDescriptor& output_descriptor = *output_descriptor_;
     const StreamDescriptor& source_descriptor = *get_source_descriptor();
+
+    output_columns_.clear();
+    output_column_by_name_.clear();
+    const size_t output_index_field_count = output_descriptor.index().field_count();
+    const size_t output_data_field_count = output_descriptor.field_count() - output_index_field_count;
+    output_columns_.reserve(output_data_field_count);
+    output_column_by_name_.reserve(output_data_field_count);
+    for (size_t i = output_index_field_count; i < output_descriptor.field_count(); ++i) {
+        const Field& field = output_descriptor.field(i);
+        if (i >= num_index_fields_) {
+            output_column_by_name_.emplace(field.name(), output_columns_.size());
+        }
+        output_columns_.push_back(OutputColumn{.name = std::string{field.name()}, .type = field.type()});
+    }
+    for (size_t i = source_descriptor.index().field_count(); i < source_descriptor.field_count(); ++i) {
+        output_columns_[output_column_index(source_descriptor, i)].source_field = i;
+    }
+
     on_columns_.clear();
     if (output_descriptor.index().type() == IndexDescriptor::Type::TIMESTAMP) {
         const Field& index_field = output_descriptor.field(0);
@@ -1431,10 +1551,15 @@ void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
         });
     }
     for (const std::string& name : on_) {
-        const Field& field =
-                output_descriptor.field(field_index_for_matching_on_column(name, fake_index_name_, output_descriptor));
-        const std::optional<size_t> source_field = source_descriptor.find_field(field.name());
-        const std::optional<size_t> target_field = target_descriptor.find_field(field.name());
+        const size_t output_field = field_index_for_matching_on_column(name, fake_index_name_, output_descriptor);
+        const Field& field = output_descriptor.field(output_field);
+        const bool is_index_field = output_field < num_index_fields_;
+        const std::optional<size_t> source_field =
+                is_index_field ? output_field
+                               : find_non_index_field(source_descriptor, field.name(), num_index_fields_);
+        const std::optional<size_t> target_field =
+                is_index_field ? output_field
+                               : find_non_index_field(target_descriptor, field.name(), num_index_fields_);
         internal::check<ErrorCode::E_ASSERTION_FAILURE>(
                 source_field || target_field,
                 "Column \"{}\" to match on is missing from both the source and the target",
@@ -1452,39 +1577,33 @@ void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
                 .in_target = target_field.has_value(),
                 .match_type = field.type()
         });
+        output_columns_[output_field - output_index_field_count].on = true;
     }
     no_match_possible_ = !strategy_.match_na && ranges::any_of(on_columns_, [](const MergeOnColumn& on_column) {
         return !on_column.source_field || !on_column.in_target;
     });
+}
 
-    output_columns_.clear();
-    output_column_by_name_.clear();
-    const size_t output_index_field_count = output_descriptor.index().field_count();
-    const size_t output_data_field_count = output_descriptor.field_count() - output_index_field_count;
-    output_columns_.reserve(output_data_field_count);
-    output_column_by_name_.reserve(output_data_field_count);
-    for (size_t i = output_index_field_count; i < output_descriptor.field_count(); ++i) {
-        const Field& field = output_descriptor.field(i);
-        output_column_by_name_.emplace(field.name(), output_columns_.size());
-        output_columns_.push_back(OutputColumn{.name = std::string{field.name()}, .type = field.type()});
+size_t MergeUpdateClause::output_column_index(const StreamDescriptor& descriptor, const size_t field_index) const {
+    if (field_index < num_index_fields_) {
+        return field_index - descriptor.index().field_count();
     }
-    for (size_t i = source_descriptor.index().field_count(); i < source_descriptor.field_count(); ++i) {
-        const auto output_column = output_column_by_name_.find(source_descriptor.field(i).name());
-        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-                output_column != output_column_by_name_.end(),
-                "Column \"{}\" of the source is missing from the output schema of merge update",
-                source_descriptor.field(i).name()
-        );
-        output_columns_[output_column->second].source_field = i;
-    }
-    const size_t index_on_columns = on_columns_.size() - on_.size();
-    for (const MergeOnColumn& on_column : on_columns_ | std::views::drop(index_on_columns)) {
-        output_columns_[output_column_by_name_.at(on_column.name)].on = true;
-    }
+    const std::string_view name = descriptor.field(field_index).name();
+    const auto output_column = output_column_by_name_.find(name);
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            output_column != output_column_by_name_.end(),
+            "Column \"{}\" is missing from the output schema of merge update",
+            name
+    );
+    return output_column->second;
 }
 
 std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing(std::vector<RangesAndKey>& ranges_and_keys
 ) {
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            !dynamic_schema_ || output_descriptor_.has_value(),
+            "The target schema of merge update must be set before structuring for processing under dynamic schema"
+    );
     if (ranges_and_keys.empty()) {
         return {};
     }
@@ -1618,7 +1737,7 @@ std::vector<EntityId> MergeUpdateClause::process(std::vector<EntityId>&& entity_
         }
         return res;
     }
-    const StreamDescriptor* target_descriptor = get_source_descriptor(); // TODO: Not true for dynamic schema
+    const StreamDescriptor* target_descriptor = dynamic_schema_ ? &*output_descriptor_ : get_source_descriptor();
 
     if (target_descriptor->index().type() == IndexDescriptor::Type::ROWCOUNT) {
         MergeUpdateNotMatchedSourceRowsComponent unmatched_source_rows_component(
@@ -1697,6 +1816,7 @@ MergeUpdateClause::MatchRecord MergeUpdateClause::match(
             hashed_source,
             on_columns_,
             dynamic_schema_,
+            num_index_fields_,
             strategy_,
             is_source_datetime() ? std::optional{get_source_index(source_start_end)} : std::nullopt
     );
@@ -1804,7 +1924,10 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_and_insert(
     }
     std::vector<StringPool> new_string_pools(reslicing_info.num_segments());
     std::vector<std::shared_ptr<Column>> new_indexes =
-            merge<IndexType, IndexType, MergeSparsity(MergeSparsity::SOURCE_DENSE | MergeSparsity::TARGET_DENSE)>(
+            merge<IndexType,
+                  IndexType,
+                  IndexType,
+                  MergeSparsity(MergeSparsity::SOURCE_DENSE | MergeSparsity::TARGET_DENSE)>(
                     InsertSourceData{
                             .index = source_index, .column = get_source_column(0), .global_row_range = source_start_end
                     },
@@ -1819,7 +1942,22 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_and_insert(
                     MergeStrategy{.not_matched_by_target = MergeAction::INSERT},
                     reslicing_info
             );
-    if (target_descriptor.field_count() == target_descriptor.index().field_count()) {
+    if (dynamic_schema_) {
+        merge_dynamic_schema_columns(
+                match_record,
+                row_slices,
+                UpsertContext{
+                        .source_index = source_index,
+                        .source_start_end = source_start_end,
+                        .target_index_datas = target_index_datas,
+                        .target_range = target_range,
+                        .reslicing_info = reslicing_info,
+                        .new_indexes = new_indexes,
+                        .new_string_pools = new_string_pools
+                },
+                result
+        );
+    } else if (target_descriptor.field_count() == target_descriptor.index().field_count()) {
         // Handle degenerate case of index-only dataframe
         initialize_col_slices((*row_slices.front().segments_)[0]->descriptor(), new_indexes, result);
         finalize_col_slices(new_indexes, nullptr, result);
@@ -1833,66 +1971,33 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_and_insert(
             std::ranges::transform(row_slices, std::back_inserter(target_datas), [&](ProcessingUnit& row_slice) {
                 return std::get<ColumnWithStrings>(row_slice.get(ColumnName{column_name}));
             });
-            std::vector<std::shared_ptr<Column>> new_column_slices =
-                    details::visit_type(target_field.type().data_type(), [&]<typename TypeTag>(TypeTag) {
-                        using TargetTDT = ScalarTagType<TypeTag>;
-                        has_string_column_in_column_slice |= util::scalar_sequence_type<TargetTDT>;
-                        const Field& source_field = source_descriptor.field(field_idx);
-                        return details::visit_type(
-                                source_field.type().data_type(),
-                                [&]<typename SourceTypeTag>(SourceTypeTag) -> std::vector<std::shared_ptr<Column>> {
-                                    using SourceTDT = ScalarTagType<SourceTypeTag>;
-                                    if constexpr (std::same_as<SourceTDT, TargetTDT> &&
-                                                  !is_arrow_output_only_type(SourceTDT::data_type())) {
-                                        // By construction, we cannot update the columns used to perform the match; only
-                                        // inserts are allowed
-                                        const auto strategy =
-                                                on_set_.contains(column_name)
-                                                        ? MergeStrategy{.not_matched_by_target = MergeAction::INSERT}
-                                                        : strategy_;
-                                        const InsertTargetData target_data{
-                                                .indexes = target_index_datas,
-                                                .columns = target_datas,
-                                                .type = target_field.type(),
-                                                .range = target_range,
-                                                .new_string_pools = new_string_pools
-                                        };
-                                        const InsertSourceData source_data{
-                                                .index = source_index,
-                                                .column = get_source_column(field_idx),
-                                                .global_row_range = source_start_end
-                                        };
-                                        const bool all_target_dense =
-                                                ranges::none_of(target_data.columns, [](const ColumnWithStrings& col) {
-                                                    return col.column_->is_sparse();
-                                                });
-                                        if (all_target_dense) {
-                                            if (!source_data.column.column_->is_sparse()) {
-                                                constexpr auto sparsity = MergeSparsity(
-                                                        MergeSparsity::SOURCE_DENSE | MergeSparsity::TARGET_DENSE
-                                                );
-                                                return merge<TargetTDT, SourceTDT, sparsity>(
-                                                        source_data, target_data, match_record, strategy, reslicing_info
-                                                );
-                                            } else {
-                                                return merge<TargetTDT, SourceTDT, MergeSparsity::TARGET_DENSE>(
-                                                        source_data, target_data, match_record, strategy, reslicing_info
-                                                );
-                                            }
-                                        } else {
-                                            return merge<TargetTDT, SourceTDT, MergeSparsity::UNKNOWN>(
-                                                    source_data, target_data, match_record, strategy, reslicing_info
-                                            );
-                                        }
-
-                                    } else {
-                                        // This can't be reached. But if it's missing the warning for not returning
-                                        // from non-void function will be triggered
-                                        internal::raise<ErrorCode::E_ASSERTION_FAILURE>("Incompatible types");
-                                    }
-                                }
-                        );
-                    });
+            const Field& source_field = source_descriptor.field(field_idx);
+            internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                    source_field.type() == target_field.type(), "Incompatible types"
+            );
+            has_string_column_in_column_slice |= is_sequence_type(target_field.type().data_type());
+            // By construction, we cannot update the columns used to perform the match; only inserts are allowed
+            const MergeStrategy strategy = on_set_.contains(column_name)
+                                                   ? MergeStrategy{.not_matched_by_target = MergeAction::INSERT}
+                                                   : strategy_;
+            std::vector<std::shared_ptr<Column>> new_column_slices = merge_column(
+                    InsertSourceData{
+                            .index = source_index,
+                            .column = get_source_column(field_idx),
+                            .global_row_range = source_start_end
+                    },
+                    InsertTargetData{
+                            .indexes = target_index_datas,
+                            .columns = target_datas,
+                            .type = target_field.type(),
+                            .range = target_range,
+                            .new_string_pools = new_string_pools
+                    },
+                    target_field.type(),
+                    match_record,
+                    strategy,
+                    reslicing_info
+            );
             // Start working on new column slice.
             if (field_idx == (*row_slices.front().col_ranges_)[col_slice_idx]->first) {
                 initialize_col_slices(
@@ -1918,7 +2023,145 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_and_insert(
     }
 
     set_upsert_ranges(target_range, row_slices, result);
+    if (dynamic_schema_) {
+        set_col_ranges_from_segments(result);
+    }
     return std::vector{std::move(result)};
+}
+
+std::vector<size_t> MergeUpdateClause::columns_to_emit(
+        const std::span<const ProcessingUnit> row_slices, const bool writes_source_rows
+) const {
+    std::vector<size_t> result;
+    const auto add_data_fields = [&](const StreamDescriptor& descriptor) {
+        for (size_t i = descriptor.index().field_count(); i < descriptor.field_count(); ++i) {
+            result.push_back(output_column_index(descriptor, i));
+        }
+    };
+    if (writes_source_rows) {
+        add_data_fields(*get_source_descriptor());
+    }
+    for (const ProcessingUnit& row_slice : row_slices) {
+        add_data_fields(row_slice.segments_->front()->descriptor());
+    }
+    ranges::sort(result);
+    const auto duplicates = ranges::unique(result);
+    result.erase(duplicates.begin(), duplicates.end());
+    return result;
+}
+
+void MergeUpdateClause::merge_dynamic_schema_columns(
+        const MatchRecord& match_record, const std::span<const ProcessingUnit> row_slices, const UpsertContext& context,
+        const std::span<ProcessingUnit> result
+) const {
+    for (const ProcessingUnit& row_slice : row_slices) {
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                row_slice.segments_->size() == 1,
+                "Merge update with dynamic schema expects a single segment per row slice, got {}",
+                row_slice.segments_->size()
+        );
+        row_slice.segments_->front()->init_column_map();
+    }
+    const StreamDescriptor& first_descriptor = row_slices.front().segments_->front()->descriptor();
+    for (size_t i = 0; i < result.size(); ++i) {
+        StreamDescriptor descriptor{first_descriptor.id(), first_descriptor.index()};
+        descriptor.set_sorted(first_descriptor.sorted());
+        auto segment = std::make_shared<SegmentInMemory>(
+                std::move(descriptor), 0, AllocationType::DYNAMIC, Sparsity::PERMITTED
+        );
+        segment->add_column(first_descriptor.field(0), context.new_indexes[i]);
+        result[i].segments_->push_back(std::move(segment));
+    }
+
+    size_t source_rows_written = match_record.total_unmatched_source_rows();
+    if (strategy_.update()) {
+        for (size_t i = 0; i < row_slices.size(); ++i) {
+            source_rows_written += match_record.matched_rows(i).size();
+        }
+    }
+    const bool writes_source_rows = source_rows_written > 0;
+
+    bool has_string_column = false;
+    std::vector<ColumnWithStrings> target_columns;
+    target_columns.reserve(row_slices.size());
+    std::vector<TypeDescriptor> local_types;
+    for (const size_t output_idx : columns_to_emit(row_slices, writes_source_rows)) {
+        const OutputColumn& output_column = output_columns_[output_idx];
+        const auto position_in_segment = [&](const SegmentInMemory& segment) {
+            return position_in_target_segment(
+                    segment, output_column.name, output_column.source_field, num_index_fields_
+            );
+        };
+        local_types.clear();
+        for (const ProcessingUnit& row_slice : row_slices) {
+            const SegmentInMemory& segment = *row_slice.segments_->front();
+            if (const std::optional<size_t> position = position_in_segment(segment)) {
+                check_not_fixed_string(segment.column(*position));
+                local_types.push_back(segment.column(*position).type());
+            }
+        }
+        const bool same_target_type =
+                !local_types.empty() && ranges::adjacent_find(local_types, ranges::not_equal_to{}) == local_types.end();
+        const std::optional<ColumnWithStrings> source_column =
+                writes_source_rows && output_column.source_field
+                        ? std::make_optional(get_source_column(*output_column.source_field))
+                        : std::nullopt;
+        if (source_column) {
+            local_types.push_back(source_column->column_->type());
+        }
+        const TypeDescriptor write_type = merge_write_type(local_types, output_column.type);
+        const TypeDescriptor target_type = same_target_type ? local_types.front() : write_type;
+        has_string_column |= is_sequence_type(write_type.data_type());
+
+        size_t max_values = source_column ? source_rows_written : 0;
+        target_columns.clear();
+        for (const ProcessingUnit& row_slice : row_slices) {
+            const SegmentInMemory& segment = *row_slice.segments_->front();
+            const std::optional<size_t> position = position_in_segment(segment);
+            if (!position) {
+                target_columns.emplace_back(
+                        all_missing_column(target_type, segment.row_count()), nullptr, output_column.name
+                );
+                continue;
+            }
+            const Column& column = segment.column(*position);
+            max_values += static_cast<size_t>(column.row_count());
+            target_columns.emplace_back(
+                    column.type() == target_type ? segment.column_ptr(*position) : widen_column(column, target_type),
+                    segment.string_pool_ptr(),
+                    output_column.name
+            );
+        }
+
+        const std::vector<std::shared_ptr<Column>> new_columns = merge_column(
+                InsertSourceData{
+                        .index = context.source_index,
+                        .column = source_column ? *source_column
+                                                : ColumnWithStrings(
+                                                          all_missing_column(write_type, source_row_count()),
+                                                          nullptr,
+                                                          output_column.name
+                                                  ),
+                        .global_row_range = context.source_start_end
+                },
+                InsertTargetData{
+                        .indexes = context.target_index_datas,
+                        .columns = target_columns,
+                        .type = write_type,
+                        .range = context.target_range,
+                        .new_string_pools = context.new_string_pools,
+                        .max_values = max_values
+                },
+                target_type,
+                match_record,
+                output_column.on ? MergeStrategy{.not_matched_by_target = MergeAction::INSERT} : strategy_,
+                context.reslicing_info
+        );
+        for (size_t i = 0; i < result.size(); ++i) {
+            result[i].segments_->back()->add_column(FieldRef{write_type, output_column.name}, new_columns[i]);
+        }
+    }
+    finalize_col_slices(context.new_indexes, has_string_column ? &context.new_string_pools : nullptr, result);
 }
 
 std::vector<ProcessingUnit> MergeUpdateClause::update(
@@ -2052,7 +2295,8 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_dynamic_schema(
     segment.attach_descriptor(std::make_shared<StreamDescriptor>(segment.descriptor().clone()));
     const size_t num_rows = segment.row_count();
     const size_t target_field_count = segment.num_columns();
-    const IndexDescriptor::Type index_type = get_source_descriptor()->index().type();
+    const StreamDescriptor& source_descriptor = *get_source_descriptor();
+    const IndexDescriptor::Type index_type = source_descriptor.index().type();
     const ankerl::unordered_dense::map<size_t, size_t>& rows_to_update = match_record.matched_rows(0);
     const MatchedTargetRows matched(rows_to_update, source_start_end.first, num_rows);
     StringPool new_string_pool;
@@ -2063,14 +2307,9 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_dynamic_schema(
         const TypeDescriptor segment_type = segment.column(field_pos).type();
         check_not_fixed_string(segment.column(field_pos));
         segment_contains_string_column |= is_sequence_type(segment_type.data_type());
-        const auto output_column_it = output_column_by_name_.find(segment.descriptor().field(field_pos).name());
-        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-                output_column_it != output_column_by_name_.end(),
-                "Column \"{}\" of the target is missing from the output schema of merge update",
-                segment.descriptor().field(field_pos).name()
-        );
-        in_segment.set(static_cast<util::BitSetSizeType>(output_column_it->second));
-        const OutputColumn& output_column = output_columns_[output_column_it->second];
+        const size_t output_idx = output_column_index(segment.descriptor(), field_pos);
+        in_segment.set(static_cast<util::BitSetSizeType>(output_idx));
+        const OutputColumn& output_column = output_columns_[output_idx];
         if (output_column.on) {
             visit_mergeable_type(segment_type, [&]<util::scalar_type_descriptor_tag TDT>(TDT) {
                 if constexpr (util::scalar_sequence_type<TDT>) {
@@ -2139,13 +2378,14 @@ std::vector<ProcessingUnit> MergeUpdateClause::update_dynamic_schema(
         });
     }
 
-    for (size_t output_idx = 0; output_idx < output_columns_.size(); ++output_idx) {
+    for (size_t source_field = source_descriptor.index().field_count(); source_field < source_descriptor.field_count();
+         ++source_field) {
+        const size_t output_idx = output_column_index(source_descriptor, source_field);
         const OutputColumn& output_column = output_columns_[output_idx];
-        if (in_segment.test(static_cast<util::BitSetSizeType>(output_idx)) || !output_column.source_field ||
-            output_column.on) {
+        if (in_segment.test(static_cast<util::BitSetSizeType>(output_idx)) || output_column.on) {
             continue;
         }
-        const ColumnWithStrings source = get_source_column(*output_column.source_field);
+        const ColumnWithStrings source = get_source_column(source_field);
         const TypeDescriptor source_type = source.column_->type();
         const std::shared_ptr<Column> new_column =
                 visit_mergeable_type(source_type, [&]<util::scalar_type_descriptor_tag TDT>(TDT) {
@@ -2220,8 +2460,8 @@ bool MergeUpdateClause::must_structure_by_time_slice() const {
 
 MergeUpdateClause::MatchRecord::MatchRecord(
         std::span<ProcessingUnit> row_slices, const HashedSource& hashed_source,
-        const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema, const MergeStrategy& strategy,
-        const std::optional<std::span<const timestamp>> source_index
+        const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema, const size_t num_index_fields,
+        const MergeStrategy& strategy, const std::optional<std::span<const timestamp>> source_index
 ) {
     const RowRange source_rows = hashed_source.rows_;
     const auto& source_map = hashed_source.map_;
@@ -2248,7 +2488,7 @@ MergeUpdateClause::MatchRecord::MatchRecord(
             continue;
         }
         const std::vector<ColumnToMatch> target_columns =
-                target_columns_to_match(row_slice, on_columns, dynamic_schema);
+                target_columns_to_match(row_slice, on_columns, dynamic_schema, num_index_fields);
         if (!strategy.match_na && ranges::any_of(target_columns, [](const ColumnToMatch& column_to_match) {
                 return !column_to_match.column;
             })) {

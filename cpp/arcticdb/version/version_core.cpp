@@ -3359,12 +3359,6 @@ folly::Future<AtomKey> merge_update_impl(
                 index_type == IndexDescriptor::Type::TIMESTAMP,
                 "Merge update with dynamic schema supports only datetime indexed data"
         );
-        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-                strategy.update_only(),
-                "Merge update with dynamic schema supports only matched=update, not_matched_by_target=do_nothing. "
-                "Got {}",
-                strategy
-        );
     }
     // If this becomes a bottleneck for a common use case, WriteToSegmentTask can be trivially parallelised over all
     // cores, at the cost of downstream code handling a collection of SegmentInMemory along with their row ranges.

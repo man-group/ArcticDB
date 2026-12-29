@@ -4816,8 +4816,7 @@ class NativeVersionStore:
         See [Merge Notebook](../notebooks/ArcticDB_merge.ipynb) for usage examples.
 
         !!! warning
-            Dynamic schema is supported only for datetime-indexed data with
-            `MergeStrategy(matched="update", not_matched_by_target="do_nothing")`. Fortran styled data is not supported.
+            Dynamic schema is supported only for datetime-indexed data. Fortran styled data is not supported.
 
         Parameters
         ----------
@@ -4839,6 +4838,10 @@ class NativeVersionStore:
             all specified columns have equal values in both source and target.
 
             IMPORTANT: For date-time indexed data, the index is always included in matching and cannot be excluded.
+
+            With static schema every column in `on` must be in both the source and the target. With dynamic schema a
+            column can be in only one of them. It then counts as a column of missing values on the other side. An
+            int64 or uint64 column cannot be matched against a floating point column.
 
             Note on equality semantics:
                 By default (`match_na=False`), missing values (float NaN, string None/NaN, NaT in a datetime64
@@ -4869,7 +4872,8 @@ class NativeVersionStore:
         match_na : bool, default False
             Controls whether a missing value (float NaN, string None/NaN, NaT in a datetime64 `on` column, or a
             PyArrow/Polars null of any type) can match another missing value in the `on` columns. See "Note on
-            equality semantics" above.
+            equality semantics" above. With dynamic schema, an `on` column which is in only one of the source and the
+            target counts as missing values on the other side, so with `match_na=False` no row matches.
 
             PyArrow and Polars nulls are stored as missing values. A merge that writes a null into a column whose
             values are all present makes the column sparse. Reading it back as pandas returns missing values as NaN
@@ -4890,8 +4894,8 @@ class NativeVersionStore:
             If symbol doesn't exist and `upsert=False`
         UserInputException
             If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
-            update-only strategy and the symbol doesn't exist. Under dynamic schema, also if the data is not
-            datetime-indexed or the strategy is not update-only
+            update-only strategy and the symbol doesn't exist. With dynamic schema, also if the data is not
+            datetime-indexed or if an `on` column is int64 or uint64 on one side and floating point on the other
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException

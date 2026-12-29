@@ -18,6 +18,7 @@
 namespace arcticdb {
 
 struct HashedSource;
+struct UpsertContext;
 
 struct MergeOnColumn {
     std::string name;
@@ -86,8 +87,8 @@ struct MergeUpdateClause {
       public:
         MatchRecord(
                 std::span<ProcessingUnit> row_slices, const HashedSource& hashed_source,
-                std::span<const MergeOnColumn> on_columns, bool dynamic_schema, const MergeStrategy& strategy,
-                std::optional<std::span<const timestamp>> source_index
+                std::span<const MergeOnColumn> on_columns, bool dynamic_schema, size_t num_index_fields,
+                const MergeStrategy& strategy, std::optional<std::span<const timestamp>> source_index
         );
         MatchRecord(size_t row_slice_count, size_t source_row_count);
         [[nodiscard]] size_t total_unmatched_source_rows() const;
@@ -114,6 +115,17 @@ struct MergeUpdateClause {
     std::vector<ProcessingUnit> update_and_insert(
             const MatchRecord& match_record, const StreamDescriptor& target_descriptor,
             std::vector<ProcessingUnit>&& row_slices, std::pair<size_t, size_t> source_start_end
+    ) const;
+
+    void merge_dynamic_schema_columns(
+            const MatchRecord& match_record, std::span<const ProcessingUnit> row_slices, const UpsertContext& context,
+            std::span<ProcessingUnit> result
+    ) const;
+
+    [[nodiscard]] size_t output_column_index(const StreamDescriptor& descriptor, size_t field_index) const;
+
+    [[nodiscard]] std::vector<size_t> columns_to_emit(
+            std::span<const ProcessingUnit> row_slices, bool writes_source_rows
     ) const;
 
     std::vector<ProcessingUnit> update(
@@ -158,6 +170,7 @@ struct MergeUpdateClause {
     /// static schema and by set_target_schema under dynamic schema.
     std::vector<MergeOnColumn> on_columns_;
     std::optional<StreamDescriptor> output_descriptor_;
+    size_t num_index_fields_ = 0;
     bool no_match_possible_ = false;
 
     struct OutputColumn {
