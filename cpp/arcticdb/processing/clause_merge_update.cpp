@@ -33,6 +33,26 @@ using IndexType = ScalarTagType<DataTypeTag<DataType::NANOSECONDS_UTC64>>;
 template<util::scalar_type_descriptor_tag TDT>
 using SparseIterator = ColumnData::ColumnDataIterator<TDT, IteratorType::ENUMERATED, IteratorDensity::SPARSE, true>;
 
+template<util::scalar_type_descriptor_tag From, util::scalar_type_descriptor_tag To>
+constexpr bool promotes_to = [] {
+    if (std::same_as<From, To>) {
+        return true;
+    }
+    const DataType from = From::data_type();
+    const DataType to = To::data_type();
+    const size_t from_size = sizeof(typename From::RawType);
+    const size_t to_size = sizeof(typename To::RawType);
+    const bool to_float = is_floating_point_type(to) && (to_size == 8 || from_size < 4);
+    if (is_unsigned_type(from)) {
+        return (is_unsigned_type(to) && to_size >= from_size) || (is_signed_type(to) && to_size > from_size) ||
+               to_float;
+    }
+    if (is_signed_type(from)) {
+        return (is_signed_type(to) && to_size >= from_size) || to_float;
+    }
+    return is_floating_point_type(from) && is_floating_point_type(to) && to_size >= from_size;
+}();
+
 /// Offset in new_pool of the string at offset in old_pool. NA placeholders are returned unchanged.
 position_t move_string_to_pool(position_t old_pool_offset, const StringPool& old_pool, StringPool& new_pool) {
     return is_a_string(old_pool_offset) ? new_pool.get(old_pool.get_const_view(old_pool_offset)).offset()
@@ -763,7 +783,11 @@ size_t field_index_for_matching_on_column(
     return std::distance(descriptor.fields().begin(), field_it);
 }
 
-using ColumnWithSparseIndex = std::pair<ColumnWithStrings, std::optional<bm::bvector<>::rs_index_type>>;
+struct ColumnToMatch {
+    std::optional<ColumnWithStrings> column;
+    std::optional<bm::bvector<>::rs_index_type> sparse_index;
+    TypeDescriptor match_type;
+};
 
 /// A row to match. Only the hash of the values in the columns to match is stored. When hashes are equal the values at
 /// row are compared.
@@ -775,7 +799,7 @@ struct Key {
 /// Key of a target row. It carries the columns of the target row slice so that a single source map can be probed with
 /// rows from any row slice.
 struct TargetKey : Key {
-    std::span<const ColumnWithSparseIndex> columns;
+    std::span<const ColumnToMatch> columns;
 };
 
 /// The hash of every value is avalanching (see value_hash) and so is folly::hash::hash_combine, so the map can use it
@@ -786,11 +810,42 @@ struct Hasher {
     uint64_t operator()(const Key& key) const { return key.hash; }
 };
 
-/// Whether the row left_row of left_columns has the same values as the row right_row of right_columns. NA values match
-/// only each other and only if match_na is true.
+template<util::scalar_type_descriptor_tag MatchTDT>
+std::optional<typename MatchTDT::RawType> match_value(const ColumnToMatch& column_to_match, const size_t row) {
+    if (!column_to_match.column) {
+        return std::nullopt;
+    }
+    const Column& column = *column_to_match.column->column_;
+    const auto* sparse_index = column_to_match.sparse_index ? &*column_to_match.sparse_index : nullptr;
+    if (column.type() == column_to_match.match_type) {
+        const auto value = column.scalar_at<typename MatchTDT::RawType>(static_cast<position_t>(row), sparse_index);
+        return value && !is_na<MatchTDT>(*value) ? value : std::nullopt;
+    }
+    return details::visit_scalar(
+            column.type(),
+            [&]<util::scalar_type_descriptor_tag TDT>(TDT) -> std::optional<typename MatchTDT::RawType> {
+                if constexpr (promotes_to<TDT, MatchTDT>) {
+                    const auto value =
+                            column.scalar_at<typename TDT::RawType>(static_cast<position_t>(row), sparse_index);
+                    if (!value || is_na<TDT>(*value)) {
+                        return std::nullopt;
+                    }
+                    return static_cast<typename MatchTDT::RawType>(*value);
+                } else {
+                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                            "Cannot match a column of type {} as {}", column.type(), column_to_match.match_type
+                    );
+                }
+            }
+    );
+}
+
+/// Whether the row left_row of left_columns has the same values, converted to the match type of each column, as the row
+/// right_row of right_columns. NA values match only each other and only if match_na is true. Every value of a missing
+/// column is NA.
 bool rows_match(
-        const std::span<const ColumnWithSparseIndex> left_columns, const size_t left_row,
-        const std::span<const ColumnWithSparseIndex> right_columns, const size_t right_row, const bool match_na
+        const std::span<const ColumnToMatch> left_columns, const size_t left_row,
+        const std::span<const ColumnToMatch> right_columns, const size_t right_row, const bool match_na
 ) {
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
             left_columns.size() == right_columns.size(),
@@ -798,42 +853,22 @@ bool rows_match(
             "match on) for the comparison."
     );
     for (size_t col_idx = 0; col_idx < left_columns.size(); ++col_idx) {
-        const auto& [left, left_sparse_index] = left_columns[col_idx];
-        const auto& [right, right_sparse_index] = right_columns[col_idx];
+        const ColumnToMatch& left = left_columns[col_idx];
+        const ColumnToMatch& right = right_columns[col_idx];
         const bool values_match =
-                details::visit_scalar(left.column_->type(), [&]<util::scalar_type_descriptor_tag LeftTDT>(LeftTDT) {
-                    return details::visit_scalar(
-                            right.column_->type(),
-                            [&]<util::scalar_type_descriptor_tag RightTDT>(RightTDT) -> bool {
-                                if constexpr (std::same_as<LeftTDT, RightTDT>) {
-                                    using RawType = typename LeftTDT::RawType;
-                                    const std::optional<RawType> left_value = left.column_->scalar_at<RawType>(
-                                            static_cast<position_t>(left_row),
-                                            left_sparse_index ? &*left_sparse_index : nullptr
-                                    );
-                                    const std::optional<RawType> right_value = right.column_->scalar_at<RawType>(
-                                            static_cast<position_t>(right_row),
-                                            right_sparse_index ? &*right_sparse_index : nullptr
-                                    );
-                                    const bool left_na = !left_value || is_na<LeftTDT>(*left_value);
-                                    const bool right_na = !right_value || is_na<RightTDT>(*right_value);
-                                    if (left_na || right_na) {
-                                        return match_na && left_na && right_na;
-                                    }
-                                    if constexpr (is_sequence_type(LeftTDT::data_type())) {
-                                        // Source and target have different string pools
-                                        return left.string_pool_->get_const_view(*left_value) ==
-                                               right.string_pool_->get_const_view(*right_value);
-                                    } else {
-                                        return *left_value == *right_value;
-                                    }
-                                } else {
-                                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
-                                            "Dynamic schema is not supported yet"
-                                    );
-                                }
-                            }
-                    );
+                details::visit_scalar(left.match_type, [&]<util::scalar_type_descriptor_tag MatchTDT>(MatchTDT) {
+                    const auto left_value = match_value<MatchTDT>(left, left_row);
+                    const auto right_value = match_value<MatchTDT>(right, right_row);
+                    if (!left_value || !right_value) {
+                        return match_na && !left_value && !right_value;
+                    }
+                    if constexpr (is_sequence_type(MatchTDT::data_type())) {
+                        // Source and target have different string pools
+                        return left.column->string_pool_->get_const_view(*left_value) ==
+                               right.column->string_pool_->get_const_view(*right_value);
+                    } else {
+                        return *left_value == *right_value;
+                    }
                 });
         if (!values_match) {
             return false;
@@ -844,7 +879,7 @@ bool rows_match(
 
 struct Comparator {
     using is_transparent = void;
-    std::span<const ColumnWithSparseIndex> source_columns;
+    std::span<const ColumnToMatch> source_columns;
     bool match_na;
 
     bool operator()(const Key& left, const Key& right) const {
@@ -885,9 +920,10 @@ struct HashedRows {
     std::optional<util::BitSet> na_rows;
 };
 
-/// Mixes the hash of each value of column in rows into hashes. If combine is false the hash of the value replaces the
-/// hash. All NA values hash the same and the rows holding them are set in na_rows, if given.
-template<util::scalar_type_descriptor_tag TDT>
+/// Mixes the hash of each value of column in rows, converted to MatchTDT, into hashes. If combine is false the hash of
+/// the value replaces the hash. All NA values hash the same and the rows holding them are set in na_rows, if given.
+template<util::scalar_type_descriptor_tag TDT, util::scalar_type_descriptor_tag MatchTDT>
+requires promotes_to<TDT, MatchTDT>
 void hash_column(const ColumnWithStrings& column, const RowRange rows, const bool combine, HashedRows& hashed_rows) {
     const auto mix = [&](size_t i, uint64_t hash) {
         hashed_rows.hashes[i] = combine ? folly::hash::hash_combine(hashed_rows.hashes[i], hash) : hash;
@@ -904,7 +940,7 @@ void hash_column(const ColumnWithStrings& column, const RowRange rows, const boo
         } else if constexpr (is_sequence_type(TDT::data_type())) {
             mix(i, ankerl::unordered_dense::hash<std::string_view>{}(column.string_pool_->get_const_view(value)));
         } else {
-            mix(i, value_hash(value));
+            mix(i, value_hash(static_cast<typename MatchTDT::RawType>(value)));
         }
     };
     const ColumnData data = column.column_->data();
@@ -933,15 +969,38 @@ void hash_column(const ColumnWithStrings& column, const RowRange rows, const boo
     }
 }
 
-void hash_rows(const std::span<const ColumnWithSparseIndex> columns, const RowRange rows, HashedRows& hashed_rows) {
+void hash_rows(const std::span<const ColumnToMatch> columns, const RowRange rows, HashedRows& hashed_rows) {
     hashed_rows.hashes.resize(rows.diff());
     if (hashed_rows.na_rows) {
         *hashed_rows.na_rows = util::BitSet(static_cast<util::BitSetSizeType>(rows.diff()));
     }
     for (size_t col_idx = 0; col_idx < columns.size(); ++col_idx) {
-        const ColumnWithStrings& column = columns[col_idx].first;
+        const bool combine = col_idx > 0;
+        if (!columns[col_idx].column) {
+            for (uint64_t& hash : hashed_rows.hashes) {
+                hash = combine ? folly::hash::hash_combine(hash, na_hash) : na_hash;
+            }
+            if (hashed_rows.na_rows && !rows.empty()) {
+                hashed_rows.na_rows->set_range(0, static_cast<util::BitSetSizeType>(rows.diff() - 1));
+            }
+            continue;
+        }
+        const ColumnWithStrings& column = *columns[col_idx].column;
+        const TypeDescriptor& match_type = columns[col_idx].match_type;
         details::visit_scalar(column.column_->type(), [&]<util::scalar_type_descriptor_tag TDT>(TDT) {
-            hash_column<TDT>(column, rows, col_idx > 0, hashed_rows);
+            if (column.column_->type() == match_type) {
+                hash_column<TDT, TDT>(column, rows, combine, hashed_rows);
+                return;
+            }
+            details::visit_scalar(match_type, [&]<util::scalar_type_descriptor_tag MatchTDT>(MatchTDT) {
+                if constexpr (promotes_to<TDT, MatchTDT>) {
+                    hash_column<TDT, MatchTDT>(column, rows, combine, hashed_rows);
+                } else {
+                    internal::raise<ErrorCode::E_ASSERTION_FAILURE>(
+                            "Cannot match a column of type {} as {}", column.column_->type(), match_type
+                    );
+                }
+            });
         });
     }
 }
@@ -955,32 +1014,56 @@ std::optional<bm::bvector<>::rs_index_type> sparse_index(const Column& column) {
     return index;
 }
 
-/// The columns to match of the source, at on_field_indices.
-std::vector<ColumnWithSparseIndex> source_columns_to_match(
-        const SegmentInMemory& source, const std::span<const size_t> on_field_indices
+/// The columns to match of the source, in the order of on_columns.
+std::vector<ColumnToMatch> source_columns_to_match(
+        const SegmentInMemory& source, const std::span<const MergeOnColumn> on_columns
 ) {
     const StreamDescriptor& desc = source.descriptor();
-    auto columns = util::reserve_vector<ColumnWithSparseIndex>(on_field_indices.size());
-    for (const size_t field_index : on_field_indices) {
-        columns.emplace_back(
+    auto columns = util::reserve_vector<ColumnToMatch>(on_columns.size());
+    for (const MergeOnColumn& on_column : on_columns) {
+        if (!on_column.source_field) {
+            columns.push_back(ColumnToMatch{std::nullopt, std::nullopt, on_column.match_type});
+            continue;
+        }
+        const size_t field_index = *on_column.source_field;
+        columns.push_back(ColumnToMatch{
                 ColumnWithStrings{
                         source.column_ptr(field_index), source.string_pool_ptr(), desc.field(field_index).name()
                 },
-                sparse_index(source.column(field_index))
-        );
+                sparse_index(source.column(field_index)),
+                on_column.match_type
+        });
     }
     return columns;
 }
 
-/// The columns to match of a target row slice, in the same order as the source columns. Under static schema the target
-/// fields are at the same positions as the source fields.
-std::vector<ColumnWithSparseIndex> target_columns_to_match(
-        const ProcessingUnit& row_slice, const std::span<const size_t> on_field_indices,
-        const std::span<const ColumnWithSparseIndex> source_columns
+bool is_64_bit_integer(const DataType type) { return is_integer_type(type) && get_type_size(type) == 8; }
+
+void check_on_column_type(const std::string_view name, const TypeDescriptor& type, const TypeDescriptor& match_type) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            !(is_floating_point_type(match_type.data_type()) && is_64_bit_integer(type.data_type())),
+            "Cannot match on column \"{}\": a 64 bit integer column cannot be matched against a floating point column, "
+            "because float64 does not hold every 64 bit integer. Column type: {}, type used for matching: {}",
+            name,
+            type,
+            match_type
+    );
+}
+
+void check_not_fixed_string(const Column& column) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            !is_fixed_string_type(column.type().data_type()),
+            "Fixed string sequences are not supported for merge update"
+    );
+}
+
+std::vector<ColumnToMatch> target_columns_to_match_static_schema(
+        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns
 ) {
-    auto columns = util::reserve_vector<ColumnWithSparseIndex>(source_columns.size());
+    auto columns = util::reserve_vector<ColumnToMatch>(on_columns.size());
     const size_t index_field_count = row_slice.segments_->front()->descriptor().index().field_count();
-    for (const size_t field_index : on_field_indices) {
+    for (const MergeOnColumn& on_column : on_columns) {
+        const size_t field_index = *on_column.source_field;
         const auto [segment, position] = [&]() -> std::pair<const SegmentInMemory*, size_t> {
             if (field_index < index_field_count) {
                 return {row_slice.segments_->front().get(), field_index};
@@ -996,24 +1079,61 @@ std::vector<ColumnWithSparseIndex> target_columns_to_match(
                     field_index - (*col_slice)->first + index_field_count};
         }();
         const Column& column = segment->column(position);
-        const DataType source_type = source_columns[columns.size()].first.column_->type().data_type();
-        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-                !is_fixed_string_type(column.type().data_type()),
-                "Fixed string sequences are not supported for merge update"
-        );
+        check_not_fixed_string(column);
         internal::check<ErrorCode::E_ASSERTION_FAILURE>(
-                column.type().data_type() == source_type, "Dynamic schema is not supported yet"
+                column.type().data_type() == on_column.match_type.data_type(), "Dynamic schema is not supported yet"
         );
-        columns.emplace_back(
+        columns.push_back(ColumnToMatch{
                 ColumnWithStrings{
                         segment->column_ptr(position),
                         segment->string_pool_ptr(),
                         segment->descriptor().field(position).name()
                 },
-                sparse_index(column)
-        );
+                sparse_index(column),
+                on_column.match_type
+        });
     }
     return columns;
+}
+
+std::vector<ColumnToMatch> target_columns_to_match_dynamic_schema(
+        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns
+) {
+    auto columns = util::reserve_vector<ColumnToMatch>(on_columns.size());
+    const SegmentInMemory& segment = *row_slice.segments_->front();
+    segment.init_column_map();
+    for (const MergeOnColumn& on_column : on_columns) {
+        const std::optional<size_t> position = segment.column_index(on_column.name);
+        if (!position) {
+            columns.push_back(ColumnToMatch{std::nullopt, std::nullopt, on_column.match_type});
+            continue;
+        }
+        const Column& column = segment.column(*position);
+        check_not_fixed_string(column);
+        check_on_column_type(on_column.name, column.type(), on_column.match_type);
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                is_valid_type_promotion_to_target(column.type(), on_column.match_type),
+                "Cannot match column \"{}\" of type {} as {}",
+                on_column.name,
+                column.type(),
+                on_column.match_type
+        );
+        columns.push_back(ColumnToMatch{
+                ColumnWithStrings{segment.column_ptr(*position), segment.string_pool_ptr(), on_column.name},
+                sparse_index(column),
+                on_column.match_type
+        });
+    }
+    return columns;
+}
+
+/// The columns to match of a target row slice, in the order of on_columns. Under static schema the target fields are at
+/// the same positions as the source fields. Under dynamic schema they are found by name and can be missing.
+std::vector<ColumnToMatch> target_columns_to_match(
+        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema
+) {
+    return dynamic_schema ? target_columns_to_match_dynamic_schema(row_slice, on_columns)
+                          : target_columns_to_match_static_schema(row_slice, on_columns);
 }
 
 RowRange target_rows_in_source_index_range(
@@ -1061,11 +1181,11 @@ using namespace pipelines;
 /// match are left out.
 struct HashedSource {
     HashedSource(
-            const SegmentInMemory& source, const std::span<const size_t> on_field_indices, const bool match_na,
+            const SegmentInMemory& source, const std::span<const MergeOnColumn> on_columns, const bool match_na,
             const RowRange rows
     ) :
         rows_(rows),
-        columns_(source_columns_to_match(source, on_field_indices)),
+        columns_(source_columns_to_match(source, on_columns)),
         map_(0, Hasher{}, Comparator{columns_, match_na}) {
         HashedRows hashed_rows(match_na);
         hash_rows(columns_, rows_, hashed_rows);
@@ -1083,7 +1203,7 @@ struct HashedSource {
 
     RowRange rows_;
     /// The columns to match, the comparator of map_ refers to them
-    std::vector<ColumnWithSparseIndex> columns_;
+    std::vector<ColumnToMatch> columns_;
     /// Maps each distinct row to all absolute source rows with the same values
     ankerl::unordered_dense::map<Key, boost::container::small_vector<size_t, 1>, Hasher, Comparator> map_;
 };
@@ -1104,7 +1224,69 @@ MergeUpdateClause::MergeUpdateClause(
 void MergeUpdateClause::set_source(SegmentInMemory source, const bool fake_index_name) {
     source_ = std::move(source);
     fake_index_name_ = fake_index_name;
-    on_field_indices_ = resolve_on_field_indices(on_, fake_index_name_, *get_source_descriptor());
+    on_columns_.clear();
+    if (dynamic_schema_) {
+        return;
+    }
+    const StreamDescriptor& source_descriptor = *get_source_descriptor();
+    const std::vector<size_t> field_indices = resolve_on_field_indices(on_, fake_index_name_, source_descriptor);
+    on_columns_.reserve(field_indices.size());
+    for (const size_t field_index : field_indices) {
+        const Field& field = source_descriptor.field(field_index);
+        on_columns_.push_back(MergeOnColumn{
+                .name = std::string{field.name()},
+                .source_field = field_index,
+                .in_target = true,
+                .match_type = field.type()
+        });
+    }
+}
+
+void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            dynamic_schema_ && source_.num_columns() > 0,
+            "The target schema of merge update must be set only under dynamic schema and after the source is set"
+    );
+    const StreamDescriptor target_descriptor = target_schema.stream_descriptor();
+    output_descriptor_ = modify_schema(std::move(target_schema)).stream_descriptor();
+    const StreamDescriptor& output_descriptor = *output_descriptor_;
+    const StreamDescriptor& source_descriptor = *get_source_descriptor();
+    on_columns_.clear();
+    if (output_descriptor.index().type() == IndexDescriptor::Type::TIMESTAMP) {
+        const Field& index_field = output_descriptor.field(0);
+        on_columns_.push_back(MergeOnColumn{
+                .name = std::string{index_field.name()},
+                .source_field = 0,
+                .in_target = true,
+                .match_type = index_field.type()
+        });
+    }
+    for (const std::string& name : on_) {
+        const Field& field =
+                output_descriptor.field(field_index_for_matching_on_column(name, fake_index_name_, output_descriptor));
+        const std::optional<size_t> source_field = source_descriptor.find_field(field.name());
+        const std::optional<size_t> target_field = target_descriptor.find_field(field.name());
+        internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+                source_field || target_field,
+                "Column \"{}\" to match on is missing from both the source and the target",
+                field.name()
+        );
+        if (source_field) {
+            check_on_column_type(field.name(), source_descriptor.field(*source_field).type(), field.type());
+        }
+        if (target_field) {
+            check_on_column_type(field.name(), target_descriptor.field(*target_field).type(), field.type());
+        }
+        on_columns_.push_back(MergeOnColumn{
+                .name = std::string{field.name()},
+                .source_field = source_field,
+                .in_target = target_field.has_value(),
+                .match_type = field.type()
+        });
+    }
+    no_match_possible_ = !strategy_.match_na && ranges::any_of(on_columns_, [](const MergeOnColumn& on_column) {
+        return !on_column.source_field || !on_column.in_target;
+    });
 }
 
 std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing(std::vector<RangesAndKey>& ranges_and_keys
@@ -1120,7 +1302,7 @@ std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing(std
         );
         // Every processing unit matches against the whole source, so it is hashed once for all of them
         row_range_hashed_source_ = std::make_shared<const HashedSource>(
-                source_, on_field_indices_, strategy_.match_na, RowRange{0, source_row_count()}
+                source_, on_columns_, strategy_.match_na, RowRange{0, source_row_count()}
         );
         return structure_by_row_slice(ranges_and_keys);
     }
@@ -1130,6 +1312,10 @@ std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing(std
 std::vector<std::vector<size_t>> MergeUpdateClause::structure_for_processing_log(
         std::vector<RangesAndKey>& ranges_and_keys
 ) {
+    if (no_match_possible_ && strategy_.update_only()) {
+        ranges_and_keys.clear();
+        return {};
+    }
 
     std::vector<std::vector<size_t>> offsets = must_structure_by_time_slice() ? structure_by_time_slice(ranges_and_keys)
                                                                               : structure_by_row_slice(ranges_and_keys);
@@ -1204,23 +1390,7 @@ std::vector<EntityId> MergeUpdateClause::process(std::vector<EntityId>&& entity_
     std::vector<ProcessingUnit> row_slices =
             must_structure_by_time_slice() ? split_by_row_slice(std::move(proc)) : std::vector{std::move(proc)};
     const std::pair<size_t, size_t> source_start_end = get_source_start_end(row_slices);
-    std::optional<HashedSource> datetime_hashed_source;
-    if (is_source_datetime()) {
-        datetime_hashed_source.emplace(
-                source_,
-                on_field_indices_,
-                strategy_.match_na,
-                RowRange{source_start_end.first, source_start_end.second}
-        );
-    }
-    const HashedSource& hashed_source = datetime_hashed_source ? *datetime_hashed_source : *row_range_hashed_source_;
-    const MatchRecord matched(
-            row_slices,
-            hashed_source,
-            on_field_indices_,
-            strategy_,
-            is_source_datetime() ? std::optional{get_source_index(source_start_end)} : std::nullopt
-    );
+    const MatchRecord matched = match(row_slices, source_start_end);
     if (strategy_.update_only()) {
         if (!matched.has_matched_target_rows()) {
             // No target row in this row slice changes, so emit nothing. merge_slices_and_keys keeps the
@@ -1302,6 +1472,29 @@ std::vector<EntityId> MergeUpdateClause::process(std::vector<EntityId>&& entity_
         res.insert(res.end(), std::make_move_iterator(entts.begin()), std::make_move_iterator(entts.end()));
     }
     return res;
+}
+
+MergeUpdateClause::MatchRecord MergeUpdateClause::match(
+        std::span<ProcessingUnit> row_slices, const std::pair<size_t, size_t> source_start_end
+) const {
+    if (no_match_possible_) {
+        return MatchRecord(row_slices.size(), source_start_end.second - source_start_end.first);
+    }
+    std::optional<HashedSource> datetime_hashed_source;
+    if (is_source_datetime()) {
+        datetime_hashed_source.emplace(
+                source_, on_columns_, strategy_.match_na, RowRange{source_start_end.first, source_start_end.second}
+        );
+    }
+    const HashedSource& hashed_source = datetime_hashed_source ? *datetime_hashed_source : *row_range_hashed_source_;
+    return MatchRecord(
+            row_slices,
+            hashed_source,
+            on_columns_,
+            dynamic_schema_,
+            strategy_,
+            is_source_datetime() ? std::optional{get_source_index(source_start_end)} : std::nullopt
+    );
 }
 
 std::pair<size_t, size_t> MergeUpdateClause::get_source_start_end(std::span<const ProcessingUnit> row_slices) const {
@@ -1685,7 +1878,7 @@ bool MergeUpdateClause::must_structure_by_time_slice() const {
 
 MergeUpdateClause::MatchRecord::MatchRecord(
         std::span<ProcessingUnit> row_slices, const HashedSource& hashed_source,
-        const std::span<const size_t> on_field_indices, const MergeStrategy& strategy,
+        const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema, const MergeStrategy& strategy,
         const std::optional<std::span<const timestamp>> source_index
 ) {
     const RowRange source_rows = hashed_source.rows_;
@@ -1712,8 +1905,13 @@ MergeUpdateClause::MatchRecord::MatchRecord(
         if (target_rows.empty()) {
             continue;
         }
-        const std::vector<ColumnWithSparseIndex> target_columns =
-                target_columns_to_match(row_slice, on_field_indices, hashed_source.columns_);
+        const std::vector<ColumnToMatch> target_columns =
+                target_columns_to_match(row_slice, on_columns, dynamic_schema);
+        if (!strategy.match_na && ranges::any_of(target_columns, [](const ColumnToMatch& column_to_match) {
+                return !column_to_match.column;
+            })) {
+            continue;
+        }
         hash_rows(target_columns, target_rows, hashed_rows);
         const auto& [hashes, na_rows] = hashed_rows;
         ankerl::unordered_dense::map<size_t, size_t>& source_row_to_update_target =
@@ -1742,6 +1940,13 @@ MergeUpdateClause::MatchRecord::MatchRecord(
             }
         }
     }
+    unmatched_source_rows_ = matched_source_rows_;
+    unmatched_source_rows_.flip();
+}
+
+MergeUpdateClause::MatchRecord::MatchRecord(const size_t row_slice_count, const size_t source_row_count) :
+    source_row_to_update_target_(row_slice_count) {
+    matched_source_rows_.resize(source_row_count);
     unmatched_source_rows_ = matched_source_rows_;
     unmatched_source_rows_.flip();
 }

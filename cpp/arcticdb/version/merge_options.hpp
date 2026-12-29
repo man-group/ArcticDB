@@ -17,7 +17,8 @@ struct MergeStrategy {
     /// When false (the default), a missing value (float NaN, string None/NaN, NaT in a non-index datetime64 on
     /// column, or a value absent from a sparse column, e.g. an Arrow null of any type) never matches anything, on
     /// either side. When true, all missing values in a column match each other: NaN matches NaN, string None and NaN
-    /// are indistinguishable, NaT matches NaT, and an absent value matches any of them.
+    /// are indistinguishable, NaT matches NaT, and an absent value matches any of them. Under dynamic schema an on
+    /// column missing from one side counts as a column of absent values.
     bool match_na = false;
     bool operator==(const MergeStrategy&) const = default;
     [[nodiscard]] bool update_only() const;

@@ -19,6 +19,13 @@ namespace arcticdb {
 
 struct HashedSource;
 
+struct MergeOnColumn {
+    std::string name;
+    std::optional<size_t> source_field;
+    bool in_target = true;
+    TypeDescriptor match_type;
+};
+
 /// This clause will perform update values or insert values based on strategy_ in a segment. The source of new
 /// values is the source_ member. Source and target must have the same index type. There are two actions:
 ///
@@ -46,6 +53,8 @@ struct MergeUpdateClause {
     ARCTICDB_MOVE_COPY_DEFAULT(MergeUpdateClause)
 
     void set_source(SegmentInMemory source, bool fake_index_name);
+
+    void set_target_schema(FrameSchema target_schema);
 
     /// Row range indexes require full table scan
     /// In case of timestamp index this will filter out only the ranges and keys whose index span contains at least one
@@ -77,9 +86,10 @@ struct MergeUpdateClause {
       public:
         MatchRecord(
                 std::span<ProcessingUnit> row_slices, const HashedSource& hashed_source,
-                std::span<const size_t> on_field_indices, const MergeStrategy& strategy,
+                std::span<const MergeOnColumn> on_columns, bool dynamic_schema, const MergeStrategy& strategy,
                 std::optional<std::span<const timestamp>> source_index
         );
+        MatchRecord(size_t row_slice_count, size_t source_row_count);
         [[nodiscard]] size_t total_unmatched_source_rows() const;
         [[nodiscard]] const ankerl::unordered_dense::map<size_t, size_t>& matched_rows(size_t target_row_slice) const;
         [[nodiscard]] bool has_matched_target_rows() const;
@@ -96,6 +106,9 @@ struct MergeUpdateClause {
         util::BitSet matched_source_rows_;
         util::BitSet unmatched_source_rows_;
     };
+
+    [[nodiscard]] MatchRecord match(std::span<ProcessingUnit> row_slices, std::pair<size_t, size_t> source_start_end)
+            const;
 
   private:
     std::vector<ProcessingUnit> update_and_insert(
@@ -136,9 +149,11 @@ struct MergeUpdateClause {
     size_t rows_per_segment_;
     bool dynamic_schema_;
 
-    /// Field index in the source of each column to match: the timestamp index, if any, followed by the columns in on_.
-    /// Set by set_source.
-    std::vector<size_t> on_field_indices_;
+    /// The columns to match: the timestamp index, if any, followed by the columns in on_. Set by set_source under
+    /// static schema and by set_target_schema under dynamic schema.
+    std::vector<MergeOnColumn> on_columns_;
+    std::optional<StreamDescriptor> output_descriptor_;
+    bool no_match_possible_ = false;
     /// The whole source hashed on the columns to match, shared by all processing units. Only for row range indexed
     /// data, set by structure_for_processing.
     std::shared_ptr<const HashedSource> row_range_hashed_source_;
