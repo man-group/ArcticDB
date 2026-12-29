@@ -94,20 +94,20 @@ TEST(FsLayoutFieldEncoding, EncoderNeverEmitsTheSeparator) {
 
 TEST(FsLayoutShards, RefKeyPath) {
     const VariantKey key{RefKey{STREAM_ID, KeyType::VERSION_REF}};
-    const std::string subdirectory = fs_layout::shard_subpath(key);
-    ASSERT_EQ(subdirectory, "vref/246");
+    const fs::path subdirectory = fs_layout::shard_subpath(key);
+    ASSERT_EQ(subdirectory, fs::path("vref") / "246");
 }
 
 TEST(FsLayoutShards, AtomKeyPath) {
     const VariantKey key{test_atom_key(12345)};
-    const std::string subdirectory = fs_layout::shard_subpath(key);
-    ASSERT_EQ(subdirectory, "tdata/246/345");
+    const fs::path subdirectory = fs_layout::shard_subpath(key);
+    ASSERT_EQ(subdirectory, fs::path("tdata") / "246" / "345");
 }
 
 TEST(FsLayoutShards, NumericIdsAreUsedDirectly) {
     const VariantKey key{atom_key_builder().content_hash(5731).build(NumericId{42}, KeyType::TABLE_DATA)};
-    const std::string subdirectory = fs_layout::shard_subpath(key);
-    ASSERT_EQ(subdirectory, "tdata/042/731");
+    const fs::path subdirectory = fs_layout::shard_subpath(key);
+    ASSERT_EQ(subdirectory, fs::path("tdata") / "042" / "731");
 }
 
 TEST(FsLayoutShards, ManySymbolsFanOutAcrossDirectories) {
