@@ -26,6 +26,7 @@ from arcticdb.util.test import (
 )
 from arcticdb.version_store import VersionedItem
 from arcticdb_ext.storage import KeyType
+from arcticdb_ext.types import DataType
 from arcticdb.exceptions import (
     UserInputException,
     UnsortedDataException,
@@ -6123,3 +6124,869 @@ def test_merge_rejects_nat_in_source_index(lmdb_library, arrow_format, upsert, s
             strategy=MergeStrategy("update", "insert"),
             upsert=upsert,
         )
+
+
+########################################################################################
+################################## DYNAMIC SCHEMA ######################################
+########################################################################################
+
+# Only datetime indexed data can be merged with dynamic schema. Targets, sources and expected results are Arrow tables
+# whose first column "ts" is the index. A test runs with pandas data read back as pandas or with polars data read back
+# as polars.
+data_format_param = pytest.mark.parametrize(
+    "data_format", [OutputFormat.PANDAS, OutputFormat.POLARS], ids=["pandas", "polars"]
+)
+merge_strategy_param = pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("do_nothing", "insert"), MergeStrategy("update", "insert")],
+    ids=["update", "insert", "update_insert"],
+)
+on_param = pytest.mark.parametrize("on", [[], ["k"]], ids=["on_index", "on_index_and_k"])
+on_column_location_param = pytest.mark.parametrize(
+    "location", ["not_in_source", "not_in_target", "in_some_target_segments"]
+)
+
+
+def updates(strategy: MergeStrategy) -> bool:
+    return normalize_merge_action(strategy.matched) == MergeAction.UPDATE
+
+
+def inserts(strategy: MergeStrategy) -> bool:
+    return normalize_merge_action(strategy.not_matched_by_target) == MergeAction.INSERT
+
+
+def to_data_format(table: pa.Table, data_format: OutputFormat) -> Union[pd.DataFrame, pl.DataFrame]:
+    if data_format == OutputFormat.PANDAS:
+        return table.to_pandas().set_index("ts")
+    return pl.from_arrow(table)
+
+
+def write_segments(lib, symbol: str, segments: List[pa.Table], data_format: OutputFormat):
+    """Writes the first table and appends the others, so that each table is one row slice."""
+    index_column = data_format != OutputFormat.PANDAS
+    lib.write(symbol, to_data_format(segments[0], data_format), index_column=index_column)
+    for segment in segments[1:]:
+        lib.append(symbol, to_data_format(segment, data_format), index_column=index_column)
+
+
+def merge_table(lib, symbol: str, source: pa.Table, data_format: OutputFormat, **kwargs):
+    return lib.merge(
+        symbol, to_data_format(source, data_format), index_column=data_format != OutputFormat.PANDAS, **kwargs
+    )
+
+
+def backfilled_pandas(table: pa.Table) -> pd.DataFrame:
+    """The pandas DataFrame ArcticDB returns for table. A missing value is read as 0 in an integer column, NaN in a
+    float column, None in a string column and False in a bool column."""
+    columns = {}
+    for name, column in zip(table.column_names, table.columns):
+        if pa.types.is_integer(column.type):
+            column = column.fill_null(0)
+        elif pa.types.is_boolean(column.type):
+            column = column.fill_null(False)
+        columns[name] = column.to_pandas()
+    return pd.DataFrame(columns).set_index("ts")
+
+
+def assert_merge_result(lib, symbol: str, data_format: OutputFormat, expected: pa.Table):
+    """Pandas data is read back as pandas, polars data as polars. Nulls in expected are missing values."""
+    if data_format == OutputFormat.PANDAS:
+        assert_frame_equal(lib.read(symbol, output_format=OutputFormat.PANDAS).data, backfilled_pandas(expected))
+    else:
+        polars.testing.assert_frame_equal(
+            lib.read(symbol, output_format=OutputFormat.POLARS).data, pl.from_arrow(expected)
+        )
+
+
+def latest_index_key(lib, symbol: str):
+    index_keys = lib._dev_tools.library_tool().find_keys_for_symbol(KeyType.TABLE_INDEX, symbol)
+    return max(index_keys, key=lambda key: key.version_id)
+
+
+def stored_fields(lib, symbol: str) -> List[Tuple[str, DataType]]:
+    """Name and type of each field in the descriptor of the latest index key."""
+    descriptor = lib._dev_tools.library_tool().read_timeseries_descriptor(latest_index_key(lib, symbol))
+    return [(field.name, field.type.data_type()) for field in descriptor.fields]
+
+
+def segment_fields(lib, symbol: str) -> List[List[Tuple[str, DataType]]]:
+    """Name and type of each field of every data segment of the latest version, in row order."""
+    lib_tool = lib._dev_tools.library_tool()
+    return [
+        [(field.name, field.type.data_type()) for field in lib_tool.read_descriptor(key).fields()]
+        for key in lib_tool.read_to_keys(latest_index_key(lib, symbol))
+    ]
+
+
+def assert_merge_rejected(lib, symbol: str, source: pa.Table, exception, message: str, **kwargs):
+    """Merging pandas data raises and leaves the latest version, its data and its descriptor as they were."""
+    before = lib.read(symbol, output_format=OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, symbol)
+    with pytest.raises(exception, match=message):
+        merge_table(lib, symbol, source, OutputFormat.PANDAS, **kwargs)
+    after = lib.read(symbol, output_format=OutputFormat.PANDAS)
+    assert after.version == before.version
+    assert_frame_equal(after.data, before.data, check_exact=True)
+    assert stored_fields(lib, symbol) == fields_before
+
+
+def on_column_mismatch_data(location: str) -> Tuple[List[pa.Table], pa.Table]:
+    """Target segments and source of a merge on "k", a float column with missing values that is not in the source,
+    not in the target or only in the first of two target segments."""
+    if location == "not_in_source":
+        target = [
+            pa.table({"ts": ts(1, 2, 3, 4), "k": pa.array([1.0, None, 3.0, None]), "v": pa.array([1.0, 2.0, 3.0, 4.0])})
+        ]
+        source = pa.table({"ts": ts(2, 3, 5), "v": pa.array([20.0, 30.0, 50.0])})
+    elif location == "not_in_target":
+        target = [pa.table({"ts": ts(1, 2, 3, 4), "v": pa.array([1.0, 2.0, 3.0, 4.0])})]
+        source = pa.table({"ts": ts(2, 3, 5), "k": pa.array([None, 30.0, None]), "v": pa.array([20.0, 30.0, 50.0])})
+    else:
+        target = [
+            pa.table({"ts": ts(1, 2, 3), "k": pa.array([1.0, None, 3.0]), "v": pa.array([1.0, 2.0, 3.0])}),
+            pa.table({"ts": ts(10, 11, 12), "v": pa.array([4.0, 5.0, 6.0])}),
+        ]
+        source = pa.table(
+            {
+                "ts": ts(2, 3, 4, 10, 11),
+                "k": pa.array([None, 3.0, 9.0, None, 7.0]),
+                "v": pa.array([20.0, 30.0, 40.0, 100.0, 110.0]),
+            }
+        )
+    return target, source
+
+
+@on_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_target_column_not_in_source(lmdb_library_dynamic_schema, on, data_format, strategy):
+    """Target columns that are not in the source become missing in updated and inserted rows and keep their values in
+    all other rows."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4),
+            "k": pa.array([1, 2, 3, 4], type=pa.int64()),
+            "v": pa.array([1.0, 2.0, 3.0, 4.0], type=pa.float64()),
+            "int": pa.array([10, 20, 30, 40], type=pa.int64()),
+            "float": pa.array([1.5, 2.5, 3.5, 4.5], type=pa.float64()),
+            "string": pa.array(["a", "b", "c", "d"], type=pa.string()),
+            "bool": pa.array([True, True, True, True], type=pa.bool_()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    fields_before = stored_fields(lib, "sym")
+    # Day 2 always matches, day 3 matches only when k is not in on, day 5 never matches
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 5),
+            "k": pa.array([2, 33, 5], type=pa.int64()),
+            "v": pa.array([20.0, 30.0, 50.0], type=pa.float64()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=on)
+
+    day_3_matches = on == []
+    rows = [(1, 1, 1.0, 10, 1.5, "a", True)]
+    rows.append((2, 2, 20.0, None, None, None, None) if updates(strategy) else (2, 2, 2.0, 20, 2.5, "b", True))
+    if day_3_matches and updates(strategy):
+        rows.append((3, 33, 30.0, None, None, None, None))
+    else:
+        rows.append((3, 3, 3.0, 30, 3.5, "c", True))
+    if not day_3_matches and inserts(strategy):
+        rows.append((3, 33, 30.0, None, None, None, None))
+    rows.append((4, 4, 4.0, 40, 4.5, "d", True))
+    if inserts(strategy):
+        rows.append((5, 5, 50.0, None, None, None, None))
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=target.schema)
+
+    assert stored_fields(lib, "sym") == fields_before
+    assert_merge_result(lib, "sym", data_format, expected)
+    if data_format == OutputFormat.PANDAS:
+        # assert_frame_equal treats None and NaN as equal
+        result = lib.read("sym", output_format=OutputFormat.PANDAS).data
+        assert [value is None for value in result["string"]] == expected["string"].is_null().to_pylist()
+
+
+@on_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_source_column_not_in_target(lmdb_library_dynamic_schema, on, data_format, strategy):
+    """Columns only the source has are added after the target columns. They have values only in updated and inserted
+    rows."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4),
+            "k": pa.array([1, 2, 3, 4], type=pa.int64()),
+            "v": pa.array([1.0, 2.0, 3.0, 4.0], type=pa.float64()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    fields_before_merge = stored_fields(lib, "sym")
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 5),
+            "k": pa.array([2, 30, 5], type=pa.int64()),
+            "v": pa.array([20.0, 30.0, 50.0], type=pa.float64()),
+            "new_int": pa.array([200, 300, 500], type=pa.int64()),
+            "new_float": pa.array([2.5, 3.5, 5.5], type=pa.float64()),
+            "new_string": pa.array(["b", "c", "e"], type=pa.string()),
+            "new_bool": pa.array([True, True, True], type=pa.bool_()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=on)
+
+    assert stored_fields(lib, "sym") == fields_before_merge + [
+        ("new_int", DataType.INT64),
+        ("new_float", DataType.FLOAT64),
+        ("new_string", DataType.UTF_DYNAMIC64),
+        ("new_bool", DataType.BOOL8),
+    ]
+
+    target_1, target_2, target_3, target_4 = target.to_pylist()
+    source_2, source_3, source_5 = source.to_pylist()
+    # Day 2 always matches, day 3 matches only on the index, day 5 never matches
+    day_3_matches = not on
+    expected_rows = [target_1, source_2 if updates(strategy) else target_2]
+    expected_rows.append(source_3 if day_3_matches and updates(strategy) else target_3)
+    if not day_3_matches and inserts(strategy):
+        expected_rows.append(source_3)
+    expected_rows.append(target_4)
+    if inserts(strategy):
+        expected_rows.append(source_5)
+    # Target rows do not have the new columns, from_pylist makes them null
+    assert_merge_result(lib, "sym", data_format, pa.Table.from_pylist(expected_rows, schema=source.schema))
+
+    if data_format == OutputFormat.PANDAS:
+        # assert_frame_equal treats None and NaN as equal
+        assert lib.read("sym", output_format=OutputFormat.PANDAS).data["new_string"].iloc[0] is None
+
+
+@on_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_global_type_promotion(lmdb_library_dynamic_schema, on, data_format, strategy):
+    """Source and target have the same columns with different types. Each column gets the common type of the two."""
+    lib = lmdb_library_dynamic_schema
+    # In each column the values of the two sides together fit only in the promoted type
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4),
+            "k": pa.array([1, 2, 3, 4], type=pa.int64()),
+            "a": pa.array([-128, 2, 3, 127], type=pa.int8()),
+            "b": pa.array([1.5, 2.5, 3.5, -4.5], type=pa.float32()),
+            "c": pa.array([65535, 2, 3, 40000], type=pa.uint16()),
+            "d": pa.array([2**32 - 1, 2, 3, 2**31], type=pa.uint32()),
+            "e": pa.array([-(2**31), 2, 3, 2**31 - 1], type=pa.int32()),
+            "f": pa.array([-128, -2, -3, -4], type=pa.int8()),
+        }
+    )
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 5),
+            "k": pa.array([2, 30, 5], type=pa.int64()),
+            "a": pa.array([-32768, 300, 32767], type=pa.int16()),
+            "b": pa.array([1e300, -1e300, 1e200], type=pa.float64()),
+            "c": pa.array([0.25, -30.5, 50.75], type=pa.float32()),
+            "d": pa.array([-(2**40), -30, 2**40], type=pa.int64()),
+            "e": pa.array([200, 230, 255], type=pa.uint8()),
+            "f": pa.array([200, 230, 255], type=pa.uint8()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=on)
+
+    assert stored_fields(lib, "sym") == [
+        ("ts", DataType.NANOSECONDS_UTC64),
+        ("k", DataType.INT64),
+        ("a", DataType.INT16),
+        ("b", DataType.FLOAT64),
+        ("c", DataType.FLOAT32),
+        ("d", DataType.INT64),
+        ("e", DataType.INT32),
+        ("f", DataType.INT16),
+    ]
+
+    promoted_schema = pa.schema(
+        {
+            "ts": pa.timestamp("ns"),
+            "k": pa.int64(),
+            "a": pa.int16(),
+            "b": pa.float64(),
+            "c": pa.float32(),
+            "d": pa.int64(),
+            "e": pa.int32(),
+            "f": pa.int16(),
+        }
+    )
+    # Day 2 always matches, day 3 matches only on the index, day 5 never matches
+    day_3_matches = not on
+    rows = [
+        target.slice(0, 1),
+        source.slice(0, 1) if updates(strategy) else target.slice(1, 1),
+        source.slice(1, 1) if updates(strategy) and day_3_matches else target.slice(2, 1),
+    ]
+    if inserts(strategy) and not day_3_matches:
+        rows.append(source.slice(1, 1))
+    rows.append(target.slice(3, 1))
+    if inserts(strategy):
+        rows.append(source.slice(2, 1))
+    expected = pa.concat_tables([row.cast(promoted_schema) for row in rows]).combine_chunks()
+    assert_merge_result(lib, "sym", data_format, expected)
+
+
+@on_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_local_type_promotion(lmdb_library_dynamic_schema, on, data_format, strategy):
+    """A rewritten row slice stores the common type of its own type and the source type if that type promotes to the
+    global type, otherwise the global type. The row slice which is not rewritten keeps its types."""
+    lib = lmdb_library_dynamic_schema
+    first_segment = pa.table(
+        {
+            "ts": ts(1, 2, 3),
+            "k": pa.array([1, 2, 3], type=pa.int64()),
+            "a": pa.array([-1, -2, -3], type=pa.int8()),
+            "b": pa.array([1.5, 2.5, 3.5], type=pa.float32()),
+            "c": pa.array([-10, -20, -30], type=pa.int16()),
+        }
+    )
+    second_segment = pa.table(
+        {
+            "ts": ts(10, 11, 12),
+            "k": pa.array([10, 11, 12], type=pa.int64()),
+            "a": pa.array([2**40, 11, 12], type=pa.int64()),
+            "b": pa.array([10.1, 11.1, 12.1], type=pa.float64()),
+            "c": pa.array([10.5, 11.5, 12.5], type=pa.float32()),
+        }
+    )
+    write_segments(lib, "sym", [first_segment, second_segment], data_format)
+    index_and_k = [("ts", DataType.NANOSECONDS_UTC64), ("k", DataType.INT64)]
+    global_fields = index_and_k + [("a", DataType.INT64), ("b", DataType.FLOAT64), ("c", DataType.FLOAT32)]
+    assert stored_fields(lib, "sym") == global_fields
+
+    # Days 2 and 3 match on the index, only day 2 matches on the index and k
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 4),
+            "k": pa.array([2, 30, 4], type=pa.int64()),
+            "a": pa.array([200, 300, -400], type=pa.int16()),
+            "b": pa.array([20, -30, 40], type=pa.int8()),
+            "c": pa.array([40000, 50000, 60000], type=pa.uint16()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=on)
+
+    # int16 and uint16 have the common type int32, which does not promote to float32
+    assert stored_fields(lib, "sym") == global_fields
+    assert segment_fields(lib, "sym") == [
+        index_and_k + [("a", DataType.INT16), ("b", DataType.FLOAT32), ("c", DataType.FLOAT32)],
+        global_fields,
+    ]
+
+    # Rows are (day, k, a, b, c)
+    rows = [
+        (1, 1, -1, 1.5, -10),
+        (2, 2, 200, 20, 40000) if updates(strategy) else (2, 2, -2, 2.5, -20),
+        (3, 30, 300, -30, 50000) if updates(strategy) and not on else (3, 3, -3, 3.5, -30),
+    ]
+    if inserts(strategy):
+        if on:
+            rows.append((3, 30, 300, -30, 50000))
+        rows.append((4, 4, -400, 40, 60000))
+    rows += [(10, 10, 2**40, 10.1, 10.5), (11, 11, 11, 11.1, 11.5), (12, 12, 12, 12.1, 12.5)]
+    days, k, a, b, c = zip(*rows)
+    expected = pa.table(
+        {
+            "ts": ts(*days),
+            "k": pa.array(k, type=pa.int64()),
+            "a": pa.array(a, type=pa.int64()),
+            "b": pa.array(b, type=pa.float64()),
+            "c": pa.array(c, type=pa.float32()),
+        }
+    )
+    assert_merge_result(lib, "sym", data_format, expected)
+
+
+@merge_strategy_param
+@pytest.mark.parametrize("on", [[], ["v"]], ids=["on_index", "on_index_and_v"])
+@pytest.mark.parametrize(
+    "target_values, source_values",
+    [
+        (pa.array([1, 2, 3], type=pa.int64()), pa.array(["2", "3", "4"], type=pa.string())),
+        (pa.array(["1", "2", "3"], type=pa.string()), pa.array([2.0, 3.0, 4.0], type=pa.float64())),
+        (pa.array([1, 2, 3], type=pa.int64()), pa.array([2, 3, 4], type=pa.uint64())),
+        (pa.array([True, False, True], type=pa.bool_()), pa.array([0, 1, 4], type=pa.int64())),
+        (ts(1, 2, 3), pa.array([2, 3, 4], type=pa.int64())),
+    ],
+    ids=["int64_string", "string_float64", "int64_uint64", "bool_int64", "timestamp_int64"],
+)
+def test_dynamic_schema_incompatible_types(lmdb_library_dynamic_schema, strategy, on, target_values, source_values):
+    """Merging a column whose target and source types have no common type throws and leaves the symbol unchanged."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table({"ts": ts(1, 2, 3), "a": pa.array([1.0, 2.0, 3.0]), "v": target_values})
+    write_segments(lib, "sym", [target], OutputFormat.PANDAS)
+    fields_before_merge = stored_fields(lib, "sym")
+    # Days 2 and 3 are in the target, day 4 is not
+    source = pa.table({"ts": ts(2, 3, 4), "a": pa.array([20.0, 30.0, 40.0]), "v": source_values})
+    with pytest.raises(SchemaException, match="no common type for column"):
+        merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=on)
+    assert lib.read("sym").version == 0
+    assert_merge_result(lib, "sym", OutputFormat.PANDAS, target)
+    assert stored_fields(lib, "sym") == fields_before_merge
+
+
+@merge_strategy_param
+@pytest.mark.parametrize("source_location", ["overlaps_target", "after_target"])
+@pytest.mark.parametrize("role", ["data_column", "on_column"])
+@pytest.mark.parametrize(
+    "target_type, source_type",
+    [
+        ("int64", "float32"),
+        ("int64", "float64"),
+        ("uint64", "float32"),
+        ("uint64", "float64"),
+        ("float32", "int64"),
+        ("float64", "int64"),
+        ("float32", "uint64"),
+        ("float64", "uint64"),
+        ("int64", "uint64"),
+        ("uint64", "int64"),
+        ("uint64", "int32"),
+        ("int32", "uint64"),
+        ("uint64", "int8"),
+        ("int16", "uint64"),
+    ],
+)
+def test_dynamic_schema_lossy_type_pair_throws(
+    lmdb_library_dynamic_schema, strategy, target_type, source_type, role, source_location
+):
+    """A 64 bit integer column cannot be merged with a type that would make the result inexact. Only the descriptors are
+    checked, so it does not matter which rows the source has."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3], type=pa.int64()), "x": pa.array([1, 2, 3], type=target_type)}
+    )
+    write_segments(lib, "sym", [target], OutputFormat.PANDAS)
+    # When the source overlaps the target day 2 matches, day 3 has different k and x and day 4 is not in the target
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 4) if source_location == "overlaps_target" else ts(10, 11, 12),
+            "k": pa.array([2, 30, 4], type=pa.int64()),
+            "x": pa.array([2, 30, 4], type=source_type),
+        }
+    )
+    if "float" not in target_type and "float" not in source_type:
+        exception, message = SchemaException, "no common type for column"
+    elif role == "on_column":
+        exception, message = UserInputException, "cannot be matched against a floating point column"
+    else:
+        exception, message = SchemaException, "which cannot hold every 64 bit integer"
+    on = ["x"] if role == "on_column" else ["k"]
+    assert_merge_rejected(lib, "sym", source, exception, message, strategy=strategy, on=on)
+
+
+@merge_strategy_param
+def test_dynamic_schema_match_on_float_overlapping_int64_segment_throws(lmdb_library_dynamic_schema, strategy):
+    """The descriptor type of k is float64, the same as in the source, but the source overlaps the row slice where k is
+    int64."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3], type=pa.int64()), "v": pa.array([1.0, 2.0, 3.0])}),
+        pa.table({"ts": ts(10, 11, 12), "k": pa.array([10.0, 11.0, 12.0]), "v": pa.array([4.0, 5.0, 6.0])}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    source = pa.table({"ts": ts(2, 3), "k": pa.array([2.0, 30.0]), "v": pa.array([20.0, 30.0])})
+    message = "cannot be matched against a floating point column"
+    assert_merge_rejected(lib, "sym", source, UserInputException, message, strategy=strategy, on=["k"])
+
+
+@merge_strategy_param
+def test_dynamic_schema_match_on_float_skips_int64_segment(lmdb_library_dynamic_schema, strategy):
+    """The source does not overlap the row slice where k is int64, so that row slice is not compared."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3], type=pa.int64()), "v": pa.array([1.0, 2.0, 3.0])}),
+        pa.table({"ts": ts(10, 11, 12), "k": pa.array([10.0, 11.0, 12.0]), "v": pa.array([4.0, 5.0, 6.0])}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    # Days 10 and 12 match, day 11 has a different k
+    source = pa.table({"ts": ts(10, 11, 12), "k": pa.array([10.0, 11.5, 12.0]), "v": pa.array([40.0, 50.0, 60.0])})
+    merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+    first, last = (40.0, 60.0) if updates(strategy) else (4.0, 6.0)
+    if inserts(strategy):
+        expected = pa.table(
+            {
+                "ts": ts(1, 2, 3, 10, 11, 11, 12),
+                "k": pa.array([1.0, 2.0, 3.0, 10.0, 11.0, 11.5, 12.0]),
+                "v": pa.array([1.0, 2.0, 3.0, first, 5.0, 50.0, last]),
+            }
+        )
+    else:
+        expected = pa.table(
+            {
+                "ts": ts(1, 2, 3, 10, 11, 12),
+                "k": pa.array([1.0, 2.0, 3.0, 10.0, 11.0, 12.0]),
+                "v": pa.array([1.0, 2.0, 3.0, first, 5.0, last]),
+            }
+        )
+    assert_merge_result(lib, "sym", OutputFormat.PANDAS, expected)
+    assert dict(segment_fields(lib, "sym")[0])["k"] == DataType.INT64
+
+
+@merge_strategy_param
+@pytest.mark.parametrize(
+    "target_type, source_type, stored_type",
+    [
+        ("int32", "float32", "float64"),
+        ("float32", "int32", "float64"),
+        ("uint32", "float64", "float64"),
+        ("float64", "uint32", "float64"),
+        ("int64", "int32", "int64"),
+        ("int32", "int64", "int64"),
+        ("uint64", "uint32", "uint64"),
+        ("uint32", "uint64", "uint64"),
+    ],
+)
+def test_dynamic_schema_exact_type_pair(lmdb_library_dynamic_schema, strategy, target_type, source_type, stored_type):
+    """Types whose common type holds every value of both are merged without changing any value."""
+    lib = lmdb_library_dynamic_schema
+    # 2**24 + 1 is not exact in float32, 2**53 + 1 is not exact in float64
+    values = {
+        "int32": [-(2**31), 2**31 - 1, 2**24 + 1],
+        "uint32": [2**32 - 1, 2**31 + 1, 2**24 + 1],
+        "int64": [-(2**63), 2**63 - 1, 2**53 + 1],
+        "uint64": [2**64 - 1, 2**63 + 1, 2**53 + 1],
+        "float32": [0.1, float(np.finfo(np.float32).max), float(np.finfo(np.float32).min)],
+        "float64": [0.1, np.finfo(np.float64).max, np.finfo(np.float64).min],
+    }
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3),
+            "k": pa.array([1, 2, 3], type=pa.int64()),
+            "x": pa.array(values[target_type], type=target_type),
+        }
+    )
+    write_segments(lib, "sym", [target], OutputFormat.PANDAS)
+    # Day 2 matches, day 3 has a different k and day 4 is not in the target
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 4),
+            "k": pa.array([2, 30, 4], type=pa.int64()),
+            "x": pa.array(values[source_type], type=source_type),
+        }
+    )
+    merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+
+    stored_data_type = {"float64": DataType.FLOAT64, "int64": DataType.INT64, "uint64": DataType.UINT64}[stored_type]
+    assert dict(stored_fields(lib, "sym"))["x"] == stored_data_type
+    rows = [target.slice(0, 1), source.slice(0, 1) if updates(strategy) else target.slice(1, 1), target.slice(2, 1)]
+    if inserts(strategy):
+        rows.append(source.slice(1, 2))
+    schema = pa.schema({"ts": pa.timestamp("ns"), "k": pa.int64(), "x": pa.type_for_alias(stored_type)})
+    expected = pa.concat_tables([row.cast(schema) for row in rows])
+    result = lib.read("sym", output_format=OutputFormat.PANDAS).data
+    assert_frame_equal(result, backfilled_pandas(expected), check_exact=True)
+
+
+@merge_strategy_param
+@pytest.mark.parametrize("source_type", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "source_days, source_k, has_match, has_no_match",
+    [
+        ((3, 4), (3, 40), True, True),
+        ((2, 3), (2, 3), True, False),
+        ((3, 4), (30, 40), False, True),
+        ((5, 6), (5, 6), False, True),
+        ((1,), (1,), False, True),
+    ],
+    ids=["matching_and_not_matching", "matching", "not_matching", "after_int64_row_slice", "before_int64_row_slice"],
+)
+def test_dynamic_schema_float_source_int64_row_slice(
+    lmdb_library_dynamic_schema, strategy, source_type, source_days, source_k, has_match, has_no_match
+):
+    """Float source values cannot be written into a row slice which stores int64 even though the descriptor type is
+    float64. A merge that does not write source values changes nothing."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(2, 3, 4), "k": pa.array([2, 3, 4]), "x": pa.array([2, 3, 4], type=pa.int64())}),
+        pa.table({"ts": ts(10, 11, 12), "k": pa.array([10, 11, 12]), "x": pa.array([10.5, 11.5, 12.5])}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    source = pa.table(
+        {"ts": ts(*source_days), "k": pa.array(source_k), "x": pa.array([0.5] * len(source_days), type=source_type)}
+    )
+    if (updates(strategy) and has_match) or (inserts(strategy) and has_no_match):
+        message = "which cannot hold every 64 bit integer"
+        assert_merge_rejected(lib, "sym", source, SchemaException, message, strategy=strategy, on=["k"])
+    else:
+        before = lib.read("sym", output_format=OutputFormat.PANDAS).data
+        fields_before = stored_fields(lib, "sym")
+        merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+        assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, before, check_exact=True)
+        assert stored_fields(lib, "sym") == fields_before
+
+
+@merge_strategy_param
+@pytest.mark.parametrize(
+    "first_type, source_type, source_days, source_k",
+    [
+        ("int64", "float64", (10, 11), (10, 110)),
+        ("int64", "float64", (13,), (13,)),
+        ("int64", "int32", (2, 3), (2, 30)),
+        ("uint64", "int8", (10, 11), (10, 110)),
+        ("uint64", "uint32", (2, 3), (2, 30)),
+    ],
+    ids=[
+        "int64_row_slice_float64_source_in_float64_row_slice",
+        "int64_row_slice_float64_source_after_last_row_slice",
+        "int64_row_slice_int32_source_in_int64_row_slice",
+        "uint64_row_slice_int8_source_in_float64_row_slice",
+        "uint64_row_slice_uint32_source_in_uint64_row_slice",
+    ],
+)
+def test_dynamic_schema_64_bit_integer_row_slice_stays_exact(
+    lmdb_library_dynamic_schema, strategy, first_type, source_type, source_days, source_k
+):
+    """The row slices are 64 bit integer and float64. The integer row slice keeps its type and its exact values when the
+    source does not touch it or has a narrower integer type."""
+    lib = lmdb_library_dynamic_schema
+    # float64 does not hold these values
+    first_x = [2**53 + 1, 2**53 + 3, 2**63 - 1]
+    target = [
+        pa.table({"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3]), "x": pa.array(first_x, type=first_type)}),
+        pa.table({"ts": ts(10, 11, 12), "k": pa.array([10, 11, 12]), "x": pa.array([10.5, 11.5, 12.5])}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, "sym")
+    source_x = [100, 101][: len(source_days)]
+    source = pa.table({"ts": ts(*source_days), "k": pa.array(source_k), "x": pa.array(source_x, type=source_type)})
+    merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+
+    # Maps (day, k) to x
+    rows = dict(zip([(1, 1), (2, 2), (3, 3), (10, 10), (11, 11), (12, 12)], first_x + [10.5, 11.5, 12.5]))
+    for key, x in zip(zip(source_days, source_k), source_x):
+        if updates(strategy) if key in rows else inserts(strategy):
+            rows[key] = x
+    rows = sorted(rows.items())
+
+    assert stored_fields(lib, "sym") == fields_before
+    first_data_type = {"int64": DataType.INT64, "uint64": DataType.UINT64}[first_type]
+    assert [dict(fields)["x"] for fields in segment_fields(lib, "sym")] == [first_data_type, DataType.FLOAT64]
+    lib_tool = lib._dev_tools.library_tool()
+    first_segment = lib_tool.read_to_dataframe(lib_tool.read_to_keys(latest_index_key(lib, "sym"))[0])
+    assert first_segment["x"].tolist() == [x for (day, _), x in rows if day <= 3]
+    # Reading converts the integer row slice to the descriptor type
+    expected = pa.table(
+        {
+            "ts": ts(*[day for (day, _), _ in rows]),
+            "k": pa.array([k for (_, k), _ in rows]),
+            "x": pa.array([float(x) for _, x in rows]),
+        }
+    )
+    result = lib.read("sym", output_format=OutputFormat.PANDAS).data
+    assert_frame_equal(result, backfilled_pandas(expected), check_exact=True)
+
+
+@merge_strategy_param
+def test_dynamic_schema_int64_row_slice_column_not_in_source(lmdb_library_dynamic_schema, strategy):
+    """Rewriting the int64 row slice of a float64 column keeps it int64 when the source does not have the column."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3]), "x": pa.array([1, 2, 3], type=pa.int64())}),
+        pa.table({"ts": ts(10, 11, 12), "k": pa.array([10, 11, 12]), "x": pa.array([10.5, 11.5, 12.5])}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, "sym")
+    # Day 2 matches, day 3 has a different k
+    source = pa.table({"ts": ts(2, 3), "k": pa.array([2, 30])})
+    merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+
+    # Rows are (day, k, x)
+    rows = [
+        (1, 1, 1.0),
+        (2, 2, None if updates(strategy) else 2.0),
+        (3, 3, 3.0),
+        *([(3, 30, None)] if inserts(strategy) else []),
+        (10, 10, 10.5),
+        (11, 11, 11.5),
+        (12, 12, 12.5),
+    ]
+    days, k, x = zip(*rows)
+    expected = pa.table({"ts": ts(*days), "k": pa.array(k), "x": pa.array(x)})
+    assert_merge_result(lib, "sym", OutputFormat.PANDAS, expected)
+    assert stored_fields(lib, "sym") == fields_before
+    assert [dict(fields)["x"] for fields in segment_fields(lib, "sym")] == [DataType.INT64, DataType.FLOAT64]
+
+
+@merge_strategy_param
+@pytest.mark.parametrize(
+    "first_type, second_type, source_type, message",
+    [
+        ("int64", "float64", "int64", "which cannot hold every 64 bit integer"),
+        ("uint64", "float64", "uint64", "which cannot hold every 64 bit integer"),
+        ("uint16", "uint64", "int16", "no common type for column"),
+        ("uint64", "float64", "int8", "which cannot hold every 64 bit integer"),
+    ],
+    ids=["int64_float64_int64", "uint64_float64_uint64", "uint16_uint64_int16", "uint64_float64_int8"],
+)
+def test_dynamic_schema_integer_source_touching_integer_row_slice_throws(
+    lmdb_library_dynamic_schema, strategy, first_type, second_type, source_type, message
+):
+    """The source type is checked against the descriptor type even when the row slice it touches could hold the result.
+    int8 can be merged with the float64 descriptor type but not with the uint64 row slice."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3]), "x": pa.array([1, 2, 3], type=first_type)}),
+        pa.table({"ts": ts(10, 11, 12), "k": pa.array([10, 11, 12]), "x": pa.array([10, 11, 12], type=second_type)}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    # Day 2 matches, day 3 has a different k
+    source = pa.table({"ts": ts(2, 3), "k": pa.array([2, 30]), "x": pa.array([20, 30], type=source_type)})
+    assert_merge_rejected(lib, "sym", source, SchemaException, message, strategy=strategy, on=["k"])
+
+
+@merge_strategy_param
+def test_dynamic_schema_int64_and_float64_row_slices_rewritten_together(lmdb_library_dynamic_schema, strategy):
+    """Day 3 is in both row slices, so a row inserted there rewrites them together and x would mix int64 and float64
+    although the source does not have it."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 3), "k": pa.array([1, 2]), "x": pa.array([1, 2], type=pa.int64())}),
+        pa.table({"ts": ts(3, 5), "k": pa.array([3, 4]), "x": pa.array([3.5, 4.5])}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    # Matches nothing
+    source = pa.table({"ts": ts(3), "k": pa.array([30])})
+    if inserts(strategy):
+        message = "which cannot hold every 64 bit integer"
+        assert_merge_rejected(lib, "sym", source, SchemaException, message, strategy=strategy, on=["k"])
+    else:
+        before = lib.read("sym", output_format=OutputFormat.PANDAS).data
+        fields_before = stored_fields(lib, "sym")
+        merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+        assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, before, check_exact=True)
+        assert stored_fields(lib, "sym") == fields_before
+
+
+@on_column_location_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_on_column_missing_match_na_false(lmdb_library_dynamic_schema, location, data_format, strategy):
+    """A column in on which is missing from the source, the target or a target segment matches nothing there when
+    match_na is False."""
+    lib = lmdb_library_dynamic_schema
+    target, source = on_column_mismatch_data(location)
+    write_segments(lib, "sym", target, data_format)
+    lib_tool = lib._dev_tools.library_tool()
+    data_keys_before = lib_tool.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")
+
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=["k"], match_na=False)
+
+    if location == "not_in_source":
+        expected_fields = [("ts", DataType.NANOSECONDS_UTC64), ("k", DataType.FLOAT64), ("v", DataType.FLOAT64)]
+        if inserts(strategy):
+            expected = {
+                "ts": ts(1, 2, 2, 3, 3, 4, 5),
+                "k": pa.array([1.0, None, None, 3.0, None, None, None]),
+                "v": pa.array([1.0, 2.0, 20.0, 3.0, 30.0, 4.0, 50.0]),
+            }
+        else:
+            expected = {
+                "ts": ts(1, 2, 3, 4),
+                "k": pa.array([1.0, None, 3.0, None]),
+                "v": pa.array([1.0, 2.0, 3.0, 4.0]),
+            }
+    elif location == "not_in_target":
+        expected_fields = [("ts", DataType.NANOSECONDS_UTC64), ("v", DataType.FLOAT64), ("k", DataType.FLOAT64)]
+        if inserts(strategy):
+            expected = {
+                "ts": ts(1, 2, 2, 3, 3, 4, 5),
+                "v": pa.array([1.0, 2.0, 20.0, 3.0, 30.0, 4.0, 50.0]),
+                "k": pa.array([None, None, None, None, 30.0, None, None], type=pa.float64()),
+            }
+        else:
+            expected = {
+                "ts": ts(1, 2, 3, 4),
+                "v": pa.array([1.0, 2.0, 3.0, 4.0]),
+                "k": pa.array([None] * 4, type=pa.float64()),
+            }
+    else:
+        expected_fields = [("ts", DataType.NANOSECONDS_UTC64), ("k", DataType.FLOAT64), ("v", DataType.FLOAT64)]
+        # Only day 3 matches
+        day_3 = 30.0 if updates(strategy) else 3.0
+        if inserts(strategy):
+            expected = {
+                "ts": ts(1, 2, 2, 3, 4, 10, 10, 11, 11, 12),
+                "k": pa.array([1.0, None, None, 3.0, 9.0, None, None, None, 7.0, None]),
+                "v": pa.array([1.0, 2.0, 20.0, day_3, 40.0, 4.0, 100.0, 5.0, 110.0, 6.0]),
+            }
+        else:
+            expected = {
+                "ts": ts(1, 2, 3, 10, 11, 12),
+                "k": pa.array([1.0, None, 3.0, None, None, None]),
+                "v": pa.array([1.0, 2.0, day_3, 4.0, 5.0, 6.0]),
+            }
+    assert_merge_result(lib, "sym", data_format, pa.table(expected))
+    assert stored_fields(lib, "sym") == expected_fields
+    if location != "in_some_target_segments" and not inserts(strategy):
+        assert lib_tool.find_keys_for_symbol(KeyType.TABLE_DATA, "sym") == data_keys_before
+
+
+@on_column_location_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_on_column_missing_match_na_true(lmdb_library_dynamic_schema, location, data_format, strategy):
+    """An "on" column missing from the source, the target or some target segments counts as a column of missing values,
+    which match each other."""
+    lib = lmdb_library_dynamic_schema
+    target, source = on_column_mismatch_data(location)
+    write_segments(lib, "sym", target, data_format)
+    fields_before = stored_fields(lib, "sym")
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=["k"], match_na=True)
+
+    update, insert = updates(strategy), inserts(strategy)
+    # Rows are (day, k, v)
+    if location == "not_in_source":
+        # Day 2 matches, the target has a value in k on day 3
+        rows = [
+            (1, 1.0, 1.0),
+            (2, None, 20.0 if update else 2.0),
+            (3, 3.0, 3.0),
+            *([(3, None, 30.0)] if insert else []),
+            (4, None, 4.0),
+            *([(5, None, 50.0)] if insert else []),
+        ]
+    elif location == "not_in_target":
+        # Day 2 matches, the source has a value in k on day 3
+        rows = [
+            (1, None, 1.0),
+            (2, None, 20.0 if update else 2.0),
+            (3, None, 3.0),
+            *([(3, 30.0, 30.0)] if insert else []),
+            (4, None, 4.0),
+            *([(5, None, 50.0)] if insert else []),
+        ]
+    else:
+        # Days 2 and 3 match in the first segment, day 10 in the segment without k
+        rows = [
+            (1, 1.0, 1.0),
+            (2, None, 20.0 if update else 2.0),
+            (3, 3.0, 30.0 if update else 3.0),
+            *([(4, 9.0, 40.0)] if insert else []),
+            (10, None, 100.0 if update else 4.0),
+            (11, None, 5.0),
+            *([(11, 7.0, 110.0)] if insert else []),
+            (12, None, 6.0),
+        ]
+    days, k, v = zip(*rows)
+    expected = pa.table({"ts": ts(*days), "k": pa.array(k, type=pa.float64()), "v": pa.array(v)})
+    if location == "not_in_target":
+        # Columns only the source has are after the target columns
+        assert_merge_result(lib, "sym", data_format, expected.select(["ts", "v", "k"]))
+        assert stored_fields(lib, "sym") == fields_before + [("k", DataType.FLOAT64)]
+    else:
+        assert_merge_result(lib, "sym", data_format, expected)
+        assert stored_fields(lib, "sym") == fields_before
