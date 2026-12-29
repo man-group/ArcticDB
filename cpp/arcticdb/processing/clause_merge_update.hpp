@@ -121,6 +121,11 @@ struct MergeUpdateClause {
             std::pair<size_t, size_t> source_start_end
     ) const;
 
+    std::vector<ProcessingUnit> update_dynamic_schema(
+            const MatchRecord& match_record, std::vector<ProcessingUnit>&& row_slices,
+            std::pair<size_t, size_t> source_start_end
+    ) const;
+
     /// Filter segments which will be affected by the merge. The complexity is O(m * log(n)) where n is the number
     /// of rows in the source data and m is the number of row slices in the library
     std::vector<std::vector<size_t>> structure_for_processing_log(std::vector<RangesAndKey>& ranges_and_keys);
@@ -154,6 +159,17 @@ struct MergeUpdateClause {
     std::vector<MergeOnColumn> on_columns_;
     std::optional<StreamDescriptor> output_descriptor_;
     bool no_match_possible_ = false;
+
+    struct OutputColumn {
+        std::string name;
+        TypeDescriptor type;
+        std::optional<size_t> source_field = std::nullopt;
+        bool on = false;
+    };
+    std::vector<OutputColumn> output_columns_;
+    ankerl::unordered_dense::map<std::string, size_t, util::TransparentStringHash, std::equal_to<>>
+            output_column_by_name_;
+
     /// The whole source hashed on the columns to match, shared by all processing units. Only for row range indexed
     /// data, set by structure_for_processing.
     std::shared_ptr<const HashedSource> row_range_hashed_source_;

@@ -405,14 +405,14 @@ std::vector<SliceAndKey> merge_slices_and_keys(
     auto old_slice_and_key_it = old_slices.begin();
     while (old_slice_and_key_it != old_slices.end()) {
         size_t total_inserted_rows{};
-        const ColRange current_col_range = old_slice_and_key_it->slice().col_range;
+        const size_t current_col_slice_start = old_slice_and_key_it->slice().col_range.first;
         const auto old_column_slice_exhausted = [&] {
             return old_slice_and_key_it == old_slices.end() ||
-                   old_slice_and_key_it->slice().col_range != current_col_range;
+                   old_slice_and_key_it->slice().col_range.first != current_col_slice_start;
         };
         const auto new_column_slice_exhausted = [&] {
             return new_slice_and_key_it == new_slices.end() ||
-                   new_slice_and_key_it->slice_and_key.slice().col_range != current_col_range;
+                   new_slice_and_key_it->slice_and_key.slice().col_range.first != current_col_slice_start;
         };
         while (!old_column_slice_exhausted() || !new_column_slice_exhausted()) {
             if (new_column_slice_exhausted() ||
@@ -3342,9 +3342,6 @@ folly::Future<AtomKey> merge_update_impl(
             );
         }
     }
-    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-            !write_options.dynamic_schema, "Cannot merge update with dynamic schema"
-    );
     const IndexDescriptor::Type index_type = pipeline_context->on_disk_descriptor().index().type();
 
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
@@ -3354,6 +3351,21 @@ folly::Future<AtomKey> merge_update_impl(
                     index_type == IndexDescriptor::Type::ROWCOUNT,
             "Merge update supports only ascending indexed data and row count indexed data"
     );
+    if (write_options.dynamic_schema) {
+        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                !write_options.bucketize_dynamic, "Merge update does not support bucketized dynamic schema"
+        );
+        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                index_type == IndexDescriptor::Type::TIMESTAMP,
+                "Merge update with dynamic schema supports only datetime indexed data"
+        );
+        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+                strategy.update_only(),
+                "Merge update with dynamic schema supports only matched=update, not_matched_by_target=do_nothing. "
+                "Got {}",
+                strategy
+        );
+    }
     // If this becomes a bottleneck for a common use case, WriteToSegmentTask can be trivially parallelised over all
     // cores, at the cost of downstream code handling a collection of SegmentInMemory along with their row ranges.
     SegmentInMemory source_segment = [&] {
@@ -3372,6 +3384,10 @@ folly::Future<AtomKey> merge_update_impl(
                     index_type == IndexDescriptor::Type::TIMESTAMP &&
                             is_fake_index_name(pipeline_context->normalization())
             );
+    if (write_options.dynamic_schema) {
+        folly::poly_cast<MergeUpdateClause>(*merge_update_clause)
+                .set_target_schema(create_initial_output_schema(*pipeline_context));
+    }
     auto component_manager = std::make_shared<ComponentManager>();
     // Tasks read the Python-owned source, so on error wait for all of them before the exception reaches Python
     return read_modify_write_data_keys(

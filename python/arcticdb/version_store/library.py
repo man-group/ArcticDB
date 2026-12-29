@@ -3741,7 +3741,8 @@ class Library:
         See [Merge Notebook](../notebooks/ArcticDB_merge.ipynb) for usage examples.
 
         !!! warning
-            Dynamic schema is not supported. Fortran styled data is not supported.
+            Dynamic schema is supported only for datetime-indexed data with
+            `MergeStrategy(matched="update", not_matched_by_target="do_nothing")`. Fortran styled data is not supported.
 
         Parameters
         ----------
@@ -3815,11 +3816,12 @@ class Library:
             If symbol doesn't exist and `upsert=False`
         UserInputException
             If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
-            update-only strategy and the symbol doesn't exist
+            update-only strategy and the symbol doesn't exist. Under dynamic schema, also if the data is not
+            datetime-indexed or the strategy is not update-only
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
-            If dynamic schema is used or if source's schema is incompatible with target's schema
+            If source's schema is incompatible with target's schema
 
         Examples
         --------
