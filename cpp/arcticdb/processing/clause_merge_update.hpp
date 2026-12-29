@@ -41,7 +41,7 @@ struct MergeUpdateClause {
     bool fake_index_name_ = false;
     MergeUpdateClause(
             std::vector<std::string>&& on, MergeStrategy strategy, FrameSchema source_output_schema,
-            size_t rows_per_segment
+            size_t rows_per_segment, bool dynamic_schema
     );
     ARCTICDB_MOVE_COPY_DEFAULT(MergeUpdateClause)
 
@@ -134,6 +134,7 @@ struct MergeUpdateClause {
     FrameSchema source_output_schema_;
 
     size_t rows_per_segment_;
+    bool dynamic_schema_;
 
     /// Field index in the source of each column to match: the timestamp index, if any, followed by the columns in on_.
     /// Set by set_source.

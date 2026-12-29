@@ -1089,13 +1089,15 @@ struct HashedSource {
 };
 
 MergeUpdateClause::MergeUpdateClause(
-        std::vector<std::string>&& on, MergeStrategy strategy, FrameSchema source_output_schema, size_t rows_per_segment
+        std::vector<std::string>&& on, MergeStrategy strategy, FrameSchema source_output_schema,
+        size_t rows_per_segment, bool dynamic_schema
 ) :
 
     on_(std::move(on)),
     strategy_(strategy),
     source_output_schema_(std::move(source_output_schema)),
-    rows_per_segment_(rows_per_segment) {
+    rows_per_segment_(rows_per_segment),
+    dynamic_schema_(dynamic_schema) {
     std::erase_if(on_, [&](const std::string& column) { return !on_set_.insert(column).second; });
 }
 
@@ -1666,7 +1668,7 @@ FrameSchema MergeUpdateClause::modify_schema(FrameSchema&& schema) const {
     return combine_schema(
             schemas,
             within_symbol_combine_options(
-                    false, NormalizationOperation::MERGE_UPDATE, schemas[0].stream_descriptor().id()
+                    dynamic_schema_, NormalizationOperation::MERGE_UPDATE, schemas[0].stream_descriptor().id()
             )
     );
 }

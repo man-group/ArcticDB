@@ -120,7 +120,7 @@ MergeUpdateClause create_clause(
             ColRange{frame->desc().index().field_count(), frame->desc().field_count()},
             RowRange{0, frame->num_rows}
     };
-    MergeUpdateClause clause(std::move(on), strat, std::move(source_output_schema), rows_per_segment);
+    MergeUpdateClause clause(std::move(on), strat, std::move(source_output_schema), rows_per_segment, false);
     clause.set_source(std::get<1>(WriteToSegmentTask(frame, std::move(full_slice))()), false);
     clause.set_component_manager(std::move(component_manager));
     return clause;

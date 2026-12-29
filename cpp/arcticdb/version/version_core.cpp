@@ -3307,9 +3307,13 @@ folly::Future<AtomKey> merge_update_impl(
     // Pipeline setup needs only the source schema. The source segment is set after the empty target check, because an
     // empty target converts the data to SegmentInMemory before writing it, thus converting it here would make two
     // conversions, one of which is redundant.
-    auto merge_update_clause = std::make_shared<Clause>(
-            MergeUpdateClause(std::move(on), strategy, std::move(source_output_schema), write_options.segment_row_size)
-    );
+    auto merge_update_clause = std::make_shared<Clause>(MergeUpdateClause(
+            std::move(on),
+            strategy,
+            std::move(source_output_schema),
+            write_options.segment_row_size,
+            write_options.dynamic_schema
+    ));
 
     read_query->clauses_.push_back(merge_update_clause);
     std::shared_ptr<PipelineContext> pipeline_context =
