@@ -25,6 +25,7 @@ class RealPosix : public PosixInterface {
     int link(const char* oldpath, const char* newpath) const override;
     int mkdir(const char* pathname, mode_t mode) const override;
     int mkdirat(int fd, const char* pathname, mode_t mode) const override;
+    int rmdir(const char* pathname) const override;
     int stat(const char* pathname, struct stat* statbuf) const override;
     int fstat(int fd, struct stat* statbuf) const override;
     DIR* opendir(const char* name) const override;

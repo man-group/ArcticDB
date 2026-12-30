@@ -358,6 +358,7 @@ set(arcticdb_srcs
         storage/coalesced/multi_segment_header.hpp
         storage/coalesced/multi_segment_utils.hpp
         storage/failure_simulation.hpp
+        storage/fs_layout.hpp
         storage/library.hpp
         storage/library_index.hpp
         storage/library_manager.hpp
@@ -612,6 +613,7 @@ set(arcticdb_srcs
         storage/file_backed/file_backed_storage.cpp
         storage/file_backed/posix_interface.cpp
         storage/file_backed/real_posix.cpp
+        storage/fs_layout.cpp
         storage/mongo/mongo_client.cpp
         storage/mongo/mongo_instance.cpp
         storage/mock/mongo_mock_client.cpp
@@ -1265,6 +1267,7 @@ if(${TEST})
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
             storage/test/test_file_backed_storage.cpp
+            storage/test/test_fs_layout.cpp
             stream/test/stream_test_common.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
