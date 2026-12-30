@@ -35,13 +35,6 @@ inline std::optional<CombinedQuery> combine_filter_functions(std::vector<FilterQ
 
 inline SliceAndKey get_row(const index::IndexSegmentReader& isr, size_t row) { return isr.row(row); }
 
-template<class C>
-void foreach_active_bit(const util::BitSet& bs, C&& visitor) {
-    for (auto r = bs.first(); r != bs.end(); ++r) {
-        visitor(*r);
-    }
-}
-
 inline std::vector<SliceAndKey> filter_index(
         const index::IndexSegmentReader& index_segment_reader, std::optional<CombinedQuery>&& query
 ) {
@@ -52,7 +45,9 @@ inline std::vector<SliceAndKey> filter_index(
             auto row_bitset = (*query)(index_segment_reader);
             ARCTICDB_DEBUG(log::version(), "Row bitset has {} bits set of {}", row_bitset->count(), row_bitset->size());
             output.reserve(row_bitset->count());
-            foreach_active_bit(*row_bitset, [&](auto r) { output.emplace_back(get_row(index_segment_reader, r)); });
+            iterate_over_set_positions(*row_bitset, [&](auto r) {
+                output.emplace_back(get_row(index_segment_reader, r));
+            });
         } else {
             output.reserve(index_segment_reader.size());
             for (auto i = 0u; i < index_segment_reader.size(); ++i) {

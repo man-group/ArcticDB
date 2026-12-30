@@ -254,6 +254,10 @@ struct FrameSchema {
         return *column_types_;
     }
 
+    void clone_fields() {
+        stream_descriptor_.set_fields(std::make_shared<FieldCollection>(stream_descriptor_.fields().clone()));
+    }
+
     void add_field(std::string_view name, DataType data_type) {
         stream_descriptor_.add_scalar_field(data_type, name);
         column_types().emplace(name, data_type);

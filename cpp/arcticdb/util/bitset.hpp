@@ -39,7 +39,7 @@ concept bitset_visitor_functor = std::invocable<F, size_t> && (std::is_void_v<st
 template<detail::bitset_visitor_functor functor>
 struct BitSetVisitor {
     using functor_return_type = std::invoke_result_t<functor, size_t>;
-    functor& f;
+    functor&& f;
     int add_bits(BitSet::size_type off, const unsigned char* bits, unsigned n) {
         for (unsigned i = 0; i < n; ++i) {
             if constexpr (std::same_as<functor_return_type, void>) {
@@ -67,6 +67,9 @@ struct BitSetVisitor {
         return 0;
     }
 };
+
+template<detail::bitset_visitor_functor functor>
+BitSetVisitor(functor&&) -> BitSetVisitor<functor>;
 
 /// @brief Get the combined size of the magic words used as delimiters for the sparse bitmaps
 /// When sparse bitmaps are encoded we use two different magic words to mark the start and the end of the bitmap
@@ -105,7 +108,7 @@ void iterate_over_set_positions(const bm::bvector<>& bv, size_t from, size_t to,
 
 template<util::detail::bitset_visitor_functor functor>
 void iterate_over_set_positions(const bm::bvector<>& bv, functor&& f) {
-    util::BitSetVisitor visitor{f};
+    util::BitSetVisitor visitor{std::forward<functor>(f)};
     bm::for_each_bit(bv, visitor);
 }
 

@@ -27,6 +27,9 @@ StreamingReadGenerator::StreamingReadGenerator(
     read_options_(std::make_shared<ReadOptions>(read_options)),
     prefetch_rows_(prefetch_rows),
     handler_data_(std::move(handler_data)) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            !read_options_->get_incompletes(), "read_streaming does not support reading incomplete data"
+    );
     log::version().debug("StreamingReadGenerator initialised for version {} of {}", version_query_, stream_id_);
 }
 
@@ -35,7 +38,7 @@ ReadResult StreamingReadGenerator::read_result() {
     ensure_index_information();
     VersionedItem versioned_item{to_atom(index_information_->index_.first)};
     const auto& tsd = index_information_->index_.second.index_descriptor();
-    return {versioned_item, ArrowOutputFrame{}, tsd.normalization(), tsd.user_metadata(), {}, {}, tsd.sorted()};
+    return {versioned_item, ArrowOutputFrame{}, tsd.normalization(), user_metadata_, {}, {}, tsd.sorted()};
 }
 
 void StreamingReadGenerator::fetch_next_slice() {
@@ -50,37 +53,30 @@ void StreamingReadGenerator::fetch_next_slice() {
             in_flight_rows_
     );
     to_process_.pop_front();
-    auto read_result_fut =
-            folly::via(
-                    &async::cpu_executor(),
-                    [index_information = index_information_,
-                     read_query = read_query_,
-                     store = store_,
-                     read_options = read_options_,
-                     handler_data = handler_data_,
-                     row_range = row_slice.row_range_] {
-                        // read_frame_for_version is destructive of IndexInformation. In the case of the index segment,
-                        // this is purely through extracting the TSD though, and it does not seem like a
-                        // hard-requirement for column stats info either. In addition, column stats at this point are
-                        // represented by a compressed Segment, implying this will be decoded again for each slice,
-                        // which is obviously inefficient. Address all of these as part of 13346982120.
-                        auto index_information_copy = std::make_shared<IndexInformation>(index_information->clone());
-                        // Copy will be unavoidable as there will be many calls to read_frame_for_version in-flight at
-                        // once when reading ahead
-                        auto read_query_copy = std::make_shared<ReadQuery>(read_query->clone());
-                        read_query_copy->row_range = RowRange{row_range.first, row_range.second};
-                        return read_frame_for_version(
-                                store, index_information_copy, read_query_copy, *read_options, handler_data
-                        );
-                    }
-            ).thenValueInline([read_options = read_options_](auto&& read_version_output) {
-                // TODO 13346982120: Only do the norm metadata conversion once, instead of once per slice
-                // This also results in user metadata being passed from C++ to Python repeatedly
-                // Retain the norm meta as well as the frame, as for Arrow output it is converted to match the frame
-                return create_python_read_result(
-                        {}, *read_options, std::move(read_version_output.frame_and_descriptor_)
-                );
-            });
+    auto read_result_fut = folly::via(
+                                   &async::cpu_executor(),
+                                   [index_information = index_information_,
+                                    read_query = read_query_,
+                                    store = store_,
+                                    read_options = read_options_,
+                                    handler_data = handler_data_,
+                                    row_range = row_slice.row_range_] {
+                                       // Copy will be unavoidable as there will be many calls to read_frame_for_version
+                                       // in-flight at once when reading ahead
+                                       auto read_query_copy = std::make_shared<ReadQuery>(read_query->clone());
+                                       read_query_copy->row_range = RowRange{row_range.first, row_range.second};
+                                       // Column stats at this point are represented by a compressed Segment, implying
+                                       // this will be decoded again for each slice, which is obviously inefficient.
+                                       // Address as part of 13346982120.
+                                       return read_frame_for_version(
+                                               store, index_information, read_query_copy, *read_options, handler_data
+                                       );
+                                   }
+    ).thenValueInline([read_options = read_options_](ReadVersionOutput&& read_version_output) {
+        // TODO 13346982120: Only do the norm metadata conversion once, instead of once per slice
+        // Retain the norm meta as well as the frame, as for Arrow output it is converted to match the frame
+        return create_python_read_result({}, *read_options, std::move(read_version_output.frame_and_descriptor_));
+    });
     row_slice.opt_read_result_fut_.emplace(std::move(read_result_fut));
     being_processed_.emplace_back(std::move(row_slice));
 }
@@ -134,8 +130,7 @@ void StreamingReadGenerator::ensure_index_information() {
     validate_versioned_item(opt_versioned_item);
     // Do not assign directly to index_information_ in case any of the validation fails
     auto index_information = fetch_index_and_column_stats(store_, *opt_versioned_item, *read_query_).get();
-    // TODO 13346982120: Does ISR have to consume the index segment?
-    index::IndexSegmentReader isr{index_information->index_.second.clone()};
+    const index::IndexSegmentReader isr{index_information->index_.second};
     validate_data_format_and_query(isr);
     std::vector<FilterQuery> queries;
     build_row_read_query_filters(*read_query_, dynamic_schema_, isr.bucketize_dynamic(), queries);
@@ -160,6 +155,11 @@ void StreamingReadGenerator::ensure_index_information() {
     }
     // TODO 13346982120: Better heuristic when user doesn't specify, and a way to say "prefetch everything"
     prefetch_rows_ = prefetch_rows_.value_or(1'000'000);
+    auto& proto = index_information->index_.second.mutable_index_descriptor().mutable_proto();
+    if (proto.has_user_meta()) {
+        user_metadata_ = std::move(*proto.mutable_user_meta());
+        proto.clear_user_meta();
+    }
     index_information_ = std::move(index_information);
     log::version().debug(
             "StreamingReadGenerator: index filtered down to {} row-slices for {}", to_process_.size(), stream_id_

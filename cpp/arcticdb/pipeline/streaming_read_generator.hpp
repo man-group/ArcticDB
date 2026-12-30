@@ -67,6 +67,7 @@ class StreamingReadGenerator {
     std::optional<uint64_t> prefetch_rows_;
     std::shared_ptr<std::any> handler_data_;
     std::shared_ptr<IndexInformation> index_information_;
+    proto::descriptors::UserDefinedMetadata user_metadata_;
     std::deque<RowSlice> to_process_;
     std::deque<RowSlice> being_processed_;
 };

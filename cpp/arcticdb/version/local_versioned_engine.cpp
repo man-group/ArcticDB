@@ -840,10 +840,15 @@ std::shared_ptr<DeDupMap> LocalVersionedEngine::get_de_dup_map(
 VersionedItem LocalVersionedEngine::sort_index(
         const StreamId& stream_id, bool dynamic_schema, bool prune_previous_versions
 ) {
-    auto update_info = get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
-    util::check(update_info.previous_index_key_.has_value(), "Cannot sort_index a non-existent symbol {}", stream_id);
-    auto [index_segment_reader, slice_and_keys] =
-            index::read_index_to_vector(store(), *update_info.previous_index_key_);
+    const auto [previous_index_key, next_version_id] =
+            get_next_version_id_and_optionally_latest_undeleted_version(store(), version_map(), stream_id);
+    util::check(previous_index_key.has_value(), "Cannot sort_index a non-existent symbol {}", stream_id);
+
+    SegmentInMemory index_segment = store()->read_sync(*previous_index_key).second;
+    const index::IndexSegmentReader index_segment_reader{index_segment};
+    std::vector<SliceAndKey> slice_and_keys = util::reserve_vector<SliceAndKey>(index_segment.row_count());
+    std::ranges::copy(index_segment_reader, std::back_inserter(slice_and_keys));
+
     if (dynamic_schema) {
         std::ranges::sort(slice_and_keys, [](const auto& left, const auto& right) {
             return left.key().start_index() < right.key().start_index();
@@ -860,7 +865,7 @@ VersionedItem LocalVersionedEngine::sort_index(
 
     auto index = index_type_from_descriptor(index_segment_reader.tsd().as_stream_descriptor());
     bool bucketize_dynamic = index_segment_reader.bucketize_dynamic();
-    auto& tsd = index_segment_reader.mutable_tsd();
+    TimeseriesDescriptor& tsd = index_segment.mutable_index_descriptor();
     auto time_series = make_timeseries_descriptor(
             total_rows,
             StreamDescriptor{tsd.as_stream_descriptor()},
@@ -871,14 +876,10 @@ VersionedItem LocalVersionedEngine::sort_index(
     );
 
     auto versioned_item =
-            pipelines::index::index_and_version(
-                    index, store(), time_series, std::move(slice_and_keys), stream_id, update_info.next_version_id_
-            )
+            index::index_and_version(index, store(), time_series, std::move(slice_and_keys), stream_id, next_version_id)
                     .get();
-    write_version_and_prune_previous(prune_previous_versions, versioned_item.key_, update_info.previous_index_key_);
-    ARCTICDB_DEBUG(
-            log::version(), "sorted index of stream_id: {} , version_id: {}", stream_id, update_info.next_version_id_
-    );
+    write_version_and_prune_previous(prune_previous_versions, versioned_item.key_, previous_index_key);
+    ARCTICDB_DEBUG(log::version(), "sorted index of stream_id: {} , version_id: {}", stream_id, next_version_id);
     return versioned_item;
 }
 

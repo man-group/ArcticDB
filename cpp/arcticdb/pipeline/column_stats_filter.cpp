@@ -580,17 +580,23 @@ pipelines::RowRange row_window_of_interest(
 } // namespace
 
 FilterQuery create_column_stats_filter(
-        std::shared_ptr<Segment> column_stats_compressed, const TimeseriesDescriptor& tsd,
-        ColumnStatsQueryMetadata&& query_metadata
+        std::shared_ptr<Segment> column_stats_compressed, TimeseriesDescriptor tsd,
+        const ColumnStatsQueryMetadata& query_metadata
 ) {
     util::check(
             query_metadata.should_try_column_stats_read(),
             "Should not try to create column stats filter if !should_try_column_stats_read()"
     );
+    SegmentInMemory partial_segment =
+            partial_decode_column_stats_segment(*column_stats_compressed, tsd, query_metadata.columns_of_interest);
+    ExpressionContext expression_context = *query_metadata.filter_expression;
     return [column_stats_compressed = std::move(column_stats_compressed),
-            tsd,
-            query_metadata = std::move(query_metadata
-            )](const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input) mutable {
+            tsd = std::move(tsd),
+            partial_segment = std::move(partial_segment),
+            expression_context = std::move(expression_context),
+            date_range = query_metadata.date_range](
+                   const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input
+           ) mutable {
         std::unique_ptr<util::BitSet> surviving;
         if (input) {
             surviving = std::move(input);
@@ -598,12 +604,8 @@ FilterQuery create_column_stats_filter(
             surviving = std::make_unique<util::BitSet>(static_cast<util::BitSetSizeType>(isr.size()));
             surviving->invert();
         }
-
-        auto window = row_window_of_interest(isr, *surviving, query_metadata.date_range);
-        SegmentInMemory partial_segment =
-                partial_decode_column_stats_segment(*column_stats_compressed, tsd, query_metadata.columns_of_interest);
+        auto window = row_window_of_interest(isr, *surviving, date_range);
         ColumnStatsData column_stats{std::move(partial_segment), tsd, window};
-        ExpressionContext expression_context = *query_metadata.filter_expression;
         auto filter = create_column_stats_filter(std::move(column_stats), std::move(expression_context));
         return filter(isr, std::move(surviving));
     };

@@ -37,10 +37,10 @@ struct TimeseriesDescriptor {
             std::shared_ptr<Proto> proto, std::shared_ptr<FieldCollection> fields, StreamId stream_id
     ) :
         frame_data_(std::move(frame_desc)),
-        segment_desc_(segment_desc),
+        segment_desc_(std::move(segment_desc)),
         proto_(std::move(proto)),
         fields_(std::move(fields)),
-        stream_id_(stream_id) {}
+        stream_id_(std::move(stream_id)) {}
 
     [[nodiscard]] const FrameDescriptorImpl& frame_descriptor() const { return *frame_data_; }
 
