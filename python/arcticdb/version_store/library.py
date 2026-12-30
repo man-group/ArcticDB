@@ -2176,6 +2176,11 @@ class Library:
             - ``None``: Return a dataframe containing all columns
             - ``[]``: Return a dataframe containing only the index columns
 
+            Note that ``columns`` acts as a filter rather than a selector/reordering specification:
+            - Returned columns keep their stored schema order rather than the order given in ``columns``.
+            - Column names in ``columns`` that are not present in the symbol are silently ignored (unlike
+              ``query_builder`` expressions, which raise if a referenced column does not exist).
+
         query_builder: Optional[QueryBuilder], default=None
             A QueryBuilder object to apply to the dataframe before it is returned. For more information see the
             documentation for the QueryBuilder class (``from arcticdb import QueryBuilder; help(QueryBuilder)``).
@@ -2316,6 +2321,11 @@ class Library:
             Applicable only for dataframes. Determines which columns to return data for. Special values:
             - ``None``: Return a dataframe containing all columns
             - ``[]``: Return a dataframe containing only the index columns
+
+            Note that ``columns`` acts as a filter rather than a selector/reordering specification:
+            - Returned columns keep their stored schema order rather than the order given in ``columns``.
+            - Column names in ``columns`` that are not present in the symbol are silently ignored (unlike
+              ``query_builder`` expressions, which raise if a referenced column does not exist).
 
         query_builder: Optional[QueryBuilder], default=None
             A QueryBuilder object to apply to the dataframe before it is returned. For more information see the
