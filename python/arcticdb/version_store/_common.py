@@ -24,9 +24,23 @@ def _stringify(v):
 # Yet, this has changed in Pandas 2.0 and other resolution can be used,
 # i.e. Pandas 2.0 will also provides `datetime64[us]`, `datetime64[ms]` and `datetime64[s]`.
 # See: https://pandas.pydata.org/docs/dev/whatsnew/v2.0.0.html#construction-with-datetime64-or-timedelta64-dtype-with-unsupported-resolution  # noqa: E501
-# TODO: for the support of Pandas>=2.0, convert any `datetime` to `datetime64[ns]` before-hand and do not
-# rely uniquely on the resolution-less 'M' specifier if it this doable.
 _NS_DTYPE = np.dtype("datetime64[ns]")
+
+
+def _times_to_ns(times):
+    if not isinstance(times, np.ndarray) or times.dtype.kind != "M":
+        raise TypeError("times must be a np.ndarray of datetime64, actual {}({})".format(type(times), times))
+    if times.dtype == _NS_DTYPE:
+        return times
+    out_of_range = ValueError("times {} are outside the range of datetime64[ns]".format(times))
+    try:
+        ns_times = times.astype(_NS_DTYPE)
+    except OverflowError as e:
+        raise out_of_range from e
+    # numpy < 2 wraps around on overflow instead of raising
+    if not np.array_equal(ns_times.astype(times.dtype), times, equal_nan=True):
+        raise out_of_range
+    return ns_times
 
 
 class TimeFrame(
@@ -34,9 +48,28 @@ class TimeFrame(
         "TimeFrame", [("times", np.ndarray), ("columns_names", List[AnyStr]), ("columns_values", List[np.ndarray])]
     )
 ):
+    """
+    Columns of values that share one datetime index. Writable through the V1 API only.
+
+    Parameters
+    ----------
+    times : np.ndarray
+        The index, as datetime64 values of any unit. They are converted to datetime64[ns].
+    columns_names : List[str]
+        One name per column.
+    columns_values : List[np.ndarray]
+        One array per column, each with as many rows as `times`.
+
+    Raises
+    ------
+    TypeError
+        If `times` is not a np.ndarray of datetime64.
+    ValueError
+        If a value of `times` is outside the datetime64[ns] range, or the columns do not match.
+    """
+
     def __new__(cls, times, columns_names, columns_values):
-        if not isinstance(times, np.ndarray) or times.dtype != _NS_DTYPE:
-            raise TypeError("times must be a np.ndarray, actual {}({})".format(type(times), times))
+        times = _times_to_ns(times)
 
         if len(columns_names) != len(columns_values):
             raise ValueError(

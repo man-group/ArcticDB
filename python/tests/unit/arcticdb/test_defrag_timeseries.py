@@ -13,6 +13,8 @@ import pytest
 from arcticdb.util.defrag_timeseries import _defrag_timeseries
 from arcticdb.util.test import assert_frame_equal
 
+pytestmark = pytest.mark.filterwarnings("error:Series.__getitem__ treating keys as positions:FutureWarning")
+
 
 def generic_defrag_test(lib, sym):
     dynamic_schema = lib.lib_cfg().lib_desc.version.write_options.dynamic_schema

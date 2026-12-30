@@ -6,11 +6,14 @@ As of the Change Date specified in that file, in accordance with the Business So
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from arcticdb import LibraryOptions
 import arcticdb.toolbox.query_stats as qs
 from arcticdb.util.append_and_defrag import _generate_levels, _generate_date_to_read_from, _append_and_defrag_idempotent
 from arcticdb.util.test import assert_frame_equal, query_stats_operation_count
+
+pytestmark = pytest.mark.filterwarnings("error:Series.__getitem__ treating keys as positions:FutureWarning")
 
 
 def test_generate_levels():

@@ -967,6 +967,37 @@ def test_columns_names_timeframe(lmdb_version_store, sym):
     assert tf == vit.data
 
 
+@pytest.mark.parametrize("unit", ["D", "s", "ms", "us", "ns"])
+def test_timeframe_converts_times_to_ns(unit):
+    times = np.array(["2026-01-01", "2026-01-03", "NaT"], dtype=f"datetime64[{unit}]")
+    tf = TimeFrame(times, columns_names=["a"], columns_values=[np.arange(3)])
+    assert tf.times.dtype == np.dtype("datetime64[ns]")
+    assert_array_equal(tf.times, np.array(["2026-01-01", "2026-01-03", "NaT"], dtype="datetime64[ns]"))
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "us"])
+def test_write_timeframe_with_non_ns_times(lmdb_version_store_v1, unit):
+    lib = lmdb_version_store_v1
+    times = np.array(["2026-01-01T09:00:00", "2026-01-01T09:00:01"], dtype=f"datetime64[{unit}]")
+    tf = TimeFrame(times, columns_names=["a"], columns_values=[np.array([1, 2])])
+    lib.write("sym", tf)
+    received = lib.read("sym").data
+    assert received == tf
+    assert_array_equal(received.times, times.astype("datetime64[ns]"))
+
+
+def test_timeframe_times_outside_ns_range():
+    times = np.array(["2300-01-01"], dtype="datetime64[us]")
+    with pytest.raises(ValueError):
+        TimeFrame(times, columns_names=["a"], columns_values=[np.arange(1)])
+
+
+@pytest.mark.parametrize("times", [np.arange(3), pd.date_range("2026-01-01", periods=3)])
+def test_timeframe_rejects_times_that_are_not_a_datetime64_array(times):
+    with pytest.raises(TypeError):
+        TimeFrame(times, columns_names=["a"], columns_values=[np.arange(3)])
+
+
 @pytest.mark.parametrize("name", (None, "", "non_empty"))
 def test_roundtrip_series_name(lmdb_version_store_v1, name):
     lib = lmdb_version_store_v1
