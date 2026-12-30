@@ -26,4 +26,17 @@ void add_data_type_impl(entity::DataType data_type, std::optional<entity::DataTy
     }
 }
 
+Value sum_default_value(const entity::DataType output_type) {
+    switch (output_type) {
+    case entity::DataType::FLOAT64:
+        return Value{0.0, entity::DataType::FLOAT64};
+    case entity::DataType::INT64:
+        return Value{int64_t{0}, entity::DataType::INT64};
+    case entity::DataType::UINT64:
+        return Value{uint64_t{0}, entity::DataType::UINT64};
+    default:
+        internal::raise<ErrorCode::E_ASSERTION_FAILURE>("Unexpected sum default value output type {}", output_type);
+    }
+}
+
 } // namespace arcticdb

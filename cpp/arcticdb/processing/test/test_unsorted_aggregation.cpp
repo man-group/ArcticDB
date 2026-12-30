@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <arcticdb/column_store/column_algorithms.hpp>
+#include <arcticdb/entity/type_utils.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
 
@@ -161,3 +162,44 @@ TEST_P(AggregationResult, Mean) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Mean, AggregationResult, ::testing::ValuesIn(allowed_mean_input_types()));
+
+TEST(UnsortedAggregationTypeMatrix, ReachablePromotionsDoNotAssert) {
+    const auto all_types = all_data_types();
+    const std::vector<size_t> empty_groups{};
+    auto make_empty_col = [](DataType dt) {
+        return ColumnWithStrings{
+                Column(make_scalar_type(dt), 0, AllocationType::PRESIZED, Sparsity::NOT_PERMITTED), nullptr, "input"
+        };
+    };
+
+    auto exercise_aggregator = [&]<typename AggregatorData>(DataType dt1, DataType dt2) {
+        AggregatorData agg;
+        try {
+            agg.add_data_type(dt1);
+            agg.add_data_type(dt2);
+            (void)agg.get_output_data_type();
+        } catch (const SchemaException&) {
+            return;
+        }
+        EXPECT_NO_THROW({
+            (void)agg.get_default_value();
+            agg.aggregate(make_empty_col(dt1), empty_groups, 1);
+            agg.aggregate(make_empty_col(dt2), empty_groups, 1);
+            (void)agg.finalize(ColumnName{"output"}, false, 1);
+        }) << fmt::format("Failed for dt1={} dt2={}", dt1, dt2);
+    };
+
+    for (const DataType dt1 : all_types) {
+        for (const DataType dt2 : all_types) {
+            if (!promotable_type(make_scalar_type(dt1), make_scalar_type(dt2)).has_value()) {
+                continue;
+            }
+            exercise_aggregator.template operator()<SumAggregatorData>(dt1, dt2);
+            exercise_aggregator.template operator()<MinAggregatorData>(dt1, dt2);
+            exercise_aggregator.template operator()<MaxAggregatorData>(dt1, dt2);
+            exercise_aggregator.template operator()<MeanAggregatorData>(dt1, dt2);
+            exercise_aggregator.template operator()<FirstAggregatorData>(dt1, dt2);
+            exercise_aggregator.template operator()<LastAggregatorData>(dt1, dt2);
+        }
+    }
+}

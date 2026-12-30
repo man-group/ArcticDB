@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <arcticdb/entity/atom_key.hpp>
+#include <arcticdb/entity/type_utils.hpp>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/util/error_code.hpp>
 #include <arcticdb/util/test/test_utils.hpp>
@@ -449,9 +450,10 @@ TEST(Resample, ProcessMultipleSegments) {
     ASSERT_EQ(50, resampled_sum_column_2.scalar_at<int64_t>(0));
 }
 
-template<typename SortedAggregatorType, ResampleBoundary label_>
+template<typename SortedAggregatorType, ResampleBoundary closed_, ResampleBoundary label_>
 struct AggregatorAndLabel {
     using SortedAggregator = SortedAggregatorType;
+    constexpr static ResampleBoundary closed = closed_;
     constexpr static ResampleBoundary label = label_;
     using IndexTDT = ScalarTagType<DataTypeTag<DataType::NANOSECONDS_UTC64>>;
 };
@@ -508,13 +510,13 @@ static std::optional<Column> compute_output_column(
 // The aggregation operator does not matter for this case. Just pick one that's applicable to all column types.
 using AggregatorTypes = ::testing::Types<
         AggregatorAndLabel<
-                SortedAggregator<AggregationOperator::COUNT, ResampleBoundary::LEFT>, ResampleBoundary::LEFT>,
+                SortedAggregator<AggregationOperator::COUNT>, ResampleBoundary::LEFT, ResampleBoundary::LEFT>,
         AggregatorAndLabel<
-                SortedAggregator<AggregationOperator::COUNT, ResampleBoundary::LEFT>, ResampleBoundary::RIGHT>,
+                SortedAggregator<AggregationOperator::COUNT>, ResampleBoundary::LEFT, ResampleBoundary::RIGHT>,
         AggregatorAndLabel<
-                SortedAggregator<AggregationOperator::COUNT, ResampleBoundary::RIGHT>, ResampleBoundary::LEFT>,
+                SortedAggregator<AggregationOperator::COUNT>, ResampleBoundary::RIGHT, ResampleBoundary::LEFT>,
         AggregatorAndLabel<
-                SortedAggregator<AggregationOperator::COUNT, ResampleBoundary::RIGHT>, ResampleBoundary::RIGHT>>;
+                SortedAggregator<AggregationOperator::COUNT>, ResampleBoundary::RIGHT, ResampleBoundary::RIGHT>>;
 
 TYPED_TEST_SUITE(SortedAggregatorSparseStructure, AggregatorTypes); // Registers test suite with int and float
 
@@ -524,7 +526,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, NoMissingInputColumnsProducesDenseCo
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10, 20, 30, 40, 50};
     // Values are monotonically increasing across the two input columns (sorted-input invariant) and span all 5 buckets.
     const std::array input_index_columns{
@@ -575,7 +577,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, FirstColumnExistSecondIsMissing) {
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10, 20};
     const std::array input_index_columns{
             std::make_shared<Column>(create_dense_column<IndexTDT>(std::array<timestamp, 3>{1, 2, 3})),
@@ -608,7 +610,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, FirstColumnExistWithValueOnRightBoun
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10, 20, 30, 40};
     const std::array input_index_columns{
             std::make_shared<Column>(create_dense_column<IndexTDT>(std::array<timestamp, 3>{0, 2, 10})),
@@ -653,7 +655,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, ReturnDenseInCaseOutputIndexIsFilled
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10, 20};
     const std::array input_index_columns{
             std::make_shared<Column>(create_dense_column<IndexTDT>(std::array<timestamp, 3>{1, 2, 12})),
@@ -682,7 +684,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, ReturnDenseInCaseOutputIndexIsFilled
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10, 20};
     const std::array input_index_columns{
             std::make_shared<Column>(create_dense_column<IndexTDT>(std::array<timestamp, 3>{1, 2, 5})),
@@ -709,7 +711,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, FirstColumnIsMissing) {
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10, 20};
     const std::array input_index_columns{
             std::make_shared<Column>(create_dense_column<IndexTDT>(std::array<timestamp, 3>{1, 2, 3})),
@@ -743,7 +745,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, ThreeSegmentsInABucketMiddleIsMissin
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10};
 
     const std::array input_index_columns{
@@ -773,7 +775,7 @@ TYPED_TEST(SortedAggregatorSparseStructure, ThreeSegmentsInABuckeOnlyMiddleIsPre
             ColumnName{"input_column_name"}, ColumnName{"output_column_name"}
     };
     constexpr ResampleBoundary label = TypeParam::label;
-    constexpr ResampleBoundary closed = TypeParam::SortedAggregator::closed;
+    constexpr ResampleBoundary closed = TypeParam::closed;
     const std::vector<timestamp> bucket_boundaries{0, 10};
 
     const std::array input_index_columns{
@@ -793,4 +795,86 @@ TYPED_TEST(SortedAggregatorSparseStructure, ThreeSegmentsInABuckeOnlyMiddleIsPre
     ASSERT_TRUE(output.has_value());
     assert_column_is_dense(*output);
     ASSERT_EQ(output->row_count(), 1);
+}
+
+namespace {
+bool is_expected_sorted_input(AggregationOperator op, DataType dt) {
+    if (is_numeric_type(dt) && !is_time_type(dt)) {
+        return true;
+    }
+    if (is_bool_type(dt)) {
+        return true;
+    }
+    if (is_time_type(dt)) {
+        return op != AggregationOperator::SUM;
+    }
+    return is_sequence_type(dt) &&
+           (op == AggregationOperator::FIRST || op == AggregationOperator::LAST || op == AggregationOperator::COUNT);
+}
+
+ColumnWithStrings make_single_row_col(DataType dt, const std::shared_ptr<StringPool>& pool) {
+    Column col(make_scalar_type(dt), 1, AllocationType::PRESIZED, Sparsity::NOT_PERMITTED);
+    if (dt == DataType::UTF_DYNAMIC32) {
+        col.reference_at<int32_t>(0) = static_cast<int32_t>(pool->get("a").offset());
+    } else if (is_sequence_type(dt)) {
+        col.reference_at<position_t>(0) = pool->get("a").offset();
+    } else {
+        std::memset(col.ptr(), 0, get_type_size(dt));
+    }
+    col.set_row_data(0);
+    return ColumnWithStrings{std::move(col), is_sequence_type(dt) ? pool : nullptr, "in"};
+}
+
+template<AggregationOperator op>
+void check_sorted_aggregation_pair(
+        const SortedAggregator<op>& agg, DataType dt1, DataType dt2, const std::shared_ptr<StringPool>& in_pool
+) {
+    const auto promoted = promotable_type(make_scalar_type(dt1), make_scalar_type(dt2));
+    if (!promoted.has_value()) {
+        return;
+    }
+    const std::vector<std::optional<ColumnWithStrings>> cols{
+            make_single_row_col(dt1, in_pool), make_single_row_col(dt2, in_pool)
+    };
+    const ResampleMapping mapping{{0, 0}, {2, 0}};
+    StringPool out_pool;
+    std::optional<Column> res;
+    EXPECT_NO_THROW({
+        (void)agg.get_default_value(promoted->data_type());
+        res = agg.aggregate(cols, mapping, out_pool);
+    }) << fmt::format("op={} dt1={} dt2={}", op, dt1, dt2);
+    ASSERT_TRUE(res.has_value()) << fmt::format("op={} dt1={} dt2={}", op, dt1, dt2);
+}
+
+template<AggregationOperator op>
+void check_sorted_aggregation_op(std::span<const DataType> all_types) {
+    const SortedAggregator<op> agg{ColumnName{"in"}, ColumnName{"out"}};
+    std::vector<DataType> supported;
+    for (const DataType dt : all_types) {
+        if (is_expected_sorted_input(op, dt)) {
+            EXPECT_NO_THROW(agg.check_aggregator_supported_with_data_type(dt)) << fmt::format("op={} dt={}", op, dt);
+            supported.push_back(dt);
+        } else {
+            EXPECT_THROW(agg.check_aggregator_supported_with_data_type(dt), SchemaException)
+                    << fmt::format("op={} dt={}", op, dt);
+        }
+    }
+    const auto in_pool = std::make_shared<StringPool>();
+    for (const DataType dt1 : supported) {
+        for (const DataType dt2 : supported) {
+            check_sorted_aggregation_pair(agg, dt1, dt2, in_pool);
+        }
+    }
+}
+} // namespace
+
+TEST(SortedAggregationTypeMatrix, ReachablePromotionsDoNotAssert) {
+    const auto all_types = all_data_types();
+    check_sorted_aggregation_op<AggregationOperator::SUM>(all_types);
+    check_sorted_aggregation_op<AggregationOperator::MEAN>(all_types);
+    check_sorted_aggregation_op<AggregationOperator::MIN>(all_types);
+    check_sorted_aggregation_op<AggregationOperator::MAX>(all_types);
+    check_sorted_aggregation_op<AggregationOperator::FIRST>(all_types);
+    check_sorted_aggregation_op<AggregationOperator::LAST>(all_types);
+    check_sorted_aggregation_op<AggregationOperator::COUNT>(all_types);
 }

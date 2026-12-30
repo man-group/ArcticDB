@@ -449,7 +449,7 @@ struct TypeDescriptor {
         data_type_ = combine_data_type(slice_value_type(data_type_), new_size_bits);
     }
 
-    [[nodiscard]] SizeBits get_size_bits() const { return slice_bit_size(data_type_); }
+    [[nodiscard]] constexpr SizeBits get_size_bits() const { return slice_bit_size(data_type_); }
 
     [[nodiscard]] constexpr int get_type_bytes() const { return get_byte_count(slice_bit_size(data_type_)); }
 };
@@ -482,7 +482,7 @@ inline void set_data_type(DataType data_type, TypeDescriptor& type_desc) { type_
 
 std::size_t data_type_size(const TypeDescriptor& td);
 
-inline TypeDescriptor make_scalar_type(DataType dt) { return TypeDescriptor{dt, Dimension::Dim0}; }
+constexpr TypeDescriptor make_scalar_type(DataType dt) { return TypeDescriptor{dt, Dimension::Dim0}; }
 
 inline TypeDescriptor make_array_type(DataType dt) { return TypeDescriptor{dt, Dimension::Dim1}; }
 
