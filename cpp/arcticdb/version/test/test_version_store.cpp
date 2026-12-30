@@ -1410,3 +1410,42 @@ TEST(DeleteTreesResponsiblyStats, DataKeysConsideredCountsBeforeExclusion) {
     EXPECT_EQ(stats.data_keys_considered, 2u);
     EXPECT_EQ(stats.data_keys_deleted, 0u);
 }
+
+TEST(VersionStore, CompactsDuplicateSingleTimestampIncompleteSegments) {
+    using namespace arcticdb;
+    auto engine = get_test_engine<version_store::LocalVersionedEngine>({}, "duplicate_single_ts_incompletes");
+    StreamId sym{"sym"};
+
+    auto make_segment = [&](size_t num_rows, timestamp ts) -> SegmentInMemory {
+        auto wrapper = SinkWrapper(sym, {scalar_field(DataType::INT64, "col")});
+        for (size_t i = 0; i < num_rows; ++i) {
+            wrapper.aggregator_.start_row(ts)([&](auto&& rb) { rb.set_scalar(1, static_cast<int64_t>(i)); });
+        }
+        wrapper.aggregator_.commit();
+        return std::move(wrapper.segment());
+    };
+
+    engine.append_incomplete_segment(sym, make_segment(2, 10));
+    engine.append_incomplete_segment(sym, make_segment(1, 10));
+
+    CompactIncompleteParameters params{
+            .prune_previous_versions_ = false,
+            .append_ = true,
+            .convert_int_to_float_ = false,
+            .via_iteration_ = false,
+            .sparsify_ = true,
+            .validate_index_ = true,
+            .stage_results = std::nullopt
+    };
+    version_store::VersionedEngine& versioned_engine = engine;
+    auto res = versioned_engine.compact_incomplete_dynamic(sym, std::nullopt, params);
+    ASSERT_TRUE(std::holds_alternative<VersionedItem>(res));
+
+    register_native_handler_data_factory();
+    auto read_query = std::make_shared<pipelines::ReadQuery>();
+    auto handler_data =
+            std::make_shared<std::any>(TypeHandlerRegistry::instance()->get_handler_data(OutputFormat::NATIVE));
+    auto read_res =
+            engine.read_dataframe_version_internal(sym, VersionQuery{}, read_query, ReadOptions{}, handler_data);
+    EXPECT_EQ(read_res.root_.frame_and_descriptor_.frame_.row_count(), 3u);
+}
