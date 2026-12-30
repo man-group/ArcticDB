@@ -197,7 +197,7 @@ if (NOT MSVC)
         # For now, we do not want to treat warnings as errors for those builds.
         add_compile_options("-Werror")
     endif()
-    add_compile_options("-ggdb")
+    add_compile_options("${ARCTICDB_DEBUG_INFO_FLAG}")
     if (NOT ${ARCTICDB_USING_CONDA} OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         add_compile_options("-fvisibility=hidden")
     endif()
@@ -1121,8 +1121,10 @@ target_link_libraries(arcticdb_ext
         arcticdb_python)
 
 if (WIN32)
-    target_link_options(arcticdb_ext
-            PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF>)
+    if(NOT ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+        target_link_options(arcticdb_ext PRIVATE $<$<CONFIG:Release>:/DEBUG>)
+    endif()
+    target_link_options(arcticdb_ext PRIVATE $<$<CONFIG:Release>:/OPT:REF>)
 endif()
 
 target_include_directories(arcticdb_ext
@@ -1145,13 +1147,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND "${CMAKE_BUILD_TYPE}" STREQUAL "RelWit
     # https://github.com/man-group/ArcticDB/blob/8ae5ef7a884a0bf7451b5da6f486e7eafe76273e/.github/workflows/build.yml#L164
     # Then we strip the .so and use it for the wheel
 
-    add_custom_command(OUTPUT arcticdb_ext.gz
-            COMMAND bash -c "gzip -c $<TARGET_FILE:arcticdb_ext> >arcticdb_ext.gz"
-            DEPENDS arcticdb_ext)
+    set(_install_arcticdb_ext_dep arcticdb_ext)
+    if(ARCTICDB_ARCHIVE_DEBUG_SYMBOLS)
+        add_custom_command(OUTPUT arcticdb_ext.gz
+                COMMAND bash -c "gzip -c $<TARGET_FILE:arcticdb_ext> >arcticdb_ext.gz"
+                DEPENDS arcticdb_ext)
+        set(_install_arcticdb_ext_dep arcticdb_ext.gz)
+    endif()
     add_custom_target(install_arcticdb_ext
             ${CMAKE_STRIP} --strip-unneeded $<TARGET_FILE:arcticdb_ext>
                            -o ${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:arcticdb_ext>
-            DEPENDS arcticdb_ext.gz)
+            DEPENDS ${_install_arcticdb_ext_dep})
 else()
     add_custom_target(install_arcticdb_ext
             ${CMAKE_COMMAND} -E copy $<TARGET_FILE:arcticdb_ext> ${CMAKE_INSTALL_PREFIX})
@@ -1169,7 +1175,9 @@ if(${TEST})
             set(BUILD_SHARED_LIBS OFF)
             set(RC_ENABLE_GTEST ON CACHE BOOL "" FORCE)
             # /Zi would write every object's debug info to one .pdb, which breaks parallel and sccache builds
-            set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            if(NOT ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+                set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+            endif()
             add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/rapidcheck ${CMAKE_BINARY_DIR}/third_party/rapidcheck EXCLUDE_FROM_ALL)
         endblock()
     else()

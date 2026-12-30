@@ -21,6 +21,9 @@ set(_ARCTICDB_PDB_GENERATION_MODE_WARNED OFF CACHE INTERNAL "")
 
 # The function takes the path to each translation unit. The path can be relative or absolute. All paths must be unique.
 function(set_pdb_name_per_translation_unit)
+    if(MSVC AND "${ARCTICDB_DEBUG_INFO_MODE}" STREQUAL "NONE")
+        return()
+    endif()
     if(MSVC AND "${ARCTICDB_PDB_GENERATION_MODE}" STREQUAL "TU")
         if(NOT "${CMAKE_MSVC_DEBUG_INFORMATION_FORMAT}" STREQUAL "ProgramDatabase")
             message(WARNING
@@ -77,7 +80,7 @@ endfunction()
 # scope of CMAKE_C_COMPILE_OBJECT and CMAKE_CXX_COMPILE_OBJECT. Must be called once per CMakeLists.txt using
 # set_pdb_name_per_translation_unit.
 function(strip_fd_from_compile_object)
-    if(MSVC AND "${ARCTICDB_PDB_GENERATION_MODE}" STREQUAL "TU")
+    if(MSVC AND ("${ARCTICDB_PDB_GENERATION_MODE}" STREQUAL "TU" OR "${ARCTICDB_DEBUG_INFO_MODE}" STREQUAL "NONE"))
         string(REPLACE "/Fd<TARGET_COMPILE_PDB>" "" CMAKE_CXX_COMPILE_OBJECT "${CMAKE_CXX_COMPILE_OBJECT}")
         string(REPLACE "/Fd<TARGET_COMPILE_PDB>" "" CMAKE_C_COMPILE_OBJECT "${CMAKE_C_COMPILE_OBJECT}")
         set(CMAKE_C_COMPILE_OBJECT "${CMAKE_C_COMPILE_OBJECT}" PARENT_SCOPE)

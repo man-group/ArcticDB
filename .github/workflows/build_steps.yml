@@ -65,7 +65,13 @@ jobs:
         CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER CMAKE_BUILD_PARALLEL_LEVEL ARCTIC_CMAKE_PRESET
         ARCTICDB_BUILD_DIR TEST_OUTPUT_DIR ARCTICDB_VCPKG_INSTALLED_DIR ARCTICDB_VCPKG_PACKAGES_DIR
         SCCACHE_BUCKET SCCACHE_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SCCACHE_REGION SCCACHE_S3_USE_SSL
-        X_VCPKG_ASSET_SOURCES
+        X_VCPKG_ASSET_SOURCES ARCTICDB_ARCHIVE_DEBUG_SYMBOLS ARCTICDB_DEBUG_INFO_MODE
+      # Only release tags archive unstripped Linux debug symbols (arcticdb_ext.gz) for GitHub Releases.
+      ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: ${{ startsWith(inputs.ref || github.ref, 'refs/tags/') && 'ON' || 'OFF' }}
+      # Release tags keep full debug info (archived to GitHub Releases). Non-tag wheel builds and Windows
+      # C++ tests omit debug info (no -ggdb / no per-TU PDBs); Linux/macOS C++ tests (incl. sanitizers)
+      # keep line tables (-g1) for crash and sanitizer backtraces.
+      ARCTICDB_DEBUG_INFO_MODE: ${{ startsWith(inputs.ref || github.ref, 'refs/tags/') && 'FULL' || ((inputs.job_type == 'build-python-wheels' || matrix.os == 'windows') && 'NONE' || 'LINE_TABLES') }}
       CIBW_ENVIRONMENT_LINUX: COPY_VCPKG_DOWNLOADS_TO_HOST=1
       ARCTICDB_DEBUG_FIND_PYTHON: ${{vars.ARCTICDB_DEBUG_FIND_PYTHON}}
       python_impl_name: ${{inputs.python3 > 0 && format('cp3{0}', inputs.python3) || 'default'}}

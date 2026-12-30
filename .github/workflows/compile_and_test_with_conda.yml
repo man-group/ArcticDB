@@ -80,7 +80,10 @@ jobs:
         env:
           ARCTICDB_USING_CONDA: 1
           ARCTIC_CMAKE_PRESET: ${{inputs.preset}}
+          ARCTICDB_DEBUG_INFO_MODE: 'NONE'
           CMAKE_BUILD_PARALLEL_LEVEL: ${{contains(inputs.platform, 'aarch64') && '3' || ''}}
+          # Conda CI only uploads python/arcticdb_ext*, never arcticdb_ext.gz.
+          ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: 'OFF'
 
       - name: Check the extension does not link against Homebrew
         if: runner.os == 'macOS'
@@ -193,13 +196,17 @@ jobs:
       - name: Configure C++ Tests
         run: |
           cd cpp
-          if [ -f out/${{inputs.preset}}-build/CMakeCache.txt ] && grep -q "TEST:BOOL=ON" out/${{inputs.preset}}-build/CMakeCache.txt; then
-            echo "CMake cache already has TEST=ON, skipping reconfiguration"
+          if [ -f out/${{inputs.preset}}-build/CMakeCache.txt ] \
+             && grep -q "^TEST:BOOL=ON$" out/${{inputs.preset}}-build/CMakeCache.txt \
+             && grep -q "^ARCTICDB_DEBUG_INFO_MODE:STRING=${ARCTICDB_DEBUG_INFO_MODE}$" out/${{inputs.preset}}-build/CMakeCache.txt; then
+            echo "CMake cache already has TEST=ON and ARCTICDB_DEBUG_INFO_MODE=${ARCTICDB_DEBUG_INFO_MODE}, skipping reconfiguration"
           else
-            cmake --preset ${{inputs.preset}} -DTEST=ON
+            cmake --preset ${{inputs.preset}} -DTEST=ON -DARCTICDB_DEBUG_INFO_MODE="${ARCTICDB_DEBUG_INFO_MODE}"
           fi
         env:
           ARCTICDB_USING_CONDA: 1
+          # Match `compile` so cpp_tests reuses the downloaded arcticdb_core_static objects instead of recompiling them.
+          ARCTICDB_DEBUG_INFO_MODE: 'NONE'
 
       - name: Build C++ Tests
         run: |
