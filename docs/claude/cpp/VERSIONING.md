@@ -261,6 +261,49 @@ bounded by the I/O thread count. Batches use `transform_batch_items_or_throw`, s
 | `cpp/arcticdb/version/local_versioned_engine.cpp` | Delete operations |
 | `cpp/arcticdb/version/version_tasks.hpp` | Async delete tasks |
 
+## Version Map Compaction
+
+`VersionMapCompactor` (`cpp/arcticdb/version/version_map_compaction.{hpp,cpp}`, used by `compact_library`,
+`_compact_version_map`, and enterprise `AdminTool`) operates directly on `Store` with no `VersionMap` caching and folds
+old VERSION keys into chunks of a binary layout:
+
+```
+VERSION_REF → head → parent (1 to b rows) → chunks of b, b, 2b, 4b, 4b, ... rows → top chunks of b·2^t rows
+```
+
+- A chunk's `start_index` and `end_index` store a `ChunkRange`: the half-open `[start, end)` range of 0-based row
+  positions (index and tombstone rows, oldest first) that it holds. Uncompacted VERSION keys store `[0, 0)`. Readers
+  ignore both fields, so older clients read the layout unchanged.
+- Levels 0 to t−1 hold 1 or 2 chunks of `b·2^level` rows each, matching the bijective base-2 digits of
+  `chunked_rows / b` (`binary_chunk_ranges`). Older rows form top chunks of `b·2^t` rows, which never merge.
+- Compaction reads the ref key, `head`, `parent`, and the uncompacted keys down to the first chunk. Multiples of `b`
+  rows are packed from the oldest end of that pool into chunks, and `parent` is rewritten in place with the remaining
+  1 to `b` rows. Existing chunks are then read newest-first until one matches a target range. That chunk and all
+  older chunks are kept untouched, newer ones are rewritten, and replaced keys are deleted.
+- `head` is never modified so concurrent writers are unaffected, and `parent` keeps its key. New chunks inherit
+  `parent`'s `creation_ts` so `creation_ts` stays non-increasing down the chain for `load_via_iteration` and
+  `VersionMapEntry::check_ordering`.
+- `VersionMapCompactor::run()` streams `KeyType::VERSION_REF` keys (never listing `KeyType::VERSION` keys) with
+  semaphore-bounded concurrency (`batch_size`), or compacts an explicit deduplicated list of symbols. Each symbol
+  runs in a non-blocking async pipeline (IO task for reads/planning → parallel chunk updates → parent update →
+  batched key removal) so it cannot deadlock even on 1-thread pools.
+- `VersionMapCompactor::is_compaction_needed` walks only uncompacted keys, stopping at the first chunk or once
+  `max_version_blocks` pointers are seen.
+- `VersionMapImpl::compact` delegates to `VersionMapCompactor::compact_symbol` and clears the symbol's cached entry
+  only if already present in `map_`. `VersionMapImpl::compact_library` (called by `PythonVersionStore::compact_library`)
+  clamps `batch_size` to bounded concurrency, runs `VersionMapCompactor::run()`, and calls `flush()`.
+- `b` is `VersionMap.ChunkMinimalRows` (1000) and `t` is `VersionMap.ChunkExponentialLevels` (10). Changing `b` logs a
+  warning and restructures the chain to the new size (requiring no concurrent compactions during the switch). Changing
+  `t` applies to rewritten chunks and leaves older matching chunks untouched. Both `b` and `t` are process-wide config
+  options rather than library options; every process that concurrently compacts a library must use the same values.
+- Write order: commit all new chunks in parallel, rewrite `parent` once they are stored, then delete replaced keys in
+  one batch. The new chain diverges from the old one only at `parent`, so a crash leaves at worst orphaned keys,
+  never a broken chain.
+- Overlapping compactions of one symbol lose no rows when they use the same `t`. Chunks only merge as rows grow, so a
+  compaction seeing more rows keeps a subset of the chunks an earlier one keeps, and neither deletes a chunk the
+  other links to. With different `t`, a later compaction with a smaller value can keep a chunk that an earlier
+  compaction with a larger value merges and deletes, leaving a dangling pointer in the chain.
+
 ## Snapshots
 
 ### Snapshot Structure
