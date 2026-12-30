@@ -84,6 +84,29 @@ ARROW_NULL_TYPE_COLUMN_XFAIL = pytest.mark.xfail(
 )
 
 
+dynamic_schema_param = pytest.mark.parametrize("dynamic_schema", [False, True], ids=["static_schema", "dynamic_schema"])
+
+
+def index_type_cases(static_library: str, dynamic_library: str, datetime: Tuple, rowrange: Tuple):
+    """Parameters whose first value is the library fixture. Merge with dynamic schema supports only datetime indexed
+    data, so the row range case runs only with static schema."""
+    return [
+        pytest.param(static_library, *datetime, id="datetime-static_schema"),
+        pytest.param(dynamic_library, *datetime, id="datetime-dynamic_schema"),
+        pytest.param(static_library, *rowrange, id="rowrange-static_schema"),
+    ]
+
+
+@pytest.fixture(params=["lmdb_version_store_v1", "lmdb_version_store_dynamic_schema_v1"])
+def lmdb_version_store_v1_static_dynamic(request):
+    return request.getfixturevalue(request.param)
+
+
+@pytest.fixture(params=["s3_version_store_v1", "s3_version_store_dynamic_schema_v1"])
+def s3_version_store_v1_static_dynamic(request):
+    return request.getfixturevalue(request.param)
+
+
 def to_arrow_source(source_format: SourceFormat, source: pd.DataFrame) -> Tuple[Union[pa.Table, pl.DataFrame], bool]:
     is_multiindex = isinstance(source.index, pd.MultiIndex)
     if is_multiindex:
@@ -174,8 +197,8 @@ def test_normalize_merge_action(action):
     ),
 )
 class TestMergeTimeseriesCommon:
-    def test_merge_matched_update_with_metadata(self, lmdb_library, strategy, source_format):
-        lib = lmdb_library
+    def test_merge_matched_update_with_metadata(self, lmdb_library_static_dynamic, strategy, source_format):
+        lib = lmdb_library_static_dynamic
 
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
@@ -207,8 +230,10 @@ class TestMergeTimeseriesCommon:
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
     @pytest.mark.parametrize("metadata", ({"meta": "data"}, None))
-    def test_merge_writes_new_version_with_empty_source(self, lmdb_library, metadata, strategy, source_format):
-        lib = lmdb_library
+    def test_merge_writes_new_version_with_empty_source(
+        self, lmdb_library_static_dynamic, metadata, strategy, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -224,6 +249,7 @@ class TestMergeTimeseriesCommon:
         assert read_vit.metadata is None if metadata is None else read_vit.metadata == metadata
         assert_frame_equal(read_vit.data, target)
 
+    # Merge with dynamic schema accepts differing schemas
     @pytest.mark.parametrize(
         "source",
         [
@@ -270,10 +296,10 @@ class TestMergeTimeseriesCommon:
         with pytest.raises(SchemaException):
             run_merge(lib, source_format, "sym", source, strategy=strategy)
 
-    def test_throws_if_source_is_not_sorted(self, lmdb_library, strategy, source_format):
+    def test_throws_if_source_is_not_sorted(self, lmdb_library_static_dynamic, strategy, source_format):
         # This requirement can be lifted, however, passing a sorted source will be faster. We can start with it and
         # extend if needed.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -303,8 +329,8 @@ class TestMergeTimeseriesUpdate:
             MergeStrategy("update", "do_nothing"),
         ),
     )
-    def test_basic(self, lmdb_library, strategy, source_format):
-        lib = lmdb_library
+    def test_basic(self, lmdb_library_static_dynamic, strategy, source_format):
+        lib = lmdb_library_static_dynamic
 
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
@@ -342,11 +368,11 @@ class TestMergeTimeseriesUpdate:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
-    def test_write_new_version_even_if_nothing_is_changed(self, lmdb_library, source_format):
+    def test_write_new_version_even_if_nothing_is_changed(self, lmdb_library_static_dynamic, source_format):
         # In theory, it's possible to make so that it doesn't write a new version when nothing is matched, but the source
         # is not empty. This has lots of edge cases and will burden the implementation for almost no gain. If nothing is
         #  changed, we'll create a new index key pointing to the existing data keys and write a new version key which is cheap.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -367,9 +393,15 @@ class TestMergeTimeseriesUpdate:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
+    # A dynamic schema library does not slice by columns, so only row slicing runs with dynamic schema
     @pytest.mark.parametrize(
         "slicing_policy",
-        [{"rows_per_segment": 2}, {"columns_per_segment": 2}, {"rows_per_segment": 2, "columns_per_segment": 2}],
+        [
+            {"rows_per_segment": 2},
+            {"columns_per_segment": 2},
+            {"rows_per_segment": 2, "columns_per_segment": 2},
+            {"rows_per_segment": 2, "dynamic_schema": True},
+        ],
     )
     def test_row_slicing(self, lmdb_library_factory, slicing_policy, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
@@ -418,6 +450,7 @@ class TestMergeTimeseriesUpdate:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
+    # A dynamic schema library does not slice by columns
     def test_dedup_map_deduplicates_unchanged_column_slice(self, lmdb_library_factory, source_format):
         lib = lmdb_library_factory(arcticdb.LibraryOptions(columns_per_segment=2, dedup=True))
         target = pd.DataFrame(
@@ -442,13 +475,14 @@ class TestMergeTimeseriesUpdate:
         keys_v1 = lt.dataframe_to_keys(lt.read_index("sym", as_of=1), "sym")
         assert keys_v0[-1] == keys_v1[-1]
 
+    @dynamic_schema_param
     @pytest.mark.parametrize("de_duplication", [False, True])
     def test_skips_writing_row_slice_left_unchanged_by_on_mismatch(
-        self, in_memory_store_factory, de_duplication, source_format
+        self, in_memory_store_factory, dynamic_schema, de_duplication, source_format
     ):
         # A row slice whose index matches but whose "on" column does not match is not re-emitted,
         # so no data segment is written regardless of whether dedup is enabled.
-        lib = in_memory_store_factory(segment_row_size=2, de_duplication=de_duplication)
+        lib = in_memory_store_factory(segment_row_size=2, de_duplication=de_duplication, dynamic_schema=dynamic_schema)
         target = pd.DataFrame(
             {"a": [1, 2, 3, 4, 5, 6], "b": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]},
             index=pd.date_range("2024-01-01", periods=6, name="ts"),
@@ -465,6 +499,7 @@ class TestMergeTimeseriesUpdate:
         assert query_stats_operation_count(stats, "Memory_PutObject", "TABLE_INDEX") == 1
         assert_frame_equal(lib.read("sym").data, target)
 
+    @dynamic_schema_param
     @pytest.mark.parametrize(
         "slicing_policy",
         [
@@ -516,8 +551,10 @@ class TestMergeTimeseriesUpdate:
             ),
         ],
     )
-    def test_on_column_with_column_slicing(self, lmdb_library_factory, slicing_policy, on, expected, source_format):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy))
+    def test_on_column_with_column_slicing(
+        self, lmdb_library_factory, dynamic_schema, slicing_policy, on, expected, source_format
+    ):
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(**slicing_policy, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {
                 "a": [1, 2, 3, 4, 5],
@@ -538,8 +575,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=on)
 
-    def test_on_empty_list_same_as_none(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_empty_list_same_as_none(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -553,8 +590,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=[])
 
-    def test_on_index_and_column(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_index_and_column(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -576,8 +613,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_multiple_columns(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_multiple_columns(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {
                 "a": [1, 2, 3, 4],
@@ -621,8 +658,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["b", "d", "e"])
 
-    def test_row_from_source_matches_multiple_rows_from_target(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_row_from_source_matches_multiple_rows_from_target(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex(
@@ -639,10 +676,11 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected)
 
+    @dynamic_schema_param
     def test_row_from_source_matches_multiple_rows_from_target_in_separate_slices(
-        self, lmdb_library_factory, source_format
+        self, lmdb_library_factory, dynamic_schema, source_format
     ):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
             index=pd.DatetimeIndex(
@@ -661,8 +699,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected)
 
-    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -683,8 +721,8 @@ class TestMergeTimeseriesUpdate:
             run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
     @pytest.mark.parametrize("merge_metadata", (None, "meta"))
-    def test_target_is_empty(self, lmdb_library, merge_metadata, source_format):
-        lib = lmdb_library
+    def test_target_is_empty(self, lmdb_library_static_dynamic, merge_metadata, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([], name="ts"))
         lib.write("sym", target)
         source = pd.DataFrame(
@@ -716,10 +754,10 @@ class TestMergeTimeseriesUpdate:
         ),
     )
     @pytest.mark.parametrize("upsert", (True, False))
-    def test_target_symbol_does_not_exist(self, lmdb_library, source, upsert, source_format):
+    def test_target_symbol_does_not_exist(self, lmdb_library_static_dynamic, source, upsert, source_format):
         # An update-only strategy never inserts unmatched rows, so upserting into a non-existent symbol could only
         # ever create an empty symbol. That is most likely a user error, thus it throws instead.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
 
         expected_exception = UserInputException if upsert else StorageException
         with pytest.raises(expected_exception):
@@ -733,9 +771,9 @@ class TestMergeTimeseriesUpdate:
             )
         assert not lib.has_symbol("sym")
 
-    def test_upsert_with_existing_symbol(self, lmdb_library, source_format):
+    def test_upsert_with_existing_symbol(self, lmdb_library_static_dynamic, source_format):
         # When the symbol exists upsert is irrelevant and a regular merge is performed.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
         lib.write("sym", target)
         source = pd.DataFrame(
@@ -746,8 +784,8 @@ class TestMergeTimeseriesUpdate:
         expected = pd.DataFrame({"a": [1, 20, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_updates_the_latest_live_version(self, lmdb_version_store_v1, source_format):
-        lib = lmdb_version_store_v1
+    def test_updates_the_latest_live_version(self, lmdb_version_store_v1_static_dynamic, source_format):
+        lib = lmdb_version_store_v1_static_dynamic
 
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
@@ -782,8 +820,8 @@ class TestMergeTimeseriesUpdate:
         assert merge_vit.version == 2
         assert_frame_equal(read_vit.data, expected)
 
-    def test_throws_if_all_versions_are_deleted(self, lmdb_version_store_v1, source_format):
-        lib = lmdb_version_store_v1
+    def test_throws_if_all_versions_are_deleted(self, lmdb_version_store_v1_static_dynamic, source_format):
+        lib = lmdb_version_store_v1_static_dynamic
 
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
@@ -810,11 +848,11 @@ class TestMergeTimeseriesUpdate:
         with pytest.raises(StorageException):
             run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
-    def test_two_segments_with_same_index_value(self, s3_version_store_v1, source_format):
+    def test_two_segments_with_same_index_value(self, s3_version_store_v1_static_dynamic, source_format):
         # The merge operation will write two segments with the same index range and the same content in parallel,
         # occasionally both data keys will end up with the same ID. LMDB throws in that case while S3 will overwrite
         # the key.
-        lib = s3_version_store_v1
+        lib = s3_version_store_v1_static_dynamic
         target = [
             pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
             pd.DataFrame({"a": [2]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
@@ -829,8 +867,8 @@ class TestMergeTimeseriesUpdate:
         expected = pd.DataFrame({"a": [3, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)], name="ts"))
         assert_frame_equal(result, expected)
 
-    def test_sorted_segments_overlap(self, lmdb_version_store_v1, source_format):
-        lib = lmdb_version_store_v1
+    def test_sorted_segments_overlap(self, lmdb_version_store_v1_static_dynamic, source_format):
+        lib = lmdb_version_store_v1_static_dynamic
         target_list = [
             pd.DataFrame({"a": [1]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
             pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts")),
@@ -846,12 +884,14 @@ class TestMergeTimeseriesUpdate:
         )
         assert_frame_equal(res, expected)
 
-    def test_sorted_segments_overlap_but_source_is_in_first_segment_only(self, lmdb_version_store_v1, source_format):
+    def test_sorted_segments_overlap_but_source_is_in_first_segment_only(
+        self, lmdb_version_store_v1_static_dynamic, source_format
+    ):
         target1 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(2)], name="ts"))
         target2 = pd.DataFrame({"a": [3]}, index=pd.DatetimeIndex([pd.Timestamp(2)], name="ts"))
         target_list = [target1, target2]
         source = pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"))
-        lib = lmdb_version_store_v1
+        lib = lmdb_version_store_v1_static_dynamic
         # Ts(0) no match, Ts(1) matches target row 0 → a=5
         expected = pd.DataFrame(
             {"a": [5, 2, 3]}, index=pd.DatetimeIndex([pd.Timestamp(1), pd.Timestamp(2), pd.Timestamp(2)], name="ts")
@@ -859,13 +899,13 @@ class TestMergeTimeseriesUpdate:
         generic_merge_test(lib, source_format, "sym", target_list, source, self.strategy, expected)
 
     def test_source_matches_first_value_of_first_segment_and_last_value_of_second_segment(
-        self, lmdb_version_store_v1, source_format
+        self, lmdb_version_store_v1_static_dynamic, source_format
     ):
         target1 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"))
         target2 = pd.DataFrame({"a": [3]}, index=pd.DatetimeIndex([pd.Timestamp(1)], name="ts"))
         target_list = [target1, target2]
         source = pd.DataFrame({"a": [5, 6]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1)], name="ts"))
-        lib = lmdb_version_store_v1
+        lib = lmdb_version_store_v1_static_dynamic
         # Ts(0) matches target row 0 → a=5; Ts(1) matches target rows 1 and 2 → a=6
         expected = pd.DataFrame(
             {"a": [5, 6, 6]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(1)], name="ts")
@@ -893,8 +933,10 @@ class TestMergeTimeseriesUpdate:
             ),
         ],
     )
-    def test_on_column_with_overlapping_segments(self, lmdb_version_store_v1, source, expected, source_format):
-        lib = lmdb_version_store_v1
+    def test_on_column_with_overlapping_segments(
+        self, lmdb_version_store_v1_static_dynamic, source, expected, source_format
+    ):
+        lib = lmdb_version_store_v1_static_dynamic
         target_list = [
             pd.DataFrame({"a": [1], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp(0)], name="ts")),
             pd.DataFrame(
@@ -903,8 +945,8 @@ class TestMergeTimeseriesUpdate:
         ]
         generic_merge_test(lib, source_format, "sym", target_list, source, self.strategy, expected, on=["a"])
 
-    def test_index_matches_but_on_column_differs(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_index_matches_but_on_column_differs(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -916,8 +958,8 @@ class TestMergeTimeseriesUpdate:
         expected = target.copy()
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_all_columns_in_on(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_all_columns_in_on(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -929,8 +971,8 @@ class TestMergeTimeseriesUpdate:
         expected = target.copy()
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "b"])
 
-    def test_on_column_one_source_row_matches_multiple_target_rows(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_column_one_source_row_matches_multiple_target_rows(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 1, 2], "b": [10.0, 20.0, 30.0]},
             index=pd.DatetimeIndex(
@@ -947,8 +989,10 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_column_one_source_row_matches_multiple_target_rows_across_segments(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_column_one_source_row_matches_multiple_target_rows_across_segments(
+        self, lmdb_library_static_dynamic, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         target = [
             pd.DataFrame(
                 {"a": [1, 1, 2], "b": [10.0, 20.0, 30.0]},
@@ -978,8 +1022,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_nonexistent_column_raises(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_nonexistent_column_raises(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0]}, index=pd.date_range("2024-01-01", periods=2, name="ts"))
         lib.write("sym", target)
         source = pd.DataFrame({"a": [1], "b": [10.0]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-01")], name="ts"))
@@ -987,8 +1031,8 @@ class TestMergeTimeseriesUpdate:
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["nonexistent"])
         assert '"nonexistent"' in str(exc_info.value)
 
-    def test_on_with_repeated_index_values(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_with_repeated_index_values(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3, 4, 5], "b": [1.0, 2.0, 3.0, 4.0, 5.0], "c": ["a", "b", "c", "d", "e"]},
             index=pd.DatetimeIndex(
@@ -1003,8 +1047,8 @@ class TestMergeTimeseriesUpdate:
         expected = target.copy()
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "b"])
 
-    def test_on_list_contains_the_same_column_twice(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_list_contains_the_same_column_twice(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
@@ -1020,8 +1064,8 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["a", "a"])
 
-    def test_throws_when_multiple_source_rows_match_same_target_row(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_throws_when_multiple_source_rows_match_same_target_row(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
@@ -1034,8 +1078,10 @@ class TestMergeTimeseriesUpdate:
         with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
             run_merge(lib, source_format, "sym", source, strategy=self.strategy)
 
-    def test_throws_when_multiple_source_rows_match_same_target_row_with_on(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_throws_when_multiple_source_rows_match_same_target_row_with_on(
+        self, lmdb_library_static_dynamic, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
@@ -1048,8 +1094,8 @@ class TestMergeTimeseriesUpdate:
         with pytest.raises(UserInputException, match="Multiple source rows match the same target row"):
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
 
-    def test_two_segments_same_timestamp_repeated_source_values(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_two_segments_same_timestamp_repeated_source_values(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
 
         t0 = pd.Timestamp("2000-01-01")
         t1 = pd.Timestamp("2000-01-02")
@@ -1063,8 +1109,8 @@ class TestMergeTimeseriesUpdate:
         generic_merge_test(lib, source_format, "sym", [df1, df2], source, self.strategy, expected, on=["a"])
 
     @pytest.mark.parametrize("on", ([None], ["a", None]))
-    def test_match_on_column_named_none(self, lmdb_library, on, source_format):
-        lib = lmdb_library
+    def test_match_on_column_named_none(self, lmdb_library_static_dynamic, on, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], None: [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
@@ -1077,8 +1123,8 @@ class TestMergeTimeseriesUpdate:
         with pytest.raises(TypeError):
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
-    def test_match_on_column_named_index_and_unnamed_index(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_match_on_column_named_index_and_unnamed_index(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"index": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
         source = pd.DataFrame(
             {"index": [1, 2, 30, 40], "b": [10.0, 20.0, 30.0, 40.0]},
@@ -1098,8 +1144,10 @@ class TestMergeTimeseriesUpdate:
         )
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["index"])
 
-    def test_match_on_non_existing_column_named_index_and_unnamed_index(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_match_on_non_existing_column_named_index_and_unnamed_index(
+        self, lmdb_library_static_dynamic, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3))
         source = pd.DataFrame(
             {"a": [1, 2, 30, 40], "b": [10.0, 20.0, 30.0, 40.0]},
@@ -1120,6 +1168,7 @@ class TestMergeTimeseriesUpdate:
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["index"])
         assert "E_COLUMN_NOT_FOUND" in str(exc_info.value)
 
+    # A dynamic schema library rejects duplicate column names at write
     def test_match_on_column_named_index_and_unnamed_index_with_duplicates(self, lmdb_library, source_format):
         if source_format != SourceFormat.PANDAS:
             pytest.skip("pyarrow Table cannot have duplicate column names")
@@ -1140,11 +1189,11 @@ class TestMergeTimeseriesUpdate:
     @pytest.mark.parametrize("index_name", ("index", "some_name"))
     @pytest.mark.parametrize("column_name", ("index", "some_name"))
     def test_match_on_column_named_as_explicitly_named_index(
-        self, lmdb_library, index_name, column_name, source_format
+        self, lmdb_library_static_dynamic, index_name, column_name, source_format
     ):
         if source_format != SourceFormat.PANDAS and index_name == column_name:
             pytest.skip("Index and column share a name so the source cannot be a pyarrow Table")
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {column_name: [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3)
         )
@@ -1167,6 +1216,7 @@ class TestMergeTimeseriesUpdate:
         assert f'"{index_name}"' in str(exc_info.value)
         assert "not contain the datetime index column" in str(exc_info.value)
 
+    # A dynamic schema library rejects duplicate column names at write
     def test_on_columns_with_repeated_name(self, lmdb_library, source_format):
         if source_format != SourceFormat.PANDAS:
             pytest.skip("pyarrow Table cannot have duplicate column names")
@@ -1185,8 +1235,8 @@ class TestMergeTimeseriesUpdate:
         with pytest.raises(UserInputException, match="E_DUPLICATE_COLUMN") as exc_info:
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["my_duplicated_column"])
 
-    def test_on_colum_reorders_matched_rows(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_colum_reorders_matched_rows(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 0, 0, 1, 1], "b": [1, 2, 3, 4, 5], "c": ["a", "b", "c", "d", "e"]},
             index=pd.DatetimeIndex([pd.Timestamp(0)] * 5, name="ts"),
@@ -1212,11 +1262,12 @@ class TestMergeTimeseriesInsert:
     def setup_method(self):
         self.strategy = MergeStrategy("do_nothing", "insert")
 
-    def test_insert_past_row_slice_boundary_is_not_dropped(self, lmdb_library_factory, source_format):
+    @dynamic_schema_param
+    def test_insert_past_row_slice_boundary_is_not_dropped(self, lmdb_library_factory, dynamic_schema, source_format):
         # Regression test: an unmatched insert row that falls in the gap between two row slices used to be dropped.
         # With rows_per_segment=2 the target [10, 20, 30] is sliced into [10, 20] and [30]; inserting the unmatched
         # rows at 15 and 25 must keep both (25 previously landed past the first slice's end and was lost).
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {"a": [0, 1, 2]},
             index=pd.DatetimeIndex([pd.Timestamp(10), pd.Timestamp(20), pd.Timestamp(30)], name="ts"),
@@ -1239,8 +1290,8 @@ class TestMergeTimeseriesInsert:
         "strategy",
         (MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT), MergeStrategy("do_nothing", "insert")),
     )
-    def test_basic(self, lmdb_library, strategy, source_format):
-        lib = lmdb_library
+    def test_basic(self, lmdb_library_static_dynamic, strategy, source_format):
+        lib = lmdb_library_static_dynamic
 
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
@@ -1263,12 +1314,13 @@ class TestMergeTimeseriesInsert:
         expected = pd.concat([target, source]).sort_index()
         assert_frame_equal(lib.read("sym").data, expected)
 
+    @dynamic_schema_param
     # The row slice is not re-emitted when unchanged, so no second data key is written regardless of dedup.
     @pytest.mark.parametrize("dedup, expected_data_keys", [(False, 1), (True, 1)])
     def test_writes_new_version_even_if_nothing_is_changed(
-        self, lmdb_library_factory, dedup, expected_data_keys, source_format
+        self, lmdb_library_factory, dynamic_schema, dedup, expected_data_keys, source_format
     ):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(dedup=dedup))
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(dedup=dedup, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -1290,8 +1342,8 @@ class TestMergeTimeseriesInsert:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_INDEX, "sym")) == 2
         assert len(lt.find_keys_for_symbol(KeyType.VERSION, "sym")) == 2
 
-    def test_index_and_column(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_index_and_column(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -1324,8 +1376,8 @@ class TestMergeTimeseriesInsert:
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_on_multiple_columns(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_multiple_columns(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {
                 "a": [1, 2, 3, 4],
@@ -1371,9 +1423,9 @@ class TestMergeTimeseriesInsert:
         assert_frame_equal(received, expected)
 
     def test_does_not_throw_when_target_row_is_matched_more_than_once_when_matched_is_do_nothing(
-        self, lmdb_library, source_format
+        self, lmdb_library_static_dynamic, source_format
     ):
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
         )
@@ -1415,10 +1467,10 @@ class TestMergeTimeseriesInsert:
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_target_is_empty(self, request, lmdb_library, source_format):
+    def test_target_is_empty(self, request, lmdb_library_static_dynamic, source_format):
         if source_format != SourceFormat.PANDAS:
             request.applymarker(ARROW_SOURCE_INTO_EMPTY_PANDAS_TARGET_XFAIL)
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([]))
         write_vit = lib.write("sym", target, metadata={"meta": "data"})
         assert write_vit.version == 0
@@ -1438,8 +1490,8 @@ class TestMergeTimeseriesInsert:
         assert_vit_equals_except_data(merge_vit, read_vit)
         assert_frame_equal(read_vit.data, expected)
 
-    def test_insert_within_single_segment(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_insert_within_single_segment(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
@@ -1551,8 +1603,8 @@ class TestMergeTimeseriesInsert:
             ),
         ],
     )
-    def test_within_single_segment_match_on_column(self, lmdb_library, source, expected, source_format):
-        lib = lmdb_library
+    def test_within_single_segment_match_on_column(self, lmdb_library_static_dynamic, source, expected, source_format):
+        lib = lmdb_library_static_dynamic
         index = pd.DatetimeIndex(
             [
                 pd.Timestamp(0),
@@ -1594,8 +1646,8 @@ class TestMergeTimeseriesInsert:
             ),
         ],
     )
-    def test_within_single_segment_matched_rows_stay_the_same(self, lmdb_library, source, source_format):
-        lib = lmdb_library
+    def test_within_single_segment_matched_rows_stay_the_same(self, lmdb_library_static_dynamic, source, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
@@ -1650,8 +1702,8 @@ class TestMergeTimeseriesInsert:
             ),
         ],
     )
-    def test_within_two_segments(self, lmdb_library, source, source_format):
-        lib = lmdb_library
+    def test_within_two_segments(self, lmdb_library_static_dynamic, source, source_format):
+        lib = lmdb_library_static_dynamic
         seg0 = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": [True, False, True]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
@@ -1666,6 +1718,7 @@ class TestMergeTimeseriesInsert:
         run_merge(lib, source_format, "sym", source, self.strategy)
         assert_frame_equal(lib.read("sym").data, expected)
 
+    @dynamic_schema_param
     @pytest.mark.parametrize(
         "target",
         [
@@ -1676,8 +1729,8 @@ class TestMergeTimeseriesInsert:
             ],
         ],
     )
-    def test_insert_before_first_segment_start(self, in_memory_store_factory, target, source_format):
-        lib = in_memory_store_factory()
+    def test_insert_before_first_segment_start(self, in_memory_store_factory, dynamic_schema, target, source_format):
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
         for tgt in target:
             lib.append("sym", tgt)
         source = pd.DataFrame(
@@ -1697,6 +1750,7 @@ class TestMergeTimeseriesInsert:
         assert index_key["end_index"][0] == pd.Timestamp(6)
         assert_frame_equal(lib.read("sym").data, pd.concat(target + [source]).sort_index())
 
+    @dynamic_schema_param
     @pytest.mark.parametrize(
         "target",
         [
@@ -1707,8 +1761,8 @@ class TestMergeTimeseriesInsert:
             ],
         ],
     )
-    def test_insert_after_last_segment_end(self, in_memory_store_factory, target, source_format):
-        lib = in_memory_store_factory()
+    def test_insert_after_last_segment_end(self, in_memory_store_factory, dynamic_schema, target, source_format):
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
         for tgt in target:
             lib.append("sym", tgt)
         source = pd.DataFrame(
@@ -1738,8 +1792,10 @@ class TestMergeTimeseriesInsert:
             ],
         ],
     )
-    def test_insert_before_first_segment_start_and_after_last_segment_end(self, lmdb_library, target, source_format):
-        lib = lmdb_library
+    def test_insert_before_first_segment_start_and_after_last_segment_end(
+        self, lmdb_library_static_dynamic, target, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         for tgt in target:
             lib.append("sym", tgt)
         source = pd.DataFrame(
@@ -1759,8 +1815,9 @@ class TestMergeTimeseriesInsert:
         run_merge(lib, source_format, "sym", source, self.strategy)
         assert_frame_equal(lib.read("sym").data, pd.concat(target + [source]).sort_index())
 
-    def test_insert_between_two_segments_appends_to_first(self, in_memory_store_factory, source_format):
-        lib = in_memory_store_factory()
+    @dynamic_schema_param
+    def test_insert_between_two_segments_appends_to_first(self, in_memory_store_factory, dynamic_schema, source_format):
+        lib = in_memory_store_factory(dynamic_schema=dynamic_schema)
         seg0 = pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         lib.write("sym", seg0)
         seg1 = pd.DataFrame({"a": [3, 4]}, index=pd.DatetimeIndex([pd.Timestamp(10), pd.Timestamp(15)], name="ts"))
@@ -1792,8 +1849,8 @@ class TestMergeTimeseriesUpdateAndInsert:
         "strategy",
         (None, MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT), MergeStrategy("update", "insert")),
     )
-    def test_basic(self, lmdb_library, strategy, source_format):
-        lib = lmdb_library
+    def test_basic(self, lmdb_library_static_dynamic, strategy, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
             index=pd.date_range("2024-01-01", periods=3, name="ts"),
@@ -1854,12 +1911,14 @@ class TestMergeTimeseriesUpdateAndInsert:
     @pytest.mark.parametrize("upsert", (True, False))
     @pytest.mark.parametrize("strategy", (MergeStrategy("update", "insert"), MergeStrategy("do_nothing", "insert")))
     @pytest.mark.parametrize("metadata", (None, {"meta": "data"}))
-    def test_target_symbol_does_not_exist(self, lmdb_library, source, upsert, strategy, metadata, source_format):
+    def test_target_symbol_does_not_exist(
+        self, lmdb_library_static_dynamic, source, upsert, strategy, metadata, source_format
+    ):
         # Model non-existing target after Library.update
         # There is an upsert parameter to control whether to create the index. If upsert=False exception is thrown.
         # Since we're doing a merge on non-existing data, I think it's logical to assume that nothing matches. No
         # updates are performed. The insert operation will insert the data into the newly created target symbol.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
 
         if not upsert:
             with pytest.raises(StorageException):
@@ -1876,9 +1935,9 @@ class TestMergeTimeseriesUpdateAndInsert:
             assert_vit_equals_except_data(merge_vit, read_vit)
             assert_frame_equal(read_vit.data, source)
 
-    def test_upsert_with_existing_symbol(self, lmdb_library, source_format):
+    def test_upsert_with_existing_symbol(self, lmdb_library_static_dynamic, source_format):
         # When the symbol exists upsert is irrelevant and a regular merge is performed.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
         lib.write("sym", target)
         source = pd.DataFrame(
@@ -1900,9 +1959,9 @@ class TestMergeTimeseriesUpdateAndInsert:
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_upsert_recreates_symbol_after_delete(self, lmdb_library, source_format):
+    def test_upsert_recreates_symbol_after_delete(self, lmdb_library_static_dynamic, source_format):
         # Recreating a deleted symbol continues the version counter and adds a symbol list key.
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         lib.write("sym", pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts")))
         lib.delete("sym")
         lib_tool = lib._dev_tools.library_tool()
@@ -1915,8 +1974,8 @@ class TestMergeTimeseriesUpdateAndInsert:
         assert len(lib_tool.find_keys(KeyType.SYMBOL_LIST)) == num_symbol_list_keys + 1
         assert lib.list_symbols() == ["sym"]
 
-    def test_on_index_and_column(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_index_and_column(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["a", "b", "c"]},
             index=pd.date_range("2024-01-01", periods=3, name="ts"),
@@ -1955,8 +2014,8 @@ class TestMergeTimeseriesUpdateAndInsert:
 
         assert_frame_equal(received, expected)
 
-    def test_on_multiple_columns(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_on_multiple_columns(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {
                 "a": [1, 2, 3, 4],
@@ -2015,10 +2074,10 @@ class TestMergeTimeseriesUpdateAndInsert:
         received = lib.read("sym").data
         assert_frame_equal(received, expected)
 
-    def test_target_is_empty(self, request, lmdb_library, source_format):
+    def test_target_is_empty(self, request, lmdb_library_static_dynamic, source_format):
         if source_format != SourceFormat.PANDAS:
             request.applymarker(ARROW_SOURCE_INTO_EMPTY_PANDAS_TARGET_XFAIL)
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame({"a": np.array([], dtype=np.int64)}, index=pd.DatetimeIndex([]))
         write_vit = lib.write("sym", target)
         source = pd.DataFrame({"a": np.array([1, 2], dtype=np.int64)}, index=pd.date_range("2024-01-01", periods=2))
@@ -2047,8 +2106,8 @@ class TestMergeTimeseriesUpdateAndInsert:
             ),
         ],
     )
-    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library, source, source_format):
-        lib = lmdb_library
+    def test_throws_when_target_row_is_matched_more_than_once(self, lmdb_library_static_dynamic, source, source_format):
+        lib = lmdb_library_static_dynamic
         target = pd.DataFrame(
             {"a": [1, 2, 3], "b": [1.0, 2.0, 3.0]},
             index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5), pd.Timestamp(10)], name="ts"),
@@ -2147,8 +2206,8 @@ class TestMergeTimeseriesUpdateAndInsert:
             ),
         ],
     )
-    def test_within_single_segment_match_on_column(self, lmdb_library, source, expected, source_format):
-        lib = lmdb_library
+    def test_within_single_segment_match_on_column(self, lmdb_library_static_dynamic, source, expected, source_format):
+        lib = lmdb_library_static_dynamic
         index = pd.DatetimeIndex(
             [
                 pd.Timestamp(0),
@@ -2166,8 +2225,8 @@ class TestMergeTimeseriesUpdateAndInsert:
         run_merge(lib, source_format, "sym", source, self.strategy, on=["a"])
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_before_first_segment_start_and_update_first_value(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_insert_before_first_segment_start_and_update_first_value(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         lib.write(
             "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         )
@@ -2178,8 +2237,10 @@ class TestMergeTimeseriesUpdateAndInsert:
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_before_first_segment_start_and_update_first_value_on(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_insert_before_first_segment_start_and_update_first_value_on(
+        self, lmdb_library_static_dynamic, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         lib.write(
             "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         )
@@ -2191,8 +2252,8 @@ class TestMergeTimeseriesUpdateAndInsert:
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_after_last_and_match_last(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_insert_after_last_and_match_last(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         lib.write(
             "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         )
@@ -2203,8 +2264,8 @@ class TestMergeTimeseriesUpdateAndInsert:
         )
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_insert_after_last_and_match_last_on(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_insert_after_last_and_match_last_on(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         lib.write(
             "sym", pd.DataFrame({"a": [1, 2]}, index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(5)], name="ts"))
         )
@@ -2217,6 +2278,7 @@ class TestMergeTimeseriesUpdateAndInsert:
         assert_frame_equal(lib.read("sym").data, expected)
 
 
+@dynamic_schema_param
 @source_format_param
 class TestMergeUpdateInsertIndexSpansMultipleSegments:
     """End-to-end translation of the C++ fixture ``MergeUpdateInsertIndexSpansMultipleSegments``
@@ -2227,14 +2289,16 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
 
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
 
-    def _run(self, lmdb_library_factory, source_format, target, source, expected, on):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=5, columns_per_segment=1))
+    def _run(self, lmdb_library_factory, dynamic_schema, source_format, target, source, expected, on):
+        lib = lmdb_library_factory(
+            arcticdb.LibraryOptions(rows_per_segment=5, columns_per_segment=1, dynamic_schema=dynamic_schema)
+        )
         lib.write("sym", target)
         run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert_frame_equal(lib.read("sym").data, expected)
 
     def test_last_index_value_same_as_next_segment_first_two_overlapping_segments(
-        self, lmdb_library_factory, source_format
+        self, lmdb_library_factory, dynamic_schema, source_format
     ):
         target = pd.DataFrame(
             {"a": np.arange(27, dtype=np.int64), "b": np.arange(27, dtype=np.int32)},
@@ -2384,10 +2448,10 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, target, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, target, source, expected, on=["a"])
 
     def test_last_index_value_same_as_next_segment_first_three_overlapping_segments(
-        self, lmdb_library_factory, source_format
+        self, lmdb_library_factory, dynamic_schema, source_format
     ):
         target = pd.DataFrame(
             {"a": np.arange(27, dtype=np.int64), "b": np.arange(27, dtype=np.int32)},
@@ -2518,9 +2582,11 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, target, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, target, source, expected, on=["a"])
 
-    def test_two_groups_of_segments_with_matching_last_index_value(self, lmdb_library_factory, source_format):
+    def test_two_groups_of_segments_with_matching_last_index_value(
+        self, lmdb_library_factory, dynamic_schema, source_format
+    ):
         target = pd.DataFrame(
             {"a": np.arange(27, dtype=np.int64), "b": np.arange(27, dtype=np.int32)},
             index=pd.DatetimeIndex(
@@ -2664,9 +2730,10 @@ class TestMergeUpdateInsertIndexSpansMultipleSegments:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, target, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, target, source, expected, on=["a"])
 
 
+@dynamic_schema_param
 @source_format_param
 class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
     """End-to-end translation of the C++ fixture ``MergeUpdateInsertIndexSpansMultipleSegmentsChain``
@@ -2686,13 +2753,15 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
             index=pd.DatetimeIndex([pd.Timestamp(v) for v in self._CHAIN_INDEX], name="ts"),
         )
 
-    def _run(self, lmdb_library_factory, source_format, source, expected, on):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, columns_per_segment=1))
+    def _run(self, lmdb_library_factory, dynamic_schema, source_format, source, expected, on):
+        lib = lmdb_library_factory(
+            arcticdb.LibraryOptions(rows_per_segment=3, columns_per_segment=1, dynamic_schema=dynamic_schema)
+        )
         lib.write("sym", self._chain_target())
         run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_source_in_row_slice_0(self, lmdb_library_factory, source_format):
+    def test_source_in_row_slice_0(self, lmdb_library_factory, dynamic_schema, source_format):
         source = pd.DataFrame(
             {"a": np.array([0, 10], dtype=np.int64), "b": np.array([100, 200], dtype=np.int32)},
             index=pd.DatetimeIndex([pd.Timestamp(v) for v in [0, 2]], name="ts"),
@@ -2714,9 +2783,11 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_1_value_is_not_in_multiple_segments(self, lmdb_library_factory, source_format):
+    def test_source_in_row_slice_1_value_is_not_in_multiple_segments(
+        self, lmdb_library_factory, dynamic_schema, source_format
+    ):
         source = pd.DataFrame(
             {"a": np.array([4], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
             index=pd.DatetimeIndex([pd.Timestamp(5)], name="ts"),
@@ -2730,9 +2801,11 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
             },
             index=pd.DatetimeIndex([pd.Timestamp(v) for v in self._CHAIN_INDEX], name="ts"),
         )
-        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_1_value_is_in_multiple_segments(self, lmdb_library_factory, source_format):
+    def test_source_in_row_slice_1_value_is_in_multiple_segments(
+        self, lmdb_library_factory, dynamic_schema, source_format
+    ):
         source = pd.DataFrame(
             {"a": np.array([9, 5, 6, 100], dtype=np.int64), "b": np.array([100, 200, 300, 400], dtype=np.int32)},
             index=pd.DatetimeIndex([pd.Timestamp(v) for v in [6, 6, 6, 6]], name="ts"),
@@ -2755,9 +2828,9 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_3(self, lmdb_library_factory, source_format):
+    def test_source_in_row_slice_3(self, lmdb_library_factory, dynamic_schema, source_format):
         source = pd.DataFrame(
             {"a": np.array([100], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
             index=pd.DatetimeIndex([pd.Timestamp(11)], name="ts"),
@@ -2779,9 +2852,9 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, source, expected, on=["a"])
 
-    def test_source_in_row_slice_5(self, lmdb_library_factory, source_format):
+    def test_source_in_row_slice_5(self, lmdb_library_factory, dynamic_schema, source_format):
         source = pd.DataFrame(
             {"a": np.array([100], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
             index=pd.DatetimeIndex([pd.Timestamp(15)], name="ts"),
@@ -2803,9 +2876,9 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, source, expected, on=["a"])
+        self._run(lmdb_library_factory, dynamic_schema, source_format, source, expected, on=["a"])
 
-    def test_insert_in_row_slice_3_without_column_matching(self, lmdb_library_factory, source_format):
+    def test_insert_in_row_slice_3_without_column_matching(self, lmdb_library_factory, dynamic_schema, source_format):
         # on=None matches on the index only; index 7 is absent from the target so the row is inserted.
         source = pd.DataFrame(
             {"a": np.array([100], dtype=np.int64), "b": np.array([100], dtype=np.int32)},
@@ -2828,9 +2901,10 @@ class TestMergeUpdateInsertIndexSpansMultipleSegmentsChain:
                 name="ts",
             ),
         )
-        self._run(lmdb_library_factory, source_format, source, expected, on=None)
+        self._run(lmdb_library_factory, dynamic_schema, source_format, source, expected, on=None)
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @source_format_param
 @pytest.mark.parametrize(
     "strategy",
@@ -2931,6 +3005,7 @@ class TestMergeRowrangeCommon:
             run_merge(lib, source_format, "sym", source, strategy=strategy, on=["nonexistent"])
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @source_format_param
 class TestMergeRowrangeUpdate:
     def setup_method(self):
@@ -3222,6 +3297,7 @@ class TestMergeRowrangeUpdate:
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["my_index"])
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @source_format_param
 class TestMergeRowrangeInsert:
     """Row count indexed merge with strategy do_nothing/insert: unmatched source rows are appended to the target in
@@ -3311,6 +3387,7 @@ class TestMergeRowrangeInsert:
         assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 4
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @source_format_param
 class TestMergeRowrangeUpdateAndInsert:
     """Row count indexed merge with strategy update/insert: matched source rows update the target in place and
@@ -3372,6 +3449,7 @@ class TestMergeRowrangeUpdateAndInsert:
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=["a"])
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @source_format_param
 @pytest.mark.parametrize(
     "strategy",
@@ -3709,11 +3787,14 @@ class TestMergeInsertRowSlicingRowRange:
     ids=["do_nothing_insert", "update_insert"],
 )
 class TestMergeDatetimeInsertRowSlicing:
-    def test_interleaved_insert_slices_touched_groups(self, mem_library_factory, strategy, source_format):
+    @dynamic_schema_param
+    def test_interleaved_insert_slices_touched_groups(
+        self, mem_library_factory, dynamic_schema, strategy, source_format
+    ):
         """
         When inserting values in a middle of the segment, the segment must be split.
         """
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {"b": [1.0, 3.0, 5.0, 7.0, 9.0, 11.0], "s": ["a", "b", "c", "d", "e", "f"]},
             index=pd.DatetimeIndex(
@@ -3758,6 +3839,7 @@ class TestMergeDatetimeInsertRowSlicing:
         assert (index_df["end_row"] - index_df["start_row"]).tolist() == [2, 3, 2, 3]
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
+    @dynamic_schema_param
     @pytest.mark.parametrize(
         "target_index, target_b, target_s, expected_index, expected_b, expected_s, expected_num_segments",
         [
@@ -3818,6 +3900,7 @@ class TestMergeDatetimeInsertRowSlicing:
     def test_insert_after_last_timestamp_slices_tail(
         self,
         mem_library_factory,
+        dynamic_schema,
         strategy,
         target_index,
         target_b,
@@ -3828,7 +3911,7 @@ class TestMergeDatetimeInsertRowSlicing:
         expected_num_segments,
         source_format,
     ):
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dynamic_schema=dynamic_schema))
         target = pd.DataFrame({"b": target_b, "s": target_s}, index=target_index)
         source = pd.DataFrame(
             {"b": [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0], "s": ["A", "B", "C", "D", "E", "F", "G"]},
@@ -3846,6 +3929,7 @@ class TestMergeDatetimeInsertRowSlicing:
         assert len(index_df) == expected_num_segments
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
+    @dynamic_schema_param
     @pytest.mark.parametrize(
         "target_index, target_b, target_s, expected_index, expected_b, expected_s, expected_num_segments",
         [
@@ -3891,6 +3975,7 @@ class TestMergeDatetimeInsertRowSlicing:
     def test_insert_before_first_timestamp(
         self,
         mem_library_factory,
+        dynamic_schema,
         strategy,
         target_index,
         target_b,
@@ -3901,7 +3986,7 @@ class TestMergeDatetimeInsertRowSlicing:
         expected_num_segments,
         source_format,
     ):
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dynamic_schema=dynamic_schema))
         target = pd.DataFrame({"b": target_b, "s": target_s}, index=target_index)
         source = pd.DataFrame(
             {"b": [1.0, 2.0, 3.0, 4.0, 5.0], "s": ["A", "B", "C", "D", "E"]},
@@ -3919,8 +4004,9 @@ class TestMergeDatetimeInsertRowSlicing:
         assert len(index_df) == expected_num_segments
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
-    def test_index_value_spanning_two_slices(self, mem_library_factory, strategy, source_format):
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+    @dynamic_schema_param
+    def test_index_value_spanning_two_slices(self, mem_library_factory, dynamic_schema, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {"a": [1, 2, 3, 4, 5, 6], "b": ["a", "b", "c", "d", "e", "f"]},
             index=pd.DatetimeIndex(
@@ -3963,9 +4049,14 @@ class TestMergeDatetimeInsertRowSlicing:
         index_df = lib._dev_tools.library_tool().read_index("sym")
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
+    @dynamic_schema_param
     @pytest.mark.parametrize("dedup", [True, False])
-    def test_index_value_spanning_three_slices(self, mem_library_factory, strategy, dedup, source_format):
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dedup=dedup))
+    def test_index_value_spanning_three_slices(
+        self, mem_library_factory, dynamic_schema, strategy, dedup, source_format
+    ):
+        lib = mem_library_factory(
+            arcticdb.LibraryOptions(rows_per_segment=3, dedup=dedup, dynamic_schema=dynamic_schema)
+        )
         target = pd.DataFrame(
             {"a": [1, 2, 3, 4, 5, 6, 7, 8, 9], "b": ["a", "b", "c", "d", "e", "f", "g", "h", "i"]},
             index=pd.DatetimeIndex(
@@ -4016,9 +4107,10 @@ class TestMergeDatetimeInsertRowSlicing:
         assert (index_df["end_row"] - index_df["start_row"]).tolist() == [3, 3, 3, 1]
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
-    def test_matched_update_inside_resliced_group(self, mem_library_factory, strategy, source_format):
+    @dynamic_schema_param
+    def test_matched_update_inside_resliced_group(self, mem_library_factory, dynamic_schema, strategy, source_format):
         """Update happens in a row slice that is being resliced"""
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dynamic_schema=dynamic_schema))
         target = pd.DataFrame(
             {"b": [1.0, 2.0, 5.0, 6.0, 7.0, 8.0], "s": ["a", "b", "c", "d", "e", "f"]},
             index=pd.DatetimeIndex(
@@ -4059,6 +4151,7 @@ class TestMergeDatetimeInsertRowSlicing:
         index_df = lib._dev_tools.library_tool().read_index("sym")
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
+    # A dynamic schema library does not slice by columns
     def test_with_column_slicing(self, mem_library_factory, strategy, source_format):
         lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, columns_per_segment=2))
         target = pd.DataFrame(
@@ -4119,8 +4212,9 @@ class TestMergeDatetimeInsertRowSlicing:
         index_df = lib._dev_tools.library_tool().read_index("sym")
         assert_index_key_structure_static_schema(index_df, rows_per_segment=3)
 
-    def test_merging_touches_only_first_row_slice(self, mem_library_factory, strategy, source_format):
-        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3))
+    @dynamic_schema_param
+    def test_merging_touches_only_first_row_slice(self, mem_library_factory, dynamic_schema, strategy, source_format):
+        lib = mem_library_factory(arcticdb.LibraryOptions(rows_per_segment=3, dynamic_schema=dynamic_schema))
         # Row slices [0,3) = [Jan1, Jan8, Jan9], [3,6) = [Jan20, Jan21, Jan22].
         target = pd.DataFrame(
             {"b": [1.0, 8.0, 9.0, 20.0, 21.0, 22.0], "s": ["a", "b", "c", "d", "e", "f"]},
@@ -4182,6 +4276,7 @@ class TestMergeMultiindexUpdate:
     # it'll be assigned the default name "index" and in the protobuf we'll store that it's a fake name.
     ####################################################################################################################
 
+    # Merge with dynamic schema supports only datetime indexed data
     @pytest.mark.parametrize(
         "index_column_names, data_column_names, on",
         [
@@ -4321,11 +4416,11 @@ class TestMergeMultiindexUpdate:
         ],
     )
     def test_cannot_contain_index_column_name_when_datetime(
-        self, lmdb_library, index_column_names, data_column_names, on, source_format
+        self, lmdb_library_static_dynamic, index_column_names, data_column_names, on, source_format
     ):
         if source_format != SourceFormat.PANDAS:
             pytest.skip("Index level and column names are not unique so the source cannot be a pyarrow Table")
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
 
         target_index_values = [pd.date_range("2025-01-01", "2025-01-02"), [1, 2], [10.0, 20.0]]
         target_data_values = [[pd.Timestamp(0), "A"], [pd.Timestamp(0), "B"]]
@@ -4342,8 +4437,10 @@ class TestMergeMultiindexUpdate:
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
         assert "not contain the datetime index column" in str(exc_info.value)
 
-    def test_unnamed_datetime_index_on_contains_column_named_index_not_in_dataframe(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_unnamed_datetime_index_on_contains_column_named_index_not_in_dataframe(
+        self, lmdb_library_static_dynamic, source_format
+    ):
+        lib = lmdb_library_static_dynamic
 
         index_column_names = [None, "secondary0", "secondary1"]
         data_column_names = ["data0", "data1"]
@@ -4366,10 +4463,12 @@ class TestMergeMultiindexUpdate:
         with pytest.raises(UserInputException, match="E_COLUMN_NOT_FOUND"):
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
+    # The other cases run only with static schema, their duplicate column names are rejected at write with dynamic schema
     @pytest.mark.parametrize(
-        "index_column_names, data_column_names, on",
+        "lmdb_library_static_dynamic, index_column_names, data_column_names, on",
         [
             pytest.param(
+                "lmdb_library",
                 [None, "index", "index"],
                 ["data0", "data1"],
                 ["index"],
@@ -4380,6 +4479,7 @@ class TestMergeMultiindexUpdate:
                 ),
             ),
             pytest.param(
+                "lmdb_library",
                 [None, "index", "index"],
                 ["index", "data1"],
                 ["index"],
@@ -4390,12 +4490,21 @@ class TestMergeMultiindexUpdate:
                 ),
             ),
             pytest.param(
+                "lmdb_library",
                 [None, "index", "secondary1"],
                 ["index", "data1"],
                 ["index"],
                 id="Unnamed primary index and column named index appears in secondary index and data",
             ),
             pytest.param(
+                "lmdb_library_dynamic_schema",
+                [None, "index", "secondary1"],
+                ["index", "data1"],
+                ["index"],
+                id="Unnamed primary index and column named index appears in secondary index and data-dynamic_schema",
+            ),
+            pytest.param(
+                "lmdb_library",
                 [None, "duplicate", "duplicate"],
                 ["data0", "data1"],
                 ["duplicate"],
@@ -4406,6 +4515,7 @@ class TestMergeMultiindexUpdate:
                 ),
             ),
             pytest.param(
+                "lmdb_library",
                 [None, "duplicate", "duplicate"],
                 ["duplicate", "data1"],
                 ["duplicate"],
@@ -4416,31 +4526,42 @@ class TestMergeMultiindexUpdate:
                 ),
             ),
             pytest.param(
+                "lmdb_library",
                 [None, "duplicate", "secondary1"],
                 ["duplicate", "data1"],
                 ["duplicate"],
                 id="Unnamed primary index and column named duplicate appears in secondary index and in data columns",
             ),
             pytest.param(
+                "lmdb_library_dynamic_schema",
+                [None, "duplicate", "secondary1"],
+                ["duplicate", "data1"],
+                ["duplicate"],
+                id="Unnamed primary index and column named duplicate appears in secondary index and in data columns-dynamic_schema",
+            ),
+            pytest.param(
+                "lmdb_library",
                 [None, "secondary0", "secondary1"],
                 ["duplicate", "duplicate"],
                 ["duplicate"],
                 id="Unnamed primary index and column named duplicate appears twice in data columns",
             ),
             pytest.param(
+                "lmdb_library",
                 [None, "secondary0", "secondary1"],
                 ["index", "index"],
                 ["index"],
                 id="Unnamed primary index and column named index appears twice in data columns",
             ),
         ],
+        indirect=["lmdb_library_static_dynamic"],
     )
     def test_unnamed_datetime_index_and_on_contains_duplicate_colum(
-        self, lmdb_library, index_column_names, data_column_names, on, source_format
+        self, lmdb_library_static_dynamic, index_column_names, data_column_names, on, source_format
     ):
         if source_format != SourceFormat.PANDAS:
             pytest.skip("Index level and column names are not unique so the source cannot be a pyarrow Table")
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
 
         target_index_values = [pd.date_range("2025-01-01", "2025-01-02"), [1, 2], [10.0, 20.0]]
         target_data_values = [[pd.Timestamp(0), "A"], [pd.Timestamp(0), "B"]]
@@ -4456,6 +4577,7 @@ class TestMergeMultiindexUpdate:
         with pytest.raises(UserInputException, match="E_DUPLICATE_COLUMN"):
             run_merge(lib, source_format, "sym", source, strategy=self.strategy, on=on)
 
+    # Merge with dynamic schema supports only datetime indexed data
     def test_default_on_rowrange_raises(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         primary_target_vals = ["P", "Q", "R"]
@@ -4473,9 +4595,9 @@ class TestMergeMultiindexUpdate:
     ####################################################################################################################
 
     def test_can_match_on_data_column_named_index_when_primary_is_unnamed_datetime_index(
-        self, lmdb_library, source_format
+        self, lmdb_library_static_dynamic, source_format
     ):
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         index_names = [None, "a", "b"]
         data_names = ["index", "d"]
 
@@ -4496,9 +4618,9 @@ class TestMergeMultiindexUpdate:
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["index"])
 
     def test_can_match_on_secondary_index_column_named_index_when_primary_is_unnamed_datetime_index(
-        self, lmdb_library, source_format
+        self, lmdb_library_static_dynamic, source_format
     ):
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         index_names = [None, "index", "b"]
         data_names = ["c", "d"]
 
@@ -4518,7 +4640,7 @@ class TestMergeMultiindexUpdate:
 
         generic_merge_test(lib, source_format, "sym", target, source, self.strategy, expected, on=["index"])
 
-    def test_default_on_datetime(self, lmdb_library, source_format):
+    def test_default_on_datetime(self, lmdb_library_static_dynamic, source_format):
         index_names = ["idx", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"], [1, 2, 3]], names=index_names)
@@ -4532,9 +4654,9 @@ class TestMergeMultiindexUpdate:
             [primary_target_vals, ["A", "a", "C"], [1, 200, 3]], names=["idx", "a", "b"]
         )
         expected = pd.DataFrame({"c": [1, 1000, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected)
+        generic_merge_test(lmdb_library_static_dynamic, source_format, "sym", target, source, self.strategy, expected)
 
-    def test_on_secondary_index_column_datetime(self, lmdb_library, source_format):
+    def test_on_secondary_index_column_datetime(self, lmdb_library_static_dynamic, source_format):
         index_names = ["ts", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"], [1, 2, 3]], names=index_names)
@@ -4548,8 +4670,11 @@ class TestMergeMultiindexUpdate:
             [primary_target_vals, ["A", "B", "C"], [1, 200, 3]], names=["ts", "a", "b"]
         )
         expected = pd.DataFrame({"c": [1, 1000, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a"])
+        generic_merge_test(
+            lmdb_library_static_dynamic, source_format, "sym", target, source, self.strategy, expected, on=["a"]
+        )
 
+    # Merge with dynamic schema supports only datetime indexed data
     def test_on_secondary_index_column_rowrange(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         target_idx = pd.MultiIndex.from_arrays(
@@ -4569,7 +4694,7 @@ class TestMergeMultiindexUpdate:
         expected = pd.DataFrame({"c": [1, 1000, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
         generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
-    def test_on_data_column_datetime(self, lmdb_library, source_format):
+    def test_on_data_column_datetime(self, lmdb_library_static_dynamic, source_format):
         index_names = ["ts", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"], [1, 2, 3]], names=index_names)
@@ -4583,8 +4708,11 @@ class TestMergeMultiindexUpdate:
             [primary_target_vals, ["A", "a", "C"], [1, 200, 3]], names=["ts", "a", "b"]
         )
         expected = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -1000.0, -3.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["c"])
+        generic_merge_test(
+            lmdb_library_static_dynamic, source_format, "sym", target, source, self.strategy, expected, on=["c"]
+        )
 
+    # Merge with dynamic schema supports only datetime indexed data
     def test_on_data_column_rowrange(self, lmdb_library, source_format):
         index_names = ["ts", "a", "b"]
         target_idx = pd.MultiIndex.from_arrays(
@@ -4603,7 +4731,7 @@ class TestMergeMultiindexUpdate:
         expected = pd.DataFrame({"c": [1, 2, 3], "d": [-1.0, -2000.0, -3.0]}, index=expected_idx)
         generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["c"])
 
-    def test_on_secondary_index_and_data_column_datetime(self, lmdb_library, source_format):
+    def test_on_secondary_index_and_data_column_datetime(self, lmdb_library_static_dynamic, source_format):
         index_names = ["ts", "a", "b"]
         primary_target_vals = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"])
         target_idx = pd.MultiIndex.from_arrays(
@@ -4620,8 +4748,11 @@ class TestMergeMultiindexUpdate:
             [primary_target_vals, ["A", "B", "C", "D"], [1, 200, 3, 4]], names=index_names
         )
         expected = pd.DataFrame({"c": [10, 20, 30, 40], "d": [-1.0, -200.0, -3.0, -4.0]}, index=expected_idx)
-        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a", "c"])
+        generic_merge_test(
+            lmdb_library_static_dynamic, source_format, "sym", target, source, self.strategy, expected, on=["a", "c"]
+        )
 
+    # Merge with dynamic schema supports only datetime indexed data
     def test_on_secondary_index_and_data_column_rowrange(self, lmdb_library, source_format):
         index_names = ["idx", "a", "b"]
         target_idx = pd.MultiIndex.from_arrays(
@@ -4639,7 +4770,7 @@ class TestMergeMultiindexUpdate:
         expected = pd.DataFrame({"c": [10, 20, 30, 40], "d": [-1.0, -200.0, -3.0, -4.0]}, index=expected_idx)
         generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a", "c"])
 
-    def test_no_data_columns_datetime(self, lmdb_library, source_format):
+    def test_no_data_columns_datetime(self, lmdb_library_static_dynamic, source_format):
         dates = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([dates, ["A", "B", "C"]], names=["idx", "a"])
         target = pd.DataFrame(index=target_idx)
@@ -4651,8 +4782,9 @@ class TestMergeMultiindexUpdate:
         # on=None matches by timestamp only. Jan2 matches → __idx__a updated from B to X. Jan5 no match.
         expected_idx = pd.MultiIndex.from_arrays([dates, ["A", "X", "C"]], names=["idx", "a"])
         expected = pd.DataFrame(index=expected_idx)
-        generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected)
+        generic_merge_test(lmdb_library_static_dynamic, source_format, "sym", target, source, self.strategy, expected)
 
+    # Merge with dynamic schema supports only datetime indexed data
     def test_no_data_columns_rowrange(self, lmdb_library, source_format):
         target_idx = pd.MultiIndex.from_arrays([["A", "B", "C"], [1, 2, 3]], names=["a", "b"])
         target = pd.DataFrame(index=target_idx)
@@ -4664,12 +4796,18 @@ class TestMergeMultiindexUpdate:
         generic_merge_test(lmdb_library, source_format, "sym", target, source, self.strategy, expected, on=["a"])
 
     @pytest.mark.parametrize("on", ([None], ["a", None]))
-    @pytest.mark.parametrize("is_datetime", [True, False], ids=["datetime", "rowrange"])
+    @pytest.mark.parametrize(
+        "lmdb_library_static_dynamic, is_datetime",
+        index_type_cases("lmdb_library", "lmdb_library_dynamic_schema", datetime=(True,), rowrange=(False,)),
+        indirect=["lmdb_library_static_dynamic"],
+    )
     @pytest.mark.parametrize(
         "index_names, data_names", [([None, "a"], ["b"]), (["a", None], ["b"]), (["a", "b"], [None])]
     )
-    def test_match_on_column_named_none(self, lmdb_library, on, is_datetime, index_names, data_names, source_format):
-        lib = lmdb_library
+    def test_match_on_column_named_none(
+        self, lmdb_library_static_dynamic, on, is_datetime, index_names, data_names, source_format
+    ):
+        lib = lmdb_library_static_dynamic
         if is_datetime:
             idx = pd.MultiIndex.from_arrays(
                 [[pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], [1, 2, 3]], names=index_names
@@ -4744,8 +4882,10 @@ class TestMergeMultiindexUpdate:
         ),
     ],
 )
-def test_merge_insert_with_repeated_boundary_timestamps(lmdb_library, target_segments, source, expected, source_format):
-    lib = lmdb_library
+def test_merge_insert_with_repeated_boundary_timestamps(
+    lmdb_library_static_dynamic, target_segments, source, expected, source_format
+):
+    lib = lmdb_library_static_dynamic
     lib.write("sym", target_segments[0])
     for segment in target_segments[1:]:
         lib.append("sym", segment)
@@ -4760,8 +4900,8 @@ def test_merge_insert_with_repeated_boundary_timestamps(lmdb_library, target_seg
 
 
 @source_format_param
-def test_merge_insert_into_back_shared_middle_group(lmdb_library, source_format):
-    lib = lmdb_library
+def test_merge_insert_into_back_shared_middle_group(lmdb_library_static_dynamic, source_format):
+    lib = lmdb_library_static_dynamic
     lib.write("sym", pd.DataFrame({"a": [0, 1]}, index=pd.DatetimeIndex([10, 20], name="ts")))
     lib.append("sym", pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([20, 30], name="ts")))
     lib.append("sym", pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 40], name="ts")))
@@ -4781,8 +4921,8 @@ def test_merge_insert_into_back_shared_middle_group(lmdb_library, source_format)
 
 
 @source_format_param
-def test_merge_insert_only_into_chain_with_shared_boundaries(lmdb_library, source_format):
-    lib = lmdb_library
+def test_merge_insert_only_into_chain_with_shared_boundaries(lmdb_library_static_dynamic, source_format):
+    lib = lmdb_library_static_dynamic
     lib.write("sym", pd.DataFrame({"a": [0, 1]}, index=pd.DatetimeIndex([10, 20], name="ts")))
     lib.append("sym", pd.DataFrame({"a": [2, 3]}, index=pd.DatetimeIndex([20, 30], name="ts")))
     lib.append("sym", pd.DataFrame({"a": [4, 5]}, index=pd.DatetimeIndex([30, 40], name="ts")))
@@ -4818,8 +4958,8 @@ class TestMergeMultiindexInsert:
         ],
         ids=["do_nothing_insert", "update_insert"],
     )
-    def test_datetime_basic(self, lmdb_library, strategy, source_format):
-        lib = lmdb_library
+    def test_datetime_basic(self, lmdb_library_static_dynamic, strategy, source_format):
+        lib = lmdb_library_static_dynamic
         index_names = ["ts", "sec"]
         primary_target_vals = pd.DatetimeIndex(["2024-01-01", "2024-01-02", "2024-01-03"])
         target_idx = pd.MultiIndex.from_arrays([primary_target_vals, ["A", "B", "C"]], names=index_names)
@@ -4865,6 +5005,7 @@ class TestMergeMultiindexInsert:
         run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
         assert_frame_equal(lib.read("sym").data, expected)
 
+    # Merge with dynamic schema supports only datetime indexed data
     @pytest.mark.parametrize(
         "strategy",
         [
@@ -4893,6 +5034,7 @@ class TestMergeMultiindexInsert:
         run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
         assert_frame_equal(lib.read("sym").data, expected)
 
+    # Merge with dynamic schema supports only datetime indexed data
     @pytest.mark.parametrize(
         "strategy",
         [
@@ -4915,12 +5057,12 @@ class TestMergeMultiindexInsert:
             run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
 
     @pytest.mark.parametrize(
-        "is_datetime",
-        [True, False],
-        ids=["datetime", "rowrange"],
+        "lmdb_library_static_dynamic, is_datetime",
+        index_type_cases("lmdb_library", "lmdb_library_dynamic_schema", datetime=(True,), rowrange=(False,)),
+        indirect=["lmdb_library_static_dynamic"],
     )
-    def test_on_secondary_index_level(self, lmdb_library, is_datetime, source_format):
-        lib = lmdb_library
+    def test_on_secondary_index_level(self, lmdb_library_static_dynamic, is_datetime, source_format):
+        lib = lmdb_library_static_dynamic
         strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
 
         if is_datetime:
@@ -4955,8 +5097,8 @@ class TestMergeMultiindexInsert:
         run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_string_secondary_level_insert(self, lmdb_library, source_format):
-        lib = lmdb_library
+    def test_string_secondary_level_insert(self, lmdb_library_static_dynamic, source_format):
+        lib = lmdb_library_static_dynamic
         strategy = MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
         index_names = ["ts", "s"]
 
@@ -4977,8 +5119,9 @@ class TestMergeMultiindexInsert:
         run_merge(lib, source_format, "sym", source, strategy=strategy, on=None)
         assert_frame_equal(lib.read("sym").data, expected)
 
-    def test_datetime_insert_across_row_slices(self, lmdb_library_factory, source_format):
-        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    @dynamic_schema_param
+    def test_datetime_insert_across_row_slices(self, lmdb_library_factory, dynamic_schema, source_format):
+        lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
         strategy = MergeStrategy(MergeAction.DO_NOTHING, MergeAction.INSERT)
         index_names = ["ts", "s"]
 
@@ -5014,14 +5157,14 @@ class TestMergeMultiindexInsert:
         assert_frame_equal(lib.read("sym").data, expected)
 
     @pytest.mark.parametrize(
-        "is_datetime",
-        [True, False],
-        ids=["datetime", "rowrange"],
+        "lmdb_library_static_dynamic, is_datetime",
+        index_type_cases("lmdb_library", "lmdb_library_dynamic_schema", datetime=(True,), rowrange=(False,)),
+        indirect=["lmdb_library_static_dynamic"],
     )
-    def test_upsert_nonexistent_symbol(self, request, lmdb_library, is_datetime, source_format):
+    def test_upsert_nonexistent_symbol(self, request, lmdb_library_static_dynamic, is_datetime, source_format):
         if source_format != SourceFormat.PANDAS:
             pytest.skip("Upserting with multiindex cannot happen with pyarrow because it does not support multiindex")
-        lib = lmdb_library
+        lib = lmdb_library_static_dynamic
         strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
 
         if is_datetime:
@@ -5049,9 +5192,11 @@ class TestMergeMultiindexInsert:
 @source_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
 @pytest.mark.parametrize(
-    "target, source, expected_match_na_true, expected_match_na_false",
-    [
-        (
+    "lmdb_library_static_dynamic, target, source, expected_match_na_true, expected_match_na_false",
+    index_type_cases(
+        "lmdb_library",
+        "lmdb_library_dynamic_schema",
+        datetime=(
             pd.DataFrame(
                 {"a": [1.0, np.nan, 3.0], "b": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
             ),
@@ -5066,19 +5211,25 @@ class TestMergeMultiindexInsert:
                 {"a": [1.0, np.nan, 3.0], "b": [1, 2, 30]}, index=pd.date_range("2024-01-01", periods=3, name="ts")
             ),
         ),
-        (
+        rowrange=(
             pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 2, 3]}),
             pd.DataFrame({"a": [np.nan, 3.0], "b": [20, 30]}),
             pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 20, 30]}),
             pd.DataFrame({"a": [1.0, np.nan, 3.0], "b": [1, 2, 30]}),
         ),
-    ],
-    ids=["datetime", "rowrange"],
+    ),
+    indirect=["lmdb_library_static_dynamic"],
 )
 def test_match_on_float_nan(
-    lmdb_library, match_na, target, source, expected_match_na_true, expected_match_na_false, source_format
+    lmdb_library_static_dynamic,
+    match_na,
+    target,
+    source,
+    expected_match_na_true,
+    expected_match_na_false,
+    source_format,
 ):
-    lib = lmdb_library
+    lib = lmdb_library_static_dynamic
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
     lib.write("sym", target)
     run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"], match_na=match_na)
@@ -5091,9 +5242,11 @@ def test_match_on_float_nan(
 @source_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
 @pytest.mark.parametrize(
-    "target, source, on, expected_match_na_true, expected_match_na_false",
-    [
-        (
+    "lmdb_version_store_v1_static_dynamic, target, source, on, expected_match_na_true, expected_match_na_false",
+    index_type_cases(
+        "lmdb_version_store_v1",
+        "lmdb_version_store_dynamic_schema_v1",
+        datetime=(
             pd.DataFrame(
                 {"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5]},
                 index=pd.date_range("2024-01-01", periods=5, name="ts"),
@@ -5112,18 +5265,18 @@ def test_match_on_float_nan(
                 index=pd.date_range("2024-01-01", periods=5, name="ts"),
             ),
         ),
-        (
+        rowrange=(
             pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [1, 2, 3, 4, 5]}),
             pd.DataFrame({"a": ["x", np.nan, None, None, np.nan], "b": [1, 2, 3, 4, 5], "c": [10, 20, 30, 40, 50]}),
             ["a", "b"],
             pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [10, 20, 30, 40, 50]}),
             pd.DataFrame({"a": ["x", np.nan, None, np.nan, None], "b": [1, 2, 3, 4, 5], "c": [10, 2, 3, 4, 5]}),
         ),
-    ],
-    ids=["datetime", "rowrange"],
+    ),
+    indirect=["lmdb_version_store_v1_static_dynamic"],
 )
 def test_match_on_string_none_nan(
-    lmdb_version_store_v1,
+    lmdb_version_store_v1_static_dynamic,
     match_na,
     target,
     source,
@@ -5132,7 +5285,7 @@ def test_match_on_string_none_nan(
     expected_match_na_false,
     source_format,
 ):
-    lib = lmdb_version_store_v1
+    lib = lmdb_version_store_v1_static_dynamic
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
     lib.write("sym", target)
     run_merge(lib, source_format, "sym", source, strategy=strategy, on=on, match_na=match_na)
@@ -5143,9 +5296,11 @@ def test_match_on_string_none_nan(
 @source_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
 @pytest.mark.parametrize(
-    "target, source",
-    [
-        (
+    "lmdb_library_static_dynamic, target, source",
+    index_type_cases(
+        "lmdb_library",
+        "lmdb_library_dynamic_schema",
+        datetime=(
             pd.DataFrame(
                 {"a": [None, "x", "y"], "b": [1.0, 2.0, 3.0]},
                 index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(1), pd.Timestamp(2)], name="ts"),
@@ -5155,14 +5310,16 @@ def test_match_on_string_none_nan(
                 index=pd.DatetimeIndex([pd.Timestamp(0), pd.Timestamp(0)], name="ts"),
             ),
         ),
-        (
+        rowrange=(
             pd.DataFrame({"a": [None, "x", "y"], "b": [1.0, 2.0, 3.0]}),
             pd.DataFrame({"a": np.array([np.nan, None], dtype=object), "b": [10.0, 20.0]}),
         ),
-    ],
-    ids=["datetime", "rowrange"],
+    ),
+    indirect=["lmdb_library_static_dynamic"],
 )
-def test_multiple_source_rows_match_via_missing(request, lmdb_library, match_na, target, source, source_format):
+def test_multiple_source_rows_match_via_missing(
+    request, lmdb_library_static_dynamic, match_na, target, source, source_format
+):
     if source_format != SourceFormat.PANDAS:
         request.applymarker(
             pytest.mark.xfail(
@@ -5171,7 +5328,7 @@ def test_multiple_source_rows_match_via_missing(request, lmdb_library, match_na,
                 strict=True,
             )
         )
-    lib = lmdb_library
+    lib = lmdb_library_static_dynamic
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
     lib.write("sym", target)
     if match_na:
@@ -5185,9 +5342,11 @@ def test_multiple_source_rows_match_via_missing(request, lmdb_library, match_na,
 @source_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
 @pytest.mark.parametrize(
-    "target, source, expected_match_na_true, expected_match_na_false",
-    [
-        (
+    "lmdb_library_static_dynamic, target, source, expected_match_na_true, expected_match_na_false",
+    index_type_cases(
+        "lmdb_library",
+        "lmdb_library_dynamic_schema",
+        datetime=(
             pd.DataFrame(
                 {"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 3]},
                 index=pd.date_range("2024-06-01", periods=3, name="ts"),
@@ -5205,19 +5364,25 @@ def test_multiple_source_rows_match_via_missing(request, lmdb_library, match_na,
                 index=pd.date_range("2024-06-01", periods=3, name="ts"),
             ),
         ),
-        (
+        rowrange=(
             pd.DataFrame({"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 3]}),
             pd.DataFrame({"a": [pd.NaT, pd.Timestamp("2024-01-03")], "b": [20, 30]}),
             pd.DataFrame({"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 20, 30]}),
             pd.DataFrame({"a": [pd.Timestamp("2024-01-01"), pd.NaT, pd.Timestamp("2024-01-03")], "b": [1, 2, 30]}),
         ),
-    ],
-    ids=["datetime", "rowrange"],
+    ),
+    indirect=["lmdb_library_static_dynamic"],
 )
 def test_match_on_datetime_nat(
-    lmdb_library, match_na, target, source, expected_match_na_true, expected_match_na_false, source_format
+    lmdb_library_static_dynamic,
+    match_na,
+    target,
+    source,
+    expected_match_na_true,
+    expected_match_na_false,
+    source_format,
 ):
-    lib = lmdb_library
+    lib = lmdb_library_static_dynamic
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
     lib.write("sym", target)
     run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"], match_na=match_na)
@@ -5227,9 +5392,11 @@ def test_match_on_datetime_nat(
 
 @source_format_param
 @pytest.mark.parametrize(
-    "target, source, expected",
-    [
-        (
+    "lmdb_library_static_dynamic, target, source, expected",
+    index_type_cases(
+        "lmdb_library",
+        "lmdb_library_dynamic_schema",
+        datetime=(
             pd.DataFrame(
                 {"a": [1.0, np.nan], "b": [1, 2]},
                 index=pd.DatetimeIndex([pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")], name="ts"),
@@ -5246,17 +5413,19 @@ def test_match_on_datetime_nat(
                 ),
             ),
         ),
-        (
+        rowrange=(
             pd.DataFrame({"a": [1.0, np.nan], "b": [1, 2]}),
             pd.DataFrame({"a": [np.nan, 1.0], "b": [20, 10]}),
             # unmatched rows append after all target rows in source order
             pd.DataFrame({"a": [1.0, np.nan, np.nan], "b": [10, 2, 20]}),
         ),
-    ],
-    ids=["datetime", "rowrange"],
+    ),
+    indirect=["lmdb_library_static_dynamic"],
 )
-def test_unmatched_nan_source_rows_inserted_default(lmdb_library, target, source, expected, source_format):
-    lib = lmdb_library
+def test_unmatched_nan_source_rows_inserted_default(
+    lmdb_library_static_dynamic, target, source, expected, source_format
+):
+    lib = lmdb_library_static_dynamic
     strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.INSERT)
     lib.write("sym", target)
     run_merge(lib, source_format, "sym", source, strategy=strategy, on=["a"])
@@ -5269,22 +5438,23 @@ class TestMergeUpdateSchemaCombine:
     def setup_method(self):
         self.strategy = MergeStrategy(MergeAction.UPDATE, MergeAction.DO_NOTHING)
 
-    def test_index_name_mismatch(self, mem_library):
-        lib = mem_library
+    def test_index_name_mismatch(self, in_memory_library_static_dynamic):
+        lib = in_memory_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="date"))
         lib.write("sym", target)
         source = pd.DataFrame({"a": [10]}, index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")], name="other"))
         with pytest.raises(SchemaException):
             lib.merge("sym", source, strategy=self.strategy)
 
-    def test_index_type_mismatch(self, mem_library):
-        lib = mem_library
+    def test_index_type_mismatch(self, in_memory_library_static_dynamic):
+        lib = in_memory_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
         lib.write("sym", target)
         source = pd.DataFrame({"a": [10]})
         with pytest.raises(SchemaException, match="DatetimeIndex and the other is a RangeIndex"):
             lib.merge("sym", source, strategy=self.strategy, on=["a"])
 
+    # With dynamic schema a timezone mismatch makes the index timezone naive instead of raising
     def test_index_timezone_mismatch(self, mem_library):
         lib = mem_library
         target = pd.DataFrame(
@@ -5297,19 +5467,20 @@ class TestMergeUpdateSchemaCombine:
         with pytest.raises(SchemaException, match="timezones for column"):
             lib.merge("sym", source, strategy=self.strategy)
 
-    def test_series_source_onto_dataframe_target(self, mem_library):
-        lib = mem_library
+    def test_series_source_onto_dataframe_target(self, in_memory_library_static_dynamic):
+        lib = in_memory_library_static_dynamic
         target = pd.DataFrame({"a": [1, 2, 3]}, index=pd.date_range("2024-01-01", periods=3, name="ts"))
         lib.write("sym", target)
         source = pd.Series([10], name="a", index=pd.DatetimeIndex([pd.Timestamp("2024-01-02")], name="ts"))
         with pytest.raises(SchemaException, match="Series cannot be combined with a DataFrame"):
             lib.merge("sym", source, strategy=self.strategy)
 
+    @dynamic_schema_param
     @pytest.mark.skipif(WINDOWS, reason="We do not support fixed-width strings on Windows")
-    def test_fixed_width_string_target_is_rejected(self, in_memory_store_factory):
+    def test_fixed_width_string_target_is_rejected(self, in_memory_store_factory, dynamic_schema):
         """The combine promotes a fixed-width target column to dynamic strings, because merge always normalizes its
         source with dynamic strings. Nothing observes that promotion: processing refuses fixed-width columns first."""
-        lib = in_memory_store_factory(dynamic_strings=False)
+        lib = in_memory_store_factory(dynamic_strings=False, dynamic_schema=dynamic_schema)
         index = pd.date_range("2024-01-01", periods=3, name="ts")
         lib.write("sym", pd.DataFrame({"a": ["x", "y", "z"]}, index=index))
         with pytest.raises(UserInputException, match="Fixed string sequences are not supported for merge update"):
@@ -5329,6 +5500,11 @@ arrow_format_param = pytest.mark.parametrize(
 arrow_source_format_param = pytest.mark.parametrize(
     "source_format", [SourceFormat.ARROW, SourceFormat.POLARS], ids=["arrow_source", "polars_source"]
 )
+arrow_library_index_type_param = pytest.mark.parametrize(
+    "arrow_library_any_schema, index_type",
+    index_type_cases("arrow_library", "arrow_library_dynamic", datetime=("datetime",), rowrange=("rowrange",)),
+    indirect=["arrow_library_any_schema"],
+)
 
 
 def ts(*days: int) -> pa.Array:
@@ -5340,11 +5516,11 @@ def write_arrow(lib, symbol: str, table: pa.Table, arrow_format: OutputFormat, i
 
 
 @arrow_format_param
-def test_timeseries_update_and_insert_sparse_source(arrow_library, arrow_format):
+def test_timeseries_update_and_insert_sparse_source(arrow_library_any_schema, arrow_format):
     """Update and insert with a sparse source: target rows before, between and after source rows, update of a matched
     row and insertion of unmatched rows.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 3, 5), "a": pa.array([1.0, 3.0, 5.0]), "b": pa.array([1, 3, 5])})
     write_arrow(lib, "sym", target, arrow_format, index_column=True)
     source = pa.table({"ts": ts(2, 3, 4, 6), "a": pa.array([None, 30.0, None, 60.0]), "b": pa.array([2, 30, 40, 60])})
@@ -5366,12 +5542,12 @@ def test_timeseries_update_and_insert_sparse_source(arrow_library, arrow_format)
     ids=["update_insert", "do_nothing_insert"],
 )
 def test_timeseries_unmatched_sparse_row_inserted_after_repeated_index(
-    arrow_library, arrow_format, strategy, expected_b
+    arrow_library_any_schema, arrow_format, strategy, expected_b
 ):
     """With repeated index values, the matched row is updated or left as it is depending on the strategy, and the
     unmatched null source row is inserted after the target rows with the same index value.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 1), "a": pa.array([1.0, 2.0]), "b": pa.array([1, 2])})
     write_arrow(lib, "sym", target, arrow_format, index_column=True)
     # The null source row matches nothing, so it is inserted after all target rows with the same index value
@@ -5381,12 +5557,13 @@ def test_timeseries_unmatched_sparse_row_inserted_after_repeated_index(
     polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
 
 
+@dynamic_schema_param
 @arrow_format_param
-def test_timeseries_update_and_insert_sparse_source_row_slicing(lmdb_library_factory, arrow_format):
+def test_timeseries_update_and_insert_sparse_source_row_slicing(lmdb_library_factory, dynamic_schema, arrow_format):
     """Update and insert with a sparse source with output resliced into several segments and several processing
     groups, i.e. a non-zero source row offset.
     """
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
     target = pa.table(
         {
             "ts": ts(1, 3, 5, 7, 9, 11),
@@ -5417,6 +5594,7 @@ def test_timeseries_update_and_insert_sparse_source_row_slicing(lmdb_library_fac
     assert_index_key_structure_static_schema(index_df, rows_per_segment=2)
 
 
+@dynamic_schema_param
 @pytest.mark.parametrize(
     "strategy, matched_a",
     [(MergeStrategy("update", "insert"), 20.0), (MergeStrategy("do_nothing", "insert"), 2.0)],
@@ -5424,12 +5602,12 @@ def test_timeseries_update_and_insert_sparse_source_row_slicing(lmdb_library_fac
 )
 @pytest.mark.parametrize("last_slice_values", [[3.0, None], [None, 4.0]], ids=["owned_row", "neighbour_row"])
 def test_timeseries_insert_sparse_target_index_value_spans_row_slices(
-    lmdb_library_factory, strategy, matched_a, last_slice_values
+    lmdb_library_factory, dynamic_schema, strategy, matched_a, last_slice_values
 ):
     """Two processing groups share the last row slice because day 3 spans both row slices. The first group owns one row
     of it, which equals the number of values the sparse column "a" stores in that row slice.
     """
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
     target = pa.table(
         {"ts": ts(1, 3, 3, 5), "a": pa.array([1.0, 2.0, *last_slice_values]), "b": pa.array([1, 2, 3, 4])}
     )
@@ -5447,12 +5625,12 @@ def test_timeseries_insert_sparse_target_index_value_spans_row_slices(
 
 
 @arrow_source_format_param
-def test_timeseries_update_and_insert_sparse_source_strings(arrow_library, source_format):
+def test_timeseries_update_and_insert_sparse_source_strings(arrow_library_any_schema, source_format):
     """Update and insert string handling with a sparse source: source strings moved to the new string pool, target NA
     placeholders copied as they are. The target is written from pandas, because only pandas keeps None and NaN as
     distinct string placeholders.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pd.DataFrame(
         {"s": ["x", None, np.nan]}, index=pd.DatetimeIndex(["2024-01-01", "2024-01-03", "2024-01-05"], name="ts")
     )
@@ -5468,11 +5646,11 @@ def test_timeseries_update_and_insert_sparse_source_strings(arrow_library, sourc
     assert_frame_equal(lib.read("sym", output_format="pandas").data, expected)
 
 
-def test_timeseries_update_and_insert_sparse_target_pandas_source(arrow_library):
+def test_timeseries_update_and_insert_sparse_target_pandas_source(arrow_library_any_schema):
     """Update and insert with a sparse target and a dense pandas source: missing target values stay missing and the
     pandas NA placeholders are kept.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 3, 5), "a": pa.array([1.0, None, 3.0]), "s": pa.array(["a", None, "c"])})
     write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
     source = pd.DataFrame(
@@ -5489,13 +5667,22 @@ def test_timeseries_update_and_insert_sparse_target_pandas_source(arrow_library)
 
 
 @arrow_format_param
-@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+# Merge with dynamic schema supports only datetime indexed data
+@pytest.mark.parametrize(
+    "index_type, dynamic_schema",
+    [("datetime", False), ("datetime", True), ("rowrange", False)],
+    ids=["datetime-static_schema", "datetime-dynamic_schema", "rowrange-static_schema"],
+)
 @pytest.mark.parametrize("rows_per_segment", [100_000, 2])
-def test_update_sparse_source_non_on_column(lmdb_library_factory, arrow_format, index_type, rows_per_segment):
+def test_update_sparse_source_non_on_column(
+    lmdb_library_factory, dynamic_schema, arrow_format, index_type, rows_per_segment
+):
     """Update with a sparse source: a matched missing value makes the target missing, unmatched target rows are
     copied. With two rows per segment, the matched null and the matched value fall in different processing groups.
     """
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=rows_per_segment))
+    lib = lmdb_library_factory(
+        arcticdb.LibraryOptions(rows_per_segment=rows_per_segment, dynamic_schema=dynamic_schema)
+    )
     datetime_index = index_type == "datetime"
     target = {"a": pa.array([1, 2, 3]), "b": pa.array([1.0, 2.0, 3.0])}
     # The matched null source value makes the target missing, the unmatched target row keeps its value
@@ -5516,11 +5703,11 @@ def test_update_sparse_source_non_on_column(lmdb_library_factory, arrow_format, 
     polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
 
 
-def test_update_sparse_target_pandas_source(arrow_library):
+def test_update_sparse_target_pandas_source(arrow_library_any_schema):
     """Update with a sparse target and a dense pandas source: updating the only missing value makes the column
     fully dense.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 2, 3), "b": pa.array([1, None, 3])})
     write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
     source = pd.DataFrame({"b": [20]}, index=pd.DatetimeIndex(["2024-01-02"], name="ts"))
@@ -5532,11 +5719,11 @@ def test_update_sparse_target_pandas_source(arrow_library):
 
 
 @arrow_source_format_param
-def test_update_sparse_strings_non_on_column(arrow_library, source_format):
+def test_update_sparse_strings_non_on_column(arrow_library_any_schema, source_format):
     """Update string handling with a sparse source. The target is written from pandas, because only pandas keeps
     the NaN string placeholder of unmatched rows.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     index = pd.date_range("2024-01-01", periods=3, name="ts")
     target = pd.DataFrame({"t": ["p", np.nan, "r"]}, index=index)
     lib.write("sym", target)
@@ -5547,9 +5734,9 @@ def test_update_sparse_strings_non_on_column(arrow_library, source_format):
 
 
 @arrow_format_param
-def test_update_sparse_strings(arrow_library, arrow_format):
+def test_update_sparse_strings(arrow_library_any_schema, arrow_format):
     """Update string handling with both the target and the source sparse."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 2, 3), "t": pa.array(["p", None, "r"])})
     write_arrow(lib, "sym", target, arrow_format, index_column=True)
     source = pa.table({"ts": ts(1, 2, 3), "t": pa.array([None, "café", "R"])})
@@ -5567,9 +5754,9 @@ def test_update_sparse_strings(arrow_library, arrow_format):
     [(pa.array([1.0, None, 3.0]), pa.array([None, 3.0])), (pa.array(["x", None, "z"]), pa.array([None, "z"]))],
     ids=["float", "string"],
 )
-def test_match_on_sparse_target(arrow_library, arrow_format, match_na, target_values, source_values):
+def test_match_on_sparse_target(arrow_library_any_schema, arrow_format, match_na, target_values, source_values):
     """Matching on a column of a sparse target with a sparse source: a missing value is equivalent to NA."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 2, 3), "a": target_values, "b": pa.array([1, 2, 3])})
     write_arrow(lib, "sym", target, arrow_format, index_column=True)
     source = pa.table({"ts": ts(2, 3), "a": source_values, "b": pa.array([20, 30])})
@@ -5595,11 +5782,11 @@ def test_match_on_sparse_target(arrow_library, arrow_format, match_na, target_va
     [(pa.array([1.0, None, 3.0]), [np.nan, 3.0]), (pa.array(["x", None, "z"]), [None, "z"])],
     ids=["float", "string"],
 )
-def test_match_on_sparse_target_pandas_source(arrow_library, match_na, target_values, source_values):
+def test_match_on_sparse_target_pandas_source(arrow_library_any_schema, match_na, target_values, source_values):
     """Matching on a column of a sparse target with a dense pandas source: a missing target value matches the NA
     source value only if match_na is true.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 2, 3), "a": target_values, "b": pa.array([1, 2, 3])})
     write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
     source = pd.DataFrame(
@@ -5615,7 +5802,7 @@ def test_match_on_sparse_target_pandas_source(arrow_library, match_na, target_va
 
 @arrow_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
-@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+@arrow_library_index_type_param
 @pytest.mark.parametrize(
     "target_values, source_values",
     [
@@ -5628,12 +5815,12 @@ def test_match_on_sparse_target_pandas_source(arrow_library, match_na, target_va
     ids=["float", "string", "int64", "bool"],
 )
 def test_match_sparse_source_second_on_column(
-    arrow_library, arrow_format, match_na, index_type, target_values, source_values
+    arrow_library_any_schema, arrow_format, match_na, index_type, target_values, source_values
 ):
     """Matching with a sparse source: the nullable column is second in "on", so it filters the matches found on the
     first column.
     """
-    lib = arrow_library
+    lib = arrow_library_any_schema
     datetime_index = index_type == "datetime"
     # The nullable column is second in "on", so it is filtered after the matches on "k" are found. The last source
     # row matches on "k" but not on "a", which must discard the match.
@@ -5656,11 +5843,12 @@ def test_match_sparse_source_second_on_column(
     polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
 
 
+@dynamic_schema_param
 @arrow_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
-def test_match_sparse_source_second_on_column_row_slicing(lmdb_library_factory, arrow_format, match_na):
+def test_match_sparse_source_second_on_column_row_slicing(lmdb_library_factory, dynamic_schema, arrow_format, match_na):
     """Matching with a sparse source over several processing groups, i.e. a non-zero start of the source range."""
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
     target = pa.table(
         {
             "ts": ts(1, 2, 3, 4, 5, 6),
@@ -5693,6 +5881,7 @@ def test_match_sparse_source_second_on_column_row_slicing(lmdb_library_factory, 
     polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @arrow_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
 @pytest.mark.parametrize(
@@ -5731,6 +5920,7 @@ def test_rowrange_match_sparse_target_trailing_missing(
     )
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @arrow_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
 @pytest.mark.parametrize(
@@ -5761,10 +5951,10 @@ def test_rowrange_match_on_nullable_int_and_bool(arrow_library, arrow_format, ma
 
 @arrow_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
-@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
-def test_match_nan_against_missing(arrow_library, arrow_format, match_na, index_type):
+@arrow_library_index_type_param
+def test_match_nan_against_missing(arrow_library_any_schema, arrow_format, match_na, index_type):
     """A NaN and a missing value are both NA, so they match each other only if match_na is true."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     datetime_index = index_type == "datetime"
     # The source swaps the target's NaN and missing value
     target = {"k": pa.array([1, 2, 3, 4]), "a": pa.array([1.0, np.nan, None, 4.0]), "b": pa.array([1, 2, 3, 4])}
@@ -5788,10 +5978,10 @@ def test_match_nan_against_missing(arrow_library, arrow_format, match_na, index_
 
 @arrow_format_param
 @pytest.mark.parametrize("match_na", [True, False], ids=["match_na_true", "match_na_false"])
-@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
-def test_multiple_sparse_source_rows_match_via_missing(arrow_library, arrow_format, match_na, index_type):
+@arrow_library_index_type_param
+def test_multiple_sparse_source_rows_match_via_missing(arrow_library_any_schema, arrow_format, match_na, index_type):
     """Two missing source values both match a missing target value if match_na is true, which is rejected."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     datetime_index = index_type == "datetime"
     target = {"a": pa.array([None, "x", "y"]), "b": pa.array([1.0, 2.0, 3.0])}
     source = {"a": pa.array([None, None], type=pa.string()), "b": pa.array([10.0, 20.0])}
@@ -5810,6 +6000,7 @@ def test_multiple_sparse_source_rows_match_via_missing(arrow_library, arrow_form
         polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(target)))
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @arrow_format_param
 def test_rowrange_insert_sparse_source_all_inserted_present(arrow_library, arrow_format):
     """Row range insert with a sparse source whose inserted rows are all present."""
@@ -5831,6 +6022,7 @@ def test_rowrange_insert_sparse_source_all_inserted_present(arrow_library, arrow
     )
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @arrow_format_param
 def test_rowrange_insert_sparse_source_row_and_column_slicing(lmdb_library_factory, arrow_format):
     """Row range insert with a sparse source over several inserted row slices and column slices."""
@@ -5866,17 +6058,18 @@ def test_rowrange_insert_sparse_source_row_and_column_slicing(lmdb_library_facto
     assert len(lt.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")) == 6
 
 
+@dynamic_schema_param
 @pytest.mark.parametrize("sparse_target", [False, True], ids=["dense_target", "sparse_target"])
 @pytest.mark.parametrize(
     "strategy",
     [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
     ids=["update", "update_insert"],
 )
-def test_string_encoding_error_reports_source_row(lmdb_library_factory, sparse_target, strategy):
+def test_string_encoding_error_reports_source_row(lmdb_library_factory, dynamic_schema, sparse_target, strategy):
     """The string encoding error reports the row of the whole source, also when the row falls in a processing group
     other than the first one.
     """
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
     if sparse_target:
         target = pa.table({"ts": ts(1, 2, 3, 4, 5, 6), "s": pa.array([None, "b", None, "d", None, "f"])})
         write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
@@ -5894,15 +6087,21 @@ def test_string_encoding_error_reports_source_row(lmdb_library_factory, sparse_t
         lib.merge("sym", source, strategy=strategy)
 
 
-@pytest.mark.parametrize("timeseries", [True, False], ids=["timeseries", "rowrange"])
+# Merge with dynamic schema supports only datetime indexed data
+@pytest.mark.parametrize(
+    "lmdb_library_static_dynamic, timeseries",
+    [("lmdb_library", True), ("lmdb_library_dynamic_schema", True), ("lmdb_library", False)],
+    ids=["timeseries-static_schema", "timeseries-dynamic_schema", "rowrange-static_schema"],
+    indirect=["lmdb_library_static_dynamic"],
+)
 @pytest.mark.parametrize(
     "strategy",
     [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
     ids=["update", "update_insert"],
 )
-def test_merge_source_with_fortran_styled_columns_work(lmdb_library, timeseries, strategy):
+def test_merge_source_with_fortran_styled_columns_work(lmdb_library_static_dynamic, timeseries, strategy):
     """A DataFrame built from a 2D numpy array stores its columns in Fortran style."""
-    lib = lmdb_library
+    lib = lmdb_library_static_dynamic
     index = pd.date_range("2024-01-01", periods=4, name="ts") if timeseries else None
     target = pd.DataFrame({"a": [0, 1, 2, 3], "b": [10, 11, 12, 13]}, index=index)
     lib.write("sym", target)
@@ -5920,6 +6119,7 @@ def test_merge_source_with_fortran_styled_columns_work(lmdb_library, timeseries,
     assert_frame_equal(lib.read("sym").data, expected)
 
 
+# Merge with dynamic schema supports only datetime indexed data
 @pytest.mark.parametrize("sparse_target", [False, True], ids=["dense_target", "sparse_target"])
 def test_rowrange_update_insert_keeps_matching_string_column(arrow_library, sparse_target):
     """The columns used for matching keep the target values when matched rows are updated. With match_na=True the
@@ -5940,15 +6140,18 @@ def test_rowrange_update_insert_keeps_matching_string_column(arrow_library, spar
     assert result["k"][1] is None
 
 
+@dynamic_schema_param
 @arrow_format_param
 @pytest.mark.parametrize(
     "strategy",
     [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
     ids=["update", "update_insert"],
 )
-def test_update_sparse_target_trailing_and_fully_missing_slice(lmdb_library_factory, arrow_format, strategy):
+def test_update_sparse_target_trailing_and_fully_missing_slice(
+    lmdb_library_factory, dynamic_schema, arrow_format, strategy
+):
     """Updates reach target rows after the last present value of a row slice, including a row slice with no values."""
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
     # Row slices [1, 2], [3, 4] and [5, 6]. The first and the last end with a missing value, the second has none.
     target = pa.table(
         {
@@ -5973,15 +6176,15 @@ def test_update_sparse_target_trailing_and_fully_missing_slice(lmdb_library_fact
 
 
 @arrow_format_param
-@pytest.mark.parametrize("index_type", ["datetime", "rowrange"])
+@arrow_library_index_type_param
 @pytest.mark.parametrize(
     "strategy",
     [MergeStrategy("update", "do_nothing"), MergeStrategy("do_nothing", "insert"), MergeStrategy("update", "insert")],
     ids=["update", "insert", "update_insert"],
 )
-def test_merge_all_missing_source_column(arrow_library, arrow_format, index_type, strategy):
+def test_merge_all_missing_source_column(arrow_library_any_schema, arrow_format, index_type, strategy):
     """A source column without any values updates matched rows to missing and inserts missing values."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     datetime_index = index_type == "datetime"
     target = {"k": pa.array([1, 2, 3]), "a": pa.array([1.0, 2.0, 3.0]), "s": pa.array(["x", "y", "z"])}
     # Typed nulls, an untyped all-null column has the Arrow null type which cannot be written
@@ -6014,6 +6217,7 @@ def test_merge_all_missing_source_column(arrow_library, arrow_format, index_type
     polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(pa.table(expected)))
 
 
+@dynamic_schema_param
 @arrow_format_param
 @pytest.mark.parametrize(
     "strategy, expected_days, expected_a, expected_s",
@@ -6034,12 +6238,12 @@ def test_merge_all_missing_source_column(arrow_library, arrow_format, index_type
     ids=["update", "update_insert"],
 )
 def test_merge_target_column_missing_in_whole_row_slice(
-    lmdb_library_factory, arrow_format, strategy, expected_days, expected_a, expected_s
+    lmdb_library_factory, dynamic_schema, arrow_format, strategy, expected_days, expected_a, expected_s
 ):
     """The target column has no values in a whole row slice. A null source value keeps a row missing, an inserted and
     an updated value make the row slice partially present.
     """
-    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2))
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=dynamic_schema))
     # Row slices [1, 3], [5, 7] and [9, 11]. The second has no values.
     target = pa.table(
         {
@@ -6061,9 +6265,9 @@ def test_merge_target_column_missing_in_whole_row_slice(
     [(pa.array([1.0, None, 3.0]), pa.float64()), (pa.array(["x", None, "z"]), pa.string())],
     ids=["float", "string"],
 )
-def test_merge_column_becomes_all_missing(arrow_library, arrow_format, target_values, value_type):
+def test_merge_column_becomes_all_missing(arrow_library_any_schema, arrow_format, target_values, value_type):
     """Two updates with null values and an insertion of a null value leave the column without any values."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     write_arrow(lib, "sym", pa.table({"ts": ts(1, 2, 3), "a": target_values}), arrow_format, index_column=True)
     source = pa.table({"ts": ts(1, 3, 4), "a": pa.array([None] * 3, type=value_type)})
     lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=MergeStrategy("update", "insert"))
@@ -6076,9 +6280,9 @@ def test_merge_column_becomes_all_missing(arrow_library, arrow_format, target_va
     [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
     ids=["update", "update_insert"],
 )
-def test_update_sparse_target_with_pandas_nan(arrow_library, strategy):
+def test_update_sparse_target_with_pandas_nan(arrow_library_any_schema, strategy):
     """A pandas NaN or None updating a missing value of an Arrow target is stored as NaN or None, not as missing."""
-    lib = arrow_library
+    lib = arrow_library_any_schema
     target = pa.table({"ts": ts(1, 2, 3), "s": pa.array(["a", None, "c"]), "f": pa.array([1.0, None, 3.0])})
     write_arrow(lib, "sym", target, OutputFormat.PYARROW, index_column=True)
     source = pd.DataFrame(
@@ -6102,8 +6306,8 @@ def test_update_sparse_target_with_pandas_nan(arrow_library, strategy):
 @arrow_format_param
 @pytest.mark.parametrize("upsert", [False, True])
 @pytest.mark.parametrize("source_index", [[None, 2, 3], [None, None]], ids=["leading_nat", "all_nat"])
-def test_merge_rejects_nat_in_source_index(lmdb_library, arrow_format, upsert, source_index):
-    lib = lmdb_library
+def test_merge_rejects_nat_in_source_index(lmdb_library_static_dynamic, arrow_format, upsert, source_index):
+    lib = lmdb_library_static_dynamic
     nat = np.iinfo(np.int64).min
     if not upsert:
         write_arrow(
@@ -7089,3 +7293,1531 @@ def test_dynamic_schema_on_column_missing_match_na_true(lmdb_library_dynamic_sch
     else:
         assert_merge_result(lib, "sym", data_format, expected)
         assert stored_fields(lib, "sym") == fields_before
+
+
+SIGNED_TYPES = ["int8", "int16", "int32", "int64"]
+UNSIGNED_TYPES = ["uint8", "uint16", "uint32", "uint64"]
+FLOAT_TYPES = ["float32", "float64"]
+NUMERIC_TYPES = SIGNED_TYPES + UNSIGNED_TYPES + FLOAT_TYPES
+# Two values per type which only a type that holds every value of that type can store
+EXTREME_VALUES = {
+    **{name: (int(np.iinfo(name).min), int(np.iinfo(name).max)) for name in SIGNED_TYPES + UNSIGNED_TYPES},
+    "float32": (float(np.float32(0.1)), float(np.finfo("float32").max)),
+    "float64": (0.1, 1e300),
+}
+
+
+def is_uint64_and_signed(left: str, right: str) -> bool:
+    return (left == "uint64" and right in SIGNED_TYPES) or (right == "uint64" and left in SIGNED_TYPES)
+
+
+def is_lossy_pair(left: str, right: str) -> bool:
+    """No numeric type holds every value of both types."""
+    wide_integers = ["int64", "uint64"]
+    return (
+        is_uint64_and_signed(left, right)
+        or (left in wide_integers and right in FLOAT_TYPES)
+        or (right in wide_integers and left in FLOAT_TYPES)
+    )
+
+
+def holds_exactly(stored_type: str, value_type: str) -> bool:
+    """Every value of value_type can be stored in stored_type without a change."""
+    if value_type in FLOAT_TYPES:
+        return stored_type == "float64" or stored_type == value_type
+    values = np.iinfo(value_type)
+    if stored_type in FLOAT_TYPES:
+        return values.bits <= (16 if stored_type == "float32" else 32)
+    stored = np.iinfo(stored_type)
+    return stored.min <= values.min and values.max <= stored.max
+
+
+def write_two_typed_row_slices(lib, symbol: str, first_type: str, second_type: str):
+    first_low, first_high = EXTREME_VALUES[first_type]
+    second_low, second_high = EXTREME_VALUES[second_type]
+    target = [
+        pa.table(
+            {
+                "ts": ts(1, 2, 2, 3),
+                "k": pa.array([1, 2, 3, 4], type=pa.int64()),
+                "x": pa.array([first_low, 1, 2, first_high], type=pa.type_for_alias(first_type)),
+            }
+        ),
+        pa.table(
+            {
+                "ts": ts(10, 11, 12),
+                "k": pa.array([10, 11, 12], type=pa.int64()),
+                "x": pa.array([second_low, 1, second_high], type=pa.type_for_alias(second_type)),
+            }
+        ),
+    ]
+    write_segments(lib, symbol, target, OutputFormat.PANDAS)
+
+
+def check_numeric_types_merge(lib, symbol: str, first_type: str, second_type: str, source_type: str, strategy):
+    write_two_typed_row_slices(lib, symbol, first_type, second_type)
+    descriptor_type = dict(stored_fields(lib, symbol))["x"].name.lower()
+    first_low, first_high = EXTREME_VALUES[first_type]
+    source_low, source_high = EXTREME_VALUES[source_type]
+    # Both rows on day 2 match, both rows on day 3 do not
+    source = pa.table(
+        {
+            "ts": ts(2, 2, 3, 3),
+            "k": pa.array([2, 3, 40, 50], type=pa.int64()),
+            "x": pa.array([source_high, source_low, source_low, source_high], type=pa.type_for_alias(source_type)),
+        }
+    )
+    if is_lossy_pair(descriptor_type, source_type) or is_lossy_pair(first_type, source_type):
+        message = "which cannot hold every 64 bit integer|no common type for column"
+        assert_merge_rejected(lib, symbol, source, SchemaException, message, strategy=strategy, on=["k"])
+        return
+
+    merge_table(lib, symbol, source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+    first_segment, second_segment = segment_fields(lib, symbol)
+    stored_type = dict(first_segment)["x"].name.lower()
+    assert holds_exactly(stored_type, first_type) and holds_exactly(stored_type, source_type), stored_type
+    assert dict(second_segment)["x"] == getattr(DataType, second_type.upper())
+
+    expected = [first_low, *([source_high, source_low] if updates(strategy) else [1, 2]), first_high]
+    if inserts(strategy):
+        expected += [source_low, source_high]
+    lib_tool = lib._dev_tools.library_tool()
+    first_data_key = lib_tool.read_to_keys(latest_index_key(lib, symbol))[0]
+    # Python compares an int with a float exactly, without converting the int
+    assert lib_tool.read_to_dataframe(first_data_key)["x"].tolist() == expected
+
+
+@pytest.mark.parametrize("source_type", NUMERIC_TYPES, ids=[f"{name}_source" for name in NUMERIC_TYPES])
+@pytest.mark.parametrize("first_type", NUMERIC_TYPES, ids=[f"{name}_target" for name in NUMERIC_TYPES])
+@merge_strategy_param
+def test_dynamic_schema_numeric_types_merge_is_exact_or_rejected(
+    lmdb_library_dynamic_schema, first_type, source_type, strategy
+):
+    """A merge into a first_type row slice is rejected if the types cannot be combined without loss, otherwise it stores
+    every value exactly. The type of the other row slice changes only the descriptor type."""
+    failures = {}
+    for second_type in NUMERIC_TYPES:
+        if is_uint64_and_signed(first_type, second_type):
+            # The append of the second row slice is rejected
+            continue
+        try:
+            check_numeric_types_merge(
+                lmdb_library_dynamic_schema, f"sym_{second_type}", first_type, second_type, source_type, strategy
+            )
+        except (AssertionError, ArcticException, pytest.fail.Exception) as e:
+            failures[second_type] = f"{type(e).__name__}: {e}"
+    assert not failures, "\n".join(f"second_type={name}: {error}" for name, error in failures.items())
+
+
+@pytest.mark.parametrize("first_type", NUMERIC_TYPES, ids=[f"{name}_target" for name in NUMERIC_TYPES])
+@merge_strategy_param
+def test_dynamic_schema_numeric_types_kept_when_column_not_in_source(lmdb_library_dynamic_schema, first_type, strategy):
+    """A merge whose source does not have the column is accepted for all types and changes no row slice's type."""
+    lib = lmdb_library_dynamic_schema
+    # Day 2 matches, day 3 does not
+    source = pa.table({"ts": ts(2, 3), "k": pa.array([2, 40], type=pa.int64())})
+    expected, actual = {}, {}
+    for second_type in NUMERIC_TYPES:
+        if is_uint64_and_signed(first_type, second_type):
+            # The append of the second row slice is rejected
+            continue
+        symbol = f"sym_{second_type}"
+        write_two_typed_row_slices(lib, symbol, first_type, second_type)
+        expected[second_type] = [getattr(DataType, first_type.upper()), getattr(DataType, second_type.upper())]
+        try:
+            merge_table(lib, symbol, source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+            actual[second_type] = [dict(fields)["x"] for fields in segment_fields(lib, symbol)]
+        except ArcticException as e:
+            actual[second_type] = f"{type(e).__name__}: {e}"
+    assert actual == expected
+
+
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_row_slices_with_different_columns_rewritten_together(
+    lmdb_library_dynamic_schema, data_format, strategy
+):
+    """Day 3 is in three row slices with different column sets and a different type of "a". Inserting rewrites their day
+    3 rows as one group, update only rewrites each row slice on its own."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table(
+            {
+                "ts": ts(1, 3),
+                "k": pa.array([1, 2], type=pa.int64()),
+                "v": pa.array([1.0, 2.0]),
+                "a": pa.array([1, 2], type=pa.int8()),
+                "first_only": pa.array([1.5, 2.5]),
+            }
+        ),
+        pa.table(
+            {
+                "ts": ts(3, 3),
+                "k": pa.array([3, 4], type=pa.int64()),
+                "v": pa.array([3.0, 4.0]),
+                "a": pa.array([70_003, 70_004], type=pa.int32()),
+            }
+        ),
+        pa.table(
+            {
+                "ts": ts(3, 5),
+                "k": pa.array([5, 6], type=pa.int64()),
+                "v": pa.array([5.0, 6.0]),
+                "a": pa.array([2**40 + 5, 2**40 + 6], type=pa.int64()),
+                "third_only": pa.array(["e", "f"]),
+            }
+        ),
+    ]
+    write_segments(lib, "sym", target, data_format)
+    # On day 3 k=5, k=3 and k=2 match one row in each row slice and k=30 matches nothing. Day 5 matches, day 6 does not.
+    # The values of a do not fit in int8.
+    source = pa.table(
+        {
+            "ts": ts(3, 3, 3, 3, 5, 6),
+            "k": pa.array([5, 30, 3, 2, 6, 7], type=pa.int64()),
+            "v": pa.array([50.0, 300.0, 30.0, 20.0, 60.0, 70.0]),
+            "a": pa.array([500, 3000, 300, 200, 600, 700], type=pa.int16()),
+            "source_only": pa.array([True, True, True, True, True, True]),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=["k"])
+
+    # Rows are (day, k, v, a, first_only, third_only, source_only)
+    if updates(strategy):
+        matched = {
+            2: (3, 2, 20.0, 200, None, None, True),
+            3: (3, 3, 30.0, 300, None, None, True),
+            5: (3, 5, 50.0, 500, None, None, True),
+            6: (5, 6, 60.0, 600, None, None, True),
+        }
+    else:
+        matched = {
+            2: (3, 2, 2.0, 2, 2.5, None, None),
+            3: (3, 3, 3.0, 70_003, None, None, None),
+            5: (3, 5, 5.0, 2**40 + 5, None, "e", None),
+            6: (5, 6, 6.0, 2**40 + 6, None, "f", None),
+        }
+    rows = [
+        (1, 1, 1.0, 1, 1.5, None, None),
+        matched[2],
+        matched[3],
+        (3, 4, 4.0, 70_004, None, None, None),
+        matched[5],
+        *([(3, 30, 300.0, 3000, None, None, True)] if inserts(strategy) else []),
+        matched[6],
+        *([(6, 7, 70.0, 700, None, None, True)] if inserts(strategy) else []),
+    ]
+    days, k, v, a, first_only, third_only, source_only = zip(*rows)
+    expected = pa.table(
+        {
+            "ts": ts(*days),
+            "k": pa.array(k, type=pa.int64()),
+            "v": pa.array(v, type=pa.float64()),
+            "a": pa.array(a, type=pa.int64()),
+            "first_only": pa.array(first_only, type=pa.float64()),
+            "third_only": pa.array(third_only, type=pa.string()),
+            "source_only": pa.array(source_only, type=pa.bool_()),
+        }
+    )
+    assert_merge_result(lib, "sym", data_format, expected)
+
+    shared = [("ts", DataType.NANOSECONDS_UTC64), ("k", DataType.INT64), ("v", DataType.FLOAT64)]
+    first_only_field = ("first_only", DataType.FLOAT64)
+    third_only_field = ("third_only", DataType.UTF_DYNAMIC64)
+    source_only_field = ("source_only", DataType.BOOL8)
+    all_fields = [*shared, ("a", DataType.INT64), first_only_field, third_only_field, source_only_field]
+    assert stored_fields(lib, "sym") == all_fields
+    if inserts(strategy):
+        # Days 1 and 3 are one group. Days 5 and 6 are another one, made of the third row slice and the source.
+        assert segment_fields(lib, "sym") == [
+            all_fields,
+            [*shared, ("a", DataType.INT64), third_only_field, source_only_field],
+        ]
+    else:
+        assert segment_fields(lib, "sym") == [
+            [*shared, ("a", DataType.INT16), first_only_field, source_only_field],
+            [*shared, ("a", DataType.INT32), source_only_field],
+            [*shared, ("a", DataType.INT64), third_only_field, source_only_field],
+        ]
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("do_nothing", "insert"), MergeStrategy("update", "insert")],
+    ids=["insert", "update_insert"],
+)
+@pytest.mark.parametrize("last_slice_values", [[3.0, None], [None, 4.0]], ids=["owned_row", "neighbour_row"])
+@pytest.mark.parametrize("appended_part", ["lacks_columns", "adds_columns"])
+def test_dynamic_schema_insert_sparse_target_index_value_spans_row_slices(
+    lmdb_library_factory, strategy, last_slice_values, appended_part
+):
+    """Two processing groups share the last row slice because day 3 spans both row slices. The first group owns the day
+    3 row of it. Columns "c" and "d" are in only one of the row slices and "d" is not in the source."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=True))
+    first = {"ts": ts(1, 3), "a": pa.array([1.0, 2.0]), "b": pa.array([1, 2])}
+    last = {"ts": ts(3, 5), "a": pa.array(last_slice_values), "b": pa.array([3, 4])}
+    if appended_part == "lacks_columns":
+        c, d = [0.1, 0.2, None, None], [0.01, 0.02, None, None]
+        first.update({"c": pa.array(c[:2]), "d": pa.array(d[:2])})
+    else:
+        c = [None, None, *last_slice_values]
+        d = [None, None, *last_slice_values]
+        last.update({"c": pa.array(last_slice_values), "d": pa.array(last_slice_values)})
+    write_segments(lib, "sym", [pa.table(first), pa.table(last)], OutputFormat.POLARS)
+    fields_before = stored_fields(lib, "sym")
+    # Only b=2 matches
+    source = pa.table(
+        {
+            "ts": ts(3, 3, 6),
+            "a": pa.array([20.0, 30.0, 60.0]),
+            "b": pa.array([2, 30, 60]),
+            "c": pa.array([200.0, 300.0, 600.0]),
+        }
+    )
+    merge_table(lib, "sym", source, OutputFormat.POLARS, strategy=strategy, on=["b"])
+
+    matched_a, matched_c, matched_d = (20.0, 200.0, None) if updates(strategy) else (2.0, c[1], d[1])
+    expected = pa.table(
+        {
+            "ts": ts(1, 3, 3, 3, 5, 6),
+            "a": pa.array([1.0, matched_a, last_slice_values[0], 30.0, last_slice_values[1], 60.0]),
+            "b": pa.array([1, 2, 3, 30, 4, 60]),
+            "c": pa.array([c[0], matched_c, c[2], 300.0, c[3], 600.0]),
+            "d": pa.array([d[0], matched_d, d[2], None, d[3], None], type=pa.float64()),
+        }
+    )
+    assert_merge_result(lib, "sym", OutputFormat.POLARS, expected)
+    assert stored_fields(lib, "sym") == fields_before
+
+
+@merge_strategy_param
+def test_dynamic_schema_int64_float64_and_uint64_row_slices_rewritten_together(lmdb_library_dynamic_schema, strategy):
+    """Day 3 is in three row slices which store x as int64, float64 and uint64. A row inserted there would rewrite them
+    together as float64 although the source does not have x."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 3), "k": pa.array([1, 2]), "x": pa.array([1, 2], type=pa.int64())}),
+        pa.table({"ts": ts(3, 3), "k": pa.array([3, 4]), "x": pa.array([3.5, 4.5], type=pa.float64())}),
+        pa.table({"ts": ts(3, 5), "k": pa.array([5, 6]), "x": pa.array([5, 6], type=pa.uint64())}),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, "sym")
+    assert fields_before[-1] == ("x", DataType.FLOAT64)
+    # Matches nothing
+    source = pa.table({"ts": ts(3), "k": pa.array([30])})
+    if inserts(strategy):
+        message = "which cannot hold every 64 bit integer"
+        assert_merge_rejected(lib, "sym", source, SchemaException, message, strategy=strategy, on=["k"])
+    else:
+        before = lib.read("sym", output_format=OutputFormat.PANDAS).data
+        segments_before = segment_fields(lib, "sym")
+        merge_table(lib, "sym", source, OutputFormat.PANDAS, strategy=strategy, on=["k"])
+        assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, before, check_exact=True)
+        assert stored_fields(lib, "sym") == fields_before
+        assert segment_fields(lib, "sym") == segments_before
+
+
+def string_k_table(rows, columns) -> pa.Table:
+    """Table of (day, k, v) rows. NaN in k becomes null."""
+    days, k, v = zip(*rows)
+    k = [None if pd.isna(value) else value for value in k]
+    table = pa.table({"ts": ts(*days), "k": pa.array(k, type=pa.string()), "v": pa.array(v, type=pa.float64())})
+    return table.select(["ts", *columns])
+
+
+def string_k_data(rows, columns, data_format: OutputFormat):
+    """Data of (day, k, v) rows. The pandas data keeps None and NaN in k apart."""
+    data = to_data_format(string_k_table(rows, columns), data_format)
+    if data_format == OutputFormat.PANDAS and "k" in columns:
+        data["k"] = pd.Series([k for _, k, _ in rows], index=data.index, dtype=object)
+    return data
+
+
+@on_column_location_param
+@pytest.mark.parametrize("match_na", [False, True], ids=["match_na_false", "match_na_true"])
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_string_on_column_missing(
+    lmdb_library_dynamic_schema, location, match_na, data_format, strategy
+):
+    """A string column in on which is missing from one side counts as missing values. They match only other missing
+    values and only when match_na is True."""
+    lib = lmdb_library_dynamic_schema
+    update, insert = updates(strategy), inserts(strategy)
+    update_na = update and match_na
+    insert_na = insert and not match_na
+    target_columns = source_columns = ["k", "v"]
+    # Rows are (day, k, v)
+    if location == "not_in_source":
+        source_columns = ["v"]
+        target = [[(1, "a", 1.0), (2, None, 2.0), (3, "c", 3.0), (4, np.nan, 4.0), (5, None, 5.0), (6, np.nan, 6.0)]]
+        source = [(2, None, 20.0), (3, None, 30.0), (4, None, 40.0), (7, None, 70.0)]
+        # Days 2 and 4 match when match_na is True, the target has a string on day 3
+        expected = [
+            (1, "a", 1.0),
+            (2, None, 20.0 if update_na else 2.0),
+            *([(2, None, 20.0)] if insert_na else []),
+            (3, "c", 3.0),
+            *([(3, None, 30.0)] if insert else []),
+            (4, np.nan, 40.0 if update_na else 4.0),
+            *([(4, None, 40.0)] if insert_na else []),
+            (5, None, 5.0),
+            (6, np.nan, 6.0),
+            *([(7, None, 70.0)] if insert else []),
+        ]
+    elif location == "not_in_target":
+        target_columns = ["v"]
+        target = [[(1, None, 1.0), (2, None, 2.0), (3, None, 3.0), (4, None, 4.0)]]
+        source = [(2, None, 20.0), (3, "c", 30.0), (4, np.nan, 40.0), (5, "e", 50.0)]
+        # Days 2 and 4 match when match_na is True, the source has a string on day 3
+        expected = [
+            (1, None, 1.0),
+            (2, None, 20.0 if update_na else 2.0),
+            *([(2, None, 20.0)] if insert_na else []),
+            (3, None, 3.0),
+            *([(3, "c", 30.0)] if insert else []),
+            (4, None, 40.0 if update_na else 4.0),
+            *([(4, np.nan, 40.0)] if insert_na else []),
+            *([(5, "e", 50.0)] if insert else []),
+        ]
+    else:
+        target = [
+            [(1, "a", 1.0), (2, None, 2.0), (3, np.nan, 3.0), (4, "d", 4.0), (5, "e", 5.0), (6, None, 6.0)],
+            [(10, None, 10.0), (11, None, 11.0), (12, None, 12.0)],
+        ]
+        source = [
+            (1, "x", 100.0),
+            (2, np.nan, 200.0),
+            (3, None, 300.0),
+            (4, "d", 400.0),
+            (5, None, 500.0),
+            (10, None, 1000.0),
+            (11, "k", 1100.0),
+        ]
+        # Day 4 always matches, days 2, 3 and 10 match when match_na is True
+        expected = [
+            (1, "a", 1.0),
+            *([(1, "x", 100.0)] if insert else []),
+            (2, None, 200.0 if update_na else 2.0),
+            *([(2, np.nan, 200.0)] if insert_na else []),
+            (3, np.nan, 300.0 if update_na else 3.0),
+            *([(3, None, 300.0)] if insert_na else []),
+            (4, "d", 400.0 if update else 4.0),
+            (5, "e", 5.0),
+            *([(5, None, 500.0)] if insert else []),
+            (6, None, 6.0),
+            (10, None, 1000.0 if update_na else 10.0),
+            *([(10, None, 1000.0)] if insert_na else []),
+            (11, None, 11.0),
+            *([(11, "k", 1100.0)] if insert else []),
+            (12, None, 12.0),
+        ]
+    index_column = data_format != OutputFormat.PANDAS
+    lib.write("sym", string_k_data(target[0], target_columns, data_format), index_column=index_column)
+    for rows in target[1:]:
+        lib.append("sym", string_k_data(rows, ["v"], data_format), index_column=index_column)
+
+    source = string_k_data(source, source_columns, data_format)
+    lib.merge("sym", source, strategy=strategy, on=["k"], match_na=match_na, index_column=index_column)
+
+    # Columns only the source has are after the target columns
+    expected_columns = ["v", "k"] if location == "not_in_target" else ["k", "v"]
+    if data_format == OutputFormat.PANDAS:
+        result = lib.read("sym", output_format=OutputFormat.PANDAS).data
+        assert_frame_equal(result, string_k_data(expected, expected_columns, data_format))
+        # assert_frame_equal treats None and NaN as equal, their repr differs
+        assert [repr(k) for k in result["k"]] == [repr(k) for _, k, _ in expected]
+    else:
+        assert_merge_result(lib, "sym", data_format, string_k_table(expected, expected_columns))
+    types = {"k": DataType.UTF_DYNAMIC64, "v": DataType.FLOAT64}
+    assert stored_fields(lib, "sym") == [
+        ("ts", DataType.NANOSECONDS_UTC64),
+        *((name, types[name]) for name in expected_columns),
+    ]
+
+
+@data_format_param
+def test_dynamic_schema_source_only_string_column_added_to_updated_row_slice(lmdb_library_dynamic_schema, data_format):
+    """Only the row slice with matched rows stores a string column that only the source has."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 2, 3, 4), "v": pa.array([1.0, 2.0, 3.0, 4.0], type=pa.float64())}),
+        pa.table({"ts": ts(10, 11), "v": pa.array([10.0, 11.0], type=pa.float64())}),
+    ]
+    write_segments(lib, "sym", target, data_format)
+    # Days 2 and 4 match, day 12 does not
+    source = pa.table(
+        {
+            "ts": ts(2, 4, 12),
+            "v": pa.array([20.0, 40.0, 120.0], type=pa.float64()),
+            "s": pa.array(["b", "d", "unmatched"], type=pa.string()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=MergeStrategy("update", "do_nothing"), on=[])
+
+    expected = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 10, 11),
+            "v": pa.array([1.0, 20.0, 3.0, 40.0, 10.0, 11.0], type=pa.float64()),
+            "s": pa.array([None, "b", None, "d", None, None], type=pa.string()),
+        }
+    )
+    assert_merge_result(lib, "sym", data_format, expected)
+    target_fields = [("ts", DataType.NANOSECONDS_UTC64), ("v", DataType.FLOAT64)]
+    all_fields = target_fields + [("s", DataType.UTF_DYNAMIC64)]
+    assert stored_fields(lib, "sym") == all_fields
+    assert segment_fields(lib, "sym") == [all_fields, target_fields]
+
+
+@data_format_param
+@pytest.mark.parametrize(
+    "strategy",
+    [MergeStrategy("update", "do_nothing"), MergeStrategy("update", "insert")],
+    ids=["update", "update_insert"],
+)
+def test_dynamic_schema_target_only_string_column_all_rows_of_row_slice_updated(
+    lmdb_library_dynamic_schema, data_format, strategy
+):
+    """A string column the source does not have loses all its values in a row slice whose rows are all updated."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table(
+            {
+                "ts": ts(1, 2, 3),
+                "s": pa.array(["a", "b", "c"], type=pa.string()),
+                "v": pa.array([1.0, 2.0, 3.0], type=pa.float64()),
+            }
+        ),
+        pa.table(
+            {
+                "ts": ts(10, 11, 12),
+                "s": pa.array(["a", None, "d"], type=pa.string()),
+                "v": pa.array([10.0, 11.0, 12.0], type=pa.float64()),
+            }
+        ),
+    ]
+    write_segments(lib, "sym", target, data_format)
+    fields_before = stored_fields(lib, "sym")
+    # Days 1, 2 and 3 match, day 4 is inserted in the first row slice
+    source = pa.table({"ts": ts(1, 2, 3, 4), "v": pa.array([100.0, 200.0, 300.0, 400.0], type=pa.float64())})
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=[])
+
+    rows = [(1, None, 100.0), (2, None, 200.0), (3, None, 300.0)]
+    if inserts(strategy):
+        rows.append((4, None, 400.0))
+    rows += [(10, "a", 10.0), (11, None, 11.0), (12, "d", 12.0)]
+    days, *columns = zip(*rows)
+    assert_merge_result(lib, "sym", data_format, pa.table([ts(*days), *columns], schema=target[0].schema))
+    assert stored_fields(lib, "sym") == fields_before
+
+
+@data_format_param
+def test_dynamic_schema_source_only_string_column_missing_on_matched_rows(lmdb_library_dynamic_schema, data_format):
+    """A string column only the source has is added to the descriptor. When all its values on the matched rows are
+    missing, the rewritten row slice stores the column only for pandas data."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table({"ts": ts(1, 2, 3), "v": pa.array([1.0, 2.0, 3.0], type=pa.float64())}),
+        pa.table({"ts": ts(10, 11), "v": pa.array([10.0, 11.0], type=pa.float64())}),
+    ]
+    write_segments(lib, "sym", target, data_format)
+    # Days 2 and 3 match, day 4 has the only string and does not match
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 4),
+            "v": pa.array([20.0, 30.0, 40.0], type=pa.float64()),
+            "s": pa.array([None, None, "unmatched"], type=pa.string()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=MergeStrategy("update", "do_nothing"), on=[])
+
+    expected = pa.table(
+        {
+            "ts": ts(1, 2, 3, 10, 11),
+            "v": pa.array([1.0, 20.0, 30.0, 10.0, 11.0], type=pa.float64()),
+            "s": pa.array([None] * 5, type=pa.string()),
+        }
+    )
+    assert_merge_result(lib, "sym", data_format, expected)
+    target_fields = [("ts", DataType.NANOSECONDS_UTC64), ("v", DataType.FLOAT64)]
+    all_fields = target_fields + [("s", DataType.UTF_DYNAMIC64)]
+    assert stored_fields(lib, "sym") == all_fields
+    # A pandas None is a stored placeholder, a polars null is not stored
+    rewritten_fields = all_fields if data_format == OutputFormat.PANDAS else target_fields
+    assert segment_fields(lib, "sym") == [rewritten_fields, target_fields]
+
+
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_empty_and_non_ascii_strings(lmdb_library_dynamic_schema, data_format, strategy):
+    """Empty and non-ASCII strings are stored unchanged and empty strings stay distinct from missing values."""
+    lib = lmdb_library_dynamic_schema
+    strings = ["", "žluťoučký", "日本語", None]
+    # Replaces an empty string with a missing value and a missing value with an empty string
+    reversed_strings = strings[::-1]
+    missing = [None] * 4
+    target_schema = pa.schema([("ts", pa.timestamp("ns")), ("target_only", pa.string()), ("shared", pa.string())])
+    target = [
+        pa.table([ts(*range(1, 9)), strings * 2, strings * 2], schema=target_schema),
+        pa.table([ts(*range(11, 15)), strings, strings], schema=target_schema),
+    ]
+    write_segments(lib, "sym", target, data_format)
+    # Days 5 to 8 match in the first row slice, days 15 to 18 are inserted in the second
+    source = pa.table(
+        {
+            "ts": ts(*range(5, 9), *range(15, 19)),
+            "shared": pa.array(reversed_strings * 2, type=pa.string()),
+            "source_only": pa.array(strings * 2, type=pa.string()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=[])
+
+    days = [*range(1, 9), *range(11, 15)]
+    # Values of days 1 to 4, 5 to 8 and 11 to 14
+    target_only = strings + (missing if updates(strategy) else strings) + strings
+    shared = strings + (reversed_strings if updates(strategy) else strings) + strings
+    source_only = missing + (strings if updates(strategy) else missing) + missing
+    if inserts(strategy):
+        days += range(15, 19)
+        target_only += missing
+        shared += reversed_strings
+        source_only += strings
+    expected = pa.table(
+        {
+            "ts": ts(*days),
+            "target_only": pa.array(target_only, type=pa.string()),
+            "shared": pa.array(shared, type=pa.string()),
+            "source_only": pa.array(source_only, type=pa.string()),
+        }
+    )
+    assert_merge_result(lib, "sym", data_format, expected)
+
+
+def days_index(*days):
+    """Unnamed datetime index."""
+    return pd.DatetimeIndex([pd.Timestamp(2024, 1, day) for day in days])
+
+
+def column_named_index_data(location):
+    """Target row slices and source with an unnamed datetime index. The data column named "index" is not in the source,
+    not in the target or only in the first of two target row slices."""
+    if location == "not_in_source":
+        target = [
+            pd.DataFrame({"index": [1.0, np.nan, 3.0, np.nan], "v": [1.0, 2.0, 3.0, 4.0]}, days_index(1, 2, 3, 4))
+        ]
+        source = pd.DataFrame({"v": [20.0, 30.0, 50.0]}, days_index(2, 3, 5))
+    elif location == "not_in_target":
+        target = [pd.DataFrame({"v": [1.0, 2.0, 3.0, 4.0]}, days_index(1, 2, 3, 4))]
+        source = pd.DataFrame({"index": [np.nan, 30.0, 5.0], "v": [20.0, 30.0, 50.0]}, days_index(2, 3, 5))
+    else:
+        target = [
+            pd.DataFrame({"index": [1.0, np.nan, 3.0], "v": [1.0, 2.0, 3.0]}, days_index(1, 2, 3)),
+            pd.DataFrame({"v": [4.0, 5.0, 6.0]}, days_index(10, 11, 12)),
+        ]
+        source = pd.DataFrame(
+            {"index": [np.nan, 3.0, 9.0, np.nan, 7.0], "v": [20.0, 30.0, 40.0, 100.0, 110.0]},
+            days_index(2, 3, 4, 10, 11),
+        )
+    return target, source
+
+
+def assert_column_named_index_result(lib, location, rows):
+    """Rows are (day, value of the data column named "index", v)."""
+    days, index_column, v = zip(*rows)
+    expected = pd.DataFrame({"index": index_column, "v": v}, days_index(*days), dtype="float64")
+    expected_fields = [("__col_index__0", DataType.FLOAT64), ("v", DataType.FLOAT64)]
+    if location == "not_in_target":
+        # Columns only the source has are after the target columns
+        expected = expected[["v", "index"]]
+        expected_fields.reverse()
+    assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, expected)
+    assert stored_fields(lib, "sym") == [("index", DataType.NANOSECONDS_UTC64), *expected_fields]
+
+
+@on_column_location_param
+@merge_strategy_param
+def test_dynamic_schema_column_named_index_not_in_on(lmdb_library_dynamic_schema, location, strategy):
+    """A data column named "index" next to an unnamed datetime index is an ordinary column when it is not in on."""
+    lib = lmdb_library_dynamic_schema
+    target, source = column_named_index_data(location)
+    lib.write("sym", target[0])
+    for df in target[1:]:
+        lib.append("sym", df)
+    lib.merge("sym", source, strategy=strategy, on=[])
+
+    update, insert = updates(strategy), inserts(strategy)
+    if location == "not_in_source":
+        # Days 2 and 3 match, updated rows lose their value
+        rows = [
+            (1, 1.0, 1.0),
+            (2, np.nan, 20.0 if update else 2.0),
+            (3, np.nan, 30.0) if update else (3, 3.0, 3.0),
+            (4, np.nan, 4.0),
+            *([(5, np.nan, 50.0)] if insert else []),
+        ]
+    elif location == "not_in_target":
+        # Days 2 and 3 match
+        rows = [
+            (1, np.nan, 1.0),
+            (2, np.nan, 20.0 if update else 2.0),
+            (3, 30.0, 30.0) if update else (3, np.nan, 3.0),
+            (4, np.nan, 4.0),
+            *([(5, 5.0, 50.0)] if insert else []),
+        ]
+    else:
+        # All source rows except day 4 match
+        rows = [
+            (1, 1.0, 1.0),
+            (2, np.nan, 20.0 if update else 2.0),
+            (3, 3.0, 30.0 if update else 3.0),
+            *([(4, 9.0, 40.0)] if insert else []),
+            (10, np.nan, 100.0 if update else 4.0),
+            (11, 7.0, 110.0) if update else (11, np.nan, 5.0),
+            (12, np.nan, 6.0),
+        ]
+    assert_column_named_index_result(lib, location, rows)
+
+
+@on_column_location_param
+@pytest.mark.parametrize("match_na", [False, True], ids=["match_na_false", "match_na_true"])
+@merge_strategy_param
+def test_dynamic_schema_match_on_column_named_index(lmdb_library_dynamic_schema, location, match_na, strategy):
+    """on=["index"] is the data column named "index" and never the unnamed datetime index, also where the data column is
+    missing. Taking the index instead would match every source row whose day is in the target."""
+    lib = lmdb_library_dynamic_schema
+    target, source = column_named_index_data(location)
+    lib.write("sym", target[0])
+    for df in target[1:]:
+        lib.append("sym", df)
+    lib.merge("sym", source, strategy=strategy, on=["index"], match_na=match_na)
+
+    update, insert = updates(strategy), inserts(strategy)
+    # Rows with a missing value on both sides match only with match_na
+    update_na, insert_na = update and match_na, insert and not match_na
+    if location == "not_in_source":
+        # Day 2 is missing on both sides, the target has a value on day 3
+        rows = [
+            (1, 1.0, 1.0),
+            (2, np.nan, 20.0 if update_na else 2.0),
+            *([(2, np.nan, 20.0)] if insert_na else []),
+            (3, 3.0, 3.0),
+            *([(3, np.nan, 30.0)] if insert else []),
+            (4, np.nan, 4.0),
+            *([(5, np.nan, 50.0)] if insert else []),
+        ]
+    elif location == "not_in_target":
+        # Day 2 is missing on both sides, the source has a value on day 3
+        rows = [
+            (1, np.nan, 1.0),
+            (2, np.nan, 20.0 if update_na else 2.0),
+            *([(2, np.nan, 20.0)] if insert_na else []),
+            (3, np.nan, 3.0),
+            *([(3, 30.0, 30.0)] if insert else []),
+            (4, np.nan, 4.0),
+            *([(5, 5.0, 50.0)] if insert else []),
+        ]
+    else:
+        # Day 3 has equal values, days 2 and 10 are missing on both sides, the source has a value on day 11
+        rows = [
+            (1, 1.0, 1.0),
+            (2, np.nan, 20.0 if update_na else 2.0),
+            *([(2, np.nan, 20.0)] if insert_na else []),
+            (3, 3.0, 30.0 if update else 3.0),
+            *([(4, 9.0, 40.0)] if insert else []),
+            (10, np.nan, 100.0 if update_na else 4.0),
+            *([(10, np.nan, 100.0)] if insert_na else []),
+            (11, np.nan, 5.0),
+            *([(11, 7.0, 110.0)] if insert else []),
+            (12, np.nan, 6.0),
+        ]
+    assert_column_named_index_result(lib, location, rows)
+
+
+@pytest.mark.parametrize("extra_column_in", ["source", "target"])
+@merge_strategy_param
+def test_dynamic_schema_match_on_index_without_column_named_index(
+    lmdb_library_dynamic_schema, extra_column_in, strategy
+):
+    """on=["index"] does not fall back to the unnamed datetime index when neither side has a data column named
+    "index"."""
+    lib = lmdb_library_dynamic_schema
+    target = pd.DataFrame({"v": [1.0, 2.0]}, days_index(1, 2))
+    source = pd.DataFrame({"v": [20.0, 30.0]}, days_index(2, 3))
+    (source if extra_column_in == "source" else target)["extra"] = [0.5, 1.5]
+    lib.write("sym", target)
+    fields_before = stored_fields(lib, "sym")
+    key_counts_before = version_and_index_key_counts(lib, "sym")
+
+    with pytest.raises(UserInputException, match="E_COLUMN_NOT_FOUND"):
+        lib.merge("sym", source, strategy=strategy, on=["index"])
+
+    assert version_and_index_key_counts(lib, "sym") == key_counts_before
+    assert stored_fields(lib, "sym") == fields_before
+    assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, target)
+
+
+@arrow_format_param
+@merge_strategy_param
+def test_dynamic_schema_match_on_column_named_index_arrow_source(lmdb_library_dynamic_schema, arrow_format, strategy):
+    """After rename_columns_arrow_compat the index is "__index__" and on=["index"] is the data column in the target and
+    in the Arrow source."""
+    lib = lmdb_library_dynamic_schema
+    lib.write("sym", pd.DataFrame({"index": [1.0, 2.0, 3.0], "v": [1.0, 2.0, 3.0]}, days_index(1, 2, 3)))
+    lib.rename_columns_arrow_compat("sym")
+    # Day 2 matches, day 3 is in the target with another value in "index", day 4 is not in the target
+    source = pa.table(
+        {"__index__": ts(2, 3, 4), "index": [2.0, 33.0, 4.0], "v": [20.0, 30.0, 40.0], "extra": [0.2, 0.3, 0.4]}
+    )
+    lib.merge("sym", to_format(source, arrow_format), strategy=strategy, on=["index"], index_column=True)
+
+    rows = [
+        (1, 1.0, 1.0, None),
+        (2, 2.0, 20.0, 0.2) if updates(strategy) else (2, 2.0, 2.0, None),
+        (3, 3.0, 3.0, None),
+        *([(3, 33.0, 30.0, 0.3), (4, 4.0, 40.0, 0.4)] if inserts(strategy) else []),
+    ]
+    days, index_column, v, extra = zip(*rows)
+    expected = pa.table({"__index__": ts(*days), "index": index_column, "v": v, "extra": pa.array(extra, pa.float64())})
+    polars.testing.assert_frame_equal(lib.read("sym", output_format=OutputFormat.POLARS).data, pl.from_arrow(expected))
+    assert stored_fields(lib, "sym") == [
+        ("__index__", DataType.NANOSECONDS_UTC64),
+        ("index", DataType.FLOAT64),
+        ("v", DataType.FLOAT64),
+        ("extra", DataType.FLOAT64),
+    ]
+
+
+@pytest.mark.parametrize("match_na", [False, True], ids=["match_na_false", "match_na_true"])
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_on_columns_missing_from_different_sides(
+    lmdb_library_dynamic_schema, match_na, data_format, strategy
+):
+    """a is only in the target, b is in both and c is only in the source. Rows can match only with match_na=True, when b
+    is equal and both a and c are missing."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5),
+            "a": pa.array([None, None, 3.5, None, None], type=pa.float64()),
+            "b": pa.array([1, 2, 3, 4, 5], type=pa.int64()),
+            "v": pa.array([1.0, 2.0, 3.0, 4.0, 5.0], type=pa.float64()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    fields_before = stored_fields(lib, "sym")
+    lib_tool = lib._dev_tools.library_tool()
+    data_keys_before = lib_tool.find_keys_for_symbol(KeyType.TABLE_DATA, "sym")
+    # All conditions hold on day 2. Day 3 has a value in a, day 4 a different b and day 5 a value in c. Day 6 is not in
+    # the target.
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 4, 5, 6),
+            "b": pa.array([2, 3, 44, 5, 6], type=pa.int64()),
+            "c": pa.array([None, None, None, 5.5, 6.5], type=pa.float64()),
+            "v": pa.array([20.0, 30.0, 40.0, 50.0, 60.0], type=pa.float64()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=["a", "b", "c"], match_na=match_na)
+
+    insert = inserts(strategy)
+    # Rows are (day, a, b, v, c)
+    rows = [
+        (1, None, 1, 1.0, None),
+        (2, None, 2, 20.0 if match_na and updates(strategy) else 2.0, None),
+        *([(2, None, 2, 20.0, None)] if insert and not match_na else []),
+        (3, 3.5, 3, 3.0, None),
+        *([(3, None, 3, 30.0, None)] if insert else []),
+        (4, None, 4, 4.0, None),
+        *([(4, None, 44, 40.0, None)] if insert else []),
+        (5, None, 5, 5.0, None),
+        *([(5, None, 5, 50.0, 5.5), (6, None, 6, 60.0, 6.5)] if insert else []),
+    ]
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=target.schema.append(pa.field("c", pa.float64())))
+    assert_merge_result(lib, "sym", data_format, expected)
+    assert stored_fields(lib, "sym") == fields_before + [("c", DataType.FLOAT64)]
+    if not match_na and not insert:
+        assert lib_tool.find_keys_for_symbol(KeyType.TABLE_DATA, "sym") == data_keys_before
+
+
+@pytest.mark.parametrize("match_na", [False, True], ids=["match_na_false", "match_na_true"])
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_on_columns_missing_from_source_target_and_row_slice(
+    lmdb_library_dynamic_schema, match_na, data_format, strategy
+):
+    """a is only in the first target row slice, b is in both sides and c is only in the source. With match_na=True a
+    does not restrict the matches in the second row slice."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table(
+            {
+                "ts": ts(1, 2, 3),
+                "a": pa.array([None, 2.5, None], type=pa.float64()),
+                "b": pa.array([1, 2, 3], type=pa.int64()),
+                "v": pa.array([1.0, 2.0, 3.0], type=pa.float64()),
+            }
+        ),
+        pa.table(
+            {
+                "ts": ts(10, 11, 12, 13),
+                "b": pa.array([10, 11, 12, 13], type=pa.int64()),
+                "v": pa.array([10.0, 11.0, 12.0, 13.0], type=pa.float64()),
+            }
+        ),
+    ]
+    write_segments(lib, "sym", target, data_format)
+    fields_before = stored_fields(lib, "sym")
+    # All conditions hold on days 1 and 10. Day 2 has a value in a, day 11 a different b and day 12 a value in c.
+    source = pa.table(
+        {
+            "ts": ts(1, 2, 10, 11, 12),
+            "b": pa.array([1, 2, 10, 111, 12], type=pa.int64()),
+            "c": pa.array([None, None, None, None, 12.5], type=pa.float64()),
+            "v": pa.array([100.0, 200.0, 1000.0, 1100.0, 1200.0], type=pa.float64()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=["a", "b", "c"], match_na=match_na)
+
+    insert = inserts(strategy)
+    update_matched = match_na and updates(strategy)
+    insert_matching = insert and not match_na
+    # Rows are (day, a, b, v, c)
+    rows = [
+        (1, None, 1, 100.0 if update_matched else 1.0, None),
+        *([(1, None, 1, 100.0, None)] if insert_matching else []),
+        (2, 2.5, 2, 2.0, None),
+        *([(2, None, 2, 200.0, None)] if insert else []),
+        (3, None, 3, 3.0, None),
+        (10, None, 10, 1000.0 if update_matched else 10.0, None),
+        *([(10, None, 10, 1000.0, None)] if insert_matching else []),
+        (11, None, 11, 11.0, None),
+        *([(11, None, 111, 1100.0, None)] if insert else []),
+        (12, None, 12, 12.0, None),
+        *([(12, None, 12, 1200.0, 12.5)] if insert else []),
+        (13, None, 13, 13.0, None),
+    ]
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=target[0].schema.append(pa.field("c", pa.float64())))
+    assert_merge_result(lib, "sym", data_format, expected)
+    assert stored_fields(lib, "sym") == fields_before + [("c", DataType.FLOAT64)]
+
+
+@merge_strategy_param
+def test_dynamic_schema_on_column_in_neither_source_nor_target(lmdb_library_dynamic_schema, strategy):
+    lib = lmdb_library_dynamic_schema
+    target = pa.table({"ts": ts(1, 2), "b": pa.array([1, 2], type=pa.int64()), "v": pa.array([1.0, 2.0])})
+    write_segments(lib, "sym", [target], OutputFormat.PANDAS)
+    # Day 2 would match on b and day 3 would be inserted
+    source = pa.table({"ts": ts(2, 3), "b": pa.array([2, 3], type=pa.int64()), "v": pa.array([20.0, 30.0])})
+    assert_merge_rejected(
+        lib, "sym", source, UserInputException, "E_COLUMN_NOT_FOUND", strategy=strategy, on=["b", "missing"]
+    )
+
+
+def assert_arrow_merge_rejected(lib, symbol, source, arrow_format, exception, message, **kwargs):
+    """Merging Arrow or polars data raises and leaves the latest version, its data and its descriptor as they were."""
+    before = lib.read(symbol, output_format="polars")
+    fields_before = stored_fields(lib, symbol)
+    with pytest.raises(exception, match=message):
+        lib.merge(symbol, to_format(source, arrow_format), index_column=True, **kwargs)
+    after = lib.read(symbol, output_format="polars")
+    assert after.version == before.version
+    polars.testing.assert_frame_equal(after.data, before.data, check_exact=True)
+    assert stored_fields(lib, symbol) == fields_before
+
+
+@arrow_format_param
+@merge_strategy_param
+def test_dynamic_schema_sparse_source_only_columns(lmdb_library_dynamic_schema, arrow_format, strategy):
+    """Columns with nulls that only the source has are added. Rows written from the source take its values and nulls,
+    all other rows are null."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4),
+            "k": pa.array([1, 2, 3, 4], type=pa.int64()),
+            "v": pa.array([1.0, 2.0, 3.0, 4.0], type=pa.float64()),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    # Days 1 and 2 match, day 3 differs in k, day 5 is after the last target row
+    source = pa.table(
+        {
+            "ts": ts(1, 2, 3, 5),
+            "k": pa.array([1, 2, 33, 5], type=pa.int64()),
+            "v": pa.array([10.0, 20.0, 30.0, 50.0], type=pa.float64()),
+            "int": pa.array([100, None, None, 500], type=pa.int64()),
+            "float": pa.array([None, 2.5, 3.5, None], type=pa.float64()),
+            "string": pa.array(["a", None, "c", None], type=pa.string()),
+        }
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy, on=["k"])
+
+    if updates(strategy):
+        rows = [(1, 1, 10.0, 100, None, "a"), (2, 2, 20.0, None, 2.5, None)]
+    else:
+        rows = [(1, 1, 1.0, None, None, None), (2, 2, 2.0, None, None, None)]
+    rows.append((3, 3, 3.0, None, None, None))
+    if inserts(strategy):
+        rows.append((3, 33, 30.0, None, 3.5, "c"))
+    rows.append((4, 4, 4.0, None, None, None))
+    if inserts(strategy):
+        rows.append((5, 5, 50.0, 500, None, None))
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=source.schema)
+
+    assert stored_fields(lib, "sym") == [
+        ("ts", DataType.NANOSECONDS_UTC64),
+        ("k", DataType.INT64),
+        ("v", DataType.FLOAT64),
+        ("int", DataType.INT64),
+        ("float", DataType.FLOAT64),
+        ("string", DataType.UTF_DYNAMIC64),
+    ]
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@merge_strategy_param
+def test_dynamic_schema_sparse_target_only_columns(lmdb_library_dynamic_schema, arrow_format, strategy):
+    """Columns with nulls that only the target has become null in updated and inserted rows. The other rows keep their
+    value or their null."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4),
+            "k": pa.array([1, 2, 3, 4], type=pa.int64()),
+            "v": pa.array([1.0, 2.0, 3.0, 4.0], type=pa.float64()),
+            "int": pa.array([100, None, 300, None], type=pa.int64()),
+            "float": pa.array([None, 2.5, None, 4.5], type=pa.float64()),
+            "string": pa.array(["a", None, None, "d"], type=pa.string()),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    fields_before = stored_fields(lib, "sym")
+    # Days 1 and 2 match, day 3 differs in k, day 5 is after the last target row
+    source = pa.table(
+        {
+            "ts": ts(1, 2, 3, 5),
+            "k": pa.array([1, 2, 33, 5], type=pa.int64()),
+            "v": pa.array([10.0, 20.0, 30.0, 50.0], type=pa.float64()),
+        }
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy, on=["k"])
+
+    if updates(strategy):
+        rows = [(1, 1, 10.0, None, None, None), (2, 2, 20.0, None, None, None)]
+    else:
+        rows = [(1, 1, 1.0, 100, None, "a"), (2, 2, 2.0, None, 2.5, None)]
+    rows.append((3, 3, 3.0, 300, None, None))
+    if inserts(strategy):
+        rows.append((3, 33, 30.0, None, None, None))
+    rows.append((4, 4, 4.0, None, 4.5, "d"))
+    if inserts(strategy):
+        rows.append((5, 5, 50.0, None, None, None))
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=target.schema)
+
+    assert stored_fields(lib, "sym") == fields_before
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@merge_strategy_param
+@pytest.mark.parametrize(
+    "target_type, source_type, stored_type, target_values, source_values",
+    [
+        # The source values do not fit in int8
+        (pa.int8(), pa.int16(), DataType.INT16, (2, 5), (1000, 4000, 7000)),
+        # The source values are not exact in float32
+        (pa.float32(), pa.float64(), DataType.FLOAT64, (2.5, 5.5), (0.1, 0.4, 0.7)),
+    ],
+    ids=["int8_int16", "float32_float64"],
+)
+def test_dynamic_schema_sparse_column_type_promotion(
+    lmdb_library_dynamic_schema,
+    arrow_format,
+    strategy,
+    target_type,
+    source_type,
+    stored_type,
+    target_values,
+    source_values,
+):
+    """A column with nulls on both sides is stored with the wider source type and its nulls are preserved."""
+    lib = lmdb_library_dynamic_schema
+    target_2, target_5 = target_values
+    source_1, source_4, source_7 = source_values
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5),
+            "k": pa.array([1, 2, 3, 4, 5], type=pa.int64()),
+            "v": pa.array([None, target_2, None, None, target_5], type=target_type),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    # Days 1, 2 and 3 match, day 4 differs in k, days 6 and 7 are after the last target row
+    source = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 6, 7),
+            "k": pa.array([1, 2, 3, 44, 6, 7], type=pa.int64()),
+            "v": pa.array([source_1, None, None, source_4, None, source_7], type=source_type),
+        }
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy, on=["k"])
+
+    rows = [(1, 1, source_1), (2, 2, None)] if updates(strategy) else [(1, 1, None), (2, 2, target_2)]
+    rows += [(3, 3, None), (4, 4, None)]
+    if inserts(strategy):
+        rows.append((4, 44, source_4))
+    rows.append((5, 5, target_5))
+    if inserts(strategy):
+        rows += [(6, 6, None), (7, 7, source_7)]
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=source.schema)
+
+    expected_fields = [("ts", DataType.NANOSECONDS_UTC64), ("k", DataType.INT64), ("v", stored_type)]
+    assert stored_fields(lib, "sym") == expected_fields
+    assert segment_fields(lib, "sym") == [expected_fields]
+    polars.testing.assert_frame_equal(
+        lib.read("sym", output_format="polars").data, pl.from_arrow(expected), check_exact=True
+    )
+
+
+@arrow_format_param
+@merge_strategy_param
+def test_dynamic_schema_sparse_column_missing_in_first_row_slice(lmdb_library_dynamic_schema, arrow_format, strategy):
+    """The source writes values and nulls to a row slice without the columns and to one that has them with nulls."""
+    lib = lmdb_library_dynamic_schema
+    first = pa.table({"ts": ts(1, 2, 3), "k": pa.array([1, 2, 3], type=pa.int64())})
+    second = pa.table(
+        {
+            "ts": ts(5, 6, 7, 8),
+            "k": pa.array([5, 6, 7, 8], type=pa.int64()),
+            "int": pa.array([500, None, 700, None], type=pa.int64()),
+            "float": pa.array([5.5, None, None, 8.5], type=pa.float64()),
+            "string": pa.array(["e", None, "g", None], type=pa.string()),
+        }
+    )
+    write_arrow(lib, "sym", first, arrow_format, index_column=True)
+    lib.append("sym", to_format(second, arrow_format), index_column=True)
+    fields_before = stored_fields(lib, "sym")
+    # Days 1, 2, 5 and 6 match, days 3 and 7 differ in k, day 4 is between the row slices, day 9 is after the last one
+    source = pa.table(
+        {
+            "ts": ts(1, 2, 3, 4, 5, 6, 7, 9),
+            "k": pa.array([1, 2, 33, 4, 5, 6, 77, 9], type=pa.int64()),
+            "int": pa.array([-1, None, -3, None, None, -6, None, -9], type=pa.int64()),
+            "float": pa.array([-1.5, None, None, -4.5, None, -6.5, -7.5, None], type=pa.float64()),
+            "string": pa.array(["A", None, "C", None, None, "F", None, "I"], type=pa.string()),
+        }
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy, on=["k"])
+
+    rows = [(1, 1, -1, -1.5, "A") if updates(strategy) else (1, 1, None, None, None)]
+    rows += [(2, 2, None, None, None), (3, 3, None, None, None)]
+    if inserts(strategy):
+        rows += [(3, 33, -3, None, "C"), (4, 4, None, -4.5, None)]
+    if updates(strategy):
+        rows += [(5, 5, None, None, None), (6, 6, -6, -6.5, "F")]
+    else:
+        rows += [(5, 5, 500, 5.5, "e"), (6, 6, None, None, None)]
+    rows.append((7, 7, 700, None, "g"))
+    if inserts(strategy):
+        rows.append((7, 77, None, -7.5, None))
+    rows.append((8, 8, None, 8.5, None))
+    if inserts(strategy):
+        rows.append((9, 9, -9, None, "I"))
+    days, *columns = zip(*rows)
+    expected = pa.table([ts(*days), *columns], schema=second.schema)
+
+    assert stored_fields(lib, "sym") == fields_before
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+def write_int64_and_float64_row_slices(lib, arrow_format):
+    """Two row slices that store "v" as int64 and then as float64, so its descriptor type is float64."""
+    first = pa.table(
+        {
+            "ts": ts(1, 2, 3),
+            "k": pa.array([1, 2, 3], type=pa.int64()),
+            "v": pa.array([10, 20, 30], type=pa.int64()),
+        }
+    )
+    second = pa.table(
+        {
+            "ts": ts(5, 6),
+            "k": pa.array([5, 6], type=pa.int64()),
+            "v": pa.array([5.5, 6.5], type=pa.float64()),
+        }
+    )
+    write_arrow(lib, "sym", first, arrow_format, index_column=True)
+    lib.append("sym", to_format(second, arrow_format), index_column=True)
+    assert [dict(fields)["v"] for fields in segment_fields(lib, "sym")] == [DataType.INT64, DataType.FLOAT64]
+    assert dict(stored_fields(lib, "sym"))["v"] == DataType.FLOAT64
+
+
+@arrow_format_param
+@merge_strategy_param
+def test_dynamic_schema_all_null_float_source_rejected_by_int64_row_slice(
+    lmdb_library_dynamic_schema, arrow_format, strategy
+):
+    """A float64 source without any values is rejected by a row slice that stores int64."""
+    lib = lmdb_library_dynamic_schema
+    write_int64_and_float64_row_slices(lib, arrow_format)
+    # Day 2 matches, day 3 differs in k. Both are in the int64 row slice
+    source = pa.table(
+        {
+            "ts": ts(2, 3),
+            "k": pa.array([2, 33], type=pa.int64()),
+            "v": pa.array([None, None], type=pa.float64()),
+        }
+    )
+    assert_arrow_merge_rejected(
+        lib,
+        "sym",
+        source,
+        arrow_format,
+        SchemaException,
+        "which cannot hold every 64 bit integer",
+        strategy=strategy,
+        on=["k"],
+    )
+
+
+@arrow_format_param
+@merge_strategy_param
+def test_dynamic_schema_sparse_int32_source_keeps_int64_row_slice(lmdb_library_dynamic_schema, arrow_format, strategy):
+    """An int32 source with nulls is accepted by an int64 row slice of a float64 column, which stays int64."""
+    lib = lmdb_library_dynamic_schema
+    write_int64_and_float64_row_slices(lib, arrow_format)
+    # Days 1 and 2 match, day 3 differs in k, day 7 is after the last target row and goes to the float64 row slice
+    source = pa.table(
+        {
+            "ts": ts(1, 2, 3, 3, 7),
+            "k": pa.array([1, 2, 33, 34, 7], type=pa.int64()),
+            "v": pa.array([-1, None, -3, None, -7], type=pa.int32()),
+        }
+    )
+    lib.merge("sym", to_format(source, arrow_format), index_column=True, strategy=strategy, on=["k"])
+
+    rows = [(1, 1, -1.0), (2, 2, None)] if updates(strategy) else [(1, 1, 10.0), (2, 2, 20.0)]
+    rows.append((3, 3, 30.0))
+    if inserts(strategy):
+        rows += [(3, 33, -3.0), (3, 34, None)]
+    rows += [(5, 5, 5.5), (6, 6, 6.5)]
+    if inserts(strategy):
+        rows.append((7, 7, -7.0))
+    days, k, v = zip(*rows)
+    expected = pa.table({"ts": ts(*days), "k": pa.array(k, type=pa.int64()), "v": pa.array(v, type=pa.float64())})
+
+    assert [dict(fields)["v"] for fields in segment_fields(lib, "sym")] == [DataType.INT64, DataType.FLOAT64]
+    assert dict(stored_fields(lib, "sym"))["v"] == DataType.FLOAT64
+    polars.testing.assert_frame_equal(lib.read("sym", output_format="polars").data, pl.from_arrow(expected))
+
+
+@arrow_format_param
+@merge_strategy_param
+@pytest.mark.parametrize("source_values", [[2.0, None, 5.0], [None, None, None]], ids=["some_nulls", "only_nulls"])
+def test_dynamic_schema_sparse_float_source_rejected_by_int64_target(
+    lmdb_library_dynamic_schema, arrow_format, strategy, source_values
+):
+    """A float64 source is rejected by an int64 column with nulls, whether or not the source has values."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {
+            "ts": ts(1, 2, 3),
+            "k": pa.array([1, 2, 3], type=pa.int64()),
+            "v": pa.array([10, None, 30], type=pa.int64()),
+        }
+    )
+    write_arrow(lib, "sym", target, arrow_format, index_column=True)
+    # Day 2 matches, day 3 differs in k, day 5 is after the last target row
+    source = pa.table(
+        {
+            "ts": ts(2, 3, 5),
+            "k": pa.array([2, 33, 5], type=pa.int64()),
+            "v": pa.array(source_values, type=pa.float64()),
+        }
+    )
+    assert_arrow_merge_rejected(
+        lib,
+        "sym",
+        source,
+        arrow_format,
+        SchemaException,
+        "which cannot hold every 64 bit integer",
+        strategy=strategy,
+        on=["k"],
+    )
+
+
+@on_param
+@data_format_param
+@merge_strategy_param
+def test_dynamic_schema_row_slicing_all_row_slices_touched(lmdb_library_factory, on, data_format, strategy):
+    """Every row slice has matched rows and gets inserted rows. Row slices that become too long are cut again."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=True))
+    target = pa.table(
+        {
+            "ts": ts(1, 3, 5, 7, 9, 11),
+            "k": pa.array([1, 3, 5, 7, 9, 11], type=pa.int64()),
+            "v": pa.array([1.0, 3.0, 5.0, 7.0, 9.0, 11.0], type=pa.float64()),
+            "target_only": pa.array(["a", "b", "c", "d", "e", "f"], type=pa.string()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    day_0 = pd.Timestamp(2023, 12, 31)
+    # Days 1, 5 and 9 always match, one in each row slice. Day 7 matches only when k is not in on. Days 2, 6 and 10 are
+    # between the two rows of a row slice, day 0 is before the first row slice, days 12 to 15 are after the last.
+    source = pa.table(
+        {
+            "ts": pa.concat_arrays(
+                [pa.array([day_0], type=pa.timestamp("ns")), ts(1, 2, 5, 6, 7, 9, 10, 12, 13, 14, 15)]
+            ),
+            "k": pa.array([0, 1, 2, 5, 6, 77, 9, 10, 12, 13, 14, 15], type=pa.int64()),
+            "v": pa.array(
+                [0.5, 10.0, 20.0, 50.0, 60.0, 70.0, 90.0, 100.0, 120.0, 130.0, 140.0, 150.0], type=pa.float64()
+            ),
+            "source_only": pa.array([100, 101, 102, 105, 106, 107, 109, 110, 112, 113, 114, 115], type=pa.int64()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=strategy, on=on)
+
+    day_7_matches = on == []
+    # Rows of day, k, v, target_only and source_only
+    rows = []
+    if inserts(strategy):
+        rows.append((0, 0, 0.5, None, 100))
+    rows.append((1, 1, 10.0, None, 101) if updates(strategy) else (1, 1, 1.0, "a", None))
+    if inserts(strategy):
+        rows.append((2, 2, 20.0, None, 102))
+    rows.append((3, 3, 3.0, "b", None))
+    rows.append((5, 5, 50.0, None, 105) if updates(strategy) else (5, 5, 5.0, "c", None))
+    if inserts(strategy):
+        rows.append((6, 6, 60.0, None, 106))
+    if day_7_matches and updates(strategy):
+        rows.append((7, 77, 70.0, None, 107))
+    else:
+        rows.append((7, 7, 7.0, "d", None))
+    if not day_7_matches and inserts(strategy):
+        rows.append((7, 77, 70.0, None, 107))
+    rows.append((9, 9, 90.0, None, 109) if updates(strategy) else (9, 9, 9.0, "e", None))
+    if inserts(strategy):
+        rows.append((10, 10, 100.0, None, 110))
+    rows.append((11, 11, 11.0, "f", None))
+    if inserts(strategy):
+        rows += [(n, n, 10.0 * n, None, 100 + n) for n in (12, 13, 14, 15)]
+    days, *columns = zip(*rows)
+    expected = pa.table(
+        [pa.array([day_0 + pd.Timedelta(days=day) for day in days], type=pa.timestamp("ns")), *columns],
+        schema=target.schema.append(pa.field("source_only", pa.int64())),
+    )
+
+    assert_merge_result(lib, "sym", data_format, expected)
+    assert stored_fields(lib, "sym") == [
+        ("ts", DataType.NANOSECONDS_UTC64),
+        ("k", DataType.INT64),
+        ("v", DataType.FLOAT64),
+        ("target_only", DataType.UTF_DYNAMIC64),
+        ("source_only", DataType.INT64),
+    ]
+    # All row slices were rewritten with the same columns, so the static schema check of the index key applies
+    index_df = lib._dev_tools.library_tool().read_index("sym")
+    assert_index_key_structure_static_schema(index_df, rows_per_segment=2)
+    assert index_df["start_row"].iloc[0] == 0
+    assert index_df["end_row"].iloc[-1] == len(rows)
+
+
+@on_param
+@data_format_param
+def test_dynamic_schema_row_slicing_update_keeps_untouched_row_slices(lmdb_library_factory, on, data_format):
+    """Update only rewrites the row slice with the matched row. The others keep their data keys and do not get the
+    column that only the source has."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=True))
+    target = pa.table(
+        {
+            "ts": ts(1, 3, 5, 7, 9, 11),
+            "k": pa.array([1, 3, 5, 7, 9, 11], type=pa.int64()),
+            "v": pa.array([1.0, 3.0, 5.0, 7.0, 9.0, 11.0], type=pa.float64()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    lib_tool = lib._dev_tools.library_tool()
+    keys_before = lib_tool.read_to_keys(latest_index_key(lib, "sym"))
+    fields_before = stored_fields(lib, "sym")
+    # Only day 5 matches, it is in the second row slice. Days 2 and 10 are inside the other two row slices.
+    source = pa.table(
+        {
+            "ts": ts(2, 5, 10),
+            "k": pa.array([2, 5, 10], type=pa.int64()),
+            "v": pa.array([20.0, 50.0, 100.0], type=pa.float64()),
+            "source_only": pa.array([102, 105, 110], type=pa.int64()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=MergeStrategy("update", "do_nothing"), on=on)
+
+    keys_after = lib_tool.read_to_keys(latest_index_key(lib, "sym"))
+    assert len(keys_before) == len(keys_after) == 3
+    assert [after == before for before, after in zip(keys_before, keys_after)] == [True, False, True]
+    fields_after = fields_before + [("source_only", DataType.INT64)]
+    assert segment_fields(lib, "sym") == [fields_before, fields_after, fields_before]
+    assert stored_fields(lib, "sym") == fields_after
+    expected = pa.table(
+        {
+            "ts": ts(1, 3, 5, 7, 9, 11),
+            "k": pa.array([1, 3, 5, 7, 9, 11], type=pa.int64()),
+            "v": pa.array([1.0, 3.0, 50.0, 7.0, 9.0, 11.0], type=pa.float64()),
+            "source_only": pa.array([None, None, 105, None, None, None], type=pa.int64()),
+        }
+    )
+    assert_merge_result(lib, "sym", data_format, expected)
+
+
+@on_param
+@data_format_param
+def test_dynamic_schema_row_slicing_insert_with_all_rows_matched(lmdb_library_factory, on, data_format):
+    """Insert only with nothing to insert keeps all data keys and still adds the source column to the descriptor."""
+    lib = lmdb_library_factory(arcticdb.LibraryOptions(rows_per_segment=2, dynamic_schema=True))
+    target = pa.table(
+        {
+            "ts": ts(1, 3, 5, 7, 9, 11),
+            "k": pa.array([1, 3, 5, 7, 9, 11], type=pa.int64()),
+            "v": pa.array([1.0, 3.0, 5.0, 7.0, 9.0, 11.0], type=pa.float64()),
+        }
+    )
+    write_segments(lib, "sym", [target], data_format)
+    lib_tool = lib._dev_tools.library_tool()
+    index_key_before = latest_index_key(lib, "sym")
+    keys_before = lib_tool.read_to_keys(index_key_before)
+    fields_before = stored_fields(lib, "sym")
+    # One matching row in each row slice
+    source = pa.table(
+        {
+            "ts": ts(1, 7, 9),
+            "k": pa.array([1, 7, 9], type=pa.int64()),
+            "v": pa.array([10.0, 70.0, 90.0], type=pa.float64()),
+            "source_only": pa.array([101, 107, 109], type=pa.int64()),
+        }
+    )
+    merge_table(lib, "sym", source, data_format, strategy=MergeStrategy("do_nothing", "insert"), on=on)
+
+    index_key_after = latest_index_key(lib, "sym")
+    assert index_key_after.version_id == index_key_before.version_id + 1
+    assert lib_tool.read_to_keys(index_key_after) == keys_before
+    assert stored_fields(lib, "sym") == fields_before + [("source_only", DataType.INT64)]
+    expected = target.append_column("source_only", pa.nulls(6, type=pa.int64()))
+    assert_merge_result(lib, "sym", data_format, expected)
+
+
+DYNAMIC_SCHEMA_ROW_RANGE_XFAIL = pytest.mark.xfail(
+    raises=UserInputException,
+    reason="Merge with dynamic schema does not support row range indexed data yet",
+    strict=True,
+)
+
+
+@DYNAMIC_SCHEMA_ROW_RANGE_XFAIL
+@merge_strategy_param
+def test_dynamic_schema_row_range_same_columns(lmdb_library_dynamic_schema, strategy):
+    """Matched rows are updated in place and unmatched source rows are appended in source order."""
+    lib = lmdb_library_dynamic_schema
+    target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "c": ["x", "y", "z"]})
+    lib.write("sym", target)
+    # a=3 and a=1 match, a=100 and a=99 do not
+    source = pd.DataFrame({"a": [3, 100, 1, 99], "b": [30.0, 100.0, 10.0, 99.0], "c": ["Z", "M", "X", "N"]})
+    lib.merge("sym", source, strategy=strategy, on=["a"])
+
+    rows = (
+        [(1, 10.0, "X"), (2, 2.0, "y"), (3, 30.0, "Z")] if updates(strategy) else list(target.itertuples(index=False))
+    )
+    if inserts(strategy):
+        rows += [(100, 100.0, "M"), (99, 99.0, "N")]
+    expected = pd.DataFrame(rows, columns=["a", "b", "c"])
+    assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, expected)
+
+
+@DYNAMIC_SCHEMA_ROW_RANGE_XFAIL
+@merge_strategy_param
+def test_dynamic_schema_row_range_different_columns(lmdb_library_dynamic_schema, strategy):
+    """Rows written from the source are missing in the target-only column, all other rows are missing in the
+    source-only column."""
+    lib = lmdb_library_dynamic_schema
+    target = pd.DataFrame({"a": [1, 2, 3], "b": [1.0, 2.0, 3.0], "target_only": ["x", "y", "z"]})
+    lib.write("sym", target)
+    # a=1 and a=3 match, a=99 does not
+    source = pd.DataFrame({"a": [1, 3, 99], "b": [10.0, 30.0, 99.0], "source_only": [0.1, 0.3, 0.99]})
+    lib.merge("sym", source, strategy=strategy, on=["a"])
+
+    if updates(strategy):
+        rows = [(1, 10.0, None, 0.1), (2, 2.0, "y", np.nan), (3, 30.0, None, 0.3)]
+    else:
+        rows = [(1, 1.0, "x", np.nan), (2, 2.0, "y", np.nan), (3, 3.0, "z", np.nan)]
+    if inserts(strategy):
+        rows.append((99, 99.0, None, 0.99))
+    expected = pd.DataFrame(rows, columns=["a", "b", "target_only", "source_only"])
+    assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, expected)
+    assert stored_fields(lib, "sym") == [
+        ("a", DataType.INT64),
+        ("b", DataType.FLOAT64),
+        ("target_only", DataType.UTF_DYNAMIC64),
+        ("source_only", DataType.FLOAT64),
+    ]
+
+
+@merge_strategy_param
+def test_dynamic_schema_row_range_upsert_missing_symbol(lmdb_library_dynamic_schema, strategy):
+    """The inserting strategies write the source as a new symbol. Update only never inserts, so it raises."""
+    lib = lmdb_library_dynamic_schema
+    source = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0], "c": ["x", "y"]})
+    if inserts(strategy):
+        lib.merge("sym", source, strategy=strategy, on=["a"], upsert=True)
+        assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, source)
+    else:
+        with pytest.raises(UserInputException):
+            lib.merge("sym", source, strategy=strategy, on=["a"], upsert=True)
+        assert not lib.has_symbol("sym")
+
+
+@pytest.mark.parametrize("target_format", [OutputFormat.PANDAS, OutputFormat.PYARROW], ids=["pandas", "arrow"])
+@merge_strategy_param
+def test_dynamic_schema_row_range_empty_target(lmdb_library_dynamic_schema, target_format, strategy):
+    """Merging into a symbol without rows writes the source rows only if the strategy inserts."""
+    lib = lmdb_library_dynamic_schema
+    source = pd.DataFrame({"a": [1, 2], "b": [1.0, 2.0], "c": ["x", "y"]})
+    # An empty pandas DataFrame is stored as datetime indexed, an empty Arrow table as row range indexed
+    if target_format == OutputFormat.PANDAS:
+        target = source.iloc[:0]
+    else:
+        target = pa.table({"a": [1], "b": [1.0], "c": ["x"]}).slice(0, 0)
+    lib.write("sym", target)
+    before = lib.read("sym", output_format=OutputFormat.PANDAS).data
+    assert len(before) == 0
+    lib.merge("sym", source, strategy=strategy, on=["a"])
+    expected = source if inserts(strategy) else before
+    assert_frame_equal(lib.read("sym", output_format=OutputFormat.PANDAS).data, expected)
+
+
+@merge_strategy_param
+def test_dynamic_schema_duplicate_source_column_names_rejected(lmdb_library_dynamic_schema, strategy):
+    lib = lmdb_library_dynamic_schema
+    target = pd.DataFrame(
+        {"a": [1, 2], "b": [1.0, 2.0]}, index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 1), pd.Timestamp(2024, 1, 2)])
+    )
+    lib.write("sym", target)
+    before = lib.read("sym", output_format=OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, "sym")
+    # Day 2 matches, day 3 does not
+    source = pd.DataFrame(
+        [[20, 20.0, 21.0], [30, 30.0, 31.0]],
+        columns=["a", "b", "b"],
+        index=pd.DatetimeIndex([pd.Timestamp(2024, 1, 2), pd.Timestamp(2024, 1, 3)]),
+    )
+    with pytest.raises(ArcticException, match="Same column names not allowed in dynamic_schema"):
+        lib.merge("sym", source, strategy=strategy)
+    after = lib.read("sym", output_format=OutputFormat.PANDAS)
+    assert after.version == before.version
+    assert_frame_equal(after.data, before.data)
+    assert stored_fields(lib, "sym") == fields_before
