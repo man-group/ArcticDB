@@ -80,7 +80,7 @@ from arcticdb_ext.version_store import PythonVersionStoreBatchReadOptions as _Py
 from arcticdb_ext.version_store import PythonVersionStoreVersionQuery as _PythonVersionStoreVersionQuery
 from arcticdb_ext.version_store import DataError, KeyNotFoundInStageResultInfo
 from arcticdb_ext.version_store import sorted_value_name, PreloadedIndexQuery as _PreloadedIndexQuery
-from arcticdb_ext.version_store import ArrowOutputFrame, MergeAction, _modify_schema
+from arcticdb_ext.version_store import ArrowOutputFrame, FloatMatching, MergeAction, _modify_schema
 from arcticdb.options import (
     RuntimeOptions,
     OutputFormat,
@@ -166,6 +166,18 @@ def normalize_merge_strategy(strategy: MergeStrategy) -> MergeStrategy:
     return MergeStrategy(
         normalize_merge_action(strategy.matched), normalize_merge_action(strategy.not_matched_by_target)
     )
+
+
+def normalize_float_matching(float_matching: str) -> FloatMatching:
+    check(isinstance(float_matching, str), "float_matching must be a string")
+
+    float_matching = float_matching.lower()
+    if float_matching == "strict":
+        return FloatMatching.STRICT
+    elif float_matching == "permissive":
+        return FloatMatching.PERMISSIVE
+    else:
+        raise ArcticNativeException(f"Invalid float_matching: {float_matching}. Must be one of: strict, permissive.")
 
 
 def resolve_defaults(
@@ -4809,6 +4821,7 @@ class NativeVersionStore:
         upsert: bool = False,
         match_na: bool = False,
         index_column: bool = False,
+        float_matching: str = "strict",
     ):
         """
         Merge new data into an existing symbol's DataFrame according to a specified strategy.
@@ -4844,7 +4857,8 @@ class NativeVersionStore:
 
             With static schema every column in `on` must be in both the source and the target. With dynamic schema a
             column can be in only one of them. It then counts as a column of missing values on the other side. An
-            int64 or uint64 column cannot be matched against a floating point column.
+            int64 or uint64 column cannot be matched against a floating point column. A float32 column can be matched
+            against a float64 column only with `float_matching="permissive"`.
 
             Note on equality semantics:
                 By default (`match_na=False`), missing values (float NaN, string None/NaN, NaT in a datetime64
@@ -4884,6 +4898,16 @@ class NativeVersionStore:
         index_column : bool, default False
             Only applicable when source is a PyArrow Table or Polars DataFrame. If True, the first column
             is treated as the timeseries index.
+        float_matching : str, default "strict"
+            Controls whether a float32 column can be matched against a float64 column in `on`. Applies only to dynamic
+            schema and has no effect with static schema. Accepted values, case-insensitive, are:
+                - "strict": Raise `UserInputException` if an `on` column is float32 on one side and float64 on the
+                  other. The same number can be stored as a different value in the two types, for example float32(0.1)
+                  is not equal to float64(0.1). The target type is checked both for the whole symbol and for each row
+                  slice the source is compared with. The type for the whole symbol is the common type of all row slices,
+                  so it can be float64 while the row slices the source is compared with store float32.
+                - "permissive": Convert both sides to float64 and compare the results. float32(0.5) matches
+                  float64(0.5), float32(0.1) does not match float64(0.1).
 
         Returns
         -------
@@ -4898,7 +4922,8 @@ class NativeVersionStore:
         UserInputException
             If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
             update-only strategy and the symbol doesn't exist. With dynamic schema, also if the data is not
-            datetime-indexed or if an `on` column is int64 or uint64 on one side and floating point on the other
+            datetime-indexed, if an `on` column is int64 or uint64 on one side and floating point on the other, or if
+            an `on` column is float32 on one side and float64 on the other and `float_matching="strict"`
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
@@ -4919,6 +4944,7 @@ class NativeVersionStore:
         """
 
         strategy = normalize_merge_strategy(strategy)
+        float_matching = normalize_float_matching(float_matching)
         udm, item, norm_meta = self._try_normalize(
             symbol,
             source,
@@ -4937,7 +4963,7 @@ class NativeVersionStore:
             existing_value=prune_previous_versions,
         )
         vit = self.version_store.merge(
-            symbol, item, norm_meta, udm, prune_previous_versions, upsert, strategy, on, match_na
+            symbol, item, norm_meta, udm, prune_previous_versions, upsert, strategy, on, match_na, float_matching
         )
         return self._convert_thin_cxx_item_to_python(vit, metadata)
 

@@ -208,6 +208,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .value("INSERT", MergeAction::INSERT)
             .export_values();
 
+    py::enum_<FloatMatching>(version, "FloatMatching")
+            .value("STRICT", FloatMatching::STRICT)
+            .value("PERMISSIVE", FloatMatching::PERMISSIVE);
+
     py::class_<ValueSet, std::shared_ptr<ValueSet>>(version, "ValueSet")
             .def(py::init([](std::vector<std::string>&& value_list) {
                 return std::make_shared<ValueSet>(std::move(value_list));

@@ -3734,6 +3734,7 @@ class Library:
         upsert: bool = False,
         match_na: bool = False,
         index_column: bool = False,
+        float_matching: str = "strict",
     ):
         """
         Merge new data into an existing symbol's DataFrame according to a specified strategy.
@@ -3769,7 +3770,8 @@ class Library:
 
             With static schema every column in `on` must be in both the source and the target. With dynamic schema a
             column can be in only one of them. It then counts as a column of missing values on the other side. An
-            int64 or uint64 column cannot be matched against a floating point column.
+            int64 or uint64 column cannot be matched against a floating point column. A float32 column can be matched
+            against a float64 column only with `float_matching="permissive"`.
 
             Note on equality semantics:
                 By default (`match_na=False`), missing values (float NaN, string None/NaN, NaT in a datetime64
@@ -3810,6 +3812,16 @@ class Library:
         index_column : bool, default False
             Only applicable when source is a PyArrow Table or Polars DataFrame. If True, the first column
             is treated as the timeseries index.
+        float_matching : str, default "strict"
+            Controls whether a float32 column can be matched against a float64 column in `on`. Applies only to dynamic
+            schema and has no effect with static schema. Accepted values, case-insensitive, are:
+                - "strict": Raise `UserInputException` if an `on` column is float32 on one side and float64 on the
+                  other. The same number can be stored as a different value in the two types, for example float32(0.1)
+                  is not equal to float64(0.1). The target type is checked both for the whole symbol and for each row
+                  slice the source is compared with. The type for the whole symbol is the common type of all row slices,
+                  so it can be float64 while the row slices the source is compared with store float32.
+                - "permissive": Convert both sides to float64 and compare the results. float32(0.5) matches
+                  float64(0.5), float32(0.1) does not match float64(0.1).
 
         Returns
         -------
@@ -3824,7 +3836,8 @@ class Library:
         UserInputException
             If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
             update-only strategy and the symbol doesn't exist. With dynamic schema, also if the data is not
-            datetime-indexed or if an `on` column is int64 or uint64 on one side and floating point on the other
+            datetime-indexed, if an `on` column is int64 or uint64 on one side and floating point on the other, or if
+            an `on` column is float32 on one side and float64 on the other and `float_matching="strict"`
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
@@ -3853,6 +3866,7 @@ class Library:
             upsert=upsert,
             match_na=match_na,
             index_column=index_column,
+            float_matching=float_matching,
         )
 
     @property

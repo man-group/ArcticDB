@@ -11,6 +11,7 @@
 
 namespace arcticdb {
 enum class MergeAction : uint8_t { DO_NOTHING, UPDATE, INSERT };
+enum class FloatMatching : uint8_t { STRICT, PERMISSIVE };
 struct MergeStrategy {
     MergeAction matched = MergeAction::DO_NOTHING;
     MergeAction not_matched_by_target = MergeAction::DO_NOTHING;
@@ -20,6 +21,7 @@ struct MergeStrategy {
     /// are indistinguishable, NaT matches NaT, and an absent value matches any of them. Under dynamic schema an on
     /// column missing from one side counts as a column of absent values.
     bool match_na = false;
+    FloatMatching float_matching = FloatMatching::STRICT;
     bool operator==(const MergeStrategy&) const = default;
     [[nodiscard]] bool update_only() const;
     [[nodiscard]] bool insert_only() const;

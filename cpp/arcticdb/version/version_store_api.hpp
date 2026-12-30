@@ -296,7 +296,8 @@ class PythonVersionStore : public LocalVersionedEngine {
     VersionedItem merge(
             const StreamId& stream_id, const convert::InputItem& source, const py::object& norm,
             const py::object& user_meta, const bool prune_previous_versions, const bool upsert,
-            const py::tuple& py_strategy, std::vector<std::string> on, const bool match_na
+            const py::tuple& py_strategy, std::vector<std::string> on, const bool match_na,
+            const FloatMatching float_matching
     );
 
     CompactDataInfo compact_data_explain_plan(const StreamId& stream_id, std::optional<uint64_t> rows_per_segment);

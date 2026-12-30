@@ -1305,6 +1305,23 @@ void check_on_column_type(const std::string_view name, const TypeDescriptor& typ
     );
 }
 
+void check_float_matching(
+        const std::string_view name, const TypeDescriptor& source_type, const TypeDescriptor& target_type,
+        const FloatMatching float_matching
+) {
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            float_matching == FloatMatching::PERMISSIVE || !is_floating_point_type(source_type.data_type()) ||
+                    !is_floating_point_type(target_type.data_type()) ||
+                    source_type.data_type() == target_type.data_type(),
+            "Cannot match on column \"{}\": float32 and float64 columns are not compared by default, because the same "
+            "number can be stored as a different value in each, e.g. float32(0.1) != float64(0.1). Source type: {}, "
+            "target type: {}. Use float_matching=\"permissive\" to allow the comparison.",
+            name,
+            source_type,
+            target_type
+    );
+}
+
 void check_not_fixed_string(const Column& column) {
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             !is_fixed_string_type(column.type().data_type()),
@@ -1375,7 +1392,8 @@ std::optional<size_t> position_in_target_segment(
 }
 
 std::vector<ColumnToMatch> target_columns_to_match_dynamic_schema(
-        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const size_t num_index_fields
+        const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const size_t num_index_fields,
+        const FloatMatching float_matching
 ) {
     auto columns = util::reserve_vector<ColumnToMatch>(on_columns.size());
     const SegmentInMemory& segment = *row_slice.segments_->front();
@@ -1390,6 +1408,9 @@ std::vector<ColumnToMatch> target_columns_to_match_dynamic_schema(
         const Column& column = segment.column(*position);
         check_not_fixed_string(column);
         check_on_column_type(on_column.name, column.type(), on_column.match_type);
+        if (on_column.source_type) {
+            check_float_matching(on_column.name, *on_column.source_type, column.type(), float_matching);
+        }
         internal::check<ErrorCode::E_ASSERTION_FAILURE>(
                 is_valid_type_promotion_to_target(column.type(), on_column.match_type),
                 "Cannot match column \"{}\" of type {} as {}",
@@ -1411,10 +1432,11 @@ std::vector<ColumnToMatch> target_columns_to_match_dynamic_schema(
 /// the other fields are found by name and can be missing.
 std::vector<ColumnToMatch> target_columns_to_match(
         const ProcessingUnit& row_slice, const std::span<const MergeOnColumn> on_columns, const bool dynamic_schema,
-        const size_t num_index_fields
+        const size_t num_index_fields, const FloatMatching float_matching
 ) {
-    return dynamic_schema ? target_columns_to_match_dynamic_schema(row_slice, on_columns, num_index_fields)
-                          : target_columns_to_match_static_schema(row_slice, on_columns);
+    return dynamic_schema
+                   ? target_columns_to_match_dynamic_schema(row_slice, on_columns, num_index_fields, float_matching)
+                   : target_columns_to_match_static_schema(row_slice, on_columns);
 }
 
 RowRange target_rows_in_source_index_range(
@@ -1527,6 +1549,7 @@ void MergeUpdateClause::set_source(SegmentInMemory source, const bool fake_index
         on_columns_.push_back(MergeOnColumn{
                 .name = std::string{field.name()},
                 .source_field = field_index,
+                .source_type = field.type(),
                 .in_target = true,
                 .match_type = field.type()
         });
@@ -1568,6 +1591,7 @@ void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
         on_columns_.push_back(MergeOnColumn{
                 .name = std::string{index_field.name()},
                 .source_field = 0,
+                .source_type = source_descriptor.field(0).type(),
                 .in_target = true,
                 .match_type = index_field.type()
         });
@@ -1587,15 +1611,22 @@ void MergeUpdateClause::set_target_schema(FrameSchema target_schema) {
                 "Column \"{}\" to match on is missing from both the source and the target",
                 field.name()
         );
-        if (source_field) {
-            check_on_column_type(field.name(), source_descriptor.field(*source_field).type(), field.type());
+        const std::optional<TypeDescriptor> source_type =
+                source_field ? std::optional{source_descriptor.field(*source_field).type()} : std::nullopt;
+        if (source_type) {
+            check_on_column_type(field.name(), *source_type, field.type());
         }
         if (target_field) {
-            check_on_column_type(field.name(), target_descriptor.field(*target_field).type(), field.type());
+            const TypeDescriptor& target_type = target_descriptor.field(*target_field).type();
+            check_on_column_type(field.name(), target_type, field.type());
+            if (source_type) {
+                check_float_matching(field.name(), *source_type, target_type, strategy_.float_matching);
+            }
         }
         on_columns_.push_back(MergeOnColumn{
                 .name = std::string{field.name()},
                 .source_field = source_field,
+                .source_type = source_type,
                 .in_target = target_field.has_value(),
                 .match_type = field.type()
         });
@@ -2529,8 +2560,9 @@ MergeUpdateClause::MatchRecord::MatchRecord(
         if (target_rows.empty()) {
             continue;
         }
-        const std::vector<ColumnToMatch> target_columns =
-                target_columns_to_match(row_slice, on_columns, dynamic_schema, num_index_fields);
+        const std::vector<ColumnToMatch> target_columns = target_columns_to_match(
+                row_slice, on_columns, dynamic_schema, num_index_fields, strategy.float_matching
+        );
         if (!strategy.match_na && ranges::any_of(target_columns, [](const ColumnToMatch& column_to_match) {
                 return !column_to_match.column;
             })) {

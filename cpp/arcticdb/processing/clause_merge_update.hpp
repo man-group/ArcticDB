@@ -23,6 +23,7 @@ struct UpsertContext;
 struct MergeOnColumn {
     std::string name;
     std::optional<size_t> source_field;
+    std::optional<TypeDescriptor> source_type;
     bool in_target = true;
     TypeDescriptor match_type;
 };
