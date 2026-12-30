@@ -168,6 +168,7 @@ class ShortWideWrite:
 class ShortWideRead:
     rows = [1, 5_000]
     COLS = 30_000
+    timeout = 600
 
     params = [rows, STORAGES]
     param_names = ["num_rows", "storage"]
@@ -175,19 +176,17 @@ class ShortWideRead:
     def __init__(self):
         self.logger = get_logger()
         self.lib = None
-        self.dfs = None
 
     def setup_cache(self):
         libs_for_storage = dict()
         library_names = [_lib_name(rows) for rows in ShortWideRead.rows]
-        self.dfs = {rows: generate_pseudo_random_dataframe(rows) for rows in ShortWideRead.rows}
 
         for storage in STORAGES:
             libraries = create_libraries(storage, library_names)
             libs_for_storage[storage] = dict(zip(library_names, libraries))
 
         for rows in ShortWideRead.rows:
-            df = self.dfs[rows]
+            df = generate_random_floats_dataframe(rows, ShortWideRead.COLS)
             lib_name = _lib_name(rows)
             for storage in STORAGES:
                 lib = libs_for_storage[storage][lib_name]
