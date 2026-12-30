@@ -763,8 +763,8 @@ bool FileBackedStorage::do_iterate_type_until_match(
     return false;
 }
 
-void FileBackedStorage::do_visit_object_sizes(
-        KeyType key_type, const std::string& prefix, const ObjectSizesVisitor& visitor
+void FileBackedStorage::do_visit_object_metadata(
+        KeyType key_type, const ObjectMetadataVisitor& visitor, const std::string& prefix
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
     for (const FileEntry& entry : FileTraversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type))) {
@@ -772,13 +772,17 @@ void FileBackedStorage::do_visit_object_sizes(
         if (!maybe_key)
             continue;
         const VariantKey& key = *maybe_key;
+        if (!prefix_matches(variant_key_id(key)))
+            continue;
         struct stat st;
         if (posix_->stat((entry.directory / entry.name).c_str(), &st) != 0) {
             log::storage().info("Could not stat file {}: {}. Skipping", entry.name, std::strerror(errno));
             continue;
         }
-        if (prefix_matches(variant_key_id(key)))
-            visitor(key, st.st_size);
+        const auto size = st.st_size > 0 ? static_cast<CompressedSize>(st.st_size) : CompressedSize{0};
+        const int64_t last_modified_ms =
+                static_cast<int64_t>(st.st_mtim.tv_sec) * 1000 + static_cast<int64_t>(st.st_mtim.tv_nsec) / 1'000'000;
+        visitor(key, ObjectMetadata{{}, size, last_modified_ms});
     }
 }
 
