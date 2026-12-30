@@ -1179,9 +1179,18 @@ if(${TEST})
 
     python_utils_dump_vars_if_enabled("Python for test compilation")
 
+    # Test utilities shared by test_unit_arcticdb, benchmarks and arcticdb_rapidcheck_tests.
+    # Its includes and definitions come from arcticdb_core_static. A link interface would also put that archive on the
+    # link line of every consumer, which this target does not need.
+    add_library(test_common_utils OBJECT
+            arrow/test/arrow_test_utils.cpp
+    )
+    target_link_libraries(test_common_utils PRIVATE arcticdb_core_static)
+    set_target_properties(test_common_utils PROPERTIES
+            INTERFACE_LINK_LIBRARIES "")
+
     set(unit_test_srcs
             arrow/test/arrow_test_utils.hpp
-            arrow/test/arrow_test_utils.cpp
             arrow/test/test_arrow_read.cpp
             arrow/test/test_arrow_write.cpp
             arrow/test/test_arrow_schema_utils.cpp
@@ -1265,7 +1274,6 @@ if(${TEST})
             storage/test/test_storage_operations.cpp
             storage/test/test_storage_utils.cpp
             storage/test/test_file_backed_storage.cpp
-            stream/test/stream_test_common.cpp
             stream/test/test_aggregator.cpp
             stream/test/test_incompletes.cpp
             stream/test/test_protobuf_mappings.cpp
@@ -1326,6 +1334,7 @@ if(${TEST})
     set(EXECUTABLE_PERMS OWNER_WRITE OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE) # 755
 
     add_executable(test_unit_arcticdb ${unit_test_srcs})
+    target_sources(test_unit_arcticdb PRIVATE $<TARGET_OBJECTS:test_common_utils>)
     if(ARCTICDB_MIMALLOC_NEW_DELETE)
         target_sources(test_unit_arcticdb PRIVATE $<TARGET_OBJECTS:arcticdb_mimalloc_override>)
     endif()
@@ -1398,11 +1407,6 @@ if(${TEST})
                 ${BITMAGIC_INCLUDE_DIRS}
                 )
     endif()
-    # Add third_party include directories for test targets (only used for vcpkg builds)
-    if(NOT ${ARCTICDB_USING_CONDA})
-        target_include_directories(test_unit_arcticdb PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
-    endif()
-
     # In order for the custom formatting to work the ODR must be satisfied and every TU that uses gtest must include
     # the gtest_custom_formatters.hpp https://github.com/google/googletest/issues/1149
     if(MSVC)
@@ -1419,9 +1423,7 @@ if(${TEST})
     gtest_discover_tests(test_unit_arcticdb PROPERTIES DISCOVERY_TIMEOUT 60)
 
     set(benchmark_srcs
-            stream/test/stream_test_common.cpp
             arrow/test/arrow_test_utils.hpp
-            arrow/test/arrow_test_utils.cpp
             arrow/test/benchmark_arrow_reads.cpp
             arrow/test/benchmark_arrow_writes.cpp
             column_store/test/benchmark_chunked_buffer.cpp
@@ -1441,6 +1443,7 @@ if(${TEST})
     set_pdb_name_per_translation_unit(${benchmark_srcs})
 
     add_executable(benchmarks ${benchmark_srcs})
+    target_sources(benchmarks PRIVATE $<TARGET_OBJECTS:test_common_utils>)
 
     target_link_libraries(benchmarks
             PUBLIC
@@ -1451,11 +1454,6 @@ if(${TEST})
             ${AWSSDK_LINK_LIBRARIES}
             arcticdb_core_static
             )
-    # Add third_party include directories for benchmark targets (only used for vcpkg builds)
-    if(NOT ${ARCTICDB_USING_CONDA})
-        target_include_directories(benchmarks PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
-    endif()
-
     set(rapidcheck_srcs
             column_store/test/rapidcheck_column_store.cpp
             column_store/test/rapidcheck_chunked_buffer.cpp
@@ -1464,7 +1462,6 @@ if(${TEST})
             column_store/test/rapidcheck_column_map.cpp
             processing/test/rapidcheck_compact_data.cpp
             processing/test/rapidcheck_resample.cpp
-            stream/test/stream_test_common.cpp
             util/test/rapidcheck_bitset.cpp
             util/test/rapidcheck_decimal.cpp
             util/test/rapidcheck_generators.cpp
@@ -1532,10 +1529,6 @@ if(${TEST})
             )
     endif()
 
-    # Add third_party include directories for rapidcheck test targets (only used for vcpkg builds)
-    if(NOT ${ARCTICDB_USING_CONDA})
-        target_include_directories(arcticdb_rapidcheck_tests PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
-    endif()
     target_compile_definitions(
             arcticdb_rapidcheck_tests
             PRIVATE
@@ -1560,5 +1553,12 @@ if(${TEST})
                 <rapidcheck.h>
                 ${BASE_PCH}
         )
+    endif()
+
+    # Add third_party include directories (only used for vcpkg builds)
+    if(NOT ${ARCTICDB_USING_CONDA})
+        foreach(test_target test_common_utils test_unit_arcticdb benchmarks arcticdb_rapidcheck_tests)
+            target_include_directories(${test_target} PRIVATE ${THIRD_PARTY_INCLUDE_DIRS})
+        endforeach()
     endif()
 endif()
