@@ -1010,7 +1010,7 @@ def test_compact_data_hypothesis_static_schema(
             arr = rng.choice(string_values, num_rows)
         else:
             # datetime
-            arr = pd.date_range("2026-01-01", freq="s", periods=num_rows).values
+            arr = pd.date_range("2026-01-01", freq="s", periods=num_rows).to_numpy(copy=True)
             rng.shuffle(arr)
         if sparse:
             null_mask = rng.random(num_rows) < 0.5
@@ -1097,7 +1097,7 @@ def test_compact_data_hypothesis_dynamic_schema(
                 arr = rng.choice(string_values, rows_to_take)
             else:
                 # datetime
-                arr = pd.date_range("2026-01-01", freq="s", periods=rows_to_take).values
+                arr = pd.date_range("2026-01-01", freq="s", periods=rows_to_take).to_numpy(copy=True)
                 rng.shuffle(arr)
             if sparse:
                 null_mask = rng.random(rows_to_take) < 0.5

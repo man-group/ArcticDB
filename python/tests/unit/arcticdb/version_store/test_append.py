@@ -771,7 +771,7 @@ class TestAppend:
         # Write example
         cols = ["COL_%d" % i for i in range(50)]
         df = pd.DataFrame(np.random.randint(0, 50, size=(25, 50)), columns=cols)
-        df.index = pd.date_range(datetime(2000, 1, 1, 5), periods=25, freq="H")
+        df.index = pd.date_range(datetime(2000, 1, 1, 5), periods=25, freq="h")
         print(df.head(2))
         lib.write("test_frame", df)
 
@@ -793,7 +793,7 @@ class TestAppend:
         # Update example
         random_data = np.random.randint(0, 50, size=(25, 50))
         df2 = pd.DataFrame(random_data, columns=["COL_%d" % i for i in range(50)])
-        df2.index = pd.date_range(datetime(2000, 1, 1, 5), periods=25, freq="H")
+        df2.index = pd.date_range(datetime(2000, 1, 1, 5), periods=25, freq="h")
         df2 = df2.iloc[[0, 2]]
         print(df2)
         lib.update("test_frame", df2)
@@ -803,7 +803,7 @@ class TestAppend:
         random_data = np.random.randint(0, 50, size=(5, 50))
         df_append = pd.DataFrame(random_data, columns=["COL_%d" % i for i in range(50)])
         print(df_append)
-        df_append.index = pd.date_range(datetime(2000, 1, 2, 7), periods=5, freq="H")
+        df_append.index = pd.date_range(datetime(2000, 1, 2, 7), periods=5, freq="h")
 
         lib.append("test_frame", df_append, compact_data=compact_data)
         print(lib.tail("test_frame", 7).data)
