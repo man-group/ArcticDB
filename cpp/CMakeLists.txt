@@ -61,6 +61,7 @@ set(ARCTICDB_COMPILER_CACHE "AUTO" CACHE STRING
 set(ARCTICDB_COMPILER_CACHE_PATH "" CACHE FILEPATH
     "Path to compiler cache executable. In order to use it ARCTICDB_COMPILER_CACHE must be set to CUSTOM"
 )
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMake/debug_info.cmake)
 
 set_arcticdb_compiler_cache()
 
@@ -119,7 +120,7 @@ elseif(ARCTICDB_USE_MIMALLOC AND PROJECT_IS_TOP_LEVEL AND WIN32 AND NOT ARCTICDB
 endif()
 
 if(ARCTICDB_SANITIZER_FLAGS)
-    list(APPEND ARCTICDB_SANITIZER_FLAGS "-g;-fno-omit-frame-pointer;-fno-optimize-sibling-calls;")
+    list(APPEND ARCTICDB_SANITIZER_FLAGS "${ARCTICDB_SANITIZER_DEBUG_FLAG};-fno-omit-frame-pointer;-fno-optimize-sibling-calls;")
     if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         add_link_options(-fuse-ld=lld)
         # According to clang's docs only LLD can be used for lining https://clang.llvm.org/docs/AddressSanitizer.html#usage
@@ -253,7 +254,11 @@ if(WIN32)
     # solved by using /Fd to generate .pdb file per TU which are then linked (see arcticdb/CMakeLists.txt). Downside
     # is that linking these files requires a lot of RAM. In case the CI starts OOM-ing we should drop this and give
     # on using sccache.
-    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
+    if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "NONE")
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "")
+    else()
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
+    endif()
     # Guide to MSVC compilation warnings https://learn.microsoft.com/en-us/cpp/error-messages/compiler-warnings/compiler-warnings-c4000-through-c4199?view=msvc-170
     add_compile_options(
         /DWIN32 /D_WINDOWS /GR /EHsc /bigobj /wd4244 /wd4267
@@ -285,12 +290,12 @@ else()
     else()
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
     endif()
-    set(CMAKE_CXX_FLAGS_DEBUG "-ggdb")
-    if(DEFINED ENV{ARCTICDB_CODE_COVERAGE_BUILD})
+    set(CMAKE_CXX_FLAGS_DEBUG "${ARCTICDB_DEBUG_INFO_FLAG}")
+    if(ARCTICDB_CODE_COVERAGE_ENABLED)
         set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} --coverage -g -O0")
     endif()
     set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -ggdb")
+    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 ${ARCTICDB_DEBUG_INFO_FLAG}")
 endif()
 
 if(DEFINED ENV{CMAKE_BUILD_TYPE})

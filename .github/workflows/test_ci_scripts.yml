@@ -4,10 +4,35 @@ on:
     paths:
       - ".github/scripts/**"
       - ".github/workflows/test_ci_scripts.yml"
+      - ".github/workflows/build_steps.yml"
+      - ".github/workflows/compile_and_test_with_conda.yml"
+      - ".github/workflows/analysis_workflow.yml"
+      - "build_tooling/test_debug_info_modes.py"
+      - "cpp/CMake/debug_info.cmake"
+      - "cpp/CMake/compiler_cache.cmake"
+      - "cpp/CMake/pdb_generation.cmake"
+      - "cpp/CMakeLists.txt"
+      - "cpp/arcticdb/CMakeLists.txt"
+      - "cpp/third_party/CMakeLists.txt"
+      - "pyproject.toml"
+      - "setup.py"
   push:
     branches: [master]
     paths:
       - ".github/scripts/**"
+      - ".github/workflows/test_ci_scripts.yml"
+      - ".github/workflows/build_steps.yml"
+      - ".github/workflows/compile_and_test_with_conda.yml"
+      - ".github/workflows/analysis_workflow.yml"
+      - "build_tooling/test_debug_info_modes.py"
+      - "cpp/CMake/debug_info.cmake"
+      - "cpp/CMake/compiler_cache.cmake"
+      - "cpp/CMake/pdb_generation.cmake"
+      - "cpp/CMakeLists.txt"
+      - "cpp/arcticdb/CMakeLists.txt"
+      - "cpp/third_party/CMakeLists.txt"
+      - "pyproject.toml"
+      - "setup.py"
 
 permissions:
   contents: read
@@ -25,8 +50,12 @@ jobs:
           python-version: "3.11"
 
       - name: Install test dependencies
-        run: pip install pytest markdown pymdown-extensions
+        # setuptools and wheel are imported by setup.py in build_tooling/test_debug_info_modes.py
+        run: pip install pytest markdown pymdown-extensions setuptools wheel
 
       - name: Run tests
         working-directory: .github/scripts
         run: python -m pytest tests/ -v
+
+      - name: Run debug info mode tests
+        run: python -m pytest build_tooling/test_debug_info_modes.py -v

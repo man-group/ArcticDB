@@ -232,6 +232,8 @@ jobs:
           python -m pip install -ve .[Testing]
         env:
           ARCTICDB_KEEP_VCPKG_SOURCES: "1"
+          ARCTICDB_DEBUG_INFO_MODE: 'NONE'
+          ARCTICDB_ARCHIVE_DEBUG_SYMBOLS: 'OFF'
 
       - name: Upload vcpkg assets to S3 cache
         run: bash build_tooling/vcpkg_upload_assets.sh
