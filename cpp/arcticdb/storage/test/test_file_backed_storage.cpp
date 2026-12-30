@@ -27,6 +27,7 @@
 #include <arcticdb/storage/storage_exceptions.hpp>
 #include <arcticdb/util/clock.hpp>
 #include <arcticdb/util/error_code.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/scope_exit.hpp>
@@ -54,26 +55,17 @@ static const std::string TEST_LIBRARY_NAME{"test_lib"};
 // are overruled. Root is allowed to do anything to files.
 bool permissions_are_enforced() { return ::geteuid() != 0; }
 
-// TODO: This really needs a good home.
 class TempDir {
   public:
-    TempDir(const ::testing::TestInfo& info) {
-        std::string subdir = fmt::format(
-                "arcticdb_{}_{}_{}", info.test_suite_name(), info.name(), util::SysClock::nanos_since_epoch()
-        );
-        // Instantiated test suites contain slashes.
-        boost::algorithm::replace_all(subdir, "/", "_");
-        temp_path_ = fs::temp_directory_path() / subdir;
-        fs::remove_all(temp_path_);
-        fs::create_directories(temp_path_);
-    }
+    explicit TempDir(const ::testing::TestInfo& info) :
+        temp_dir_(arcticdb::test::ScopedTempPath::create_dir(boost::algorithm::replace_all_copy(
+                fmt::format("arcticdb_{}_{}", info.test_suite_name(), info.name()), "/", "_"
+        ))) {}
 
-    ~TempDir() { fs::remove_all(temp_path_); }
-
-    const fs::path& get() const noexcept { return temp_path_; }
+    const fs::path& get() const noexcept { return temp_dir_.path; }
 
   private:
-    fs::path temp_path_;
+    arcticdb::test::ScopedTempPath temp_dir_;
 };
 
 FileBackedStorage get_storage(

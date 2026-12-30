@@ -15,6 +15,7 @@
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/config_common.hpp>
+#include <arcticdb/util/test/gtest_shard_config.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
@@ -42,18 +43,33 @@ using namespace arcticdb;
 namespace aa = arcticdb::async;
 namespace as = arcticdb::storage;
 
+namespace {
+
+struct LocalLmdbTestEnv {
+    // Declared first so teardown destroys lib before deleting the LMDB directory.
+    arcticdb::test::ScopedTempPath cleanup{arcticdb::get_test_lmdb_dir()};
+    std::shared_ptr<as::Library> lib;
+    std::shared_ptr<arcticdb::proto::encoding::VariantCodec> codec_opt{
+            std::make_shared<arcticdb::proto::encoding::VariantCodec>()
+    };
+
+    LocalLmdbTestEnv() {
+        as::LibraryIndex library_index{
+                as::EnvironmentName{"research"},
+                as::create_in_memory_resolver(arcticdb::get_test_environment_config(
+                        as::LibraryPath{"a", "b"}, as::StorageName("lmdb_local"), as::EnvironmentName{"research"}
+                ))
+        };
+        lib = library_index.get_library(
+                as::LibraryPath{"a", "b"}, as::OpenMode::WRITE, as::UserAuth{"abc"}, as::NativeVariantStorage()
+        );
+    }
+};
+
+} // namespace
+
 TEST(Async, SinkBasic) {
-    as::EnvironmentName environment_name{"research"};
-    as::StorageName storage_name("lmdb_local");
-    as::LibraryPath library_path{"a", "b"};
-
-    auto env_config = arcticdb::get_test_environment_config(library_path, storage_name, environment_name);
-    auto config_resolver = as::create_in_memory_resolver(env_config);
-    as::LibraryIndex library_index{environment_name, config_resolver};
-
-    as::UserAuth au{"abc"};
-    auto lib = library_index.get_library(library_path, as::OpenMode::WRITE, au, as::NativeVariantStorage());
-    auto codec_opt = std::make_shared<arcticdb::proto::encoding::VariantCodec>();
+    LocalLmdbTestEnv env;
     aa::TaskScheduler sched{1};
 
     auto seg = SegmentInMemory();
@@ -65,11 +81,14 @@ TEST(Async, SinkBasic) {
             timestamp{457},
             entity::NumericIndex{999},
             std::move(seg),
-            codec_opt,
+            env.codec_opt,
             EncodingVersion::V2
     };
 
-    auto v = sched.submit_cpu_task(std::move(enc)).via(&aa::io_executor()).thenValue(aa::WriteSegmentTask{lib}).get();
+    auto v = sched.submit_cpu_task(std::move(enc))
+                     .via(&aa::io_executor())
+                     .thenValue(aa::WriteSegmentTask{env.lib})
+                     .get();
 
     HashAccum h;
     auto default_content_hash = h.digest();
@@ -87,18 +106,8 @@ TEST(Async, SinkBasic) {
 }
 
 TEST(Async, DeDupTest) {
-    as::EnvironmentName environment_name{"research"};
-    as::StorageName storage_name("lmdb_local");
-    as::LibraryPath library_path{"a", "b"};
-
-    auto env_config = arcticdb::get_test_environment_config(library_path, storage_name, environment_name);
-    auto config_resolver = as::create_in_memory_resolver(env_config);
-    as::LibraryIndex library_index{environment_name, config_resolver};
-
-    as::UserAuth au{"abc"};
-    auto lib = library_index.get_library(library_path, as::OpenMode::WRITE, au, storage::NativeVariantStorage());
-    auto codec_opt = std::make_shared<arcticdb::proto::encoding::VariantCodec>();
-    aa::AsyncStore store(lib, *codec_opt, EncodingVersion::V2);
+    LocalLmdbTestEnv env;
+    aa::AsyncStore store(env.lib, *env.codec_opt, EncodingVersion::V2);
     auto seg = SegmentInMemory();
 
     std::vector<std::pair<PartialKey, SegmentInMemory>> key_segments;
@@ -333,16 +342,38 @@ TEST(Async, DefaultThreadCounts) {
     }
 }
 
+TEST(Async, ShardedThreadCounts) {
+    ASSERT_EQ(arcticdb::test::parse_env_int64(nullptr), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64(""), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64("abc"), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64("8x"), std::nullopt);
+    ASSERT_EQ(arcticdb::test::parse_env_int64("8"), std::optional<int64_t>(8));
+
+    const auto [cpu_12_8, io_12_8] = arcticdb::test::sharded_thread_counts(12, 8);
+    ASSERT_EQ(cpu_12_8, 2);
+    ASSERT_EQ(io_12_8, 3);
+
+    const auto [cpu_32_8, io_32_8] = arcticdb::test::sharded_thread_counts(32, 8);
+    ASSERT_EQ(cpu_32_8, 4);
+    ASSERT_EQ(io_32_8, 6);
+
+    const auto [cpu_0_4, io_0_4] = arcticdb::test::sharded_thread_counts(0, 4);
+    ASSERT_EQ(cpu_0_4, 4);
+    ASSERT_EQ(io_0_4, 6);
+}
+
 TEST(Async, IsInitialized) {
     ASSERT_TRUE(arcticdb::async::TaskScheduler::instance() != nullptr);
     ASSERT_TRUE(arcticdb::async::TaskScheduler::is_initialized());
 }
 
 TEST(Async, NumCoresCgroupV1) {
-    std::string test_path{"./test_v1"};
-    std::string cpu_quota_path{"./test_v1/cpu/cpu.cfs_quota_us"};
-    std::string cpu_period_path{"./test_v1/cpu/cpu.cfs_period_us"};
-    std::filesystem::create_directories("./test_v1/cpu");
+    const arcticdb::test::ScopedTempPath temp_dir(arcticdb::test::unique_temp_path("arcticdb_test_cgroup_v1"));
+    const std::string test_path = temp_dir.path.generic_string();
+    const auto cpu_dir = temp_dir.path / "cpu";
+    const auto cpu_quota_path = (cpu_dir / "cpu.cfs_quota_us").string();
+    const auto cpu_period_path = (cpu_dir / "cpu.cfs_period_us").string();
+    std::filesystem::create_directories(cpu_dir);
 
     // Test the happy path
     std::ofstream cpuset(cpu_quota_path);
@@ -380,9 +411,9 @@ TEST(Async, NumCoresCgroupV1) {
 }
 
 TEST(Async, NumCoresCgroupV2) {
-    std::string test_path{"./test_v2"};
-    std::string cpu_max_path{"./test_v2/cpu.max"};
-    std::filesystem::create_directories(test_path);
+    const auto temp_dir = arcticdb::test::ScopedTempPath::create_dir("arcticdb_test_cgroup_v2");
+    const std::string test_path = temp_dir.path.generic_string();
+    const auto cpu_max_path = (temp_dir.path / "cpu.max").string();
 
     // Test the happy path
     std::ofstream cpuset(cpu_max_path);

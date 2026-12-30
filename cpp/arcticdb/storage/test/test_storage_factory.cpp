@@ -44,10 +44,11 @@ TEST(TestStorageFactory, LmdbLookup) {
     ASSERT_EQ(storage.first.value, "lmdb_local");
     arcticdb::proto::lmdb_storage::Config config;
     storage.second.config().UnpackTo(&config);
-    ASSERT_EQ(config.path(), "./"); // bit non-standard
+    ASSERT_EQ(config.path(), arcticdb::get_test_lmdb_config().path());
 }
 
 TEST(TestStorageFactory, LibraryIndex) {
+    const arcticdb::test::ScopedTempPath cleanup(arcticdb::get_test_lmdb_dir());
     as::EnvironmentName environment_name{"research"};
     as::StorageName storage_name("lmdb_local");
     as::LibraryPath library_path{"a", "b"};

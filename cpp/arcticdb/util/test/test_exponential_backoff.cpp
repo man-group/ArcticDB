@@ -35,31 +35,31 @@ struct ThrowNTimes {
 
 TEST(ExponentialBackoff, Succeeds) {
     ThrowNTimes<MySpecialError> test{3};
-    arcticdb::ExponentialBackoff<MySpecialError>(100, 2000).go(test);
+    arcticdb::ExponentialBackoff<MySpecialError>(5, 100).go(test);
     ASSERT_EQ(g_called, 3);
 }
 
 TEST(ExponentialBackoff, Fails) {
     ThrowNTimes<MySpecialError> test{232};
-    ASSERT_THROW(arcticdb::ExponentialBackoff<MySpecialError>(100, 1000).go(test), std::runtime_error);
-    ASSERT_TRUE(g_called < 10);
+    ASSERT_THROW(arcticdb::ExponentialBackoff<MySpecialError>(5, 50).go(test), std::runtime_error);
+    ASSERT_EQ(g_called, 4);
 }
 
 TEST(ExponentialBackoff, FailsSpecificError) {
     ThrowNTimes<MySpecialError> test{232};
     ASSERT_THROW(
-            arcticdb::ExponentialBackoff<MySpecialError>(100, 1000).go(
+            arcticdb::ExponentialBackoff<MySpecialError>(5, 50).go(
                     test, [](const auto&) { throw MyEvenMoreSpecialError("arg"); }
             ),
             MyEvenMoreSpecialError
     );
-    ASSERT_TRUE(g_called < 10);
+    ASSERT_EQ(g_called, 4);
 }
 
 TEST(ExponentialBackoff, UncaughtExceptionEscapes) {
     ThrowNTimes<std::runtime_error> test{232};
     ASSERT_THROW(
-            arcticdb::ExponentialBackoff<MySpecialError>(100, 1000).go(
+            arcticdb::ExponentialBackoff<MySpecialError>(5, 50).go(
                     test, [](const auto&) { throw MyEvenMoreSpecialError("bad news bear"); }
             ),
             std::runtime_error

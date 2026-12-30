@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <google/protobuf/text_format.h>
 #include <arcticdb/util/format_bytes.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 TEST(TestLog, SmokeTest) { arcticdb::log::root().info("Some msg"); }
 
@@ -188,10 +189,13 @@ TEST(TestLog, ConsoleSinkFollowsStderrRedirection) {
     spdlog::logger logger("redirect_test", sink);
     logger.set_pattern("%v");
 
-    const auto capture_path = std::filesystem::temp_directory_path() / "arcticdb_test_log_stderr_capture.txt";
-    const auto decoy_path = std::filesystem::temp_directory_path() / "arcticdb_test_log_stderr_decoy.txt";
-    std::filesystem::remove(capture_path);
-    std::filesystem::remove(decoy_path);
+    const arcticdb::test::ScopedTempPath capture_guard(
+            arcticdb::test::unique_temp_path("arcticdb_test_log_stderr_capture")
+    );
+    const arcticdb::test::ScopedTempPath decoy_guard(arcticdb::test::unique_temp_path("arcticdb_test_log_stderr_decoy")
+    );
+    const auto& capture_path = capture_guard.path;
+    const auto& decoy_path = decoy_guard.path;
     std::fflush(stderr);
 
     // The redirect has its own scope so that fd 2 is back, and the decoy closed, before the files are read and
@@ -241,8 +245,6 @@ TEST(TestLog, ConsoleSinkFollowsStderrRedirection) {
 
     const std::string captured = read_file(capture_path);
     const std::string decoy = read_file(decoy_path);
-    std::filesystem::remove(capture_path);
-    std::filesystem::remove(decoy_path);
     EXPECT_NE(captured.find("captured-line-42"), std::string::npos) << "got: " << captured;
     EXPECT_TRUE(decoy.empty()) << "written through a stale fd 2, got: " << decoy;
 }

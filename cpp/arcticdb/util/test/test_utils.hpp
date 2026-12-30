@@ -13,6 +13,7 @@
 #include <arcticdb/entity/native_tensor.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/preconditions.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
 
 #include <vector>
 #include <numeric>
@@ -215,20 +216,24 @@ class StorageGenerator {
 
     void create_database_dir() const {
         delete_any_test_databases();
-        fs::create_directories(TEST_DATABASES_PATH);
+        fs::create_directories(test_databases_path());
     }
 
     void delete_any_test_databases() const {
-        if (fs::exists(TEST_DATABASES_PATH)) {
-            fs::remove_all(TEST_DATABASES_PATH);
+        if (fs::exists(test_databases_path())) {
+            fs::remove_all(test_databases_path());
         }
     }
 
     [[nodiscard]] std::string get_name() const { return storage_; }
 
   private:
+    static const fs::path& test_databases_path() {
+        static const fs::path path = arcticdb::test::process_temp_path("arcticdb_test_databases");
+        return path;
+    }
+
     const std::string storage_;
-    inline static const fs::path TEST_DATABASES_PATH = "./test_databases";
 };
 
 template<typename TagType, std::ranges::sized_range Input>

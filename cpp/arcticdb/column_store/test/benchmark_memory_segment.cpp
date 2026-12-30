@@ -12,6 +12,7 @@
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/collection_utils.hpp>
+#include <arcticdb/util/test/benchmark_smoke.hpp>
 #include <folly/container/Enumerate.h>
 
 #include <algorithm>
@@ -141,10 +142,26 @@ static void BM_iterate_with_iterator(benchmark::State& state) {
     }
 }
 
+static void register_sort_shuffled_args(arcticdb::test::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({10'000, 10})->Args({50'000, 1});
+    } else {
+        b->Args({100'000, 100})->Args({1'000'000, 1});
+    }
+}
+
+static void register_segment_args(arcticdb::test::Benchmark* b) {
+    if (arcticdb::test::is_ci_benchmark_smoke()) {
+        b->Args({10'000, 10});
+    } else {
+        b->Args({100'000, 100});
+    }
+}
+
 // The {100k, 100} puts more weight on the sort_external part of the sort
 // where the {1M, 1} puts more weight on the create_jive_table part.
-BENCHMARK(BM_sort_shuffled)->Args({100'000, 100})->Args({1'000'000, 1});
-BENCHMARK(BM_sort_ordered)->Args({100'000, 100});
-BENCHMARK(BM_sort_sparse)->Args({100'000, 100});
-BENCHMARK(BM_iterate_with_scalar_at)->Args({100'000, 100});
-BENCHMARK(BM_iterate_with_iterator)->Args({100'000, 100});
+BENCHMARK(BM_sort_shuffled)->Apply(register_sort_shuffled_args);
+BENCHMARK(BM_sort_ordered)->Apply(register_segment_args);
+BENCHMARK(BM_sort_sparse)->Apply(register_segment_args);
+BENCHMARK(BM_iterate_with_scalar_at)->Apply(register_segment_args);
+BENCHMARK(BM_iterate_with_iterator)->Apply(register_segment_args);

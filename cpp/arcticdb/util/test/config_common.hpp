@@ -11,13 +11,21 @@
 #include <arcticdb/storage/config_resolvers.hpp>
 #include <arcticdb/storage/common.hpp>
 #include <arcticdb/entity/protobufs.hpp>
+#include <arcticdb/util/pb_util.hpp>
+#include <arcticdb/util/test/gtest_utils.hpp>
+#include <filesystem>
 #include <string>
 
 namespace arcticdb {
 
+inline const std::filesystem::path& get_test_lmdb_dir() {
+    static const std::filesystem::path path = arcticdb::test::process_temp_path("arcticdb_test_lmdb_cfg");
+    return path;
+}
+
 inline auto get_test_lmdb_config() {
     arcticdb::proto::lmdb_storage::Config cfg;
-    cfg.set_path("./"); // TODO local path is a bit annoying. TMPDIR?
+    cfg.set_path(get_test_lmdb_dir().generic_string());
     cfg.set_recreate_if_exists(true);
     return cfg;
 }

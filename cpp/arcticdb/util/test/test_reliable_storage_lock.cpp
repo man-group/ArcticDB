@@ -119,8 +119,10 @@ struct SlowIncrementTask : async::BaseTask {
 
 TEST(ReliableStorageLock, StressMultiThreaded) {
     // It is hard to use a piloted clock for these tests because the folly::FunctionScheduler we use for the lock
-    // extensions doesn't support a custom clock. Thus this test will need to run for about 2 minutes.
-    auto threads = 100u;
+    // extensions doesn't support a custom clock. Keep the 1000ms timeout and 2000ms slow holds (so each slow holder
+    // must heartbeat past expiry), using 6 slow + 12 fast threads (~13s total, cleanly crossing the 10x timeout
+    // clear_locks window, instead of ~110s with 50 slow).
+    auto threads = 18u;
     folly::FutureExecutor<folly::CPUThreadPoolExecutor> exec{threads};
     auto store = std::make_shared<InMemoryStore>();
     // Running the test with tighter timeout than the 1000ms timeout causes it to fail occasionally.
@@ -134,8 +136,8 @@ TEST(ReliableStorageLock, StressMultiThreaded) {
 
     std::vector<folly::Future<folly::Unit>> futures;
     for (auto i = 0u; i < threads; ++i) {
-        // We use both fast and slow tasks to test both fast lock frees and lock extensions
-        auto sleep_time = std::chrono::milliseconds(i % 2 * 2000);
+        // 6 slow (2000ms = 2x timeout, forcing multiple heartbeat extensions) + 12 fast tasks
+        auto sleep_time = std::chrono::milliseconds(i % 3 == 0 ? 2000 : 0);
         futures.emplace_back(exec.addFuture(SlowIncrementTask{counter, lock, sleep_time}));
     }
     folly::collectAll(futures).get();
