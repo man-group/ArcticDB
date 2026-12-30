@@ -189,6 +189,9 @@ class VenvArctic:
             )
 
             python_commands = self.add_traceability_prints(python_commands)
+            # Skip interpreter finalization. Released clients can crash in it when a worker releases handler data,
+            # see #1922
+            python_commands.append("import os, sys; sys.stdout.flush(); sys.stderr.flush(); os._exit(0)")
 
             python_path = os.path.join(dir, "run.py")
             with open(python_path, "w") as python_file:
