@@ -2728,7 +2728,9 @@ VersionedItem LocalVersionedEngine::merge_internal(
     const bool add_new_symbol_list_entry = !update_info.previous_index_key_.has_value() && cfg().symbol_list();
     if (update_info.previous_index_key_.has_value()) {
         const ReadOptions read_options;
-        index_key_fut = source->empty() ? async_write_metadata_impl(store(), update_info, std::move(source->user_meta))
+        index_key_fut = source->empty() ? merge_update_empty_source_impl(
+                                                  store(), update_info, write_options_, std::move(source->user_meta)
+                                          )
                                         : merge_update_impl(
                                                   store(),
                                                   update_info,
@@ -2741,6 +2743,7 @@ VersionedItem LocalVersionedEngine::merge_internal(
                                                   get_de_dup_map(stream_id, update_info, write_options_)
                                           );
     } else if (upsert) {
+        check_merge_update_index_type(source->desc().index().type(), write_options_);
         user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
                 strategy.insert(),
                 "Error upserting non-existent symbol \"{}\". {} never inserts rows that are not matched by the "

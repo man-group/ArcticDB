@@ -4921,15 +4921,19 @@ class NativeVersionStore:
             If symbol doesn't exist and `upsert=False`
         UserInputException
             If strategy is not one of the supported strategies listed above or if `upsert=True` is used with an
-            update-only strategy and the symbol doesn't exist. With dynamic schema, also if the data is not
-            datetime-indexed, if an `on` column is int64 or uint64 on one side and floating point on the other, or if
-            an `on` column is float32 on one side and float64 on the other and `float_matching="strict"`
+            update-only strategy and the symbol doesn't exist. With dynamic schema, also if an `on` column is int64
+            or uint64 on one side and floating point on the other, or if an `on` column is float32 on one side and
+            float64 on the other and `float_matching="strict"`
         UnsortedDataException
             If date-time index is used and source or target are not sorted
         SchemaException
             If source's schema is incompatible with target's schema. With dynamic schema, also if an int64 or uint64
             column would be merged with a floating point column, an int64 column with a uint64 column, or a uint64 column
             with any signed integer column
+        InternalException
+            With dynamic schema, if merge would work on row range indexed data (data that is not datetime-indexed),
+            because this is not implemented yet. This is raised if the target is row range indexed, with or without
+            rows, or if `source` is row range indexed and the symbol has no rows or, with `upsert=True`, does not exist
 
         Examples
         --------

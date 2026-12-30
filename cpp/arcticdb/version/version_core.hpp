@@ -199,6 +199,13 @@ folly::Future<VersionedItem> read_modify_write_impl(
         std::optional<proto::descriptors::UserDefinedMetadata>&& user_meta_proto
 );
 
+void check_merge_update_index_type(IndexDescriptor::Type index_type, const WriteOptions& write_options);
+
+folly::Future<AtomKey> merge_update_empty_source_impl(
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const WriteOptions& write_options,
+        arcticdb::proto::descriptors::UserDefinedMetadata&& user_meta
+);
+
 folly::Future<AtomKey> merge_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadOptions& read_options,
         const WriteOptions& write_options, const IndexPartialKey& target_partial_index_key,

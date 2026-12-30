@@ -1235,6 +1235,22 @@ folly::Future<AtomKey> async_update_impl(
             });
 }
 
+static folly::Future<VariantKey> write_index_segment_with_user_metadata(
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info,
+        arcticdb::proto::descriptors::UserDefinedMetadata&& user_meta, SegmentInMemory&& segment
+) {
+    *segment.mutable_index_descriptor().mutable_proto().mutable_user_meta() = std::move(user_meta);
+    const auto& index_key = *update_info.previous_index_key_;
+    return store->write(
+            index_key.type(),
+            update_info.next_version_id_,
+            index_key.id(),
+            index_key.start_index(),
+            index_key.end_index(),
+            std::move(segment)
+    );
+}
+
 folly::Future<AtomKey> async_write_metadata_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info,
         arcticdb::proto::descriptors::UserDefinedMetadata&& user_meta
@@ -1253,16 +1269,8 @@ folly::Future<AtomKey> async_write_metadata_impl(
             .thenValue([store, update_info, user_meta = std::move(user_meta)](
                                std::pair<VariantKey, SegmentInMemory>&& key_segment
                        ) mutable {
-                auto& segment = key_segment.second;
-                *segment.mutable_index_descriptor().mutable_proto().mutable_user_meta() = std::move(user_meta);
-                const auto& index_key = *update_info.previous_index_key_;
-                return store->write(
-                        index_key.type(),
-                        update_info.next_version_id_,
-                        index_key.id(),
-                        index_key.start_index(),
-                        index_key.end_index(),
-                        std::move(segment)
+                return write_index_segment_with_user_metadata(
+                        store, update_info, std::move(user_meta), std::move(key_segment.second)
                 );
             })
             .thenValueInline([](VariantKey&& key) { return to_atom(std::move(key)); });
@@ -3288,6 +3296,31 @@ folly::Future<VersionedItem> read_modify_write_impl(
             });
 }
 
+void check_merge_update_index_type(const IndexDescriptor::Type index_type, const WriteOptions& write_options) {
+    internal::check<ErrorCode::E_NOT_IMPLEMENTED>(
+            !write_options.dynamic_schema || index_type != IndexDescriptor::Type::ROWCOUNT,
+            "Merge update on row range indexed data is not implemented for dynamic schema"
+    );
+}
+
+folly::Future<AtomKey> merge_update_empty_source_impl(
+        const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const WriteOptions& write_options,
+        arcticdb::proto::descriptors::UserDefinedMetadata&& user_meta
+) {
+    return store->read(*update_info.previous_index_key_)
+            .thenValue([store, update_info, write_options, user_meta = std::move(user_meta)](
+                               std::pair<VariantKey, SegmentInMemory>&& key_segment
+                       ) mutable {
+                check_merge_update_index_type(
+                        key_segment.second.index_descriptor().as_stream_descriptor().index().type(), write_options
+                );
+                return write_index_segment_with_user_metadata(
+                        store, update_info, std::move(user_meta), std::move(key_segment.second)
+                );
+            })
+            .thenValueInline([](VariantKey&& key) { return to_atom(std::move(key)); });
+}
+
 folly::Future<AtomKey> merge_update_impl(
         const std::shared_ptr<Store>& store, const UpdateInfo& update_info, const ReadOptions& read_options,
         const WriteOptions& write_options, const IndexPartialKey& target_partial_index_key,
@@ -3319,8 +3352,12 @@ folly::Future<AtomKey> merge_update_impl(
     std::shared_ptr<PipelineContext> pipeline_context =
             setup_pipeline_context(store, std::move(index_information), *read_query, read_options);
 
+    const IndexDescriptor::Type index_type = pipeline_context->on_disk_descriptor().index().type();
+
     // The target is empty.
     if (pipeline_context->rows_ == 0) {
+        check_merge_update_index_type(source->desc().index().type(), write_options);
+        check_merge_update_index_type(index_type, write_options);
         if (strategy.insert()) {
             return async_write_dataframe_impl(store, update_info.next_version_id_, source, write_options, de_dup_map)
                     .get();
@@ -3342,7 +3379,6 @@ folly::Future<AtomKey> merge_update_impl(
             );
         }
     }
-    const IndexDescriptor::Type index_type = pipeline_context->on_disk_descriptor().index().type();
 
     user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
             (index_type == IndexDescriptor::Type::TIMESTAMP &&
@@ -3355,10 +3391,7 @@ folly::Future<AtomKey> merge_update_impl(
         user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
                 !write_options.bucketize_dynamic, "Merge update does not support bucketized dynamic schema"
         );
-        user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
-                index_type == IndexDescriptor::Type::TIMESTAMP,
-                "Merge update with dynamic schema supports only datetime indexed data"
-        );
+        check_merge_update_index_type(index_type, write_options);
     }
     // If this becomes a bottleneck for a common use case, WriteToSegmentTask can be trivially parallelised over all
     // cores, at the cost of downstream code handling a collection of SegmentInMemory along with their row ranges.
