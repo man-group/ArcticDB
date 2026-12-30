@@ -389,10 +389,12 @@ def value_list_from_args(*args):
     contains_integer = False
     if len(collection) > 0:
         for value in collection:
+            if isinstance(value, supported_time_types):
+                # Deduplicate on the UTC nanoseconds rather than on the Python object: two different instants can
+                # compare equal as Python objects, e.g. the two sides of a DST fold that share a tzinfo.
+                value = nanoseconds_from_utc(value)
             if value not in value_set:
                 value_set.add(value)
-                if isinstance(value, supported_time_types):
-                    value = nanoseconds_from_utc(value)
                 elem = np.array([value]) if isinstance(value, (int, np.integer)) else np.full(1, value, dtype=None)
                 array_list.append(elem)
                 contains_integer = contains_integer or isinstance(value, (int, np.integer))
