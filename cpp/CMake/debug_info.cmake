@@ -44,13 +44,11 @@ if((ARCTICDB_USING_ADDRESS_SANITIZER OR ARCTICDB_USING_THREAD_SANITIZER OR ARCTI
     set(ARCTICDB_DEBUG_INFO_MODE "LINE_TABLES")
 endif()
 
-if(NOT CMAKE_SCRIPT_MODE_FILE)
-    set(ARCTICDB_DEBUG_INFO_MODE "${ARCTICDB_DEBUG_INFO_MODE}" CACHE STRING
-        "Debug info level: FULL (default: -ggdb / MSVC /Zi + Release /DEBUG), LINE_TABLES (-g1 on GCC/Clang; FULL on MSVC), or NONE (-g0 / no MSVC /Zi, per-TU PDB, or Release /DEBUG)."
-        FORCE
-    )
-    set_property(CACHE ARCTICDB_DEBUG_INFO_MODE PROPERTY STRINGS FULL LINE_TABLES NONE)
-endif()
+set(ARCTICDB_DEBUG_INFO_MODE "${ARCTICDB_DEBUG_INFO_MODE}" CACHE STRING
+    "Debug info level: FULL (default: -ggdb / MSVC /Zi + Release /DEBUG), LINE_TABLES (-g1 on GCC/Clang; FULL on MSVC), or NONE (-g0 / no MSVC /Zi, per-TU PDB, or Release /DEBUG)."
+    FORCE
+)
+set_property(CACHE ARCTICDB_DEBUG_INFO_MODE PROPERTY STRINGS FULL LINE_TABLES NONE)
 
 if(ARCTICDB_DEBUG_INFO_MODE STREQUAL "FULL")
     set(ARCTICDB_DEBUG_INFO_FLAG "-ggdb")
@@ -85,11 +83,9 @@ if(_archive_debug_symbols_upper IN_LIST _arcticdb_truthy_values)
 else()
     set(ARCTICDB_ARCHIVE_DEBUG_SYMBOLS OFF)
 endif()
-if(NOT CMAKE_SCRIPT_MODE_FILE)
-    set(ARCTICDB_ARCHIVE_DEBUG_SYMBOLS "${ARCTICDB_ARCHIVE_DEBUG_SYMBOLS}" CACHE STRING
-        "Archive unstripped arcticdb_ext.gz debug symbols before stripping on Linux RelWithDebInfo builds (ON/OFF)"
-        FORCE
-    )
-endif()
+set(ARCTICDB_ARCHIVE_DEBUG_SYMBOLS "${ARCTICDB_ARCHIVE_DEBUG_SYMBOLS}" CACHE STRING
+    "Archive unstripped arcticdb_ext.gz debug symbols before stripping on Linux RelWithDebInfo builds (ON/OFF)"
+    FORCE
+)
 
 message(STATUS "ArcticDB debug info mode: ${ARCTICDB_DEBUG_INFO_MODE} (archive debug symbols: ${ARCTICDB_ARCHIVE_DEBUG_SYMBOLS})")
