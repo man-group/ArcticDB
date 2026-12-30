@@ -6636,6 +6636,105 @@ def test_dynamic_schema_match_on_float_skips_int64_segment(lmdb_library_dynamic_
     assert dict(segment_fields(lib, "sym")[0])["k"] == DataType.INT64
 
 
+def version_and_index_key_counts(lib, symbol: str) -> List[int]:
+    lib_tool = lib._dev_tools.library_tool()
+    return [len(lib_tool.find_keys_for_symbol(key_type, symbol)) for key_type in (KeyType.VERSION, KeyType.TABLE_INDEX)]
+
+
+@merge_strategy_param
+@pytest.mark.parametrize("float_matching", ["strict", "permissive"])
+def test_dynamic_schema_float_matching_float32_source(lmdb_library_dynamic_schema, float_matching, strategy):
+    """The descriptor type of k is float64 and the source has float32."""
+    lib = lmdb_library_dynamic_schema
+    target = pa.table(
+        {"ts": ts(1, 2, 3), "k": pa.array([0.1, 0.5, 0.25], type=pa.float64()), "v": pa.array([1.0, 2.0, 3.0])}
+    )
+    write_segments(lib, "sym", [target], OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, "sym")
+    assert dict(fields_before)["k"] == DataType.FLOAT64
+    source = pa.table(
+        {"ts": ts(1, 2, 4), "k": pa.array([0.1, 0.5, 0.75], type=pa.float32()), "v": pa.array([10.0, 20.0, 40.0])}
+    )
+    merge_args = {"strategy": strategy, "on": ["k"], "float_matching": float_matching}
+    if float_matching == "strict":
+        keys_before = version_and_index_key_counts(lib, "sym")
+        message = "float32 and float64 columns are not compared by default"
+        assert_merge_rejected(lib, "sym", source, UserInputException, message, **merge_args)
+        assert version_and_index_key_counts(lib, "sym") == keys_before
+        return
+
+    merge_table(lib, "sym", source, OutputFormat.PANDAS, **merge_args)
+    float32_0_1 = float(np.float32(0.1))
+    assert float32_0_1 != 0.1
+    # Day 1 does not match because float32(0.1) != float64(0.1), day 2 matches because 0.5 is the same in both types.
+    # Day 4 is not in the target. Rows are (day, k, v).
+    rows = [
+        (1, 0.1, 1.0),
+        *([(1, float32_0_1, 10.0)] if inserts(strategy) else []),
+        (2, 0.5, 20.0 if updates(strategy) else 2.0),
+        (3, 0.25, 3.0),
+        *([(4, 0.75, 40.0)] if inserts(strategy) else []),
+    ]
+    days, k, v = zip(*rows)
+    expected = pa.table({"ts": ts(*days), "k": pa.array(k), "v": pa.array(v)})
+    # The default tolerance of assert_frame_equal does not tell float32(0.1) from float64(0.1)
+    result = lib.read("sym", output_format=OutputFormat.PANDAS).data
+    assert_frame_equal(result, backfilled_pandas(expected), check_exact=True)
+    assert stored_fields(lib, "sym") == fields_before
+
+
+@merge_strategy_param
+@pytest.mark.parametrize("float_matching", ["strict", "permissive"])
+def test_dynamic_schema_float_matching_float32_row_slice(lmdb_library_dynamic_schema, float_matching, strategy):
+    """The descriptor type of k is float64, the same as in the source, but the source overlaps the row slice where k is
+    float32."""
+    lib = lmdb_library_dynamic_schema
+    target = [
+        pa.table(
+            {"ts": ts(1, 2, 3), "k": pa.array([0.1, 0.5, 0.25], type=pa.float32()), "v": pa.array([1.0, 2.0, 3.0])}
+        ),
+        pa.table(
+            {"ts": ts(10, 11, 12), "k": pa.array([0.1, 0.5, 0.25], type=pa.float64()), "v": pa.array([4.0, 5.0, 6.0])}
+        ),
+    ]
+    write_segments(lib, "sym", target, OutputFormat.PANDAS)
+    fields_before = stored_fields(lib, "sym")
+    assert dict(fields_before)["k"] == DataType.FLOAT64
+    assert [dict(fields)["k"] for fields in segment_fields(lib, "sym")] == [DataType.FLOAT32, DataType.FLOAT64]
+    source = pa.table(
+        {"ts": ts(1, 2, 4), "k": pa.array([0.1, 0.5, 0.75], type=pa.float64()), "v": pa.array([10.0, 20.0, 40.0])}
+    )
+    merge_args = {"strategy": strategy, "on": ["k"], "float_matching": float_matching}
+    if float_matching == "strict":
+        keys_before = version_and_index_key_counts(lib, "sym")
+        message = "float32 and float64 columns are not compared by default"
+        assert_merge_rejected(lib, "sym", source, UserInputException, message, **merge_args)
+        assert version_and_index_key_counts(lib, "sym") == keys_before
+        return
+
+    merge_table(lib, "sym", source, OutputFormat.PANDAS, **merge_args)
+    float32_0_1 = float(np.float32(0.1))
+    assert float32_0_1 != 0.1
+    # Day 1 does not match because float32(0.1) != float64(0.1), day 2 matches because 0.5 is the same in both types.
+    # Day 4 is not in the target. Rows are (day, k, v).
+    rows = [
+        (1, float32_0_1, 1.0),
+        *([(1, 0.1, 10.0)] if inserts(strategy) else []),
+        (2, 0.5, 20.0 if updates(strategy) else 2.0),
+        (3, 0.25, 3.0),
+        *([(4, 0.75, 40.0)] if inserts(strategy) else []),
+        (10, 0.1, 4.0),
+        (11, 0.5, 5.0),
+        (12, 0.25, 6.0),
+    ]
+    days, k, v = zip(*rows)
+    expected = pa.table({"ts": ts(*days), "k": pa.array(k), "v": pa.array(v)})
+    # The default tolerance of assert_frame_equal does not tell float32(0.1) from float64(0.1)
+    result = lib.read("sym", output_format=OutputFormat.PANDAS).data
+    assert_frame_equal(result, backfilled_pandas(expected), check_exact=True)
+    assert stored_fields(lib, "sym") == fields_before
+
+
 @merge_strategy_param
 @pytest.mark.parametrize(
     "target_type, source_type, stored_type",
