@@ -2,6 +2,7 @@
 
 #include <arcticdb/column_store/chunked_buffer.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
+#include <arcticdb/stream/index.hpp>
 #include <arcticdb/util/memory_tracing.hpp>
 
 #include <arcticdb/pipeline/string_pool_utils.hpp>
@@ -75,8 +76,10 @@ inline void merge_segments(std::vector<SegmentInMemory>& segments, SegmentInMemo
         }
 
         if (segment.row_count() && segment.descriptor().index().type() == IndexDescriptorImpl::Type::TIMESTAMP) {
-            min_idx = std::min(min_idx, segment.begin()->begin()->value<timestamp>());
-            max_idx = std::max(max_idx, (segment.end() - 1)->begin()->value<timestamp>());
+            using IndexTDT = stream::TimeseriesIndex::TypeDescTag;
+            const auto index_data = segment.column(0).data();
+            min_idx = std::min(min_idx, *index_data.cbegin<IndexTDT>());
+            max_idx = std::max(max_idx, *index_data.citerator_at<IndexTDT>(segment.row_count() - 1));
         }
 
         merge_string_columns(segment, merged.string_pool_ptr(), false);

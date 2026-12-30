@@ -8,6 +8,7 @@ ArcticDB abstracts storage through a common interface, allowing data to be store
 
 - **S3** - Amazon S3 and compatible object stores (MinIO, etc.)
 - **Azure Blob Storage** - Microsoft Azure blob storage
+- **File Backed Storage** - Keys are mapped to files on a mounted file system
 - **LMDB** - Embedded key-value store (local disk)
 - **MongoDB** - Document database (legacy, for Arctic v1 migration)
 - **Memory** - In-memory storage (testing)
@@ -131,6 +132,48 @@ ac = Arctic("azure://Container=mycontainer;AccountName=myaccount;AccountKey=KEY;
 |------|---------|
 | `cpp/arcticdb/storage/azure/azure_storage.cpp` | Azure storage implementation |
 | `cpp/arcticdb/storage/azure/azure_client_impl.cpp` | Azure SDK wrapper |
+
+## File Backed Storage
+
+### URI Format
+
+```
+experimental_file://path/to/database
+experimental_file:///absolute/path/to/database
+```
+
+### Configuration
+
+No config options available.
+
+### Implementation Details
+
+| File | Purpose |
+|------|---------|
+| `cpp/arcticdb/storage/file_backed/file_backed_storage.cpp` | FileBackedStorage implementation |
+| `cpp/arcticdb/storage/file_backed/posix_interface.hpp` | Abstract class hiding POSIX system calls |
+| `cpp/arcticdb/storage/file_backed/real_posix.hpp` | Concrete implementation of POSIX system calls |
+| `cpp/arcticdb/storage/test/faulty_posix.hpp` | Concrete implementation of POSIX system calls |
+
+The posix interface serves as a hook to inject file system faults in unit tests. The backend should be
+resilient to known file system failure modes. Some errors can be retried, while others are fatal. In all
+circumstances, the implementation should guarantee the data on disk is not corrupted.
+
+### Limitations
+
+The current implementation is experimental and on-disk format is subject to change. It should not be used
+in production.
+
+* Only Linux is supported.
+* File and directory permissions have not been given due consideration. Data will be written as `0644`.
+* Symbol names are a substring of the names of files, which store the symbol's keys. As a result,
+  symbol names' lengths are subject to the file system's path limits. Precise character limits are
+  still not set in stone.
+* Symbol names are overly restrictive. "/" is interpreted by the implementation as a subdirectory
+  separator leading to file not found errors. While Windows is not yet supported, a future implementation
+  would be even more restrictive of the symbol names, since additional characters are forbidden there:
+  '?', '!', '*', '\\', ':', '"', '|', '/'. A mangling scheme may be introduced by which this restriction
+  is relaxed, which would cause existing written data to be unreadable by future client versions.
 
 ## LMDB Storage
 

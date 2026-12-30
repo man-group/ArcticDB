@@ -195,6 +195,18 @@ Please see version conversion dates in the below table:
 | 6.19 | Business Source License 1.1 | Jul 21, 2028 |
 | 6.20 | Business Source License 1.1 | Jul 27, 2028 |
 | 6.21 | Business Source License 1.1 | Aug 4, 2028 |
+| 6.22 | Business Source License 1.1 | Aug 10, 2028 |
+| 6.23 | Business Source License 1.1 | Aug 17, 2028 |
+| 6.24 | Business Source License 1.1 | Sep 1, 2028 |
+| 6.25 | Business Source License 1.1 | Sep 9, 2028 |
+| 6.26 | Business Source License 1.1 | Sep 14, 2028 |
+| 6.27 | Business Source License 1.1 | Sep 29, 2028 |
+| 6.28 | Business Source License 1.1 | Oct 13, 2028 |
+| 7.0 | Business Source License 1.1 | Nov 23, 2028 |
+| 7.1 | Business Source License 1.1 | Nov 30, 2028 |
+| 7.2 | Business Source License 1.1 | Dec 7, 2028 |
+| 7.3 | Business Source License 1.1 | Dec 16, 2028 |
+| 7.4 | Business Source License 1.1 | Dec 22, 2028 |
 
 ## Code of Conduct
 
@@ -227,4 +239,3 @@ Do you have any questions or issues? Chat to us and other users through our dedi
 The following independently maintained community projects extend the ArcticDB ecosystem:
 
 - [arcticdb-mcp](https://github.com/YMuskrat/arcticdb_mcp): A community-maintained Model Context Protocol server that enables compatible AI assistants and agents to interact with ArcticDB libraries, symbols, versions, snapshots, batch operations and queries.
-

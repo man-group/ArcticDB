@@ -101,10 +101,10 @@ class MultiSegmentHeader {
         ARCTICDB_DEBUG(log::storage(), "Multi segment header searching for key {}", key);
         const auto& time_symbol_column = segment_.column(0u);
         const auto time_symbol = time_symbol_from_key(key);
-        auto start_pos = std::lower_bound(
-                time_symbol_column.begin<TimeSymbolTag>(), time_symbol_column.end<TimeSymbolTag>(), time_symbol.data()
-        );
-        if (start_pos == time_symbol_column.end<TimeSymbolTag>()) {
+        const auto time_symbol_end = time_symbol_column.end<TimeSymbolTag>();
+        auto start_pos =
+                std::lower_bound(time_symbol_column.begin<TimeSymbolTag>(), time_symbol_end, time_symbol.data());
+        if (start_pos == time_symbol_end) {
             ARCTICDB_DEBUG(log::storage(), "Reached end of column looking for symbol {}", key);
             return std::nullopt;
         }

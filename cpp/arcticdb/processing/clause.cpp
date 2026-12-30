@@ -550,7 +550,19 @@ FrameSchema AggregationClause::modify_schema(FrameSchema&& schema) const {
     }
 
     schema.set_stream_descriptor(std::move(stream_desc));
-    auto mutable_index = schema.norm_metadata_.mutable_df()->mutable_common()->mutable_index();
+    auto& norm_meta = schema.norm_metadata_;
+    proto::descriptors::NormalizationMetadata_Pandas* common;
+    if (norm_meta.has_arrow()) {
+        // The grouping column is a column rather than a timestamp index, and the output is always two-dimensional
+        auto& arrow = *norm_meta.mutable_arrow();
+        arrow.set_has_index(false);
+        arrow.set_one_dimensional(false);
+        arrow.clear_polars_series_name();
+        common = arrow.mutable_df()->mutable_common();
+    } else {
+        common = norm_meta.mutable_df()->mutable_common();
+    }
+    auto mutable_index = common->mutable_index();
     mutable_index->set_name(grouping_column_);
     mutable_index->clear_fake_name();
     mutable_index->set_is_physically_stored(true);

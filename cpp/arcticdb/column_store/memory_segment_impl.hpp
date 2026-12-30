@@ -213,8 +213,8 @@ class SegmentInMemoryImpl {
 
         [[nodiscard]] std::optional<std::string_view> string_at(std::size_t col) const;
 
-        SegmentInMemoryImpl* parent_;
-        ssize_t row_id_;
+        SegmentInMemoryImpl* parent_ = nullptr;
+        ssize_t row_id_ = 0;
     };
 
     template<class ValueType>
@@ -223,17 +223,15 @@ class SegmentInMemoryImpl {
       public:
         using value_type = ValueType;
 
+        SegmentRowIterator() = default;
+
         explicit SegmentRowIterator(SegmentInMemoryImpl* parent) : row_(parent, 0) {}
 
         ~SegmentRowIterator() = default;
 
         SegmentRowIterator(const SegmentRowIterator& other) = default;
 
-        SegmentRowIterator& operator=(const SegmentRowIterator& other) {
-            row_.swap_parent(other.row_);
-            row_.row_id_ = other.row_.row_id_;
-            return *this;
-        }
+        SegmentRowIterator& operator=(const SegmentRowIterator& other) = default;
 
         SegmentRowIterator(SegmentInMemoryImpl* parent, ssize_t row_id_) : row_(parent, row_id_) {}
 

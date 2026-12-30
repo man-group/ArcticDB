@@ -197,6 +197,7 @@ jobs:
           WR_RUN_ID: ${{ github.event.workflow_run.id }}
           SERVER_URL: ${{ github.server_url }}
           REPO: ${{ github.repository }}
+          SLACK_MENTION: ${{ secrets.SLACK_NOTIFY_MENTION }}
         run: |
           # Write summary to a temp file for the script
           SUMMARY_ARG=""
@@ -214,7 +215,8 @@ jobs:
             --repo "$REPO" \
             --repo-url "$SERVER_URL/$REPO" \
             $SUMMARY_ARG \
-            ${TRACKER_RESULT:+--tracker-result "$TRACKER_RESULT"}
+            ${TRACKER_RESULT:+--tracker-result "$TRACKER_RESULT"} \
+            ${SLACK_MENTION:+--mention "$SLACK_MENTION"}
 
   notify-pr:
     runs-on: ubuntu-latest

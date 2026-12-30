@@ -233,6 +233,13 @@ message NormalizationMetadata {
     }
 
     message Arrow {
+        // The type of object that was written
+        enum SourceFormat {
+            UNKNOWN_SOURCE_FORMAT = 0; // Marked for dataframes before source_format was recorded. Read as Polars.
+            PYARROW = 1;
+            POLARS = 2;
+        }
+
         message ColumnMeta {
             // Could make these a oneof, as they are mutually exclusive. But there may be other column-specific
             // metadata in future that is not mutually exclusive, so this is more extensible.
@@ -249,14 +256,19 @@ message NormalizationMetadata {
         optional string polars_series_name = 4;
 
         // Set when the data also has a pandas provenance: pandas data combined with Arrow data, or the other way
-        // round. Unset for Arrow-only data.
+        // round. Unset for Arrow-only data without processing. The processing pipeline's `modify_schema` can assign
+        // pandas metadata in some cases, like `groupby`.
         // Mirrors the original pandas input_type.
-        // There is some data duplication. E.g. timezones, series name can be stored both in the arrow and pandas metadata. They are kept in line on construction.
+        // There is some data duplication. E.g. timezones, series name can be stored both in the arrow and pandas
+        // metadata. They are kept in line on construction (except after groupby, monday ref 18197986461).
         oneof pandas_input_type {
             PandasDataFrame df = 5;
             PandasDataFrame series = 6;
             NormalisedTimeSeries ts = 7;
         }
+
+        // Unset for Arrow data written by clients that predate this field, and for pandas data converted to Arrow
+        SourceFormat source_format = 8;
     }
 
     oneof input_type {

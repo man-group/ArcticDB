@@ -17,6 +17,7 @@ import os
 import pytest
 import requests
 import pandas as pd
+import polars as pl
 import numpy as np
 from datetime import datetime, timedelta
 from typing import List
@@ -1815,7 +1816,18 @@ def test_empty_snapshot_name_never_ok(arctic_library_v1):
     assert not arctic_library.list_snapshots()
 
 
-@pytest.mark.parametrize("snap", [chr(32), chr(33), chr(125), chr(126), "fine", "l" * 254])
+# The file backend rejects some characters and cannot fit long names within NAME_MAX.
+@pytest.mark.parametrize(
+    "snap",
+    [
+        chr(32),
+        pytest.param(chr(33), marks=pytest.mark.skip_fixture_params(["file"])),
+        chr(125),
+        chr(126),
+        "fine",
+        pytest.param("l" * 254, marks=pytest.mark.skip_fixture_params(["file"])),
+    ],
+)
 def test_ok_chars_snapshots(arctic_library_v1, snap):
     arctic_library = arctic_library_v1
     df = sample_dataframe()
@@ -1890,10 +1902,13 @@ def test_mongo_retryable_network_error(mongo_server_fn_scope, sym):
             ("update", lambda: lt.overwrite_segment_in_memory(key, segment_in_memory)),
         ]
 
+        t0 = time.monotonic()
         for operation_name, operation_func in operations:
             with pytest.raises(InternalException) as exception_info:
                 operation_func()
             assert "E_MONGO_RETRYABLE" in str(exception_info.value), f"Failed for operation: {operation_name}"
+        elapsed = time.monotonic() - t0
+        assert elapsed < 60, f"Expected SelectionTimeoutMs=500 to fail quickly, took {elapsed:.1f}s"
 
 
 @pytest.mark.parametrize("rows_per_segment", [None, 20, 50])
@@ -1911,3 +1926,17 @@ def test_compact_data(lmdb_library, rows_per_segment, prune_previous_versions):
     assert len(lib._dev_tools.library_tool().read_index(sym)) == max(len(df) // rows_per_segment, 1)
     prune_previous_versions = False if prune_previous_versions is None else prune_previous_versions
     assert len(lib.list_versions(sym)) == (1 if prune_previous_versions else 11)
+
+
+def test_read_streaming(lmdb_library):
+    lib = lmdb_library
+    sym = "test_read_streaming"
+    df = pl.from_pandas(pd.DataFrame({"col": np.arange(100)}))
+    for i in range(10):
+        lib.append(sym, df.slice(i * 10, 10))
+    gen = lib.read_streaming_experimental(sym)
+    for i, slice in enumerate(gen):
+        assert slice.equals(df.slice(i * 10, 10))
+    expected_vit = lib.read(sym)
+    expected_vit.data = None
+    assert gen.versioned_item() == expected_vit

@@ -168,7 +168,7 @@ Uses only the Python standard library (`urllib.request`, `json`).
 python3 send_slack_notification.py --webhook-url <URL> --workflow-name <NAME> \
   --conclusion <CONCLUSION> --branch <BRANCH> --run-url <URL> \
   --repo <OWNER/REPO> --repo-url <URL> \
-  [--summary-file <FILE>] [--tracker-result <RESULT>]
+  [--summary-file <FILE>] [--tracker-result <RESULT>] [--mention <SLACK MEMBER ID>]
 ```
 
 | Argument | Required | Description |
@@ -182,6 +182,7 @@ python3 send_slack_notification.py --webhook-url <URL> --workflow-name <NAME> \
 | `--repo-url` | yes | Full URL to the repository |
 | `--summary-file` | no | Path to the Slack summary file from `track_ci_issues.py` |
 | `--tracker-result` | no | Result of the `track-failures` job (`success`, `failure`, etc.) |
+| `--mention` | no | Slack member id to tag with "investigate" (the workflow passes the `SLACK_NOTIFY_MENTION` secret) |
 
 If `--tracker-result` is `failure`, the message includes a warning that issue
 tracking itself failed instead of the summary.

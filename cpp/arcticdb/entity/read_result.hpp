@@ -45,7 +45,7 @@ struct ARCTICDB_VISIBILITY_HIDDEN NodeReadResult {
 struct ARCTICDB_VISIBILITY_HIDDEN ReadResult {
     ReadResult(
             const std::variant<VersionedItem, std::vector<VersionedItem>>& versioned_item, OutputFrame&& frame_data,
-            OutputFormat output_format, const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,
+            const arcticdb::proto::descriptors::NormalizationMetadata& norm_meta,
             const std::variant<
                     arcticdb::proto::descriptors::UserDefinedMetadata,
                     std::vector<arcticdb::proto::descriptors::UserDefinedMetadata>>& user_meta,
@@ -54,7 +54,6 @@ struct ARCTICDB_VISIBILITY_HIDDEN ReadResult {
     ) :
         item(versioned_item),
         frame_data(std::move(frame_data)),
-        output_format(output_format),
         norm_meta(norm_meta),
         user_meta(user_meta),
         multi_key_meta(multi_key_meta),
@@ -62,7 +61,6 @@ struct ARCTICDB_VISIBILITY_HIDDEN ReadResult {
         sorted(sorted) {}
     std::variant<VersionedItem, std::vector<VersionedItem>> item;
     OutputFrame frame_data;
-    OutputFormat output_format;
     arcticdb::proto::descriptors::NormalizationMetadata norm_meta;
     std::variant<
             arcticdb::proto::descriptors::UserDefinedMetadata,
