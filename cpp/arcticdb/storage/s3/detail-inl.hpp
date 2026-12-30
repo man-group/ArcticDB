@@ -17,7 +17,6 @@
 #include <arcticdb/entity/serialized_key.hpp>
 #include <arcticdb/util/exponential_backoff.hpp>
 #include <arcticdb/util/configs_map.hpp>
-#include <arcticdb/util/composite.hpp>
 #include <arcticdb/toolbox/query_stats.hpp>
 
 #include <aws/s3/model/GetObjectRequest.h>
@@ -466,15 +465,6 @@ void do_write_if_none_impl(
         auto& error = put_object_result.get_error();
         raise_s3_exception(error, s3_object_name);
     }
-}
-
-template<class KeyBucketizer>
-void do_update_impl(
-        Composite<KeySegmentPair>&& kvs, const std::string& root_folder, const std::string& bucket_name,
-        S3ClientInterface& s3_client, KeyBucketizer&& bucketizer
-) {
-    // s3 updates the key if it already exists. We skip the check for key not found to save a round-trip.
-    do_write_impl(std::move(kvs), root_folder, bucket_name, s3_client, std::forward<KeyBucketizer>(bucketizer));
 }
 
 struct PathInfo {
