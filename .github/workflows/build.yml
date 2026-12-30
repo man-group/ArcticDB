@@ -149,6 +149,24 @@ jobs:
         run: |
           python3 build_tooling/format.py --check --type cpp
 
+  test_build_tooling:
+    name: Build tooling tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3.3.0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run build_tooling tests
+        run: |
+          # ubuntu-latest with setup-python does not preinstall pytest or pyyaml.
+          python3 -m pip install --quiet pytest pyyaml
+          python3 -m pytest build_tooling/test_plan_asv_workers.py
+
   common_config:
     needs: [cibw_docker_image]
     runs-on: ubuntu-22.04

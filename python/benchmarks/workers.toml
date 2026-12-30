@@ -1,0 +1,95 @@
+# Parallel ASV benchmark workers (Linux x86_64 Tier A).
+#
+# Read by `build_tooling/plan_asv_workers.py` to emit one matrix job per (commit, worker).
+#
+# Where a worker runs (pick one):
+#   instance_type = "..."                         EC2 spot lane (shorthand for ec2 table below)
+#   ec2 = { instance_type = "...",                EC2 lane; market_type is "spot" (default) or
+#           market_type = "spot" | "on-demand" }  "on-demand"
+#   runs_on = "<linux-x86_64-label>"              Managed runner (no EC2 start/stop); non-Linux
+#                                                 or ARM labels are rejected by the planner
+#
+# `real = false` skips the worker on `storage=REAL` runs (no AMAZON-parameterized benchmarks
+# touching the run's real bucket). Omitted means `real = true`.
+
+[[worker]]
+name = "basic_functions"
+suite = "^basic_functions\\."
+# peak ~20.5 GiB; 8 vCPU
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "list_versions"
+suite = "^list_versions\\."
+# peak ~1.8 GiB
+instance_type = "m6i.xlarge"
+
+[[worker]]
+name = "arrow_strings_read"
+suite = "^arrow\\.ArrowStrings\\.(time|peakmem)_read"
+# peak ~4.8 GiB
+instance_type = "m6i.xlarge"
+# lmdb:// only; no AMAZON combos
+real = false
+
+[[worker]]
+name = "arrow_strings_write"
+suite = "^arrow\\.ArrowStrings\\.(time|peakmem)_write"
+# peak ~4.5 GiB
+instance_type = "m6i.xlarge"
+# lmdb:// only; no AMAZON combos
+real = false
+
+[[worker]]
+name = "arrow_numeric"
+suite = "^arrow\\.(ArrowSparseNumeric|ArrowBools|ArrowNumeric)\\."
+# peak ~8.4 GiB
+instance_type = "m6i.xlarge"
+# lmdb:// only; no AMAZON combos
+real = false
+
+[[worker]]
+name = "column_stats"
+suite = "^column_stats\\."
+# anon peak ~17.4 GiB; fits 32 GB
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "modification"
+suite = "^(?:modification_functions|finalize_staged_data)\\."
+# anon peak ~4.8 GiB (rest LMDB page cache); 8 vCPU
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "resample"
+suite = "^(?:resample|recursive_normalizer)\\."
+# peak ~4.5 GiB
+instance_type = "m6i.xlarge"
+# lmdb:// only; no AMAZON combos
+real = false
+
+[[worker]]
+name = "query"
+suite = "^(?:query_builder|compact_data|nonreg_random_read)\\."
+# vCPU-bound thread-pool filters; keep 8 vCPU
+instance_type = "m6i.2xlarge"
+
+[[worker]]
+name = "listing"
+suite = "^(?:list_symbols|list_snapshots)\\."
+instance_type = "m6i.xlarge"
+
+[[worker]]
+name = "merge"
+suite = "^merge_functions\\."
+# vCPU-bound; 4 vCPU regressed 1.67x
+instance_type = "m6i.2xlarge"
+# uses its own SeaweedFS, not the run's real bucket
+real = false
+
+[[worker]]
+name = "version_chain"
+suite = "^version_chain\\."
+instance_type = "m6i.xlarge"
+# in-memory track_* counters only
+real = false
