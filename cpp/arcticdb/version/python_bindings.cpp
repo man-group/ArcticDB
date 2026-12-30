@@ -212,6 +212,10 @@ void register_bindings(py::module& version, py::exception<arcticdb::ArcticExcept
             .value("STRICT", FloatMatching::STRICT)
             .value("PERMISSIVE", FloatMatching::PERMISSIVE);
 
+    py::enum_<TypePromotion>(version, "TypePromotion")
+            .value("STRICT", TypePromotion::STRICT)
+            .value("PERMISSIVE", TypePromotion::PERMISSIVE);
+
     py::class_<ValueSet, std::shared_ptr<ValueSet>>(version, "ValueSet")
             .def(py::init([](std::vector<std::string>&& value_list) {
                 return std::make_shared<ValueSet>(std::move(value_list));

@@ -80,7 +80,7 @@ from arcticdb_ext.version_store import PythonVersionStoreBatchReadOptions as _Py
 from arcticdb_ext.version_store import PythonVersionStoreVersionQuery as _PythonVersionStoreVersionQuery
 from arcticdb_ext.version_store import DataError, KeyNotFoundInStageResultInfo
 from arcticdb_ext.version_store import sorted_value_name, PreloadedIndexQuery as _PreloadedIndexQuery
-from arcticdb_ext.version_store import ArrowOutputFrame, FloatMatching, MergeAction, _modify_schema
+from arcticdb_ext.version_store import ArrowOutputFrame, FloatMatching, MergeAction, TypePromotion, _modify_schema
 from arcticdb.options import (
     RuntimeOptions,
     OutputFormat,
@@ -178,6 +178,18 @@ def normalize_float_matching(float_matching: str) -> FloatMatching:
         return FloatMatching.PERMISSIVE
     else:
         raise ArcticNativeException(f"Invalid float_matching: {float_matching}. Must be one of: strict, permissive.")
+
+
+def normalize_type_promotion(type_promotion: str) -> TypePromotion:
+    check(isinstance(type_promotion, str), "type_promotion must be a string")
+
+    type_promotion = type_promotion.lower()
+    if type_promotion == "strict":
+        return TypePromotion.STRICT
+    elif type_promotion == "permissive":
+        return TypePromotion.PERMISSIVE
+    else:
+        raise ArcticNativeException(f"Invalid type_promotion: {type_promotion}. Must be one of: strict, permissive.")
 
 
 def resolve_defaults(
@@ -4822,6 +4834,7 @@ class NativeVersionStore:
         match_na: bool = False,
         index_column: bool = False,
         float_matching: str = "strict",
+        type_promotion: str = "strict",
     ):
         """
         Merge new data into an existing symbol's DataFrame according to a specified strategy.
@@ -4830,8 +4843,8 @@ class NativeVersionStore:
 
         !!! warning
             Dynamic schema is supported only for datetime-indexed data. With dynamic schema, an int64 or uint64 column
-            cannot be merged with a floating point column, an int64 column cannot be merged with a uint64 column, and a
-            uint64 column cannot be merged with any signed integer column.
+            can be merged with a floating point column only with `type_promotion="permissive"`. An int64 column cannot
+            be merged with a uint64 column, and a uint64 column cannot be merged with any signed integer column.
             Fortran styled data is not supported.
 
         Parameters
@@ -4908,6 +4921,18 @@ class NativeVersionStore:
                   so it can be float64 while the row slices the source is compared with store float32.
                 - "permissive": Convert both sides to float64 and compare the results. float32(0.5) matches
                   float64(0.5), float32(0.1) does not match float64(0.1).
+        type_promotion : str, default "strict"
+            Controls whether int64 and uint64 values can be stored as float64 when a merge combines them with floating
+            point values. Applies only to dynamic schema and has no effect with static schema. It does not change which
+            columns can be matched in `on`. Accepted values, case-insensitive, are:
+                - "strict": Raise `SchemaException` if a merge would store int64 or uint64 values as a floating point
+                  type. float64 cannot hold every 64 bit integer, for example `2**53 + 1` becomes `2**53`. The target
+                  type is checked both for the whole symbol and for each row slice the merge rewrites. The type for the
+                  whole symbol is the common type of all row slices, so it can be float64 while the row slices the merge
+                  rewrites store int64 or uint64.
+                - "permissive": Store the values as float64. Integers with an absolute value above `2**53` can change.
+                  This applies to all values of the column in the row slices the merge rewrites, including rows which
+                  are not matched.
 
         Returns
         -------
@@ -4928,8 +4953,8 @@ class NativeVersionStore:
             If date-time index is used and source or target are not sorted
         SchemaException
             If source's schema is incompatible with target's schema. With dynamic schema, also if an int64 or uint64
-            column would be merged with a floating point column, an int64 column with a uint64 column, or a uint64 column
-            with any signed integer column
+            column would be merged with a floating point column and `type_promotion="strict"`, or if an int64 column
+            would be merged with a uint64 column, or a uint64 column with any signed integer column
         InternalException
             With dynamic schema, if merge would work on row range indexed data (data that is not datetime-indexed),
             because this is not implemented yet. This is raised if the target is row range indexed, with or without
@@ -4949,6 +4974,7 @@ class NativeVersionStore:
 
         strategy = normalize_merge_strategy(strategy)
         float_matching = normalize_float_matching(float_matching)
+        type_promotion = normalize_type_promotion(type_promotion)
         udm, item, norm_meta = self._try_normalize(
             symbol,
             source,
@@ -4967,7 +4993,17 @@ class NativeVersionStore:
             existing_value=prune_previous_versions,
         )
         vit = self.version_store.merge(
-            symbol, item, norm_meta, udm, prune_previous_versions, upsert, strategy, on, match_na, float_matching
+            symbol,
+            item,
+            norm_meta,
+            udm,
+            prune_previous_versions,
+            upsert,
+            strategy,
+            on,
+            match_na,
+            float_matching,
+            type_promotion,
         )
         return self._convert_thin_cxx_item_to_python(vit, metadata)
 

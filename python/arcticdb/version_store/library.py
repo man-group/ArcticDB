@@ -3735,6 +3735,7 @@ class Library:
         match_na: bool = False,
         index_column: bool = False,
         float_matching: str = "strict",
+        type_promotion: str = "strict",
     ):
         """
         Merge new data into an existing symbol's DataFrame according to a specified strategy.
@@ -3743,8 +3744,8 @@ class Library:
 
         !!! warning
             Dynamic schema is supported only for datetime-indexed data. With dynamic schema, an int64 or uint64 column
-            cannot be merged with a floating point column, an int64 column cannot be merged with a uint64 column, and a
-            uint64 column cannot be merged with any signed integer column.
+            can be merged with a floating point column only with `type_promotion="permissive"`. An int64 column cannot
+            be merged with a uint64 column, and a uint64 column cannot be merged with any signed integer column.
             Fortran styled data is not supported.
 
         Parameters
@@ -3822,6 +3823,18 @@ class Library:
                   so it can be float64 while the row slices the source is compared with store float32.
                 - "permissive": Convert both sides to float64 and compare the results. float32(0.5) matches
                   float64(0.5), float32(0.1) does not match float64(0.1).
+        type_promotion : str, default "strict"
+            Controls whether int64 and uint64 values can be stored as float64 when a merge combines them with floating
+            point values. Applies only to dynamic schema and has no effect with static schema. It does not change which
+            columns can be matched in `on`. Accepted values, case-insensitive, are:
+                - "strict": Raise `SchemaException` if a merge would store int64 or uint64 values as a floating point
+                  type. float64 cannot hold every 64 bit integer, for example `2**53 + 1` becomes `2**53`. The target
+                  type is checked both for the whole symbol and for each row slice the merge rewrites. The type for the
+                  whole symbol is the common type of all row slices, so it can be float64 while the row slices the merge
+                  rewrites store int64 or uint64.
+                - "permissive": Store the values as float64. Integers with an absolute value above `2**53` can change.
+                  This applies to all values of the column in the row slices the merge rewrites, including rows which
+                  are not matched.
 
         Returns
         -------
@@ -3842,8 +3855,8 @@ class Library:
             If date-time index is used and source or target are not sorted
         SchemaException
             If source's schema is incompatible with target's schema. With dynamic schema, also if an int64 or uint64
-            column would be merged with a floating point column, an int64 column with a uint64 column, or a uint64 column
-            with any signed integer column
+            column would be merged with a floating point column and `type_promotion="strict"`, or if an int64 column
+            would be merged with a uint64 column, or a uint64 column with any signed integer column
         InternalException
             With dynamic schema, if merge would work on row range indexed data (data that is not datetime-indexed),
             because this is not implemented yet. This is raised if the target is row range indexed, with or without
@@ -3871,6 +3884,7 @@ class Library:
             match_na=match_na,
             index_column=index_column,
             float_matching=float_matching,
+            type_promotion=type_promotion,
         )
 
     @property

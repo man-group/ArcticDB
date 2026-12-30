@@ -1582,13 +1582,14 @@ VersionedItem PythonVersionStore::merge(
         const StreamId& stream_id, const convert::InputItem& source, const py::object& norm,
         const py::object& user_meta, const bool prune_previous_versions, const bool upsert,
         const py::tuple& py_strategy, std::vector<std::string> on, const bool match_na,
-        const FloatMatching float_matching
+        const FloatMatching float_matching, const TypePromotion type_promotion
 ) {
     const MergeStrategy strategy{
             .matched = py_strategy[0].cast<MergeAction>(),
             .not_matched_by_target = py_strategy[1].cast<MergeAction>(),
             .match_na = match_na,
-            .float_matching = float_matching
+            .float_matching = float_matching,
+            .type_promotion = type_promotion
     };
     return merge_internal(
             stream_id,
