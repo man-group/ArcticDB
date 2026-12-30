@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from .api import *
-from .utils import get_ephemeral_port, GracefulProcessUtils, wait_for_server_to_come_up, safer_rmtree
+from .utils import GracefulProcessUtils, ProcessStartOptions, handle_cleanup_exception, safer_rmtree
 from arcticc.pb2.storage_pb2 import EnvironmentConfigsMap
 from arcticdb.version_store.helper import add_mongo_library_to_env
 from arcticdb.adapters.prefixing_library_adapter_decorator import PrefixingLibraryAdapterDecorator
@@ -117,32 +117,35 @@ class ManagedMongoDBServer(StorageFixtureFactory):
 
     def __init__(self, data_dir: Optional[str] = None, port=0, executable="mongod"):
         self._data_dir = data_dir or tempfile.mkdtemp("ManagedMongoDBServer")
-        self._port = port or get_ephemeral_port(7)
+        self._requested_port = port
+        self._port = port
         self._executable = executable
         self._client = None
+        self._p = None
+        self.mongo_uri = f"mongodb://127.0.0.1:{self._port}" if self._port else ""
 
     def _safe_enter(self):
-        cmd = [self._executable, "--port", str(self._port), "--dbpath", self._data_dir]
+        self._p, self._port = GracefulProcessUtils.start_on_port_with_retry(
+            build_cmd=lambda port: [self._executable, "--port", str(port), "--dbpath", self._data_dir],
+            build_url=lambda port: f"http://127.0.0.1:{port}",
+            service_name="mongod",
+            options=ProcessStartOptions(port=self._requested_port, response_check=_is_mongo_http_response),
+        )
         # IPv4 literal, not "localhost": on Windows the name resolves to ::1 first and mongod binds IPv4 only
         self.mongo_uri = f"mongodb://127.0.0.1:{self._port}"
-        self._p = GracefulProcessUtils.start_with_retry(
-            url=f"http://127.0.0.1:{self._port}",
-            service_name="mongod",
-            num_retries=2,
-            timeout=240,
-            process_start_cmd=cmd,
-        )
 
         self._client = get_mongo_client(self.mongo_uri)
 
     def __exit__(self, exc_type, exc_value, traceback):
-        # Skip the shutdown command if the test already killed the server: pymongo would wait for server selection
-        if self._client and self._p.poll() is None:
-            with handle_cleanup_exception(self):
-                self._client["admin"].command({"shutdown": 1, "force": True, "timeoutSecs": 1})
+        if self._p is not None:
+            # Skip the shutdown command if the test already killed the server: pymongo would wait for server selection
+            if self._client and self._p.poll() is None:
+                with handle_cleanup_exception(self):
+                    self._client["admin"].command({"shutdown": 1, "force": True, "timeoutSecs": 1})
 
-        with handle_cleanup_exception(self, "process", consequence="On-disk data might not be delete-able. "):
-            GracefulProcessUtils.terminate(self._p)
+            with handle_cleanup_exception(self, "process", consequence="On-disk data might not be delete-able. "):
+                GracefulProcessUtils.terminate(self._p)
+            self._p = None
 
         safer_rmtree(self, self._data_dir)
 
@@ -154,6 +157,10 @@ class ManagedMongoDBServer(StorageFixtureFactory):
         return f"{type(self).__name__}[{self.mongo_uri}]"
 
 
+def _is_mongo_http_response(res) -> bool:
+    return res.status_code == 200 and "mongodb" in res.text.lower()
+
+
 def is_mongo_host_running(host):
     import requests
 
@@ -161,7 +168,7 @@ def is_mongo_host_running(host):
         res = requests.get(f"http://{host}")
     except requests.exceptions.ConnectionError:
         return False
-    return res.status_code == 200 and "mongodb" in res.text.lower()
+    return _is_mongo_http_response(res)
 
 
 def auto_detect_server():
