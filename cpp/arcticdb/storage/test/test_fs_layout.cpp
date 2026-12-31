@@ -139,6 +139,8 @@ TEST(FsLayoutNames, InvalidFileNamesThrow) {
     EXPECT_THROW(fs_layout::key_from_file_name("%a", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
     EXPECT_THROW(fs_layout::key_from_file_name("bad_lead_byte", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
     EXPECT_THROW(fs_layout::key_from_file_name("%sTt%not_enough_delimiters_for_atom", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
+    EXPECT_THROW(fs_layout::key_from_file_name("*invalid_file_name", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
+    EXPECT_THROW(fs_layout::key_from_file_name(".tmp_123_456", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
 }
 
 TEST(FsLayoutNames, RoundTripsAwkwardSymbols) {
@@ -176,11 +178,6 @@ TEST(FsLayoutNames, SymbolsDifferingOnlyInEscapedCharactersDoNotCollide) {
     for (const char* symbol : {"a/b", "a~2Fb", "a~7E2Fb", "a*b", "a%2Ab", "a b"})
         names.insert(fs_layout::key_file_name(VariantKey{atom_key_builder().build(symbol, KeyType::TABLE_DATA)}));
     ASSERT_EQ(names.size(), 6);
-}
-
-TEST(FsLayoutNames, RejectsNamesThisModuleDidNotProduce) {
-    ASSERT_THROW(fs_layout::key_from_file_name("*invalid_file_name", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
-    ASSERT_THROW(fs_layout::key_from_file_name(".tmp_123_456", KeyType::TABLE_DATA), ArcticCategorizedException<ErrorCategory::INTERNAL>);
 }
 
 TEST(FsLayoutNames, KeyPathIncludesTheKeyType) {

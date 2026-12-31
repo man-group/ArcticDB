@@ -10,6 +10,8 @@
 
 #include <arcticdb/storage/file_backed/posix_interface.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -30,7 +32,9 @@ enum class SyscallId : std::uint8_t {
     MKDIR,
     RMDIR,
     STAT,
-    UNLINK
+    UNLINK,
+    OPENDIR,
+    READDIR
 };
 
 using PosixError = int;
@@ -69,6 +73,7 @@ class FaultyPosix : public PosixInterface {
     // Fault injection API
   public:
     void inject_fault(SyscallId, std::optional<PosixError>);
+    void make_all_readdir_dt_unknown();
     void set_all_open_fds_to_stale() const;
     bool uncosumed_faults() const noexcept;
     size_t num_open_file_descriptors() const noexcept;
@@ -79,6 +84,7 @@ class FaultyPosix : public PosixInterface {
     mutable std::unordered_map<SyscallId, std::queue<std::optional<PosixError>>> faults_;
     mutable std::unordered_set<int> open_file_descriptors_;
     mutable std::unordered_set<int> stale_file_descriptors_;
+    mutable std::atomic<bool> should_set_all_dirents_to_unknown_ = false;
 };
 
 } // namespace arcticdb::storage::file_backed

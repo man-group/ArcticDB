@@ -516,23 +516,37 @@ class FileTraversal {
     void advance() {
         current_name_ = {};
         while (!stack_.empty()) {
-            DirLevel& level = stack_.back();
-            errno = 0;
+            const DirLevel& level = stack_.back();
             struct dirent* dir_entry = posix_.readdir(level.handle->get());
             if (!dir_entry) {
-                if (errno != 0 && errno != ENOENT)
-                    raise_io_error(errno, fmt::format("Failed to list directory {}", level.path.c_str()));
+                // If an error occurred in readdir() rather than the nullptr indicating the end of the dir listing,
+                // there isn't much logging it. The only possible error is that the DIR* object became
+                // invalid as a result of someone deleting the directory. That means there is nothing more to list.
                 stack_.pop_back();
                 continue;
             }
 
-            std::string_view file_name(dir_entry->d_name);
+            const std::string_view file_name(dir_entry->d_name);
+            const fs::path file_path = level.path / file_name;
             if (is_dot_dir(file_name))
                 continue;
 
             if (dir_entry->d_type == DT_DIR) {
-                open_directory(level.path / file_name);
+                open_directory(file_path);
                 continue;
+            }
+
+            if (dir_entry->d_type == DT_UNKNOWN) {
+                struct stat st;
+                const int stat_res = posix_.stat(file_path.c_str(), &st);
+                if (stat_res != 0) {
+                    log::storage().warn("Could not stat file {}: ", file_path.c_str(), std::strerror(errno));
+                    continue;
+                }
+                if (S_ISDIR(st.st_mode)) {
+                    open_directory(file_path);
+                    continue;
+                }
             }
 
             current_name_ = file_name;
@@ -545,9 +559,11 @@ class FileTraversal {
         if (!dirp) {
             if (errno == ENOENT)
                 return;
-            raise_io_error(errno, fmt::format("Failed to open directory {}", path.c_str()));
-        }
-        stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
+            log::storage().warn(
+                    "Failed to open directory {}: {}. Listing may be incomplete.", path.c_str(), std::strerror(errno)
+            );
+        } else
+            stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
     }
 
     PosixInterface& posix_;
@@ -795,7 +811,7 @@ void FileBackedStorage::do_visit_object_sizes(
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
     for (const FileEntry& entry : FileTraversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type))) {
         const std::optional<VariantKey> maybe_key = try_parse_as_key(entry, key_type);
-        if (!maybe_key) // TODO: log?
+        if (!maybe_key)
             continue;
         const VariantKey& key = *maybe_key;
         struct stat st;
