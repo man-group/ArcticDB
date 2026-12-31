@@ -14,15 +14,17 @@
 #include <arcticdb/entity/read_result.hpp>
 #include <arcticdb/entity/index_range.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/named_aggregator.hpp>
 #include <arcticdb/util/preconditions.hpp>
 #include <arcticdb/util/variant.hpp>
 #include <arcticdb/python/python_handler_data.hpp>
+#include <arcticdb/python/tensor_to_py_array.hpp>
 #include <arcticdb/column_store/row_ref.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 
-namespace py = pybind11;
-
 namespace arcticdb::python_util {
+
+namespace py = pybind11;
 
 class ARCTICDB_VISIBILITY_HIDDEN PyRowRef : public py::tuple {
     PYBIND11_OBJECT_DEFAULT(PyRowRef, py::tuple, PyTuple_Check)
@@ -273,11 +275,10 @@ inline py::list node_results_to_python_list(std::vector<NodeReadResult>&& node_r
 inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&& r, std::any* const handler) {
     auto ret = std::move(r);
     py::list lst;
-    std::optional<OutputFormat> output_format = std::nullopt;
     for (auto& res : ret) {
         util::variant_match(
                 res,
-                [&lst, &output_format](ReadResult& read_result) {
+                [&lst](ReadResult& read_result) {
                     auto pynorm = pb_to_python(read_result.norm_meta);
                     util::check(
                             std::holds_alternative<proto::descriptors::UserDefinedMetadata>(read_result.user_meta),
@@ -296,17 +297,13 @@ inline py::list adapt_read_dfs(std::vector<std::variant<ReadResult, DataError>>&
                             std::move(node_results),
                             read_result.sorted
                     ));
-                    util::check(
-                            !output_format.has_value() || output_format.value() == read_result.output_format,
-                            "All results from a batch operation are expected to have the same output_format"
-                    );
-                    output_format = read_result.output_format;
                 },
                 [&lst](DataError& data_error) { lst.append(data_error); }
         );
     }
-    if (handler && output_format.has_value()) {
-        apply_global_refcounts(*handler, *output_format);
+    // The handler data is shared by every symbol in the batch, so its refcounts are applied once
+    if (handler) {
+        apply_global_refcounts(*handler);
     }
     return lst;
 }

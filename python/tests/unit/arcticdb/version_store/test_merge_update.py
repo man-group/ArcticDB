@@ -37,7 +37,7 @@ from arcticdb.exceptions import (
 )
 from arcticdb.version_store.library import MergeAction, MergeStrategy, Library
 from arcticdb.version_store._store import normalize_merge_action
-from arcticdb.options import OutputFormat
+from arcticdb.options import OUTPUT_FORMAT_ENV_VAR, OutputFormat
 from tests.util.arrow import to_format
 from tests.util.mark import WINDOWS
 
@@ -48,6 +48,12 @@ pytestmark = [
         reason="merge update does not support arrow/str input",
     ),
 ]
+
+
+@pytest.fixture(autouse=True)
+def read_as_pandas(monkeypatch):
+    """Results are compared with pandas frames, but merging an Arrow source makes the symbol Arrow."""
+    monkeypatch.setenv(OUTPUT_FORMAT_ENV_VAR, OutputFormat.PANDAS)
 
 
 def mock_find_keys_for_symbol(key_types):

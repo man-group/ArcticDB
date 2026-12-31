@@ -388,9 +388,7 @@ std::vector<ColumnStatsValues> ColumnStatsData::values_for_column(
     return result;
 }
 
-FilterQuery<index::IndexSegmentReader> create_column_stats_filter(
-        ColumnStatsData&& column_stats_data, ExpressionContext&& expression_context
-) {
+FilterQuery create_column_stats_filter(ColumnStatsData&& column_stats_data, ExpressionContext&& expression_context) {
     return [column_stats_data = std::move(column_stats_data), expression_context = std::move(expression_context)](
                    const index::IndexSegmentReader& isr, std::unique_ptr<util::BitSet>&& input
            ) mutable {
@@ -581,7 +579,7 @@ pipelines::RowRange row_window_of_interest(
 }
 } // namespace
 
-FilterQuery<index::IndexSegmentReader> create_column_stats_filter(
+FilterQuery create_column_stats_filter(
         std::shared_ptr<Segment> column_stats_compressed, const TimeseriesDescriptor& tsd,
         ColumnStatsQueryMetadata&& query_metadata
 ) {

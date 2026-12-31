@@ -131,6 +131,24 @@ Values:
 * 0: Do not perform SSL verification.
 * 1: Perform SSL verification.
 
+### S3Storage.DisableExpectHeader
+
+Control whether the S3 client sends the `Expect: 100-continue` header on requests that upload a body (`PutObject`,
+`UploadPart`). Reads, listings and deletes never send it.
+
+With the header, the client sends the request headers and waits for the server's `100 Continue` response before
+sending the body. The header lets a server reject a request before a large body is sent, but a server that is slow to
+answer, or does not answer, adds latency to every write.
+
+Values:
+* 0: Send the header (the AWS SDK default).
+* 1: Do not send the header.
+
+When the setting is unset, NFS-backed storage does not send the header (the default is 1). Other S3 storage uses the
+AWS SDK default, which is currently 0 (the header is sent), and follows the SDK if a future SDK version changes it.
+
+It is read when the S3 client is created, e.g. with `ARCTICDB_S3Storage_DisableExpectHeader_int=1`.
+
 ### S3Storage.UseWinINet
 
 This setting only has an effect on the Windows operating system.

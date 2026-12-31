@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/column_store/column_algorithms.hpp>
 #include <arcticdb/column_store/memory_segment_impl.hpp>
 #include <arcticdb/column_store/string_pool.hpp>
@@ -127,7 +128,7 @@ SegmentInMemoryImpl::const_iterator SegmentInMemoryImpl::begin() const {
 
 SegmentInMemoryImpl::const_iterator SegmentInMemoryImpl::end() const {
     util::check(row_id_ != -1, "End iterator called with negative row id, iterator will never terminate");
-    return const_iterator{const_cast<SegmentInMemoryImpl*>(this), row_id_};
+    return const_iterator{const_cast<SegmentInMemoryImpl*>(this), row_id_ + 1};
 }
 
 const Field& SegmentInMemoryImpl::column_descriptor(size_t col) { return (*descriptor_)[col]; }
@@ -152,10 +153,7 @@ ssize_t SegmentInMemoryImpl::offset() const { return offset_; }
 
 void SegmentInMemoryImpl::push_back(const Row& row) {
     for (auto it : folly::enumerate(row)) {
-        it->visit([&it, that = this](const auto& val) {
-            if (val)
-                that->set_scalar(it.index, val.value());
-        });
+        set_value(it.index, it.element);
     }
     end_row();
 }
@@ -750,9 +748,7 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
             row_count()
     );
     std::vector<std::shared_ptr<SegmentInMemoryImpl>> output(segment_counts.size());
-    if (std::all_of(segment_counts.begin(), segment_counts.end(), [](const size_t& segment_count) {
-            return segment_count == 0;
-        })) {
+    if (std::ranges::all_of(segment_counts, [](const size_t& segment_count) { return segment_count == 0; })) {
         return output;
     }
 

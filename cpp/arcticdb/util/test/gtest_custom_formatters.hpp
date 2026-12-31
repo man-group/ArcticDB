@@ -7,25 +7,55 @@
  */
 
 #pragma once
+// Classic include guard required alongside #pragma once: CI runs clang-tidy directly on this header
+// while -include util/test/gtest_custom_formatters.hpp loads it a second time.
+#ifndef ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
+#define ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP
 
-#include <fmt/ostream.h>
-#include <arcticdb/entity/variant_key.hpp>
-#include <arcticdb/pipeline/frame_slice.hpp>
-#include <arcticdb/entity/ref_key.hpp>
-#include <arcticdb/column_store/memory_segment_pretty_print.hpp>
+#include <gtest/gtest-printers.h>
 
-#define MAKE_GTEST_FMT(our_type, fstr)                                                                                 \
-    namespace testing::internal {                                                                                      \
-    inline void PrintTo(const our_type& val, ::std::ostream* os) { fmt::print(*os, fstr, val); }                       \
+#include <cstdint>
+#include <iosfwd>
+#include <string>
+#include <variant>
+
+namespace arcticdb {
+
+enum class FailureType : int;
+class SegmentInMemory;
+
+namespace entity {
+class AtomKeyImpl;
+class RefKey;
+} // namespace entity
+
+namespace pipelines {
+struct ColRange;
+struct RowRange;
+} // namespace pipelines
+
+} // namespace arcticdb
+
+namespace testing::internal {
+
+#define ARCTICDB_DECL_UNIVERSAL_PRINTER(...)                                                                           \
+    template<>                                                                                                         \
+    class UniversalPrinter<__VA_ARGS__> {                                                                              \
+      public:                                                                                                          \
+        static void Print(const __VA_ARGS__& val, ::std::ostream* os);                                                 \
     }
 
-MAKE_GTEST_FMT(arcticdb::entity::RefKey, "{}")
-MAKE_GTEST_FMT(arcticdb::entity::AtomKeyImpl, "{}")
-MAKE_GTEST_FMT(arcticdb::entity::VariantKey, "VariantKey({})")
-MAKE_GTEST_FMT(arcticdb::VariantId, "VariantId({})")
-MAKE_GTEST_FMT(arcticdb::SegmentInMemory, "{}")
-MAKE_GTEST_FMT(arcticdb::pipelines::RowRange, "{}")
-MAKE_GTEST_FMT(arcticdb::pipelines::ColRange, "{}")
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::entity::RefKey);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::entity::AtomKeyImpl);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::std::variant<::arcticdb::entity::AtomKeyImpl, ::arcticdb::entity::RefKey>);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::std::variant<::std::int64_t, ::std::string, ::std::uint64_t>);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::SegmentInMemory);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::pipelines::RowRange);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::pipelines::ColRange);
+ARCTICDB_DECL_UNIVERSAL_PRINTER(::arcticdb::FailureType);
 
-// FUTURE (C++20): with capabilities, we can write a generic PrintTo that covers all fmt::format-able types that is
-// not ambiguous with the built-in
+#undef ARCTICDB_DECL_UNIVERSAL_PRINTER
+
+} // namespace testing::internal
+
+#endif // ARCTICDB_UTIL_TEST_GTEST_CUSTOM_FORMATTERS_HPP

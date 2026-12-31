@@ -78,9 +78,9 @@ def test_sorted_flag_with_stage_finalize(arctic_library):
     assert result["__index__"].flags["SORTED_ASC"] is True
 
 
-def test_unsorted_arrow_write_does_not_get_polars_sorted_flag(lmdb_version_store_arrow):
+def test_unsorted_arrow_write_does_not_get_polars_sorted_flag(lmdb_version_store_v1):
     """Polars writes with a non-monotonic index column must not carry SORTED_ASC on read."""
-    lib = lmdb_version_store_arrow
+    lib = lmdb_version_store_v1
     df = pl.DataFrame(
         {
             "ts": [
@@ -93,16 +93,16 @@ def test_unsorted_arrow_write_does_not_get_polars_sorted_flag(lmdb_version_store
         schema={"ts": pl.Datetime("ns"), "val": pl.Int64},
     )
     lib.write("sym", df, index_column=True)
-    result = lib.read("sym", output_format="polars").data
+    result = lib.read("sym").data
 
     assert result["ts"].flags["SORTED_ASC"] is False
     assert result["ts"].flags["SORTED_DESC"] is False
 
 
 @pytest.mark.parametrize("validate_index", [True, False])
-def test_arrow_write_sets_polars_sorted_flag_only_when_validated(lmdb_version_store_arrow, validate_index):
+def test_arrow_write_sets_polars_sorted_flag_only_when_validated(lmdb_version_store_v1, validate_index):
     """Polars writes only carry the sorted flag on read when validate_index requested the sortedness check."""
-    lib = lmdb_version_store_arrow
+    lib = lmdb_version_store_v1
     df = pl.DataFrame(
         {
             "ts": [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")],
@@ -111,7 +111,7 @@ def test_arrow_write_sets_polars_sorted_flag_only_when_validated(lmdb_version_st
         schema={"ts": pl.Datetime("ns"), "val": pl.Int64},
     )
     lib.write("sym", df, index_column=True, validate_index=validate_index)
-    result = lib.read("sym", output_format="polars").data
+    result = lib.read("sym").data
 
     assert result["ts"].flags["SORTED_ASC"] is validate_index
     assert result["ts"].flags["SORTED_DESC"] is False

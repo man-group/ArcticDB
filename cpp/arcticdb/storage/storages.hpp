@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/storage/storage_factory.hpp>
 #include <arcticdb/storage/open_mode.hpp>
 #include <arcticdb/entity/performance_tracing.hpp>
@@ -58,7 +59,7 @@ class Storages {
     [[nodiscard]] bool supports_atomic_writes() { return primary().supports_atomic_writes(); }
 
     [[nodiscard]] bool supports_object_size_calculation() {
-        return std::all_of(storages_.begin(), storages_.end(), [](const auto& storage) {
+        return std::ranges::all_of(storages_, [](const auto& storage) {
             return storage->supports_object_size_calculation();
         });
     }
@@ -201,7 +202,7 @@ class Storages {
             return primary().scan_for_matching_key(key_type, predicate);
         }
 
-        return std::any_of(std::begin(storages_), std::end(storages_), [key_type, &predicate](const auto& storage) {
+        return std::ranges::any_of(storages_, [key_type, &predicate](const auto& storage) {
             return storage->scan_for_matching_key(key_type, predicate);
         });
     }

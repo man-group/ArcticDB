@@ -9,6 +9,8 @@
 
 #include <arcticdb/util/preconditions.hpp>
 
+#include <utility>
+
 namespace arcticdb {
 
 SegmentInMemory::SegmentInMemory() : impl_(std::make_shared<SegmentInMemoryImpl>()) {}
@@ -37,9 +39,9 @@ SegmentInMemory::iterator SegmentInMemory::begin() { return impl_->begin(); }
 
 SegmentInMemory::iterator SegmentInMemory::end() { return impl_->end(); }
 
-SegmentInMemory::iterator SegmentInMemory::begin() const { return impl_->begin(); }
+SegmentInMemory::const_iterator SegmentInMemory::begin() const { return std::as_const(*impl_).begin(); }
 
-SegmentInMemory::iterator SegmentInMemory::end() const { return impl_->end(); }
+SegmentInMemory::const_iterator SegmentInMemory::end() const { return std::as_const(*impl_).end(); }
 
 void SegmentInMemory::push_back(const Row& row) { impl_->push_back(row); }
 

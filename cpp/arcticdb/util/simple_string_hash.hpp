@@ -11,7 +11,7 @@
 // from https://en.wikipedia.org/wiki/MurmurHash
 
 namespace arcticdb {
-static inline uint32_t murmur_32_scramble(uint32_t k) {
+inline uint32_t murmur_32_scramble(uint32_t k) {
     k *= 0xcc9e2d51;
     k = (k << 15) | (k >> 17);
     k *= 0x1b873593;

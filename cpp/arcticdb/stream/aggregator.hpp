@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <arcticdb/stream/row_builder.hpp>
 #include <arcticdb/stream/index.hpp>
 #include <arcticdb/column_store/memory_segment.hpp>
@@ -218,12 +219,14 @@ class Aggregator {
 
     auto& segment() { return segment_; }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_dense_block(std::size_t pos, T* val, size_t size) {
         segment_.set_dense_block(pos, val, size);
     }
 
-    template<class T, std::enable_if_t<std::is_integral_v<T> || std::is_floating_point_v<T>, int> = 0>
+    template<class T>
+    requires std::integral<T> || std::floating_point<T>
     void set_sparse_block(std::size_t pos, T* val, size_t rows_to_write) {
         segment_.set_sparse_block(pos, val, rows_to_write);
     }

@@ -8,7 +8,12 @@
 
 #include <arcticdb/storage/mongo/mongo_storage.hpp>
 
+#include <cstdint>
+#include <string>
+#include <string_view>
+
 #include <arcticdb/util/configs_map.hpp>
+#include <arcticdb/util/preconditions.hpp>
 
 #include <arcticdb/storage/mongo/mongo_client.hpp>
 #include <arcticdb/storage/mock/mongo_mock_client.hpp>
@@ -225,6 +230,14 @@ bool MongoStorage::do_key_exists(const VariantKey& key) {
 
 using Config = arcticdb::proto::mongo_storage::Config;
 
+static uint64_t get_non_negative_mongo_config(std::string_view key, int64_t default_value) {
+    const auto value = ConfigsMap::instance()->get_int(std::string(key), default_value);
+    user_input::check<ErrorCode::E_INVALID_USER_ARGUMENT>(
+            value >= 0, "MongoDB config {} must be non-negative, got {}", key, value
+    );
+    return static_cast<uint64_t>(value);
+}
+
 MongoStorage::MongoStorage(const LibraryPath& lib, OpenMode mode, const Config& config) : Storage(lib, mode) {
     if (config.use_mock_storage_for_testing()) {
         ARCTICDB_RUNTIME_DEBUG(log::storage(), "Using Mock Mongo storage");
@@ -233,9 +246,9 @@ MongoStorage::MongoStorage(const LibraryPath& lib, OpenMode mode, const Config& 
         ARCTICDB_RUNTIME_DEBUG(log::storage(), "Using Real Mongo storage");
         client_ = std::make_unique<MongoClient>(
                 config,
-                ConfigsMap::instance()->get_int("MongoClient.MinPoolSize", 100),
-                ConfigsMap::instance()->get_int("MongoClient.MaxPoolSize", 1000),
-                ConfigsMap::instance()->get_int("MongoClient.SelectionTimeoutMs", 120000)
+                get_non_negative_mongo_config("MongoClient.MinPoolSize", 100),
+                get_non_negative_mongo_config("MongoClient.MaxPoolSize", 1000),
+                get_non_negative_mongo_config("MongoClient.SelectionTimeoutMs", 120000)
         );
     }
     auto key_rg = lib.as_range();

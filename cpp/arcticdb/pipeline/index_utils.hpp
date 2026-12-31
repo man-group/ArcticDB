@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <arcticdb/pipeline/frame_slice.hpp>
 #include <arcticdb/pipeline/index_segment_reader.hpp>
 #include <arcticdb/entity/versioned_item.hpp>
@@ -30,7 +31,7 @@ namespace arcticdb::pipelines::index {
 inline std::vector<SliceAndKey> unfiltered_index(const index::IndexSegmentReader& index_segment_reader) {
     ARCTICDB_SAMPLE_DEFAULT(FilterIndex)
     std::vector<SliceAndKey> output;
-    std::copy(std::cbegin(index_segment_reader), std::cend(index_segment_reader), std::back_inserter(output));
+    std::ranges::copy(index_segment_reader, std::back_inserter(output));
     return output;
 }
 

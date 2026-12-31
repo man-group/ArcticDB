@@ -6,7 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
-#include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_resample.hpp>
 #include <arcticdb/util/collection_utils.hpp>
 #include <arcticdb/util/test/random_throw.hpp>
 
