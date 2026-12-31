@@ -159,6 +159,9 @@ DIR* FaultyPosix::opendir(const char* name) const {
         return nullptr;
 
     DIR* result = ::opendir(name);
+    if (!result)
+        return result;
+
     std::unique_lock lock(data_mutex_);
     open_directories_.emplace(result);
     return result;
@@ -179,12 +182,14 @@ struct dirent* FaultyPosix::readdir(DIR* dirp) const {
 }
 
 int FaultyPosix::closedir(DIR* dirp) const {
-    auto itr = open_directories_.find(dirp);
-    if (itr == open_directories_.end()) {
-        directory_ptr_mishandled_ = true;
-    } else {
+    {
         std::unique_lock lock(data_mutex_);
-        open_directories_.erase(itr);
+        auto itr = open_directories_.find(dirp);
+        if (itr == open_directories_.end()) {
+            directory_ptr_mishandled_ = true;
+        } else {
+            open_directories_.erase(itr);
+        }
     }
     return ::closedir(dirp);
 }

@@ -471,6 +471,15 @@ struct FileEntry {
 // elsewhere is impossible because FileEntry is not copyable or movable.
 class FileTraversal {
   public:
+    explicit FileTraversal(
+            PosixInterface& posix, const fs::path& root,
+            const std::optional<std::function<void(const fs::path&)>>& refresher
+    ) :
+        posix_(posix) {
+        open_directory(root, refresher);
+        advance();
+    }
+
     explicit FileTraversal(PosixInterface& posix, const fs::path& root) : posix_(posix) {
         open_directory(root);
         advance();
@@ -545,6 +554,7 @@ class FileTraversal {
                 if (stat_res != 0 && errno != ENOENT)
                     raise_io_error(errno, fmt::format("Could not stat file {}", file_path.c_str()));
 
+                // uninitialized read. Need continue ^.
                 if (S_ISDIR(st.st_mode)) {
                     open_directory(file_path);
                     continue;
@@ -556,11 +566,18 @@ class FileTraversal {
         }
     }
 
-    void open_directory(const fs::path& path) {
+    void open_directory(
+            const fs::path& path, const std::optional<std::function<void(const fs::path&)>>& refresher = std::nullopt
+    ) {
         DIR* dirp = posix_.opendir(path.c_str());
         if (dirp)
             stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
-        else if (errno != ENOENT)
+        else if (errno == ENOENT) {
+            if (refresher.has_value()) {
+                (*refresher)(path);
+                open_directory(path);
+            }
+        } else
             raise_io_error(errno, fmt::format("Failed to open directory {}", path.c_str()));
     }
 
@@ -795,7 +812,9 @@ bool FileBackedStorage::do_iterate_type_until_match(
         KeyType key_type, const IterateTypePredicate& visitor, const std::string& prefix
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
-    FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type));
+    FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), [this](const fs::path& path) {
+        refresh_ancestors(storage_dir_, path);
+    });
     for (VariantKey&& key : traversal | as_variant_keys(key_type)) {
         if (prefix_matches(variant_key_id(key)) && visitor(std::move(key)))
             return true;

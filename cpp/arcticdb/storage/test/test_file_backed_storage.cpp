@@ -132,9 +132,10 @@ class FileBackedStorageFixture : public ::testing::Test {
 
     void TearDown() override {
         ASSERT_EQ(storage().get_num_temporary_files(), 0) << "Temporary files were not cleaned up.";
-        ASSERT_EQ(faulty_posix_->num_open_file_descriptors(), 0);
-        ASSERT_FALSE(faulty_posix_->file_descriptor_mishandled());
-        ASSERT_FALSE(faulty_posix_->directory_ptr_mishandled());
+        ASSERT_EQ(faulty_posix_->num_open_file_descriptors(), 0) << "File descriptors were not closed.";
+        ASSERT_EQ(faulty_posix_->num_open_directories(), 0) << "DIR* handles were not closed.";
+        ASSERT_FALSE(faulty_posix_->file_descriptor_mishandled()) << "close() was called on an unknown fd.";
+        ASSERT_FALSE(faulty_posix_->directory_ptr_mishandled()) << "closedir() was called on an unknown DIR*.";
     }
 
     FileBackedStorage& storage() { return *storage_; }
@@ -298,6 +299,16 @@ TEST_F(FileStorageApi, IterateType) {
         executed_on_missing = true;
     });
     ASSERT_FALSE(executed_on_missing);
+}
+
+TEST_F(FileStorageApi, IterateTypeRetryStale) {
+    Segment segment{storage::get_test_segment()};
+    auto key = storage::get_test_key(STREAM_ID, entity::KeyType::VERSION);
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
+    ASSERT_TRUE(exists_in_store(storage(), STREAM_ID, entity::KeyType::VERSION));
+
+    posix().inject_fault(SyscallId::OPENDIR, ENOENT);
+    EXPECT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{STREAM_ID});
 }
 
 TEST_F(FileStorageApi, IterateTypeHandlesDtUnknown) {
