@@ -604,6 +604,8 @@ class QueryBuilder:
         * "max" - compute the max of the group
         * "count" - compute the count of group
 
+        The output columns are in the same order as the keys of the dictionary passed to `agg`.
+
         For usage examples, see below.
 
         Parameters
@@ -752,6 +754,8 @@ class QueryBuilder:
         * Bool columns - support all aggregators
         * String columns - support count, first, and last aggregators
         * Datetime columns - support all aggregators EXCEPT sum
+
+        The output columns are in the same order as the keys of the dictionary passed to `agg`.
 
         Note that time-buckets which contain no index values in the symbol will NOT be included in the returned
         DataFrame. This is not the same as Pandas default behaviour.
