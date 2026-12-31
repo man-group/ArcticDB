@@ -153,6 +153,15 @@ void refresh_ancestors(const fs::path& dir, const fs::path& subpath) {
     }
 }
 
+class Refresher {
+  public:
+    Refresher(const fs::path& storage_dir) : storage_dir_(storage_dir) {}
+    void operator()(const fs::path& subpath) const { return refresh_ancestors(storage_dir_, subpath); }
+
+  private:
+    const fs::path& storage_dir_;
+};
+
 bool exists(PosixInterface& posix, const fs::path& dir, const fs::path& subpath, bool allow_refresh = true) {
     struct stat key_st;
     fs::path to_check = dir / subpath;
@@ -471,17 +480,11 @@ struct FileEntry {
 // elsewhere is impossible because FileEntry is not copyable or movable.
 class FileTraversal {
   public:
-    explicit FileTraversal(
-            PosixInterface& posix, const fs::path& root,
-            const std::optional<std::function<void(const fs::path&)>>& refresher
+    FileTraversal(
+            PosixInterface& posix, const fs::path& root, const std::optional<Refresher>& refresher = std::nullopt
     ) :
         posix_(posix) {
         open_directory(root, refresher);
-        advance();
-    }
-
-    explicit FileTraversal(PosixInterface& posix, const fs::path& root) : posix_(posix) {
-        open_directory(root);
         advance();
     }
 
@@ -566,9 +569,7 @@ class FileTraversal {
         }
     }
 
-    void open_directory(
-            const fs::path& path, const std::optional<std::function<void(const fs::path&)>>& refresher = std::nullopt
-    ) {
+    void open_directory(const fs::path& path, const std::optional<Refresher>& refresher = std::nullopt) {
         DIR* dirp = posix_.opendir(path.c_str());
         if (dirp)
             stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
@@ -812,9 +813,7 @@ bool FileBackedStorage::do_iterate_type_until_match(
         KeyType key_type, const IterateTypePredicate& visitor, const std::string& prefix
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
-    FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), [this](const fs::path& path) {
-        refresh_ancestors(storage_dir_, path);
-    });
+    FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_));
     for (VariantKey&& key : traversal | as_variant_keys(key_type)) {
         if (prefix_matches(variant_key_id(key)) && visitor(std::move(key)))
             return true;
