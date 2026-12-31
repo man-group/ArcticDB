@@ -6,6 +6,7 @@
  * will be governed by the Apache License, version 2.0.
  */
 
+#include <algorithm>
 #include <arcticdb/storage/mock/s3_mock_client.hpp>
 #include <arcticdb/storage/s3/nfs_backed_storage.hpp>
 #include <arcticdb/storage/s3/s3_client_wrapper.hpp>
@@ -122,6 +123,16 @@ static VariantKey unencode_object_id(const VariantKey& key) {
     );
 }
 
+namespace {
+Aws::Client::ClientConfiguration get_nfs_backed_client_configuration(const proto::nfs_backed_storage::Config& conf) {
+    auto client_configuration = s3::get_s3_config_and_set_env_var(conf);
+    // Not waiting for 100 Continue before sending the body was faster on NFS-backed (VAST) storage with few IO
+    // threads, so it is the default here unless S3Storage.DisableExpectHeader is set explicitly.
+    s3::set_disable_expect_header(client_configuration, true);
+    return client_configuration;
+}
+} // namespace
+
 NfsBackedStorage::NfsBackedStorage(const LibraryPath& library_path, OpenMode mode, const Config& conf) :
     Storage(library_path, mode),
     s3_api_(s3::S3ApiInstance::instance()), // make sure we have an initialized AWS SDK
@@ -135,7 +146,7 @@ NfsBackedStorage::NfsBackedStorage(const LibraryPath& library_path, OpenMode mod
     } else {
         s3_client_ = std::make_unique<s3::S3ClientImpl>(
                 s3::get_aws_credentials(conf),
-                s3::get_s3_config_and_set_env_var(conf),
+                get_nfs_backed_client_configuration(conf),
                 Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
                 false
         );
@@ -212,9 +223,7 @@ void NfsBackedStorage::do_remove(VariantKey&& variant_key, RemoveOpts) {
 void NfsBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts) {
     std::vector<VariantKey> enc;
     enc.reserve(variant_keys.size());
-    std::transform(std::begin(variant_keys), std::end(variant_keys), std::back_inserter(enc), [](auto&& key) {
-        return encode_object_id(key);
-    });
+    std::ranges::transform(variant_keys, std::back_inserter(enc), encode_object_id);
     s3::detail::do_remove_impl(std::span(enc), root_folder_, bucket_name_, *s3_client_, NfsBucketizer{});
 }
 

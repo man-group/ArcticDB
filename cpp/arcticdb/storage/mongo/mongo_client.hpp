@@ -7,6 +7,10 @@
  */
 
 #pragma once
+#include <cstdint>
+#include <string>
+#include <string_view>
+
 #include <mongocxx/exception/server_error_code.hpp>
 #include <mongocxx/exception/operation_exception.hpp>
 
@@ -61,5 +65,13 @@ class MongoClient : public MongoClientWrapper {
 std::string get_mongo_error_suffix(const mongocxx::operation_exception& e, std::string_view object_name);
 
 void raise_mongo_server_exception(const mongocxx::operation_exception& e, std::string_view object_name);
+
+namespace detail {
+
+std::string get_connection_string(
+        std::string_view uri, uint64_t min_pool_size, uint64_t max_pool_size, uint64_t selection_timeout_ms
+);
+
+} // namespace detail
 
 } // namespace arcticdb::storage::mongo

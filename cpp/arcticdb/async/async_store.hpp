@@ -514,7 +514,9 @@ class AsyncStore : public Store {
                     return std::pair{lookup_match_in_dedup_map(de_dup_map, key_seg), std::move(slice)};
                 })
                 .via(&async::io_executor())
-                .thenValue([this](auto&& item) { return write_if_new(std::move(item)); });
+                .thenValue([this](std::pair<DeDupLookupResult, FrameSlice>&& item) {
+                    return write_if_new(std::move(item));
+                });
     }
 
     folly::Future<SliceAndKey> compress_and_schedule_async_write(

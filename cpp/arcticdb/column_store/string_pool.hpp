@@ -29,7 +29,7 @@ namespace arcticdb {
 
 class Column;
 
-static FieldRef ARCTICDB_UNUSED string_pool_descriptor() {
+inline FieldRef ARCTICDB_UNUSED string_pool_descriptor() {
     static TypeDescriptor type{DataType::UINT8, Dimension::Dim1};
     static std::string_view name{"__string_pool__"};
     return FieldRef{type, name};

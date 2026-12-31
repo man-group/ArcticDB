@@ -57,7 +57,7 @@ def test_write_blns(lmdb_version_store, any_arrow_string_format):
     # Arrow
     table = pandas_to_arrow_with_index_first(df)
     lib.write(symbol, table, index_column=True)
-    received = cast_string_columns(lib.read(symbol, output_format=OutputFormat.PYARROW).data, pa.string())
+    received = cast_string_columns(lib.read(symbol).data, pa.string())
     assert cast_string_columns(table, pa.string()).equals(received)
 
 
@@ -80,7 +80,7 @@ def test_append_blns(lmdb_version_store, any_arrow_string_format):
     table_second_half = pandas_to_arrow_with_index_first(df_second_half)
     lib.write(symbol, table_first_half, index_column=True)
     lib.append(symbol, table_second_half, index_column=True)
-    received = cast_string_columns(lib.read(symbol, output_format=OutputFormat.PYARROW).data, pa.string())
+    received = cast_string_columns(lib.read(symbol).data, pa.string())
     expected = pandas_to_arrow_with_index_first(df)
     assert cast_string_columns(expected, pa.string()).equals(received)
 
@@ -107,7 +107,7 @@ def test_update_blns(lmdb_version_store, any_arrow_string_format):
     table_middle_half = pandas_to_arrow_with_index_first(df_middle_half)
     lib.write(symbol, table_removed_middle, index_column=True)
     lib.update(symbol, table_middle_half)
-    received = cast_string_columns(lib.read(symbol, output_format=OutputFormat.PYARROW).data, pa.string())
+    received = cast_string_columns(lib.read(symbol).data, pa.string())
     expected = pandas_to_arrow_with_index_first(df)
     assert cast_string_columns(expected, pa.string()).equals(received)
 
@@ -133,7 +133,7 @@ def test_batch_read_blns(lmdb_version_store, any_arrow_string_format):
     # Arrow
     tables = [pandas_to_arrow_with_index_first(df) for df in dfs]
     lib.batch_write(symbols, tables, index_column_vector=[True] * num_symbols)
-    res = lib.batch_read(symbols, query_builder=qbs, output_format=OutputFormat.PYARROW)
+    res = lib.batch_read(symbols, query_builder=qbs)
     expr = pa.compute.field("ints") > 50
     for idx, sym in enumerate(symbols):
         expected = tables[idx]
@@ -167,7 +167,7 @@ def test_recursive_normalizers_blns(
     table = pa.Table.from_pandas(df)
     dict_data = {s: table for s in keys}
     lib.write(symbol, dict_data, recursive_normalizers=True)
-    received = lib.read(symbol, output_format=OutputFormat.PYARROW).data
+    received = lib.read(symbol).data
     for key in keys:
         assert key in received.keys()
         assert cast_string_columns(table, pa.string()).equals(cast_string_columns(received[key], pa.string()))

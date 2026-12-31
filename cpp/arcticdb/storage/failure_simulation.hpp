@@ -83,9 +83,9 @@ inline std::ostream& operator<<(std::ostream& out, const FailureAction& action) 
 
 namespace action_factories {
 // To allow `using namespace`
-static inline const FailureAction no_op("no_op", [](FailureType) {});
+inline const FailureAction no_op("no_op", [](FailureType) {});
 
-static FailureAction::FunctionWrapper maybe_execute(double probability, FailureAction::FunctionWrapper func) {
+inline FailureAction::FunctionWrapper maybe_execute(double probability, FailureAction::FunctionWrapper func) {
     util::check_arg(probability >= 0 && probability <= 1.0, "Bad probability: {}", probability);
 
     return [probability, f = std::move(func)](FailureType type) mutable {
@@ -110,13 +110,13 @@ static FailureAction::FunctionWrapper maybe_execute(double probability, FailureA
 
 /** Raises the given exception with the given probability. */
 template<class Exception = StorageException>
-static FailureAction fault(double probability = 1.0) {
+FailureAction fault(double probability = 1.0) {
     return {fmt::format("fault({})", probability), maybe_execute(probability, [](FailureType failure_type) {
                 throw Exception(fmt::format("Simulating {} storage failure", failure_type));
             })};
 }
 
-static FailureAction slow_action(double probability, int slow_down_ms_min, int slow_down_ms_max) {
+inline FailureAction slow_action(double probability, int slow_down_ms_min, int slow_down_ms_max) {
     return {fmt::format("slow_down({})", probability),
             maybe_execute(probability, [slow_down_ms_min, slow_down_ms_max](FailureType) {
                 thread_local std::uniform_int_distribution<size_t> dist(slow_down_ms_min, slow_down_ms_max);
@@ -129,7 +129,7 @@ static FailureAction slow_action(double probability, int slow_down_ms_min, int s
 
 /** Simulate storage delays - sleep, but then respond normally. **/
 template<class Rep, class Period>
-static inline FailureAction sleep_for(const std::chrono::duration<Rep, Period>& sleep_duration) {
+FailureAction sleep_for(const std::chrono::duration<Rep, Period>& sleep_duration) {
     return {fmt::format("sleep_for({}ms)", std::chrono::milliseconds(sleep_duration).count()),
             [dur = sleep_duration](FailureType) { std::this_thread::sleep_for(dur); }};
 }

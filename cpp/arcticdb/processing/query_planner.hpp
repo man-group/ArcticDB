@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/processing/clause_resample.hpp>
 #include <arcticdb/processing/grouper.hpp>
 
 namespace arcticdb {

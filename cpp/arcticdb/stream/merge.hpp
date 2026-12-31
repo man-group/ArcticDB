@@ -79,8 +79,7 @@ void do_merge(QueueType& input_streams, AggregatorType& agg, bool add_symbol_col
                         "symbol", std::string_view(std::get<StringId>(next->id())), DataType::UTF_DYNAMIC64
                 );
 
-            auto val = next->row().begin();
-            std::advance(val, IndexType::field_count());
+            auto val = next->row().begin() + IndexType::field_count();
             for (; val != next->row().end(); ++val) {
                 val->visit_field([&](const auto& opt_v, std::string_view name, auto row_field_descriptor_tag) {
                     if (opt_v) {

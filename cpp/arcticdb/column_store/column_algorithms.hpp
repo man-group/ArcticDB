@@ -19,7 +19,7 @@ namespace arcticdb {
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, typename input_tdt::DataTypeTag::raw_type>
-static void for_each(const Column& input_column, functor&& f) {
+void for_each(const Column& input_column, functor&& f) {
     auto input_data = input_column.data();
     std::for_each(input_data.cbegin<input_tdt>(), input_data.cend<input_tdt>(), std::forward<functor>(f));
 }
@@ -27,7 +27,7 @@ static void for_each(const Column& input_column, functor&& f) {
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, typename input_tdt::DataTypeTag::raw_type&>
-static void for_each(Column& input_column, functor&& f) {
+void for_each(Column& input_column, functor&& f) {
     auto input_data = input_column.data();
     std::for_each(input_data.begin<input_tdt>(), input_data.end<input_tdt>(), std::forward<functor>(f));
 }
@@ -35,14 +35,14 @@ static void for_each(Column& input_column, functor&& f) {
 // Thin wrapper around std::for_each that is marked flatten to force-inline callees.
 // Useful when running hot lambdas over large data.
 template<typename Iterator, typename functor>
-ARCTICDB_FLATTEN static void for_each_flattened(Iterator begin, Iterator end, functor&& f) {
+ARCTICDB_FLATTEN void for_each_flattened(Iterator begin, Iterator end, functor&& f) {
     std::for_each(begin, end, std::forward<functor>(f));
 }
 
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, ColumnData::Enumeration<typename input_tdt::DataTypeTag::raw_type>>
-static void for_each_enumerated(const Column& input_column, functor&& f) {
+void for_each_enumerated(const Column& input_column, functor&& f) {
     auto input_data = input_column.data();
     if (input_column.is_sparse()) {
         auto begin = input_data.cbegin<input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
@@ -60,7 +60,7 @@ static void for_each_enumerated(const Column& input_column, functor&& f) {
 template<typename input_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<void, functor, ColumnData::Enumeration<typename input_tdt::DataTypeTag::raw_type>>
-static void for_each_enumerated_flattened(
+void for_each_enumerated_flattened(
         const Column& input_column, functor&& f, std::optional<size_t> start_idx = std::nullopt,
         std::optional<size_t> end_idx = std::nullopt
 ) {
@@ -110,7 +110,7 @@ template<typename input_tdt, typename output_tdt, typename functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<
                  typename output_tdt::DataTypeTag::raw_type, functor, typename input_tdt::DataTypeTag::raw_type>
-static void transform(const Column& input_column, Column& output_column, functor&& f) {
+void transform(const Column& input_column, Column& output_column, functor&& f) {
     auto input_data = input_column.data();
     initialise_output_column(input_column, output_column);
     auto output_data = output_column.data();
@@ -128,33 +128,22 @@ requires util::instantiation_of<left_input_tdt, TypeDescriptorTag> &&
          std::is_invocable_r_v<
                  typename output_tdt::DataTypeTag::raw_type, functor, typename left_input_tdt::DataTypeTag::raw_type,
                  typename right_input_tdt::DataTypeTag::raw_type>
-static void transform(
-        const Column& left_input_column, const Column& right_input_column, Column& output_column, functor&& f
-) {
+void transform(const Column& left_input_column, const Column& right_input_column, Column& output_column, functor&& f) {
     auto left_input_data = left_input_column.data();
     auto right_input_data = right_input_column.data();
     initialise_output_column(left_input_column, right_input_column, output_column);
     auto output_data = output_column.data();
     auto output_it = output_data.begin<output_tdt>();
+    auto&& op = std::forward<functor>(f);
 
     if (!left_input_column.is_sparse() && !right_input_column.is_sparse()) {
-        // Both dense, use std::transform over the shorter column to avoid going out-of-bounds
-        if (left_input_column.row_count() <= right_input_column.row_count()) {
-            std::transform(
-                    left_input_data.cbegin<left_input_tdt>(),
-                    left_input_data.cend<left_input_tdt>(),
-                    right_input_data.cbegin<right_input_tdt>(),
-                    output_it,
-                    std::forward<functor>(f)
-            );
-        } else {
-            std::transform(
-                    right_input_data.cbegin<left_input_tdt>(),
-                    right_input_data.cend<left_input_tdt>(),
-                    left_input_data.cbegin<right_input_tdt>(),
-                    output_it,
-                    std::forward<functor>(f)
-            );
+        // Both dense, compare both column iterators with end() to avoid going out-of-bounds
+        auto left_itr = left_input_data.cbegin<left_input_tdt>();
+        const auto left_end = left_input_data.cend<left_input_tdt>();
+        auto right_itr = right_input_data.cbegin<right_input_tdt>();
+        const auto right_end = right_input_data.cend<right_input_tdt>();
+        for (; left_itr != left_end && right_itr != right_end; ++left_itr, ++right_itr) {
+            *output_it++ = op(*left_itr, *right_itr);
         }
     } else if (left_input_column.is_sparse() && right_input_column.is_sparse()) {
         auto left_it = left_input_data.cbegin<left_input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
@@ -168,7 +157,7 @@ static void transform(
             while (right_it->idx() != idx) {
                 ++right_it;
             }
-            *output_it++ = f(left_it->value(), right_it->value());
+            *output_it++ = op(left_it->value(), right_it->value());
         }
     } else if (left_input_column.is_sparse() && !right_input_column.is_sparse()) {
         // One sparse, one dense. Use the enumerating forward iterator over the sparse column as it is more
@@ -180,7 +169,7 @@ static void transform(
         for (auto left_it = left_input_data.cbegin<left_input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
              left_it != left_input_data_cend && left_it->idx() < right_column_row_count;
              ++left_it) {
-            *output_it++ = f(left_it->value(), right_accessor.at(left_it->idx()));
+            *output_it++ = op(left_it->value(), right_accessor.at(left_it->idx()));
         }
     } else if (!left_input_column.is_sparse() && right_input_column.is_sparse()) {
         // One sparse, one dense. Use the enumerating forward iterator over the sparse column as it is more
@@ -193,16 +182,14 @@ static void transform(
                      right_input_data.cbegin<right_input_tdt, IteratorType::ENUMERATED, IteratorDensity::SPARSE>();
              right_it != right_input_data_cend && right_it->idx() < left_column_row_count;
              ++right_it) {
-            *output_it++ = f(left_accessor.at(right_it->idx()), right_it->value());
+            *output_it++ = op(left_accessor.at(right_it->idx()), right_it->value());
         }
     }
 }
 
 template<typename input_tdt, std::predicate<typename input_tdt::DataTypeTag::raw_type> functor>
 requires util::instantiation_of<input_tdt, TypeDescriptorTag>
-static void transform(
-        const Column& input_column, util::BitSet& output_bitset, bool sparse_missing_value_output, functor&& f
-) {
+void transform(const Column& input_column, util::BitSet& output_bitset, bool sparse_missing_value_output, functor&& f) {
     if (input_column.is_sparse()) {
         initialise_output_bitset(input_column, sparse_missing_value_output, output_bitset);
     } else {
@@ -227,7 +214,7 @@ template<
                 functor>
 requires util::instantiation_of<left_input_tdt, TypeDescriptorTag> &&
          util::instantiation_of<right_input_tdt, TypeDescriptorTag>
-static void transform(
+void transform(
         const Column& left_input_column, const Column& right_input_column, util::BitSet& output_bitset,
         bool sparse_missing_value_output, functor&& f
 ) {
@@ -334,12 +321,6 @@ static void transform(
 // All four search functions take a [begin, end) iterator pair, mirroring std::lower_bound /
 // std::upper_bound.
 
-// Constraints shared by the four sorted-search functions: scalar type, dense iterator, and a
-// numeric raw type (integers, floats, or timestamps — matches `is_numeric_type` in entity/types.hpp).
-template<typename TDT, IteratorDensity ID>
-concept SortedSearchInputs = util::instantiation_of<TDT, TypeDescriptorTag> && (TDT::dimension() == Dimension::Dim0) &&
-                             (ID == IteratorDensity::DENSE) && is_numeric_type(TDT::DataTypeTag::data_type);
-
 namespace search_detail {
 
 // Read the raw value at the iterator's position. Iterator must not be at end.
@@ -356,16 +337,18 @@ typename TDT::DataTypeTag::raw_type value_at(const ColumnData::ColumnDataIterato
 // `is_before_answer(probe, value)` returns true while a probe is strictly before the answer (so we move begin past it).
 // For lower_bound that is `probe < value`; for upper_bound it is `probe <= value`.
 // `within_block_bisect` is std::lower_bound or std::upper_bound run on the contiguous block memory.
-template<typename TDT, IteratorType IT, IteratorDensity ID, typename IsBeforeAnswer, typename WithinBlockBisect>
-requires(ID == IteratorDensity::DENSE) && (TDT::dimension() == Dimension::Dim0) &&
-        std::predicate<IsBeforeAnswer, typename TDT::DataTypeTag::raw_type, typename TDT::DataTypeTag::raw_type> &&
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT, IteratorDensity ID, typename Value,
+        typename IsBeforeAnswer, typename WithinBlockBisect>
+requires(ID == IteratorDensity::DENSE) &&
+        std::predicate<IsBeforeAnswer, typename TDT::DataTypeTag::raw_type, const Value&> &&
         std::invocable<
                 WithinBlockBisect, const typename TDT::DataTypeTag::raw_type*,
-                const typename TDT::DataTypeTag::raw_type*, typename TDT::DataTypeTag::raw_type>
+                const typename TDT::DataTypeTag::raw_type*, const Value&>
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> bound_search(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
-        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value,
-        IsBeforeAnswer&& is_before, WithinBlockBisect&& bisect
+        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, const Value& value, IsBeforeAnswer&& is_before,
+        WithinBlockBisect&& bisect
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     util::check(begin.parent() == end.parent(), "bound_search: begin and end have different parents");
@@ -418,13 +401,15 @@ ColumnData::ColumnDataIterator<TDT, IT, ID, true> bound_search(
 
 // Gallop forward from `begin` in steps of 2**n until an element after value is reached.
 // Returns the exponential range known to contain the first element for which `!is_before`.
-template<typename TDT, IteratorType IT, IteratorDensity ID, typename IsBeforeAnswer>
-requires(ID == IteratorDensity::DENSE) && (TDT::dimension() == Dimension::Dim0) &&
-        std::predicate<IsBeforeAnswer, typename TDT::DataTypeTag::raw_type, typename TDT::DataTypeTag::raw_type>
-std::pair<ColumnData::ColumnDataIterator<TDT, IT, ID, true>, ColumnData::ColumnDataIterator<TDT, IT, ID, true>> gallop_bracket(
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT, IteratorDensity ID, typename Value,
+        typename IsBeforeAnswer>
+requires(ID == IteratorDensity::DENSE) &&
+        std::predicate<IsBeforeAnswer, typename TDT::DataTypeTag::raw_type, const Value&>
+std::pair<ColumnData::ColumnDataIterator<TDT, IT, ID, true>, ColumnData::ColumnDataIterator<TDT, IT, ID, true>>
+gallop_bracket(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
-        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value,
-        IsBeforeAnswer&& is_before
+        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, const Value& value, IsBeforeAnswer&& is_before
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
     if (begin == end) {
@@ -517,112 +502,156 @@ std::pair<ColumnData::ColumnDataIterator<TDT, IT, ID, true>, ColumnData::ColumnD
 
 } // namespace search_detail
 
+// The search functions below take an optional comparator with the std::lower_bound / std::upper_bound conventions:
+// `comp(element, value)` for the lower_bound variants and `comp(value, element)` for the upper_bound variants.
+// `element` is the raw column value (for string columns a string pool offset). The default std::less<> compares the
+// raw values with `value` converted to the raw type. A custom comparator receives `value` as passed and can map the
+// raw element to anything comparable with it, e.g. a string from the string pool.
+
 // Returns an iterator to the first element in [begin, end) that is not less than `value`.
 // Complexity is `O(log(std::distance(begin, end)))`.
 // Mirrors std::lower_bound semantics.
-template<typename TDT, IteratorType IT, IteratorDensity ID>
-requires SortedSearchInputs<TDT, ID>
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT, IteratorDensity ID, typename Value,
+        typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> lower_bound(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
-        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value
+        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, const Value& value, Comp comp = {}
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
+    using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
+    const SearchValue& search_value = value;
     return search_detail::bound_search<TDT, IT, ID>(
             begin,
             end,
-            value,
-            [](RawType probe, RawType v) { return probe < v; },
-            [](const RawType* lo, const RawType* hi, RawType v) { return std::lower_bound(lo, hi, v); }
+            search_value,
+            [&comp](RawType probe, const SearchValue& v) { return comp(probe, v); },
+            [&comp](const RawType* lo, const RawType* hi, const SearchValue& v) {
+                return std::lower_bound(lo, hi, v, comp);
+            }
     );
 }
 
 // Returns an iterator to the first element in [begin, end) that is greater than `value`.
 // Mirrors std::upper_bound semantics.
-template<typename TDT, IteratorType IT, IteratorDensity ID>
-requires SortedSearchInputs<TDT, ID>
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT, IteratorDensity ID, typename Value,
+        typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> upper_bound(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
-        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value
+        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, const Value& value, Comp comp = {}
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
+    using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
+    const SearchValue& search_value = value;
     return search_detail::bound_search<TDT, IT, ID>(
             begin,
             end,
-            value,
-            [](RawType probe, RawType v) { return probe <= v; },
-            [](const RawType* lo, const RawType* hi, RawType v) { return std::upper_bound(lo, hi, v); }
+            search_value,
+            [&comp](RawType probe, const SearchValue& v) { return !comp(v, probe); },
+            [&comp](const RawType* lo, const RawType* hi, const SearchValue& v) {
+                return std::upper_bound(lo, hi, v, comp);
+            }
     );
+}
+
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
+        IteratorDensity ID = IteratorDensity::DENSE, typename Value, typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
+ColumnData::ColumnDataIterator<TDT, IT, ID, true> lower_bound(
+        const ColumnData& data, const Value& value, Comp comp = {}
+) {
+    return lower_bound<TDT, IT, ID>(data.cbegin<TDT, IT, ID>(), data.cend<TDT, IT, ID>(), value, comp);
+}
+
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
+        IteratorDensity ID = IteratorDensity::DENSE, typename Value, typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
+ColumnData::ColumnDataIterator<TDT, IT, ID, true> upper_bound(
+        const ColumnData& data, const Value& value, Comp comp = {}
+) {
+    return upper_bound<TDT, IT, ID>(data.cbegin<TDT, IT, ID>(), data.cend<TDT, IT, ID>(), value, comp);
 }
 
 // Exponential (galloping) lower_bound finds the same answer as lower_bound but first does an exponential scan
 // to find the answer more quickly if near begin.
 // Complexity is `O(log(std::distance(begin, answer)))`.
 // Note that this is faster than regular lower bound when answer is near begin but has a higher constant.
-template<typename TDT, IteratorType IT, IteratorDensity ID>
-requires SortedSearchInputs<TDT, ID>
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT, IteratorDensity ID, typename Value,
+        typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> exponential_lower_bound(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
-        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value
+        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, const Value& value, Comp comp = {}
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
+    using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
+    const SearchValue& search_value = value;
     if (begin == end) {
         return begin;
     }
     // Short-circuit the case where the answer is at begin, to avoid iterator constructions in gallop_bracket.
-    if (value <= search_detail::value_at(begin)) {
+    if (!comp(search_detail::value_at(begin), search_value)) {
         return begin;
     }
-    auto [bracket_start, bracket_end] =
-            search_detail::gallop_bracket<TDT, IT, ID>(begin, end, value, [](RawType probe, RawType v) {
-                return probe < v;
-            });
-    return lower_bound<TDT, IT, ID>(bracket_start, bracket_end, value);
+    auto [bracket_start, bracket_end] = search_detail::gallop_bracket<TDT, IT, ID>(
+            begin, end, search_value, [&comp](RawType probe, const SearchValue& v) { return comp(probe, v); }
+    );
+    return lower_bound<TDT, IT, ID>(bracket_start, bracket_end, search_value, comp);
 }
 
 template<
-        util::type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
-        IteratorDensity ID = IteratorDensity::DENSE>
-requires SortedSearchInputs<TDT, ID>
+        util::scalar_type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
+        IteratorDensity ID = IteratorDensity::DENSE, typename Value, typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> exponential_lower_bound(
-        const ColumnData& data, typename TDT::DataTypeTag::raw_type value
+        const ColumnData& data, const Value& value, Comp comp = {}
 ) {
     auto start = data.cbegin<TDT, IT, ID>();
     auto end = data.cend<TDT, IT, ID>();
-    return exponential_lower_bound(start, end, value);
+    return exponential_lower_bound(start, end, value, comp);
 }
 
 // Exponential (galloping) upper_bound.
-template<typename TDT, IteratorType IT, IteratorDensity ID>
-requires SortedSearchInputs<TDT, ID>
+template<
+        util::scalar_type_descriptor_tag TDT, IteratorType IT, IteratorDensity ID, typename Value,
+        typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> exponential_upper_bound(
         const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& begin,
-        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, typename TDT::DataTypeTag::raw_type value
+        const ColumnData::ColumnDataIterator<TDT, IT, ID, true>& end, const Value& value, Comp comp = {}
 ) {
     using RawType = typename TDT::DataTypeTag::raw_type;
+    using SearchValue = std::conditional_t<std::same_as<Comp, std::less<>>, RawType, Value>;
+    const SearchValue& search_value = value;
     if (begin == end) {
         return begin;
     }
     // Short-circuit the case where the answer is at begin, to avoid iterator constructions in gallop_bracket.
-    if (value < search_detail::value_at(begin)) {
+    if (comp(search_value, search_detail::value_at(begin))) {
         return begin;
     }
-    auto [bracket_start, bracket_end] =
-            search_detail::gallop_bracket<TDT, IT, ID>(begin, end, value, [](RawType probe, RawType v) {
-                return probe <= v;
-            });
-    return upper_bound<TDT, IT, ID>(bracket_start, bracket_end, value);
+    auto [bracket_start, bracket_end] = search_detail::gallop_bracket<TDT, IT, ID>(
+            begin, end, search_value, [&comp](RawType probe, const SearchValue& v) { return !comp(v, probe); }
+    );
+    return upper_bound<TDT, IT, ID>(bracket_start, bracket_end, search_value, comp);
 }
 
 template<
-        util::type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
-        IteratorDensity ID = IteratorDensity::DENSE>
-requires SortedSearchInputs<TDT, ID>
+        util::scalar_type_descriptor_tag TDT, IteratorType IT = IteratorType::REGULAR,
+        IteratorDensity ID = IteratorDensity::DENSE, typename Value, typename Comp = std::less<>>
+requires(ID == IteratorDensity::DENSE)
 ColumnData::ColumnDataIterator<TDT, IT, ID, true> exponential_upper_bound(
-        const ColumnData& data, typename TDT::DataTypeTag::raw_type value
+        const ColumnData& data, const Value& value, Comp comp = {}
 ) {
     auto start = data.cbegin<TDT, IT, ID>();
     auto end = data.cend<TDT, IT, ID>();
-    return exponential_upper_bound(start, end, value);
+    return exponential_upper_bound(start, end, value, comp);
 }
 
 namespace search_detail {

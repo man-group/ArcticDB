@@ -28,13 +28,20 @@ struct PandasOutputConfig {
 };
 
 struct ArrowOutputConfig {
-    // Needed only for ArrowOutputStringFormat::UNSPECIFIED, as Polars doesn't support SMALL_STRING. When unspecified,
-    // data written as small string will get read back into large string if Polars is the output format
+    // The Arrow library the frame is output as. Polars doesn't support SMALL_STRING, so for Polars data written as
+    // small string is read back as large string
     ArrowOutputFormat output_format = ArrowOutputFormat::PYARROW;
     ArrowOutputStringFormat default_string_format_ = ArrowOutputStringFormat::UNSPECIFIED;
     std::unordered_map<std::string, ArrowOutputStringFormat> per_column_string_format_ = {};
 };
 
-using OutputConfig = std::variant<PandasOutputConfig, ArrowOutputConfig>;
+/// OutputFormat.AUTO. ReadOptions::output_config_for_frame resolves it to pandas_, or for data written
+/// as Arrow to arrow_ with the ArrowOutputFormat the data was written with.
+struct AutoOutputConfig {
+    PandasOutputConfig pandas_;
+    ArrowOutputConfig arrow_;
+};
+
+using OutputConfig = std::variant<PandasOutputConfig, ArrowOutputConfig, AutoOutputConfig>;
 
 } // namespace arcticdb

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <arcticdb/util/test/gtest.hpp>
 #include <arcticdb/stream/aggregator.hpp>
 #include <arcticdb/stream/stream_writer.hpp>
@@ -69,38 +70,44 @@ uint64_t digit_mask() {
     return (uint64_t(1) << (std::numeric_limits<DataType>::digits - 1)) - 1;
 }
 
-template<typename DataType, std::enable_if_t<std::is_integral_v<DataType>, int> = 0>
+template<typename DataType>
+requires std::integral<DataType>
 DataType get_integral_value_for_offset(size_t start_val, size_t i) {
     return static_cast<DataType>((start_val + i) & digit_mask<DataType>());
 }
 
-template<typename DataType, std::enable_if_t<std::is_floating_point_v<DataType>, int> = 0>
+template<typename DataType>
+requires std::floating_point<DataType>
 DataType get_floating_point_value_for_offset(size_t start_val, size_t i) {
     return DataType(start_val) + i / (10 * digit_mask<DataType>());
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_integral_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::integral<DataType>
 void fill_test_index_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (size_t i = 0; i < num_rows; ++i) {
         container.push_back(static_cast<DataType>(start_val + i));
     }
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_integral_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::integral<DataType>
 void fill_test_value_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (size_t i = 0; i < num_rows; ++i) {
         container.push_back(get_integral_value_for_offset<DataType>(start_val, i));
     }
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_floating_point_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::floating_point<DataType>
 void fill_test_value_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (size_t i = 0; i < num_rows; ++i) {
         container.push_back(get_floating_point_value_for_offset<DataType>(start_val, i));
     }
 }
 
-template<typename DataType, class ContainerType, std::enable_if_t<std::is_floating_point_v<DataType>, int> = 0>
+template<typename DataType, class ContainerType>
+requires std::floating_point<DataType>
 void fill_test_index_vector(ContainerType& container, DataType, size_t num_rows, size_t start_val) {
     for (auto i = start_val; i < start_val + num_rows; ++i) {
         container.push_back(DataType(i));
@@ -121,11 +128,8 @@ struct DefaultStringGenerator {
     }
 };
 
-template<
-        class ContainerType, typename DTT,
-        std::enable_if_t<
-                std::is_floating_point_v<typename DTT::raw_type> || std::is_integral_v<typename DTT::raw_type>, int> =
-                0>
+template<class ContainerType, typename DTT>
+requires std::floating_point<typename DTT::raw_type> || std::integral<typename DTT::raw_type>
 NativeTensor test_column(ContainerType& container, DTT, shape_t num_rows, size_t start_val, bool is_index) {
     using RawType = typename DTT::raw_type;
     constexpr auto dt = DTT::data_type;

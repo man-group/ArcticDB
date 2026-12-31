@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <arcticdb/pipeline/column_stats.hpp>
 #include <arcticdb/processing/aggregation_interface.hpp>
 #include <arcticdb/processing/unsorted_aggregation.hpp>
@@ -89,7 +90,7 @@ SegmentInMemory build_column_stats_segment(
     internal::check<ErrorCode::E_ASSERTION_FAILURE>(
             !column_stats_rows.empty(), "build_column_stats_segment requires at least one component"
     );
-    std::sort(column_stats_rows.begin(), column_stats_rows.end(), [](const auto& left, const auto& right) {
+    std::ranges::sort(column_stats_rows, [](const auto& left, const auto& right) {
         return left.row_range.start() < right.row_range.start();
     });
 
