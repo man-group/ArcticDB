@@ -36,6 +36,7 @@ class PosixInterface {
     [[nodiscard]] virtual int rmdir(const char* pathname) const = 0;
     [[nodiscard]] virtual int stat(const char* pathname, struct stat* statbuf) const = 0;
     [[nodiscard]] virtual int fstat(int fd, struct stat* statbuf) const = 0;
+    [[nodiscard]] virtual int lstat(const char* pathname, struct stat* statbuf) const = 0;
     [[nodiscard]] virtual DIR* opendir(const char* name) const = 0;
     [[nodiscard]] virtual struct dirent* readdir(DIR* dirp) const = 0;
     [[nodiscard]] virtual int closedir(DIR* dirp) const = 0;

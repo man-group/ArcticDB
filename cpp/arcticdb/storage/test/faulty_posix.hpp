@@ -60,6 +60,7 @@ class FaultyPosix : public PosixInterface {
     int rmdir(const char* pathname) const override;
     int stat(const char* pathname, struct stat* statbuf) const override;
     int fstat(int fd, struct stat* statbuf) const override;
+    int lstat(const char* pathname, struct stat* statbuf) const override;
     DIR* opendir(const char* name) const override;
     struct dirent* readdir(DIR* dirp) const override;
     int closedir(DIR* dirp) const override;
@@ -77,6 +78,9 @@ class FaultyPosix : public PosixInterface {
     void set_all_open_fds_to_stale() const;
     bool uncosumed_faults() const noexcept;
     size_t num_open_file_descriptors() const noexcept;
+    size_t num_open_directories() const noexcept;
+    bool file_descriptor_mishandled() const noexcept;
+    bool directory_ptr_mishandled() const noexcept;
 
   private:
     // Need to protect class members since APIs will potentially be called from folly futures.
@@ -84,7 +88,11 @@ class FaultyPosix : public PosixInterface {
     mutable std::unordered_map<SyscallId, std::queue<std::optional<PosixError>>> faults_;
     mutable std::unordered_set<int> open_file_descriptors_;
     mutable std::unordered_set<int> stale_file_descriptors_;
+    mutable std::unordered_set<DIR*> open_directories_;
     mutable std::atomic<bool> should_set_all_dirents_to_unknown_ = false;
+
+    mutable std::atomic<bool> file_descriptor_mishandled_ = false;
+    mutable std::atomic<bool> directory_ptr_mishandled_ = false;
 };
 
 } // namespace arcticdb::storage::file_backed

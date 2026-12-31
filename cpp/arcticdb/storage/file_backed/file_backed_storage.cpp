@@ -517,11 +517,13 @@ class FileTraversal {
         current_name_ = {};
         while (!stack_.empty()) {
             const DirLevel& level = stack_.back();
+            errno = 0;
             struct dirent* dir_entry = posix_.readdir(level.handle->get());
             if (!dir_entry) {
-                // If an error occurred in readdir() rather than the nullptr indicating the end of the dir listing,
-                // there isn't much logging it. The only possible error is that the DIR* object became
-                // invalid as a result of someone deleting the directory. That means there is nothing more to list.
+                // If an error occurred in readdir() we can't recover. Reopening the directory exposes us to
+                // inserting duplicates in the iteration.
+                if (errno != 0 && errno != ENOENT)
+                    raise_io_error(errno, fmt::format("Failed to list directory {}", level.path.c_str()));
                 stack_.pop_back();
                 continue;
             }
@@ -538,11 +540,11 @@ class FileTraversal {
 
             if (dir_entry->d_type == DT_UNKNOWN) {
                 struct stat st;
-                const int stat_res = posix_.stat(file_path.c_str(), &st);
-                if (stat_res != 0) {
-                    log::storage().warn("Could not stat file {}: ", file_path.c_str(), std::strerror(errno));
-                    continue;
-                }
+                const int stat_res = posix_.lstat(file_path.c_str(), &st);
+                // ENOENT means we raced with someone who deleted it. Raise other errors.
+                if (stat_res != 0 && errno != ENOENT)
+                    raise_io_error(errno, fmt::format("Could not stat file {}", file_path.c_str()));
+
                 if (S_ISDIR(st.st_mode)) {
                     open_directory(file_path);
                     continue;
@@ -556,14 +558,10 @@ class FileTraversal {
 
     void open_directory(const fs::path& path) {
         DIR* dirp = posix_.opendir(path.c_str());
-        if (!dirp) {
-            if (errno == ENOENT)
-                return;
-            log::storage().warn(
-                    "Failed to open directory {}: {}. Listing may be incomplete.", path.c_str(), std::strerror(errno)
-            );
-        } else
+        if (dirp)
             stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
+        else if (errno != ENOENT)
+            raise_io_error(errno, fmt::format("Failed to open directory {}", path.c_str()));
     }
 
     PosixInterface& posix_;

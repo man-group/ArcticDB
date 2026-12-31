@@ -133,6 +133,8 @@ class FileBackedStorageFixture : public ::testing::Test {
     void TearDown() override {
         ASSERT_EQ(storage().get_num_temporary_files(), 0) << "Temporary files were not cleaned up.";
         ASSERT_EQ(faulty_posix_->num_open_file_descriptors(), 0);
+        ASSERT_FALSE(faulty_posix_->file_descriptor_mishandled());
+        ASSERT_FALSE(faulty_posix_->directory_ptr_mishandled());
     }
 
     FileBackedStorage& storage() { return *storage_; }
@@ -401,29 +403,31 @@ TEST_F(FileStorageApi, IterateTypeInvalidFileNames) {
     create_file(keys_dir, "%sUt");
 
     EXPECT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{});
-
-    // Directories or files in the "ls" shard which can't be listed shouldn't throw exceptions.
 }
 
-TEST_F(FileStorageApi, IterateTypeFsFailuresDoNotThrow) {
+TEST_F(FileStorageApi, IterateTypeFsFailuresShouldThrow) {
     Segment segment{storage::get_test_segment()};
     auto key = storage::get_test_key(STREAM_ID, entity::KeyType::VERSION);
     storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
 
     posix().inject_fault(SyscallId::OPENDIR, EACCES);
-    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+    EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), PermissionException);
+    ASSERT_EQ(posix().uncosumed_faults(), 0);
 
     // This will cause failure in opening the second shard level.
     posix().inject_fault(SyscallId::OPENDIR, std::nullopt);
     posix().inject_fault(SyscallId::OPENDIR, EACCES);
-    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+    EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), PermissionException);
+    ASSERT_EQ(posix().uncosumed_faults(), 0);
 
     posix().inject_fault(SyscallId::READDIR, EBADF);
-    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+    EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), UnexpectedFileStorageException);
+    ASSERT_EQ(posix().uncosumed_faults(), 0);
 
     posix().make_all_readdir_dt_unknown();
     posix().inject_fault(SyscallId::STAT, EACCES);
-    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+    EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), PermissionException);
+    ASSERT_EQ(posix().uncosumed_faults(), 0);
 }
 
 using FaultParam = std::tuple<SyscallId, std::optional<PosixError>, std::string_view>;

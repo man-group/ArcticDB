@@ -16,7 +16,6 @@
 #include <cstdio>
 #include <queue>
 #include <ranges>
-#include <stdexcept>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -29,10 +28,10 @@ ResultType FaultyPosix::propagate_fault_if_exists(SyscallId syscall_id, ResultTy
     if (auto itr = faults_.find(syscall_id); itr != faults_.end() && !itr->second.empty()) {
         std::queue<std::optional<PosixError>>& fault_sequence = itr->second;
         const std::optional<PosixError> maybe_error = fault_sequence.front();
+        fault_sequence.pop();
         if (!maybe_error)
             return true_syscall_result;
         errno = *maybe_error;
-        fault_sequence.pop();
         if (errno == ESTALE) {
             // Make it especially difficult for the implementation because all file descriptors need to be
             // reopened. A retry on the failed syscall like a read() or write() wouldn't accomplish anything
@@ -76,7 +75,7 @@ int FaultyPosix::close(int fd) const {
     else if (stale_fd_itr != stale_file_descriptors_.end())
         stale_file_descriptors_.erase(fd);
     else
-        throw std::runtime_error("Closing unknown file descriptor");
+        file_descriptor_mishandled_ = true;
     return propagate_fault_if_exists(SyscallId::CLOSE, res);
 }
 
@@ -139,6 +138,11 @@ int FaultyPosix::fstat(int fd, struct stat* statbuf) const {
     return propagate_fault_if_exists(SyscallId::STAT, res);
 }
 
+int FaultyPosix::lstat(const char* pathname, struct stat* statbuf) const {
+    int res = ::lstat(pathname, statbuf);
+    return propagate_fault_if_exists(SyscallId::STAT, res);
+}
+
 int FaultyPosix::unlink(const char* pathname) const {
     int res = ::unlink(pathname);
     return propagate_fault_if_exists(SyscallId::UNLINK, res);
@@ -154,7 +158,10 @@ DIR* FaultyPosix::opendir(const char* name) const {
     if (possible_errno != 0)
         return nullptr;
 
-    return ::opendir(name);
+    DIR* result = ::opendir(name);
+    std::unique_lock lock(data_mutex_);
+    open_directories_.emplace(result);
+    return result;
 }
 
 struct dirent* FaultyPosix::readdir(DIR* dirp) const {
@@ -171,7 +178,16 @@ struct dirent* FaultyPosix::readdir(DIR* dirp) const {
     return result;
 }
 
-int FaultyPosix::closedir(DIR* dirp) const { return ::closedir(dirp); }
+int FaultyPosix::closedir(DIR* dirp) const {
+    auto itr = open_directories_.find(dirp);
+    if (itr == open_directories_.end()) {
+        directory_ptr_mishandled_ = true;
+    } else {
+        std::unique_lock lock(data_mutex_);
+        open_directories_.erase(itr);
+    }
+    return ::closedir(dirp);
+}
 
 void FaultyPosix::inject_fault(SyscallId syscall, std::optional<PosixError> maybe_error) {
     std::unique_lock lock(data_mutex_);
@@ -192,6 +208,12 @@ bool FaultyPosix::uncosumed_faults() const noexcept {
 size_t FaultyPosix::num_open_file_descriptors() const noexcept {
     return open_file_descriptors_.size() + stale_file_descriptors_.size();
 }
+
+size_t FaultyPosix::num_open_directories() const noexcept { return open_directories_.size(); }
+
+bool FaultyPosix::file_descriptor_mishandled() const noexcept { return file_descriptor_mishandled_; }
+
+bool FaultyPosix::directory_ptr_mishandled() const noexcept { return directory_ptr_mishandled_; }
 
 } // namespace arcticdb::storage::file_backed
 
