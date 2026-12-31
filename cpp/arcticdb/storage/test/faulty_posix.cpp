@@ -149,14 +149,36 @@ int FaultyPosix::unlinkat(int dirfd, const char* pathname, int flags) const {
     return propagate_fault_if_exists(SyscallId::UNLINK, res);
 }
 
-DIR* FaultyPosix::opendir(const char* name) const { return ::opendir(name); }
-struct dirent* FaultyPosix::readdir(DIR* dirp) const { return ::readdir(dirp); }
+DIR* FaultyPosix::opendir(const char* name) const {
+    int possible_errno = propagate_fault_if_exists(SyscallId::OPENDIR, 0);
+    if (possible_errno != 0)
+        return nullptr;
+
+    return ::opendir(name);
+}
+
+struct dirent* FaultyPosix::readdir(DIR* dirp) const {
+    int possible_errno = propagate_fault_if_exists(SyscallId::READDIR, 0);
+    if (possible_errno != 0)
+        return nullptr;
+
+    dirent* result = ::readdir(dirp);
+    if (!result)
+        return result;
+
+    if (should_set_all_dirents_to_unknown_)
+        result->d_type = DT_UNKNOWN;
+    return result;
+}
+
 int FaultyPosix::closedir(DIR* dirp) const { return ::closedir(dirp); }
 
 void FaultyPosix::inject_fault(SyscallId syscall, std::optional<PosixError> maybe_error) {
     std::unique_lock lock(data_mutex_);
     faults_[syscall].push(maybe_error);
 }
+
+void FaultyPosix::make_all_readdir_dt_unknown() { should_set_all_dirents_to_unknown_ = true; }
 
 void FaultyPosix::set_all_open_fds_to_stale() const {
     stale_file_descriptors_.insert(open_file_descriptors_.begin(), open_file_descriptors_.end());

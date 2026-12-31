@@ -16,6 +16,7 @@
 #ifdef __linux__
 
 #include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <gtest/gtest.h>
 
@@ -297,6 +298,15 @@ TEST_F(FileStorageApi, IterateType) {
     ASSERT_FALSE(executed_on_missing);
 }
 
+TEST_F(FileStorageApi, IterateTypeHandlesDtUnknown) {
+    posix().make_all_readdir_dt_unknown();
+
+    Segment segment{storage::get_test_segment()};
+    auto key = storage::get_test_key(STREAM_ID, entity::KeyType::VERSION);
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
+    ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{STREAM_ID});
+}
+
 // Both traversal APIs filter the same directory with the same rules, so the tests that differ only in which API they
 // drive are written once and parameterised over the lister.
 
@@ -380,7 +390,7 @@ static void create_file(const fs::path& dir, std::string_view file_name) {
     ::close(fd);
 }
 
-TEST_F(FileStorageApi, IterateTypeResilience) {
+TEST_F(FileStorageApi, IterateTypeInvalidFileNames) {
     // Dropping a strange unrecognized kind of file in the directory shouldn't stymie the code.
     const fs::path keys_dir = storage_dir() / "ver" / "042";
     ASSERT_TRUE(fs::create_directories(keys_dir));
@@ -390,7 +400,30 @@ TEST_F(FileStorageApi, IterateTypeResilience) {
     create_file(keys_dir, "%");
     create_file(keys_dir, "%sUt");
 
-    ASSERT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{});
+    EXPECT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{});
+
+    // Directories or files in the "ls" shard which can't be listed shouldn't throw exceptions.
+}
+
+TEST_F(FileStorageApi, IterateTypeFsFailuresDoNotThrow) {
+    Segment segment{storage::get_test_segment()};
+    auto key = storage::get_test_key(STREAM_ID, entity::KeyType::VERSION);
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
+
+    posix().inject_fault(SyscallId::OPENDIR, EACCES);
+    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+
+    // This will cause failure in opening the second shard level.
+    posix().inject_fault(SyscallId::OPENDIR, std::nullopt);
+    posix().inject_fault(SyscallId::OPENDIR, EACCES);
+    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+
+    posix().inject_fault(SyscallId::READDIR, EBADF);
+    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
+
+    posix().make_all_readdir_dt_unknown();
+    posix().inject_fault(SyscallId::STAT, EACCES);
+    EXPECT_NO_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION));
 }
 
 using FaultParam = std::tuple<SyscallId, std::optional<PosixError>, std::string_view>;
