@@ -131,6 +131,8 @@ class FileBackedStorageFixture : public ::testing::Test {
     }
 
     void TearDown() override {
+        ASSERT_FALSE(posix().unconsumed_faults())
+                << "Tests were written with the expectation that all faults would be consumed, but they were not.";
         ASSERT_EQ(storage().get_num_temporary_files(), 0) << "Temporary files were not cleaned up.";
         ASSERT_EQ(faulty_posix_->num_open_file_descriptors(), 0) << "File descriptors were not closed.";
         ASSERT_EQ(faulty_posix_->num_open_directories(), 0) << "DIR* handles were not closed.";
@@ -423,22 +425,44 @@ TEST_F(FileStorageApi, IterateTypeFsFailuresShouldThrow) {
 
     posix().inject_fault(SyscallId::OPENDIR, EACCES);
     EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), PermissionException);
-    ASSERT_EQ(posix().uncosumed_faults(), 0);
+    ASSERT_EQ(posix().unconsumed_faults(), 0);
 
     // This will cause failure in opening the second shard level.
     posix().inject_fault(SyscallId::OPENDIR, std::nullopt);
     posix().inject_fault(SyscallId::OPENDIR, EACCES);
     EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), PermissionException);
-    ASSERT_EQ(posix().uncosumed_faults(), 0);
+    ASSERT_EQ(posix().unconsumed_faults(), 0);
 
     posix().inject_fault(SyscallId::READDIR, EBADF);
     EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), UnexpectedFileStorageException);
-    ASSERT_EQ(posix().uncosumed_faults(), 0);
+    ASSERT_EQ(posix().unconsumed_faults(), 0);
 
     posix().make_all_readdir_dt_unknown();
     posix().inject_fault(SyscallId::STAT, EACCES);
     EXPECT_THROW(storage::list_in_store(storage(), entity::KeyType::VERSION), PermissionException);
-    ASSERT_EQ(posix().uncosumed_faults(), 0);
+    ASSERT_EQ(posix().unconsumed_faults(), 0);
+}
+
+TEST_F(FileStorageApi, IterateTypeEnoentNotFatal) {
+    Segment segment{storage::get_test_segment()};
+    auto key = storage::get_test_key("symbol1", entity::KeyType::VERSION);
+    auto key2 = storage::get_test_key("symbol2", entity::KeyType::VERSION);
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key2}, segment.clone()));
+
+    // First OPENDIR is for opening the "ver" directory. Second one opens a shard.
+    posix().inject_fault(SyscallId::OPENDIR, {});
+    posix().inject_fault(SyscallId::OPENDIR, ENOENT);
+    std::set<std::string> streams = storage::list_in_store(storage(), entity::KeyType::VERSION);
+    // The order in which streams are scanned is unpredictable, but this does check that no exception was thrown,
+    // and that we continued the file traversal instead of aborting.
+    ASSERT_EQ(streams, std::set<std::string>{"symbol1"});
+    ASSERT_FALSE(posix().unconsumed_faults());
+
+    posix().make_all_readdir_dt_unknown();
+    posix().inject_fault(SyscallId::STAT, ENOENT);
+    streams = storage::list_in_store(storage(), entity::KeyType::VERSION);
+    ASSERT_EQ(streams, std::set<std::string>{"symbol1"});
 }
 
 using FaultParam = std::tuple<SyscallId, std::optional<PosixError>, std::string_view>;
@@ -447,12 +471,6 @@ class FaultInjection : public FileBackedStorageFixture, public ::testing::WithPa
     void SetUp() override {
         const FaultParam& params = GetParam();
         posix().inject_fault(std::get<0>(params), std::get<1>(params));
-    }
-
-    void TearDown() override {
-        FileBackedStorageFixture::TearDown();
-        ASSERT_FALSE(posix().uncosumed_faults())
-                << "Tests were written with the expectation that all faults would be consumed, but they were not.";
     }
 };
 
@@ -575,7 +593,7 @@ TEST_P(AtomicOverwrite, SurvivesFault) {
     } catch (const ArcticCategorizedException<ErrorCategory::STORAGE>&) {
         raised = true;
     }
-    ASSERT_FALSE(posix().uncosumed_faults());
+    ASSERT_FALSE(posix().unconsumed_faults());
 
     // A retried fault may let the overwrite succeed.
     const storage::KeySegmentPair on_disk = storage().read(entity::VariantKey{key}, {});

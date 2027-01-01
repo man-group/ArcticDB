@@ -42,11 +42,11 @@ int hex_value(unsigned char c) noexcept {
 
 std::string shard_name(uint64_t number) { return fmt::format("{:03}", number % NUM_SHARDS); }
 
-uint32_t id_shard(const StreamId& id) {
+uint16_t id_shard(const StreamId& id) {
     return util::variant_match(
             id,
-            [](const StringId& str) { return murmur3_32(str); },
-            [](const auto& number) { return static_cast<uint32_t>(number); }
+            [](const StringId& str) { return murmur3_32(str) % NUM_SHARDS; },
+            [](const auto& number) { return static_cast<uint32_t>(number) % NUM_SHARDS; }
     );
 }
 
@@ -143,9 +143,7 @@ std::string key_file_name(const VariantKey& key) {
 std::filesystem::path shard_subpath(const VariantKey& key) { return shard_to_subpath(to_shard_id(key)); }
 
 ShardId to_shard_id(const entity::VariantKey& key) {
-    ShardId shard_id = {
-            variant_key_type(key), static_cast<std::uint16_t>(fs_layout::id_shard(variant_key_id(key)) % NUM_SHARDS), {}
-    };
+    ShardId shard_id = {variant_key_type(key), fs_layout::id_shard(variant_key_id(key)), {}};
     if (const auto* atom = std::get_if<AtomKey>(&key))
         shard_id.content_shard = atom->content_hash() % NUM_SHARDS;
 

@@ -14,7 +14,6 @@
 
 #include <arcticdb/entity/key.hpp>
 #include <arcticdb/entity/variant_key.hpp>
-#include <arcticdb/entity/serialized_key.hpp>
 #include <arcticdb/log/log.hpp>
 #include <arcticdb/storage/file_backed/file_backed_storage.hpp>
 #include <arcticdb/storage/file_backed/posix_interface.hpp>
@@ -120,6 +119,29 @@ bool is_dot_dir(std::string_view file_name) noexcept { return file_name == "." |
 
 bool is_skipped_name(std::string_view file_name) noexcept {
     return is_tmp_file_name(file_name) || is_silly_rename(file_name) || is_dot_dir(file_name);
+}
+
+enum class FileType : std::uint8_t { DIRECTORY, NOT_DIRECTORY, MISSING };
+
+FileType get_file_type(const PosixInterface& posix, const dirent* dir_entry, const fs::path& file_path) {
+    if (dir_entry->d_type == DT_DIR) {
+        return FileType::DIRECTORY;
+    }
+
+    if (dir_entry->d_type == DT_UNKNOWN) {
+        struct stat st;
+        if (posix.lstat(file_path.c_str(), &st) != 0) {
+            if (errno != ENOENT)
+                raise_io_error(errno, fmt::format("Could not stat file {}", file_path.c_str()));
+            else
+                return FileType::MISSING;
+        }
+
+        if (S_ISDIR(st.st_mode))
+            return FileType::DIRECTORY;
+    }
+
+    return FileType::NOT_DIRECTORY;
 }
 
 // Try to open the directory and report success. Don't want to inject faults here.
@@ -484,7 +506,7 @@ class FileTraversal {
             PosixInterface& posix, const fs::path& root, const std::optional<Refresher>& refresher = std::nullopt
     ) :
         posix_(posix) {
-        open_directory(root, refresher);
+        push_directory(root, refresher);
         advance();
     }
 
@@ -512,7 +534,7 @@ class FileTraversal {
 
         FileEntry dereference() const { return FileEntry{traversal_->current_name_, traversal_->stack_.back().path}; }
 
-        // Null once the traversal is exhausted. Copies share the position, as a single pass stream must.
+        // Null once the traversal is exhausted.
         FileTraversal* traversal_ = nullptr;
     };
 
@@ -525,6 +547,8 @@ class FileTraversal {
         std::unique_ptr<DirHandle> handle;
     };
 
+    // Throw an exception if there is any doubt that the listing would become inaccurate as a result of
+    // file system errors. ENOENTs can be ignored, someone deleted the file or directory and we raced.
     void advance() {
         current_name_ = {};
         while (!stack_.empty()) {
@@ -541,45 +565,34 @@ class FileTraversal {
             }
 
             const std::string_view file_name(dir_entry->d_name);
-            const fs::path file_path = level.path / file_name;
             if (is_dot_dir(file_name))
                 continue;
 
-            if (dir_entry->d_type == DT_DIR) {
-                open_directory(file_path);
+            const fs::path file_path = level.path / file_name;
+
+            switch (get_file_type(posix_, dir_entry, file_path)) {
+            case FileType::DIRECTORY:
+                push_directory(file_path);
                 continue;
+            case FileType::MISSING:
+                continue;
+            case FileType::NOT_DIRECTORY:
+                current_name_ = file_name;
+                return;
             }
-
-            if (dir_entry->d_type == DT_UNKNOWN) {
-                struct stat st;
-                const int stat_res = posix_.lstat(file_path.c_str(), &st);
-                // ENOENT means we raced with someone who deleted it. Raise other errors.
-                if (stat_res != 0 && errno != ENOENT)
-                    raise_io_error(errno, fmt::format("Could not stat file {}", file_path.c_str()));
-
-                // uninitialized read. Need continue ^.
-                if (S_ISDIR(st.st_mode)) {
-                    open_directory(file_path);
-                    continue;
-                }
-            }
-
-            current_name_ = file_name;
-            return;
         }
     }
 
-    void open_directory(const fs::path& path, const std::optional<Refresher>& refresher = std::nullopt) {
+    void push_directory(const fs::path& path, const std::optional<Refresher>& refresher = std::nullopt) {
         DIR* dirp = posix_.opendir(path.c_str());
         if (dirp)
             stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
-        else if (errno == ENOENT) {
-            if (refresher.has_value()) {
-                (*refresher)(path);
-                open_directory(path);
-            }
-        } else
+        else if (errno != ENOENT)
             raise_io_error(errno, fmt::format("Failed to open directory {}", path.c_str()));
+        else if (refresher.has_value()) {
+            (*refresher)(path);
+            push_directory(path);
+        }
     }
 
     PosixInterface& posix_;
@@ -825,7 +838,8 @@ void FileBackedStorage::do_visit_object_sizes(
         KeyType key_type, const std::string& prefix, const ObjectSizesVisitor& visitor
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
-    for (const FileEntry& entry : FileTraversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type))) {
+    for (const FileEntry& entry :
+         FileTraversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_))) {
         const std::optional<VariantKey> maybe_key = try_parse_as_key(entry, key_type);
         if (!maybe_key)
             continue;

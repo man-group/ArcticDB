@@ -76,7 +76,7 @@ class FaultyPosix : public PosixInterface {
     void inject_fault(SyscallId, std::optional<PosixError>);
     void make_all_readdir_dt_unknown();
     void set_all_open_fds_to_stale() const;
-    bool uncosumed_faults() const noexcept;
+    bool unconsumed_faults() const noexcept;
     size_t num_open_file_descriptors() const noexcept;
     size_t num_open_directories() const noexcept;
     bool file_descriptor_mishandled() const noexcept;

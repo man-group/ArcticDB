@@ -206,7 +206,7 @@ void FaultyPosix::set_all_open_fds_to_stale() const {
     open_file_descriptors_.clear();
 }
 
-bool FaultyPosix::uncosumed_faults() const noexcept {
+bool FaultyPosix::unconsumed_faults() const noexcept {
     return !std::ranges::all_of(faults_ | std::ranges::views::values, &std::queue<std::optional<PosixError>>::empty);
 }
 
