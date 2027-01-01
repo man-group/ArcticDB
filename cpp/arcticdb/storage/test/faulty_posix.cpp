@@ -138,8 +138,8 @@ int FaultyPosix::fstat(int fd, struct stat* statbuf) const {
     return propagate_fault_if_exists(SyscallId::STAT, res);
 }
 
-int FaultyPosix::lstat(const char* pathname, struct stat* statbuf) const {
-    int res = ::lstat(pathname, statbuf);
+int FaultyPosix::fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) const {
+    int res = ::fstatat(dirfd, pathname, statbuf, flags);
     return propagate_fault_if_exists(SyscallId::STAT, res);
 }
 

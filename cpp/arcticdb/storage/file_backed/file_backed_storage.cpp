@@ -118,21 +118,21 @@ bool is_silly_rename(std::string_view file_name) noexcept { return file_name.sta
 bool is_dot_dir(std::string_view file_name) noexcept { return file_name == "." || file_name == ".."; }
 
 bool is_skipped_name(std::string_view file_name) noexcept {
-    return is_tmp_file_name(file_name) || is_silly_rename(file_name) || is_dot_dir(file_name);
+    return is_tmp_file_name(file_name) || is_silly_rename(file_name);
 }
 
 enum class FileType : std::uint8_t { DIRECTORY, NOT_DIRECTORY, MISSING };
 
-FileType get_file_type(const PosixInterface& posix, const dirent* dir_entry, const fs::path& file_path) {
+FileType get_file_type(const PosixInterface& posix, int dirfd, const dirent* dir_entry, const fs::path& dir_path) {
     if (dir_entry->d_type == DT_DIR) {
         return FileType::DIRECTORY;
     }
 
     if (dir_entry->d_type == DT_UNKNOWN) {
         struct stat st;
-        if (posix.lstat(file_path.c_str(), &st) != 0) {
+        if (posix.fstatat(dirfd, dir_entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno != ENOENT)
-                raise_io_error(errno, fmt::format("Could not stat file {}", file_path.c_str()));
+                raise_io_error(errno, fmt::format("Could not stat file {}", dir_path / dir_entry->d_name));
             else
                 return FileType::MISSING;
         }
@@ -488,9 +488,13 @@ class DirHandle {
 // Borrowed reference to memory owned by FileTraversal.
 struct FileEntry {
     std::string_view name;
+    std::uint32_t depth; // TODO: I think I won't need this once I fully validate the hashes in the shard structure
     const fs::path& directory;
 
-    FileEntry(std::string_view name, fs::path& directory) : name(name), directory(directory) {}
+    FileEntry(std::string_view name, std::uint32_t depth, const fs::path& directory) :
+        name(name),
+        depth(depth),
+        directory(directory) {}
     ARCTICDB_NO_MOVE_OR_COPY(FileEntry);
 };
 
@@ -506,7 +510,7 @@ class FileTraversal {
             PosixInterface& posix, const fs::path& root, const std::optional<Refresher>& refresher = std::nullopt
     ) :
         posix_(posix) {
-        push_directory(root, refresher);
+        push_directory(root, 0, refresher);
         advance();
     }
 
@@ -532,7 +536,10 @@ class FileTraversal {
 
         bool equal(const Iterator& other) const { return traversal_ == other.traversal_; }
 
-        FileEntry dereference() const { return FileEntry{traversal_->current_name_, traversal_->stack_.back().path}; }
+        FileEntry dereference() const {
+            const DirLevel& cur_level = traversal_->stack_.back();
+            return FileEntry{traversal_->current_name_, cur_level.depth, cur_level.path};
+        }
 
         // Null once the traversal is exhausted.
         FileTraversal* traversal_ = nullptr;
@@ -544,6 +551,7 @@ class FileTraversal {
   private:
     struct DirLevel {
         fs::path path;
+        std::uint32_t depth; // num levels relative to what we were opened with. TODO: Maybe remove.
         std::unique_ptr<DirHandle> handle;
     };
 
@@ -553,8 +561,9 @@ class FileTraversal {
         current_name_ = {};
         while (!stack_.empty()) {
             const DirLevel& level = stack_.back();
+            DIR* dir = level.handle->get();
             errno = 0;
-            struct dirent* dir_entry = posix_.readdir(level.handle->get());
+            struct dirent* dir_entry = posix_.readdir(dir);
             if (!dir_entry) {
                 // If an error occurred in readdir() we can't recover. Reopening the directory exposes us to
                 // inserting duplicates in the iteration.
@@ -568,12 +577,12 @@ class FileTraversal {
             if (is_dot_dir(file_name))
                 continue;
 
-            const fs::path file_path = level.path / file_name;
-
-            switch (get_file_type(posix_, dir_entry, file_path)) {
-            case FileType::DIRECTORY:
-                push_directory(file_path);
+            switch (get_file_type(posix_, dirfd(dir), dir_entry, level.path)) {
+            case FileType::DIRECTORY: {
+                const fs::path new_dir_path = level.path / file_name;
+                push_directory(new_dir_path, level.depth + 1);
                 continue;
+            }
             case FileType::MISSING:
                 continue;
             case FileType::NOT_DIRECTORY:
@@ -583,15 +592,17 @@ class FileTraversal {
         }
     }
 
-    void push_directory(const fs::path& path, const std::optional<Refresher>& refresher = std::nullopt) {
+    void push_directory(
+            const fs::path& path, std::uint32_t depth, const std::optional<Refresher>& refresher = std::nullopt
+    ) {
         DIR* dirp = posix_.opendir(path.c_str());
         if (dirp)
-            stack_.push_back(DirLevel{path, std::make_unique<DirHandle>(posix_, dirp)});
+            stack_.push_back(DirLevel{path, depth, std::make_unique<DirHandle>(posix_, dirp)});
         else if (errno != ENOENT)
             raise_io_error(errno, fmt::format("Failed to open directory {}", path.c_str()));
         else if (refresher.has_value()) {
             (*refresher)(path);
-            push_directory(path);
+            push_directory(path, depth);
         }
     }
 
@@ -603,7 +614,16 @@ class FileTraversal {
 std::optional<VariantKey> try_parse_as_key(const FileEntry& entry, KeyType key_type) noexcept {
     if (is_skipped_name(entry.name))
         return std::nullopt;
+    if (!storage::fs_layout::is_proper_shard_depth(entry.depth, key_type)) {
+        log::storage().warn(
+                "Encountered file {} which does not conform to expected shard structure. Skipping.",
+                (entry.directory / entry.name).c_str()
+        );
+        return std::nullopt;
+    }
     try {
+        // TODO: We could also check if the parsed key shards correctly back into the same slot by rehashing
+        //       its stream_id and content_hash, but that seems just a bit expensive?
         return storage::fs_layout::key_from_file_name(entry.name, key_type);
     } catch (const ArcticCategorizedException<ErrorCategory::INTERNAL>& e) {
         log::storage().info("File name '{}' could not be parsed into a VariantKey: {}", entry.name, e.what());

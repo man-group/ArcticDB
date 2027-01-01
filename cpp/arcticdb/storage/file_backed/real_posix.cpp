@@ -38,7 +38,9 @@ int RealPosix::mkdirat(int fd, const char* pathname, mode_t mode) const { return
 int RealPosix::rmdir(const char* pathname) const { return ::rmdir(pathname); }
 int RealPosix::stat(const char* pathname, struct stat* statbuf) const { return ::stat(pathname, statbuf); }
 int RealPosix::fstat(int fd, struct stat* statbuf) const { return ::fstat(fd, statbuf); }
-int RealPosix::lstat(const char* pathname, struct stat* statbuf) const { return ::lstat(pathname, statbuf); }
+int RealPosix::fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) const {
+    return ::fstatat(dirfd, pathname, statbuf, flags);
+}
 DIR* RealPosix::opendir(const char* name) const { return ::opendir(name); }
 struct dirent* RealPosix::readdir(DIR* dirp) const { return ::readdir(dirp); }
 int RealPosix::closedir(DIR* dirp) const { return ::closedir(dirp); }

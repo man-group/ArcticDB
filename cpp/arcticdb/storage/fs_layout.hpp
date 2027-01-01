@@ -49,6 +49,11 @@ std::filesystem::path shard_subpath(const entity::VariantKey& key);
 // Shard directory and file name for a key, relative to the library root.
 std::filesystem::path key_subpath(const entity::VariantKey& key);
 
+// Callers want to check if a file discovered one or two subdirectories deep is expected.
+inline bool is_proper_shard_depth(std::uint32_t depth, entity::KeyType key_type) {
+    return is_ref_key_class(key_type) ? (depth == 1) : (depth == 2);
+}
+
 // Recovers the key from a name produced by key_file_name.
 // Throws ArcticCategorizedException<ErrorCategory::INTERNAL> for file names which can't be decoded into
 // a VariantKey.

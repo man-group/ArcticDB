@@ -407,7 +407,7 @@ static void create_file(const fs::path& dir, std::string_view file_name) {
 
 TEST_F(FileStorageApi, IterateTypeInvalidFileNames) {
     // Dropping a strange unrecognized kind of file in the directory shouldn't stymie the code.
-    const fs::path keys_dir = storage_dir() / "ver" / "042";
+    const fs::path keys_dir = storage_dir() / "ver" / "042" / "000";
     ASSERT_TRUE(fs::create_directories(keys_dir));
     // A name the traversal does not recognise, in a directory it does.
     create_file(keys_dir, "%invalid_file_name");
@@ -415,6 +415,12 @@ TEST_F(FileStorageApi, IterateTypeInvalidFileNames) {
     create_file(keys_dir, "%");
     create_file(keys_dir, "%sUt");
 
+    // A proper name found at incorrect subdirectory depth should be ignored.
+    ASSERT_TRUE(fs::create_directories(storage_dir() / "ver" / "838" / "000"));
+    create_file(storage_dir() / "ver" / "838", "%sTt%df%0%1797854869323243223%143230556737297940%0%0");
+    // A name found at correct subdirectory depth but with incorrect shard hashes should be ignored.
+    // The content hash is not 0.
+    create_file(storage_dir() / "ver" / "838" / "000", "%sTt%df2%0%1797854869323243223%143230556737297940%0%0");
     EXPECT_EQ(storage::list_in_store(storage(), entity::KeyType::VERSION), std::set<std::string>{});
 }
 

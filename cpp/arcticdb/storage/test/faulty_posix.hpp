@@ -60,7 +60,7 @@ class FaultyPosix : public PosixInterface {
     int rmdir(const char* pathname) const override;
     int stat(const char* pathname, struct stat* statbuf) const override;
     int fstat(int fd, struct stat* statbuf) const override;
-    int lstat(const char* pathname, struct stat* statbuf) const override;
+    int fstatat(int dirfd, const char* pathname, struct stat* statbuf, int flags) const override;
     DIR* opendir(const char* name) const override;
     struct dirent* readdir(DIR* dirp) const override;
     int closedir(DIR* dirp) const override;
