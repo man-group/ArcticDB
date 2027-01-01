@@ -1878,3 +1878,60 @@ def test_different_multiindex_fails_with_dynamic_schema(
                 assert_series_equal(result, expected)
             else:
                 assert_frame_equal(result, expected)
+
+
+def _multiindex_with_range_first_level(start, stop, step=1, dates=None):
+    row_range = pd.RangeIndex(start=start, stop=stop, step=step)
+    if dates is None:
+        dates = pd.date_range("2024-01-01", periods=len(row_range))
+    return pd.MultiIndex.from_arrays([row_range, dates], names=["range", "level"])
+
+
+def test_append_multiindex_rangeindex_first_level_contiguous(lmdb_version_store_static_and_dynamic):
+    lib = lmdb_version_store_static_and_dynamic
+    first = pd.DataFrame({"col": range(5)}, index=_multiindex_with_range_first_level(0, 5))
+    second = pd.DataFrame({"col": range(5, 8)}, index=_multiindex_with_range_first_level(5, 8))
+    lib.write("sym", first)
+    lib.append("sym", second)
+    result = lib.read("sym").data
+    assert list(result["col"]) == list(range(8))
+    assert list(result.index.get_level_values(0)) == list(range(8))
+
+
+@pytest.mark.parametrize(
+    "append_index",
+    [
+        _multiindex_with_range_first_level(8, 11),  # gap
+        _multiindex_with_range_first_level(2, 5),  # out of order / overlapping start
+        _multiindex_with_range_first_level(5, 11, step=2),  # different step
+    ],
+    ids=["gapped", "out_of_order", "different_step"],
+)
+def test_append_multiindex_rangeindex_first_level_rejects_incompatible(
+    lmdb_version_store_static_and_dynamic, append_index
+):
+    lib = lmdb_version_store_static_and_dynamic
+    lib.write("sym", pd.DataFrame({"col": range(5)}, index=_multiindex_with_range_first_level(0, 5)))
+    with pytest.raises(SchemaException):
+        lib.append("sym", pd.DataFrame({"col": range(len(append_index))}, index=append_index))
+
+
+def test_append_multiindex_int64_first_level_allows_gap(lmdb_version_store_static_and_dynamic):
+    """Int64Index first levels are not RangeIndexes, so gapped appends remain valid."""
+    lib = lmdb_version_store_static_and_dynamic
+    dates1 = pd.date_range("2024-01-01", periods=5)
+    dates2 = pd.date_range("2024-01-10", periods=3)
+    # Non-contiguous values keep the first level as Int64Index rather than RangeIndex.
+    first_level = pd.Index([0, 1, 3, 4, 6], dtype="int64")
+    second_level = pd.Index([8, 10, 12], dtype="int64")
+    first = pd.DataFrame(
+        {"col": range(5)},
+        index=pd.MultiIndex.from_arrays([first_level, dates1], names=["range", "level"]),
+    )
+    second = pd.DataFrame(
+        {"col": range(3)},
+        index=pd.MultiIndex.from_arrays([second_level, dates2], names=["range", "level"]),
+    )
+    lib.write("sym", first)
+    lib.append("sym", second)
+    assert_frame_equal(lib.read("sym").data, pd.concat([first, second]))

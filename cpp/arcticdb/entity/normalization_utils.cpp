@@ -164,12 +164,12 @@ void update_rowrange_norm_for_append(
     if (old_pandas == nullptr || new_pandas == nullptr) {
         return;
     }
+    constexpr auto error_suffix =
+            " the existing version. Please convert both to use Int64Index if you need this to work.";
+
     const auto* old_index = old_pandas->has_index() ? &old_pandas->index() : nullptr;
     const auto* new_index = new_pandas->has_index() ? &new_pandas->index() : nullptr;
     if (old_index) {
-        constexpr auto error_suffix =
-                " the existing version. Please convert both to use Int64Index if you need this to work.";
-
         util::check(new_index != nullptr, "New index is null in normalization checks");
         schema::check<ErrorCode::E_INCOMPATIBLE_INDEX>(
                 old_index->is_physically_stored() == new_index->is_physically_stored(),
@@ -205,7 +205,39 @@ void update_rowrange_norm_for_append(
 
             new_pandas->mutable_index()->set_start(old_index->start());
         }
+        return;
     }
+
+    // MultiIndex first-level values are physically stored, so the single-level RangeIndex path above
+    // never runs. When the first level was written as a RangeIndex, start/step are recorded on the
+    // MultiIndex metadata and the same continuity checks apply. Incoming Int64Index first levels
+    // (step == 0) remain unrestricted, including data read back from a RangeIndex MultiIndex.
+    if (!old_pandas->has_multi_index() || !new_pandas->has_multi_index()) {
+        return;
+    }
+    const auto& old_multi_index = old_pandas->multi_index();
+    const auto& new_multi_index = new_pandas->multi_index();
+    if (new_multi_index.step() == 0 || old_multi_index.step() == 0) {
+        return;
+    }
+    schema::check<ErrorCode::E_INCOMPATIBLE_INDEX>(
+            old_multi_index.step() == new_multi_index.step(),
+            "The new argument has a different RangeIndex step from {}",
+            error_suffix
+    );
+
+    size_t new_start = new_multi_index.start();
+    auto stop = old_multi_index.start() + old_length * old_multi_index.step();
+    schema::check<ErrorCode::E_INCOMPATIBLE_INDEX>(
+            new_start == stop || (new_start == 0 && new_multi_index.step() == 1),
+            "The appending data has a RangeIndex.start={} that is not contiguous with the "
+            "stop ({}) of {}",
+            new_start,
+            stop,
+            error_suffix
+    );
+
+    new_pandas->mutable_multi_index()->set_start(old_multi_index.start());
 }
 
 } // namespace arcticdb

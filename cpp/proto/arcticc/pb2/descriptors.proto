@@ -152,6 +152,12 @@ message NormalizationMetadata {
         string tz = 5; // First level (level 0) timezone.
         repeated uint32 fake_field_pos = 6; // Positions of unnamed levels (0 == first level).
         bool is_int = 7; // The first level index name was an integer (has always been false 13/10/26)
+        // RangeIndex start/step of the first level when that level's row values form a RangeIndex.
+        // step == 0 means the first level was not a RangeIndex (or the data predates these fields).
+        // The values themselves remain physically stored; these fields exist so append can apply the
+        // same continuity and step checks used for a single-level RangeIndex.
+        int64 start = 8;
+        int64 step = 9;
     }
 
     // MultiIndex columns. Not implemented
