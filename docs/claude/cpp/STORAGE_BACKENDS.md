@@ -177,9 +177,6 @@ pre-existing `s3/nfs_backed_storage.cpp`.
 The two levels exist because NFS locks directories before it allows creating a file. A single writer can
 only go faster by writing into many directories.
 
-Deleting a key removes the shard directories it leaves empty, walking up to but never past the key-type
-directory. A shard whose removal fails is not an error, since another writer may have just put a key in it.
-
 ### File names
 
 Names mimic the existing NfsBackedStorage scheme with some modifications.
