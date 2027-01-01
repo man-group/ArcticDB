@@ -52,9 +52,9 @@ struct ankerl::unordered_dense::hash<arcticdb::storage::fs_layout::ShardId> {
     [[nodiscard]] uint64_t operator()(const arcticdb::storage::fs_layout::ShardId& shard) const noexcept {
         const std::uint64_t key_hash = ankerl::unordered_dense::hash<arcticdb::entity::KeyType>{}(shard.key_type);
         const ankerl::unordered_dense::hash<std::uint16_t> small_int_hasher;
-        const std::uint64_t stream_hash = small_int_hasher(shard.stream_shard);
+        const std::uint64_t stream_hash = small_int_hasher(shard.hashes.stream_id);
         const std::uint64_t content_hash = small_int_hasher(
-                shard.content_shard.has_value() ? *shard.content_shard : arcticdb::storage::fs_layout::NUM_SHARDS
+                shard.hashes.content.has_value() ? *shard.hashes.content : arcticdb::storage::fs_layout::NUM_SHARDS
         );
         return folly::hash::hash_combine(key_hash, stream_hash, content_hash);
     }
@@ -488,13 +488,18 @@ class DirHandle {
 // Borrowed reference to memory owned by FileTraversal.
 struct FileEntry {
     std::string_view name;
-    std::uint32_t depth; // TODO: I think I won't need this once I fully validate the hashes in the shard structure
-    const fs::path& directory;
+    const fs::path& root_path;
+    const fs::path& rel_path;
+    bool have_entered_new_directory;
 
-    FileEntry(std::string_view name, std::uint32_t depth, const fs::path& directory) :
+    FileEntry(
+            std::string_view name, const fs::path& abs_path, const fs::path& rel_path, bool have_entered_new_directory
+    ) :
         name(name),
-        depth(depth),
-        directory(directory) {}
+        root_path(abs_path),
+        rel_path(rel_path),
+        have_entered_new_directory(have_entered_new_directory) {}
+
     ARCTICDB_NO_MOVE_OR_COPY(FileEntry);
 };
 
@@ -506,11 +511,10 @@ struct FileEntry {
 // elsewhere is impossible because FileEntry is not copyable or movable.
 class FileTraversal {
   public:
-    FileTraversal(
-            PosixInterface& posix, const fs::path& root, const std::optional<Refresher>& refresher = std::nullopt
-    ) :
-        posix_(posix) {
-        push_directory(root, 0, refresher);
+    FileTraversal(PosixInterface& posix, fs::path root, const std::optional<Refresher>& refresher = std::nullopt) :
+        posix_(posix),
+        root_(std::move(root)) {
+        push_directory("", refresher);
         advance();
     }
 
@@ -538,7 +542,13 @@ class FileTraversal {
 
         FileEntry dereference() const {
             const DirLevel& cur_level = traversal_->stack_.back();
-            return FileEntry{traversal_->current_name_, cur_level.depth, cur_level.path};
+            return FileEntry{
+                    traversal_->current_name_,
+                    traversal_->root_,
+                    cur_level.rel_path,
+                    traversal_->have_entered_new_directory_
+
+            };
         }
 
         // Null once the traversal is exhausted.
@@ -550,14 +560,14 @@ class FileTraversal {
 
   private:
     struct DirLevel {
-        fs::path path;
-        std::uint32_t depth; // num levels relative to what we were opened with. TODO: Maybe remove.
+        fs::path rel_path;
         std::unique_ptr<DirHandle> handle;
     };
 
     // Throw an exception if there is any doubt that the listing would become inaccurate as a result of
     // file system errors. ENOENTs can be ignored, someone deleted the file or directory and we raced.
     void advance() {
+        have_entered_new_directory_ = false;
         current_name_ = {};
         while (!stack_.empty()) {
             const DirLevel& level = stack_.back();
@@ -568,8 +578,9 @@ class FileTraversal {
                 // If an error occurred in readdir() we can't recover. Reopening the directory exposes us to
                 // inserting duplicates in the iteration.
                 if (errno != 0 && errno != ENOENT)
-                    raise_io_error(errno, fmt::format("Failed to list directory {}", level.path.c_str()));
+                    raise_io_error(errno, fmt::format("Failed to list directory {}", (root_ / level.rel_path).c_str()));
                 stack_.pop_back();
+                have_entered_new_directory_ = true;
                 continue;
             }
 
@@ -577,10 +588,10 @@ class FileTraversal {
             if (is_dot_dir(file_name))
                 continue;
 
-            switch (get_file_type(posix_, dirfd(dir), dir_entry, level.path)) {
+            // TODO: Error message will show relative path. Would prefer absolute.
+            switch (get_file_type(posix_, dirfd(dir), dir_entry, level.rel_path)) {
             case FileType::DIRECTORY: {
-                const fs::path new_dir_path = level.path / file_name;
-                push_directory(new_dir_path, level.depth + 1);
+                push_directory(level.rel_path / file_name);
                 continue;
             }
             case FileType::MISSING:
@@ -592,51 +603,65 @@ class FileTraversal {
         }
     }
 
-    void push_directory(
-            const fs::path& path, std::uint32_t depth, const std::optional<Refresher>& refresher = std::nullopt
-    ) {
-        DIR* dirp = posix_.opendir(path.c_str());
-        if (dirp)
-            stack_.push_back(DirLevel{path, depth, std::make_unique<DirHandle>(posix_, dirp)});
-        else if (errno != ENOENT)
-            raise_io_error(errno, fmt::format("Failed to open directory {}", path.c_str()));
+    void push_directory(const fs::path& rel_path, const std::optional<Refresher>& refresher = std::nullopt) {
+        const fs::path new_dir_path = root_ / rel_path;
+        DIR* dirp = posix_.opendir(new_dir_path.c_str());
+        if (dirp) {
+            stack_.push_back(DirLevel{rel_path, std::make_unique<DirHandle>(posix_, dirp)});
+            have_entered_new_directory_ = true;
+        } else if (errno != ENOENT)
+            raise_io_error(errno, fmt::format("Failed to open directory {}", new_dir_path.c_str()));
         else if (refresher.has_value()) {
-            (*refresher)(path);
-            push_directory(path, depth);
+            (*refresher)(new_dir_path);
+            push_directory(rel_path);
         }
     }
 
     PosixInterface& posix_;
+    const fs::path root_;
     std::vector<DirLevel> stack_;
     std::string_view current_name_;
+    bool have_entered_new_directory_ = false;
 };
 
-std::optional<VariantKey> try_parse_as_key(const FileEntry& entry, KeyType key_type) noexcept {
-    if (is_skipped_name(entry.name))
-        return std::nullopt;
-    if (!storage::fs_layout::is_proper_shard_depth(entry.depth, key_type)) {
-        log::storage().warn(
-                "Encountered file {} which does not conform to expected shard structure. Skipping.",
-                (entry.directory / entry.name).c_str()
-        );
-        return std::nullopt;
+class KeyParser {
+  public:
+    KeyParser(KeyType key_type) : key_type_(key_type) {}
+
+    std::optional<VariantKey> operator()(const FileEntry& entry) const {
+        if (entry.have_entered_new_directory)
+            cur_shard_hashes_ = storage::fs_layout::try_parse_shard(entry.rel_path);
+
+        if (is_skipped_name(entry.name))
+            return std::nullopt;
+
+        if (!cur_shard_hashes_) {
+            log::storage().warn(
+                    "Encountered file {} which does not conform to expected shard structure. The shard was {}. "
+                    "Skipping.",
+                    (entry.root_path / entry.rel_path / entry.name).c_str(),
+                    entry.rel_path.c_str()
+            );
+            return std::nullopt;
+        }
+
+        try {
+            return storage::fs_layout::key_from_file_name(entry.name, key_type_, cur_shard_hashes_);
+        } catch (const ArcticCategorizedException<ErrorCategory::INTERNAL>& e) {
+            return std::nullopt;
+        }
     }
-    try {
-        // TODO: We could also check if the parsed key shards correctly back into the same slot by rehashing
-        //       its stream_id and content_hash, but that seems just a bit expensive?
-        return storage::fs_layout::key_from_file_name(entry.name, key_type);
-    } catch (const ArcticCategorizedException<ErrorCategory::INTERNAL>& e) {
-        log::storage().info("File name '{}' could not be parsed into a VariantKey: {}", entry.name, e.what());
-        return std::nullopt;
-    }
-}
+
+  private:
+    KeyType key_type_;
+    mutable std::optional<storage::fs_layout::ShardHashes> cur_shard_hashes_;
+};
 
 // Names which do not parse are logged and skipped, since the directory may also hold files written by other
 // versions of ArcticDB or by users.
 // Returns range of VariantKey.
 auto as_variant_keys(KeyType key_type) {
-    auto try_parse_with_bound_key = std::bind(try_parse_as_key, std::placeholders::_1, key_type);
-    return std::views::transform(try_parse_with_bound_key) |
+    return std::views::transform(KeyParser(key_type)) |
            std::views::filter([](const std::optional<VariantKey>& key) { return key.has_value(); }) |
            std::views::transform([](std::optional<VariantKey> key) { return std::move(*key); });
 }
@@ -858,14 +883,16 @@ void FileBackedStorage::do_visit_object_sizes(
         KeyType key_type, const std::string& prefix, const ObjectSizesVisitor& visitor
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
+    KeyParser key_parser(key_type);
     for (const FileEntry& entry :
          FileTraversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_))) {
-        const std::optional<VariantKey> maybe_key = try_parse_as_key(entry, key_type);
+        const std::optional<VariantKey> maybe_key = key_parser(entry);
         if (!maybe_key)
             continue;
         const VariantKey& key = *maybe_key;
         struct stat st;
-        if (posix_->stat((entry.directory / entry.name).c_str(), &st) != 0) {
+        // TODO: This *could* be an fstatat. I have an open file descriptor to the dir during traversal.
+        if (posix_->stat((entry.root_path / entry.rel_path / entry.name).c_str(), &st) != 0) {
             log::storage().info("Could not stat file {}: {}. Skipping", entry.name, std::strerror(errno));
             continue;
         }

@@ -13,6 +13,8 @@
 
 #include <fmt/format.h>
 
+#include <charconv>
+
 namespace arcticdb::storage::fs_layout {
 
 namespace {
@@ -103,6 +105,24 @@ std::string file_name(const RefKey& key) {
     );
 }
 
+ShardHashes to_shard_hashes(const entity::VariantKey& key) {
+    ShardHashes result = {fs_layout::id_shard(variant_key_id(key)), {}};
+    if (const auto* atom = std::get_if<AtomKey>(&key))
+        result.content = atom->content_hash() % NUM_SHARDS;
+
+    return result;
+}
+
+template<typename T>
+std::optional<T> parse_int(const std::string_view str) {
+    T result;
+    auto [ptr, error] = std::from_chars(str.data(), str.data() + str.size(), result);
+    if (error != std::errc{} || ptr != str.data() + str.size())
+        return std::nullopt;
+
+    return result;
+}
+
 } // namespace
 
 std::string encode_field_value(std::string_view value) {
@@ -142,26 +162,22 @@ std::string key_file_name(const VariantKey& key) {
 
 std::filesystem::path shard_subpath(const VariantKey& key) { return shard_to_subpath(to_shard_id(key)); }
 
-ShardId to_shard_id(const entity::VariantKey& key) {
-    ShardId shard_id = {variant_key_type(key), fs_layout::id_shard(variant_key_id(key)), {}};
-    if (const auto* atom = std::get_if<AtomKey>(&key))
-        shard_id.content_shard = atom->content_hash() % NUM_SHARDS;
-
-    return shard_id;
-}
+ShardId to_shard_id(const entity::VariantKey& key) { return {variant_key_type(key), to_shard_hashes(key)}; }
 
 std::filesystem::path shard_to_subpath(const ShardId& shard) {
     std::filesystem::path subpath{entity::key_type_long_name(shard.key_type)};
-    subpath /= shard_name(shard.stream_shard);
-    if (shard.content_shard.has_value())
-        subpath /= shard_name(*shard.content_shard);
+    subpath /= shard_name(shard.hashes.stream_id);
+    if (shard.hashes.content.has_value())
+        subpath /= shard_name(*shard.hashes.content);
 
     return subpath;
 }
 
 std::filesystem::path key_subpath(const VariantKey& key) { return shard_subpath(key) / key_file_name(key); }
 
-VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
+VariantKey key_from_file_name(
+        std::string_view file_name, KeyType key_type, const std::optional<ShardHashes>& expected_hashes
+) {
     const size_t prefix_length = sizeof(KeyDescriptor) + 1;
     util::check(
             file_name.size() >= prefix_length,
@@ -182,7 +198,17 @@ VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
 
     if (is_ref_key_class(key_type)) {
         auto id = variant_id_from_token(decode_field_values(tokenized_key), descr->id_type);
-        return RefKey{id, key_type};
+        RefKey result{id, key_type};
+        if (expected_hashes) {
+            ShardHashes result_hashes = to_shard_hashes(result);
+            util::check(
+                    *expected_hashes == result_hashes,
+                    "Mismatched shard structure and tokenized key: {} != {}",
+                    *expected_hashes,
+                    result_hashes
+            );
+        }
+        return std::move(result);
     }
 
     auto num_delimited_parts = std::ranges::count(tokenized_key, PARTS_DELIMITER) + size_t{1};
@@ -202,7 +228,38 @@ VariantKey key_from_file_name(std::string_view file_name, KeyType key_type) {
     parts[int(NewKeyField::end_index)] = decoded_end_index;
 
     auto index_variant_type = variant_type_from_index_type(from_type_char(descr->index_type));
-    return atom_key_from_tokens<NewKeyField>(parts, descr->id_type, index_variant_type, key_type);
+    AtomKey result = atom_key_from_tokens<NewKeyField>(parts, descr->id_type, index_variant_type, key_type);
+    if (expected_hashes) {
+        ShardHashes result_hashes = to_shard_hashes(result);
+        util::check(
+                *expected_hashes == result_hashes,
+                "Mismatched shard structure and tokenized key: {} != {}",
+                *expected_hashes,
+                result_hashes
+        );
+    }
+    return result;
+}
+
+std::optional<storage::fs_layout::ShardHashes> try_parse_shard(const std::filesystem::path& shard_path) {
+    std::vector<std::filesystem::path> components(shard_path.begin(), shard_path.end());
+    if (components.size() < 1 || components.size() > 2) {
+        return std::nullopt;
+    }
+
+    const std::string stream_component = components[0].generic_string();
+    std::optional<std::uint16_t> stream_shard = parse_int<std::uint16_t>(stream_component);
+    if (!stream_shard)
+        return std::nullopt;
+
+    std::optional<std::uint16_t> content_shard = std::nullopt;
+    if (components.size() > 1) {
+        const std::string content_hash_component = components[1].generic_string();
+        content_shard = parse_int<std::uint16_t>(content_hash_component);
+        if (!content_shard)
+            return std::nullopt;
+    }
+    return storage::fs_layout::ShardHashes{*stream_shard, content_shard};
 }
 
 } // namespace arcticdb::storage::fs_layout

@@ -28,14 +28,22 @@ std::string decode_field_values(std::string_view value);
 // File name for a key, relative to its shard directory.
 std::string key_file_name(const entity::VariantKey& key);
 
+struct ShardHashes {
+    std::uint16_t stream_id;
+    std::optional<std::uint16_t> content;
+};
+
+inline bool operator==(const ShardHashes& x, const ShardHashes& y) noexcept {
+    return x.stream_id == y.stream_id && x.content == y.content;
+}
+
 struct ShardId {
     entity::KeyType key_type;
-    std::uint16_t stream_shard;
-    std::optional<std::uint16_t> content_shard;
+    ShardHashes hashes;
 };
 
 inline bool operator==(const ShardId& x, const ShardId& y) noexcept {
-    return x.key_type == y.key_type && x.stream_shard == y.stream_shard && x.content_shard == y.content_shard;
+    return x.key_type == y.key_type && x.hashes == y.hashes;
 }
 
 // Primitive types describing a key's shard directory.
@@ -49,14 +57,32 @@ std::filesystem::path shard_subpath(const entity::VariantKey& key);
 // Shard directory and file name for a key, relative to the library root.
 std::filesystem::path key_subpath(const entity::VariantKey& key);
 
-// Callers want to check if a file discovered one or two subdirectories deep is expected.
-inline bool is_proper_shard_depth(std::uint32_t depth, entity::KeyType key_type) {
-    return is_ref_key_class(key_type) ? (depth == 1) : (depth == 2);
-}
-
 // Recovers the key from a name produced by key_file_name.
+// If expected_hashes is set, will also validate if the parsed file name matches the hashes.
 // Throws ArcticCategorizedException<ErrorCategory::INTERNAL> for file names which can't be decoded into
 // a VariantKey.
-entity::VariantKey key_from_file_name(std::string_view file_name, entity::KeyType key_type);
+entity::VariantKey key_from_file_name(
+        std::string_view file_name, entity::KeyType key_type,
+        const std::optional<ShardHashes>& expected_hashes = std::nullopt
+);
+
+// Given a relative path with just the numeric shards like "341/719", parse out the hashes as integers.
+std::optional<storage::fs_layout::ShardHashes> try_parse_shard(const std::filesystem::path& shard_path);
 
 } // namespace arcticdb::storage::fs_layout
+
+namespace fmt {
+template<>
+struct formatter<arcticdb::storage::fs_layout::ShardHashes> {
+    template<typename ParseContext>
+    constexpr auto parse(ParseContext& ctx) {
+        return ctx.begin();
+    }
+
+    template<typename FormatContext>
+    auto format(const arcticdb::storage::fs_layout::ShardHashes& hashes, FormatContext& ctx) const {
+        return fmt::format_to(ctx.out(), "({}, {})", hashes.stream_id, hashes.content);
+    }
+};
+
+} // namespace fmt
