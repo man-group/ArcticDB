@@ -516,6 +516,7 @@ class FileTraversal {
         root_(std::move(root)) {
         push_directory("", refresher);
         advance();
+        have_entered_new_directory_ = true;
     }
 
     ARCTICDB_NO_MOVE_OR_COPY(FileTraversal);
@@ -579,8 +580,7 @@ class FileTraversal {
                 // inserting duplicates in the iteration.
                 if (errno != 0 && errno != ENOENT)
                     raise_io_error(errno, fmt::format("Failed to list directory {}", (root_ / level.rel_path).c_str()));
-                stack_.pop_back();
-                have_entered_new_directory_ = true;
+                pop_directory();
                 continue;
             }
 
@@ -615,6 +615,11 @@ class FileTraversal {
             (*refresher)(new_dir_path);
             push_directory(rel_path);
         }
+    }
+
+    void pop_directory() {
+        stack_.pop_back();
+        have_entered_new_directory_ = true;
     }
 
     PosixInterface& posix_;
@@ -656,15 +661,6 @@ class KeyParser {
     KeyType key_type_;
     mutable std::optional<storage::fs_layout::ShardHashes> cur_shard_hashes_;
 };
-
-// Names which do not parse are logged and skipped, since the directory may also hold files written by other
-// versions of ArcticDB or by users.
-// Returns range of VariantKey.
-auto as_variant_keys(KeyType key_type) {
-    return std::views::transform(KeyParser(key_type)) |
-           std::views::filter([](const std::optional<VariantKey>& key) { return key.has_value(); }) |
-           std::views::transform([](std::optional<VariantKey> key) { return std::move(*key); });
-}
 
 template<typename Op>
 auto retry_on_estale(Op&& op, size_t max_attempts = 2) {
@@ -872,7 +868,12 @@ bool FileBackedStorage::do_iterate_type_until_match(
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
     FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_));
-    for (VariantKey&& key : traversal | as_variant_keys(key_type)) {
+    KeyParser key_parser(key_type);
+    for (const FileEntry& entry : traversal) {
+        std::optional<VariantKey> maybe_key = key_parser(entry);
+        if (!maybe_key)
+            continue;
+        VariantKey& key = *maybe_key;
         if (prefix_matches(variant_key_id(key)) && visitor(std::move(key)))
             return true;
     }
