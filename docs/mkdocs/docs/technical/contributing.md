@@ -101,7 +101,7 @@ It is a pre-requisite for releasing ArcticDB on conda-forge.
 due to a linkage problems with libprotobuf.
 See: https://github.com/man-group/ArcticDB/pull/449**
 
- - [Install `mamba`](https://mamba.readthedocs.io/en/latest/installation.html)
+ - [Install `mamba`](https://mamba.readthedocs.io/en/latest/installation/mamba-installation.html)
  - Create the `arcticdb` environment from its specification (`environment-dev.yml`):
 
   ```bash

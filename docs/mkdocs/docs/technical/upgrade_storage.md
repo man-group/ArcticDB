@@ -17,7 +17,7 @@ Since this requires write access on the storage, this should be performed by a s
 - Install latest ArcticDB `pip install -U arcticdb` or `conda install -c conda-forge arcticdb`
 - You must have _write_ credentials on the storage you are using as your ArcticDB backend
 (eg S3 bucket / Azure blob storage)
-- Create a `uri` suitable to use with an `Arctic` instance for your backend, with write credentials. See [docs](https://docs.arcticdb.io/api/arcticdb#arcticdb.Arctic.__init__)
+- Create a `uri` suitable to use with an `Arctic` instance for your backend, with write credentials. See [docs](https://docs.arcticdb.io/latest/api/arctic/)
 - Run `arcticdb_update_storage --uri "<uri>"` where `<uri>` is that created in the step above. This will not modify
 anything, but will log the affected libraries with "Config NOT OK for <library_name>"
 
