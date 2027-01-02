@@ -98,7 +98,7 @@ mem://
 ## Library Options
 
 ```python
-from arcticdb import LibraryOptions
+from arcticdb import LibraryOptions, ZstdCompression
 
 opts = LibraryOptions()
 
@@ -110,6 +110,9 @@ opts.dynamic_schema = True
 
 # Set deduplication
 opts.dedup = True
+
+# Compress segments with ZSTD instead of LZ4 (validated in __init__, so pass it to the constructor)
+opts = LibraryOptions(compression=ZstdCompression(level=9))
 
 # Create library with options
 lib = ac.create_library("my_lib", library_options=opts)

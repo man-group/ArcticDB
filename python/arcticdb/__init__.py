@@ -8,6 +8,8 @@ from arcticdb.arctic import Arctic
 from arcticdb.options import (
     EnterpriseLibraryOptions,
     LibraryOptions,
+    Lz4Compression,
+    ZstdCompression,
     OutputFormat,
     RuntimeOptions,
     ArrowOutputStringFormat,

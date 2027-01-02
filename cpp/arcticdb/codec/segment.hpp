@@ -9,6 +9,7 @@
 #pragma once
 
 #include <arcticdb/storage/common.hpp>
+#include <arcticdb/codec/default_codecs.hpp>
 #include <arcticdb/codec/segment_header.hpp>
 #include <arcticdb/entity/stream_descriptor.hpp>
 #include <arcticdb/util/variant.hpp>
@@ -52,6 +53,18 @@ inline EncodingVersion encoding_version(const storage::LibraryDescriptor::Varian
                 return EncodingVersion(version_config.encoding_version());
             },
             [](std::monostate) { return EncodingVersion::V1; }
+    );
+}
+
+inline arcticdb::proto::encoding::VariantCodec library_codec(const storage::LibraryDescriptor::VariantStoreConfig& cfg
+) {
+    return util::variant_match(
+            cfg,
+            [](const arcticdb::proto::storage::VersionStoreConfig& version_config) {
+                const auto& write_options = version_config.write_options();
+                return write_options.has_codec() ? write_options.codec() : codec::default_lz4_codec();
+            },
+            [](std::monostate) { return codec::default_lz4_codec(); }
     );
 }
 void set_body_fields(SegmentHeader& seg_hdr, const uint8_t* src);

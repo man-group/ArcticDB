@@ -141,6 +141,20 @@ void LibraryManager::modify_library_option(
         }
         return std::get<int64_t>(value);
     };
+    auto get_supported_codec = [&option](const LibraryOptionValue& value) {
+        const auto* codec = std::get_if<arcticdb::proto::encoding::VariantCodec>(&value);
+        const bool supported =
+                codec != nullptr &&
+                (codec->has_lz4() || (codec->has_zstd() && codec->zstd().level() >= 1 && codec->zstd().level() <= 22));
+        if (!supported) {
+            throw UnsupportedLibraryOptionValue(fmt::format(
+                    "{} only supports LZ4, or ZSTD at levels 1-22, but received {}. Not changing library option.",
+                    option,
+                    value
+            ));
+        }
+        return *codec;
+    };
 
     util::variant_match(
             option,
@@ -161,6 +175,15 @@ void LibraryManager::modify_library_option(
                 case ModifiableLibraryOption::PRUNE_PREVIOUS_VERSIONS:
                     mutable_write_options->set_prune_previous_version(get_bool(new_value));
                     break;
+                case ModifiableLibraryOption::COMPRESSION: {
+                    const auto codec = get_supported_codec(new_value);
+                    // An unset codec means LZ4, so a library switched back to LZ4 has the config of a default library
+                    mutable_write_options->clear_codec();
+                    if (codec.has_zstd()) {
+                        mutable_write_options->mutable_codec()->mutable_zstd()->set_level(codec.zstd().level());
+                    }
+                    break;
+                }
                 default:
                     throw UnsupportedLibraryOptionValue(fmt::format("Invalid library option: {}", option));
                 }

@@ -75,7 +75,7 @@ namespace ranges = std::ranges;
 template<class ClockType>
 LocalVersionedEngine::LocalVersionedEngine(const std::shared_ptr<storage::Library>& library, const ClockType&) :
     store_(std::make_shared<async::AsyncStore<ClockType>>(
-            library, codec::default_lz4_codec(), encoding_version(library->config())
+            library, library_codec(library->config()), encoding_version(library->config())
     )),
     symbol_list_(std::make_shared<SymbolList>(version_map_)) {
     initialize(library);

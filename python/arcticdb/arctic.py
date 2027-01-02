@@ -29,16 +29,20 @@ from arcticdb.exceptions import (
     KeyNotFoundException,
     LibraryNotFound,
     MismatchingLibraryOptions,
+    UnsupportedLibraryOptionValue,
 )
 from arcticdb.options import (
     DEFAULT_ENCODING_VERSION,
     ArrowOutputStringFormat,
     EnterpriseLibraryOptions,
     LibraryOptions,
+    Lz4Compression,
     ModifiableEnterpriseLibraryOption,
     ModifiableLibraryOption,
     OutputFormat,
     RuntimeOptions,
+    ZstdCompression,
+    _compression_to_codec,
     parse_output_format,
 )
 from arcticdb.version_store._store import NativeVersionStore
@@ -414,6 +418,13 @@ class Arctic:
             The new setting for the library option.
         """
 
+        if option == ModifiableLibraryOption.COMPRESSION:
+            if not isinstance(option_value, (Lz4Compression, ZstdCompression)):
+                raise UnsupportedLibraryOptionValue(
+                    f"{option} only supports Lz4Compression() or ZstdCompression(level=...) but received "
+                    f"{option_value!r}. Not changing library option."
+                )
+            option_value = _compression_to_codec(option_value).SerializeToString()
         self._library_manager.modify_library_option(library.name, option, option_value)
 
         lib_mgr_name = self._library_adapter.get_name_for_library_manager(library.name)

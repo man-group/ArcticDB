@@ -12,7 +12,13 @@ from typing import Iterable, List
 from arcticc.pb2.storage_pb2 import EnvironmentConfigsMap, LibraryConfig, LibraryDescriptor
 from arcticdb.config import _DEFAULT_ENV
 from arcticdb.version_store._store import NativeVersionStore
-from arcticdb.options import DEFAULT_ENCODING_VERSION, LibraryOptions, EnterpriseLibraryOptions
+from arcticdb.options import (
+    DEFAULT_ENCODING_VERSION,
+    LibraryOptions,
+    EnterpriseLibraryOptions,
+    ZstdCompression,
+    _compression_to_codec,
+)
 from arcticc.pb2.storage_pb2 import LibraryConfig
 from arcticdb_ext.storage import Library, StorageOverride, CONFIG_LIBRARY_NAME
 from arcticdb.encoding_version import EncodingVersion
@@ -37,6 +43,9 @@ def set_library_options(
     write_options.column_group_size = options.columns_per_segment
     write_options.recursive_normalizers = options.recursive_normalizers
     write_options.prune_previous_version = options.prune_previous_versions
+    # LZ4 leaves the codec unset, so the config of a default library is the same as before this option existed
+    if isinstance(options.compression, ZstdCompression):
+        write_options.codec.CopyFrom(_compression_to_codec(options.compression))
 
     lib_desc.version.encoding_version = (
         options.encoding_version if options.encoding_version is not None else DEFAULT_ENCODING_VERSION

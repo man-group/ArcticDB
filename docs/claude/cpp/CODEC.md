@@ -66,6 +66,14 @@ A segment is the fundamental unit of storage in ArcticDB. It contains:
 
 The `Codec` enum in `cpp/arcticdb/storage/memory_layout.hpp` defines: `UNKNOWN`, `ZSTD`, `PFOR` (integers), `LZ4` (default), and `PASS` (passthrough).
 
+The codec used for writing is chosen per library:
+
+- `VersionStoreConfig.WriteOptions.codec` (`cpp/proto/arcticc/pb2/storage.proto`) holds an optional `VariantCodec`. Unset means LZ4.
+- `library_codec()` (`cpp/arcticdb/codec/segment.hpp`) reads it, next to `encoding_version()`. `LocalVersionedEngine` passes both to its `AsyncStore`, which uses the codec for every segment it encodes.
+- Python sets it through `LibraryOptions(compression=ZstdCompression(level=...))`, or `Lz4Compression()` (`python/arcticdb/options.py`; frozen dataclasses so that codec-specific options can be added later). `arctic_library_adapter.py:set_library_options` sets the field only for ZSTD, so a default library's config is unchanged. Existing libraries change it with `ModifiableLibraryOption.COMPRESSION`: `Arctic.modify_library_option` serializes the dataclass to a `VariantCodec`, and `LibraryManager::modify_library_option` (`cpp/arcticdb/storage/library_manager.cpp`) accepts LZ4 (clears the field) or ZSTD at levels 1-22 and rejects anything else. Open processes keep their codec until they reopen the library.
+- Reading never depends on this setting: each block records its own codec (`Block.codec`), so libraries and symbols may mix codecs, and older clients read ZSTD blocks. Older clients ignore the field and keep writing LZ4.
+- Still hard-coded to LZ4: `LibraryManager` (library config keys), `StorageMover`, and the file APIs.
+
 ### Compression Interface
 
 Encoding/decoding functions in `cpp/arcticdb/codec/codec.cpp`:

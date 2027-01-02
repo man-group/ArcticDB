@@ -27,7 +27,13 @@ from arcticdb.exceptions import (
 )
 from numpy import datetime64
 
-from arcticdb.options import LibraryOptions, EnterpriseLibraryOptions, OutputFormat, ArrowOutputStringFormat
+from arcticdb.options import (
+    LibraryOptions,
+    EnterpriseLibraryOptions,
+    OutputFormat,
+    ArrowOutputStringFormat,
+    _compression_from_codec,
+)
 from arcticc.pb2.descriptors_pb2 import TypeDescriptor
 from arcticdb.preconditions import check
 from arcticdb.supported_types import Timestamp
@@ -1013,6 +1019,7 @@ class Library:
             encoding_version=self._nvs.lib_cfg().lib_desc.version.encoding_version,
             recursive_normalizers=write_options.recursive_normalizers,
             prune_previous_versions=write_options.prune_previous_version,
+            compression=_compression_from_codec(write_options),
         )
 
     def enterprise_options(self) -> EnterpriseLibraryOptions:
