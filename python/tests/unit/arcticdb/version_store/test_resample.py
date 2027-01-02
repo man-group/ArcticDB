@@ -455,6 +455,21 @@ def test_resample_multiindex(lmdb_version_store_v1, tz, named_levels, any_output
     assert_frame_equal(expected, received, check_dtype=False)
 
 
+def test_resample_aggregates_multiindex_level(lmdb_version_store_v1, any_output_format):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    sym = "test_resample_aggregates_multiindex_level"
+    multiindex = pd.MultiIndex.from_arrays(
+        [pd.date_range("2024-01-01", freq="h", periods=6), np.arange(6, dtype=np.int64)], names=["datetime", "level"]
+    )
+    df = pd.DataFrame({"col": np.arange(6) * 10}, index=multiindex)
+    lib.write(sym, df)
+    aggs = {"level": "sum", "col": "max"}
+    expected = df.reset_index("level").resample("2h").agg(aggs)
+    received = lib.read(sym, query_builder=QueryBuilder().resample("2h").agg(aggs)).data
+    assert_frame_equal(expected.sort_index(axis=1), received.sort_index(axis=1), check_dtype=False)
+
+
 @pytest.mark.parametrize("use_date_range", (True, False))
 @pytest.mark.parametrize("single_query", (True, False))
 def test_resampling_batch_read_query(lmdb_version_store_v1, use_date_range, single_query, any_output_format):

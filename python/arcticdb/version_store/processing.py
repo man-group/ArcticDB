@@ -610,6 +610,7 @@ class QueryBuilder:
         ----------
         name: `str`
             Name of the column to group on. Note that currently GroupBy only supports single-column groupings.
+            An inner level of a pandas MultiIndex can be grouped on, or aggregated, by its level name.
 
         Examples
         --------

@@ -189,6 +189,12 @@ q = q.groupby("category")
 
 Note: Currently GroupBy only supports single-column groupings. Multi-column groupby is not supported.
 
+An inner level of a pandas MultiIndex can be grouped on or aggregated by its name (`q.groupby("level")`,
+`agg({"level": "sum"})`, also in `resample`), as in filters and projections. It is stored as `__idx__level`:
+`clause_column_bitset` (`pipeline/read_pipeline.cpp`) reads `__idx__<name>` for a clause input column only when no
+column has the exact name, `input_column_type` (`processing/clause_utils.cpp`) looks up types the same way, and the
+output index keeps the name used in the query.
+
 ### Aggregation Functions
 
 ```python

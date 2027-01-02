@@ -1,19 +1,21 @@
 #include <arcticdb/pipeline/read_pipeline.hpp>
 #include <arcticdb/processing/clause.hpp>
+#include <arcticdb/stream/index.hpp>
 
 namespace arcticdb::pipelines {
 
 inline static std::optional<util::BitSet> clause_column_bitset(
         const StreamDescriptor& desc, const std::vector<std::shared_ptr<Clause>>& clauses
 ) {
-    folly::F14FastSet<std::string_view> column_set;
+    std::vector<std::string> columns;
     for (const auto& clause : clauses) {
         for (const auto& column : clause->clause_info().input_columns_) {
-            column_set.insert(std::string_view(column));
+            // Clauses refer to an inner MultiIndex level by its name, but it is stored as __idx__<name>
+            columns.emplace_back(desc.find_field(column) ? column : stream::mangled_name(column));
         }
     }
-    if (!column_set.empty())
-        return build_column_bitset(desc, column_set);
+    if (!columns.empty())
+        return build_column_bitset(desc, columns);
     else
         return std::nullopt;
 }
