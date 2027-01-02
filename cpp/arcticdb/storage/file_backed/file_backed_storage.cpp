@@ -184,7 +184,7 @@ class Refresher {
     const fs::path& storage_dir_;
 };
 
-bool exists(PosixInterface& posix, const fs::path& dir, const fs::path& subpath, bool allow_refresh = true) {
+bool exists(const PosixInterface& posix, const fs::path& dir, const fs::path& subpath, bool allow_refresh = true) {
     struct stat key_st;
     fs::path to_check = dir / subpath;
     if (posix.stat(to_check.c_str(), &key_st) == 0)
@@ -201,7 +201,9 @@ bool exists(PosixInterface& posix, const fs::path& dir, const fs::path& subpath,
     return false;
 }
 
-int open_fd(PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, int flags, mode_t mode) {
+int open_fd(
+        const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, int flags, mode_t mode
+) {
     ARCTICDB_DEBUG_CHECK(
             ErrorCode::E_ASSERTION_FAILURE,
             (flags & O_CLOEXEC) != 0,
@@ -222,7 +224,9 @@ int open_fd(PosixInterface& posix, const fs::path& storage_dir, const fs::path& 
 }
 
 // Creates every level of `pathname` which is missing. `storage_dir` is expected to exist and is left alone.
-void create_directories(PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, mode_t mode) {
+void create_directories(
+        const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, mode_t mode
+) {
     std::vector<fs::path> missing;
     for (fs::path current = pathname; current != storage_dir && current.has_parent_path();
          current = current.parent_path())
@@ -237,7 +241,7 @@ void create_directories(PosixInterface& posix, const fs::path& storage_dir, cons
 }
 
 int open_dir(
-        PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname,
+        const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname,
         std::optional<mode_t> mode_if_not_exist
 ) {
     const int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
@@ -255,7 +259,7 @@ int open_dir(
 
 class FdHolder {
   protected:
-    FdHolder(PosixInterface& posix, int fd) : posix_(posix), fd_(fd) {}
+    FdHolder(const PosixInterface& posix, int fd) : posix_(posix), fd_(fd) {}
 
     ~FdHolder() {
         if (fd_ >= 0)
@@ -305,14 +309,15 @@ class FdHolder {
     }
 
   protected:
-    PosixInterface& posix_;
+    const PosixInterface& posix_;
     int fd_ = -1;
 };
 
 class Directory : public FdHolder {
   public:
+    // storage_dir and pathname must stay alive while this object lives.
     Directory(
-            PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname,
+            const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname,
             std::optional<mode_t> mode_if_not_exist = std::nullopt
     ) :
         FdHolder(posix, open_dir(posix, storage_dir, pathname, mode_if_not_exist)),
@@ -352,13 +357,15 @@ class Directory : public FdHolder {
         swap(fresh);
     }
 
+    const fs::path& pathname() const noexcept { return pathname_; }
+
   private:
-    const fs::path storage_dir_;
-    const fs::path pathname_;
+    const fs::path& storage_dir_;
+    const fs::path& pathname_;
     const std::optional<mode_t> mode_if_not_exist_;
 };
 
-int openat_fd(PosixInterface& posix, Directory& dir, const fs::path& pathname, int flags, mode_t mode) {
+int openat_fd(const PosixInterface& posix, Directory& dir, const fs::path& pathname, int flags, mode_t mode) {
     ARCTICDB_DEBUG_CHECK(
             ErrorCode::E_ASSERTION_FAILURE,
             (flags & O_CLOEXEC) != 0,
@@ -380,10 +387,10 @@ int openat_fd(PosixInterface& posix, Directory& dir, const fs::path& pathname, i
 
 class File : public FdHolder {
   public:
-    File(PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, int flags, mode_t mode) :
+    File(const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, int flags, mode_t mode) :
         FdHolder(posix, open_fd(posix, storage_dir, pathname, flags, mode)) {}
 
-    File(PosixInterface& posix, Directory& dir, const fs::path& pathname, int flags, mode_t mode) :
+    File(const PosixInterface& posix, Directory& dir, const fs::path& pathname, int flags, mode_t mode) :
         FdHolder(posix, openat_fd(posix, dir, pathname, flags, mode)) {}
 
     ARCTICDB_NO_MOVE_OR_COPY(File);
@@ -428,7 +435,7 @@ class File : public FdHolder {
 
 class TempFile {
   public:
-    TempFile(PosixInterface& posix, Directory& dir) :
+    TempFile(const PosixInterface& posix, Directory& dir) :
         posix_(posix),
         dir_(dir),
         file_name_(generate_tmp_file_name()),
@@ -461,7 +468,7 @@ class TempFile {
     }
 
   private:
-    PosixInterface& posix_;
+    const PosixInterface& posix_;
     const Directory& dir_;
     std::string file_name_;
     File file_;
@@ -470,7 +477,7 @@ class TempFile {
 
 class DirHandle {
   public:
-    DirHandle(PosixInterface& posix, DIR* dirp) : posix_(posix), dirp_(dirp) {}
+    DirHandle(const PosixInterface& posix, DIR* dirp) : posix_(posix), dirp_(dirp) {}
     ~DirHandle() {
         if (posix_.closedir(dirp_) != 0)
             log::storage().warn("Failed to close directory: {}", std::strerror(errno));
@@ -481,7 +488,7 @@ class DirHandle {
     DIR* get() const noexcept { return dirp_; }
 
   private:
-    PosixInterface& posix_;
+    const PosixInterface& posix_;
     DIR* dirp_;
 };
 
@@ -511,7 +518,9 @@ struct FileEntry {
 // elsewhere is impossible because FileEntry is not copyable or movable.
 class FileTraversal {
   public:
-    FileTraversal(PosixInterface& posix, fs::path root, const std::optional<Refresher>& refresher = std::nullopt) :
+    FileTraversal(
+            const PosixInterface& posix, fs::path root, const std::optional<Refresher>& refresher = std::nullopt
+    ) :
         posix_(posix),
         root_(std::move(root)) {
         push_directory("", refresher);
@@ -622,7 +631,7 @@ class FileTraversal {
         have_entered_new_directory_ = true;
     }
 
-    PosixInterface& posix_;
+    const PosixInterface& posix_;
     const fs::path root_;
     std::vector<DirLevel> stack_;
     std::string_view current_name_;
@@ -675,7 +684,7 @@ auto retry_on_estale(Op&& op, size_t max_attempts = 2) {
     }
 }
 
-Segment read_impl(PosixInterface& posix, const fs::path& storage_dir, const VariantKey& variant_key) {
+Segment read_impl(const PosixInterface& posix, const fs::path& storage_dir, const VariantKey& variant_key) {
     const fs::path dest_path = storage_dir / storage::fs_layout::key_subpath(variant_key);
     return retry_on_estale([&]() {
         try {
@@ -691,7 +700,7 @@ Segment read_impl(PosixInterface& posix, const fs::path& storage_dir, const Vari
 
 // Returns true if deletion succeeded and false otherwise. Can throw FileNotFoundException if `containing_dir` gets
 // deleted.
-bool remove_impl(Directory& containing_dir, const fs::path& directory_path, const std::string& key_file_name) {
+bool remove_impl(Directory& containing_dir, const std::string& key_file_name) {
     if (containing_dir.unlinkat(key_file_name.c_str()) == 0)
         return true;
 
@@ -704,7 +713,7 @@ bool remove_impl(Directory& containing_dir, const fs::path& directory_path, cons
             return false;
     }
 
-    const fs::path full_path = directory_path / key_file_name;
+    const fs::path full_path = containing_dir.pathname() / key_file_name;
     raise_io_error(errno, fmt::format("Failed to remove file {}: {}", full_path.c_str(), std::strerror(errno)));
 }
 
@@ -807,11 +816,10 @@ KeySegmentPair FileBackedStorage::do_read(VariantKey&& variant_key, ReadKeyOpts)
 }
 
 void FileBackedStorage::do_remove(VariantKey&& key, RemoveOpts opts) {
-    const fs::path shard_subpath = storage::fs_layout::shard_subpath(key);
-    const fs::path shard_dir = storage_dir_ / shard_subpath;
+    const fs::path shard_dir = storage_dir_ / storage::fs_layout::shard_subpath(key);
     try {
         Directory directory(*posix_, storage_dir_, shard_dir);
-        const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(key));
+        const bool success = remove_impl(directory, storage::fs_layout::key_file_name(key));
         directory.sync();
         directory.close();
         if (!success && !opts.ignores_missing_key_)
@@ -839,7 +847,7 @@ void FileBackedStorage::do_remove(std::span<VariantKey> variant_keys, RemoveOpts
         try {
             Directory directory(*posix_, storage_dir_, shard_dir);
             for (; cur_key != keys.end(); ++cur_key) {
-                const bool success = remove_impl(directory, shard_dir, storage::fs_layout::key_file_name(*cur_key));
+                const bool success = remove_impl(directory, storage::fs_layout::key_file_name(*cur_key));
                 if (!success && !opts.ignores_missing_key_)
                     failed_deletes.emplace_back(std::move(*cur_key));
             }
@@ -867,15 +875,13 @@ bool FileBackedStorage::do_iterate_type_until_match(
         KeyType key_type, const IterateTypePredicate& visitor, const std::string& prefix
 ) {
     const auto prefix_matches = stream_id_prefix_matcher(prefix);
-    FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_));
     KeyParser key_parser(key_type);
+    FileTraversal traversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_));
     for (const FileEntry& entry : traversal) {
-        std::optional<VariantKey> maybe_key = key_parser(entry);
-        if (!maybe_key)
-            continue;
-        VariantKey& key = *maybe_key;
-        if (prefix_matches(variant_key_id(key)) && visitor(std::move(key)))
-            return true;
+        if (std::optional<VariantKey> key = key_parser(entry)) {
+            if (prefix_matches(variant_key_id(*key)) && visitor(std::move(*key)))
+                return true;
+        }
     }
     return false;
 }
@@ -887,18 +893,16 @@ void FileBackedStorage::do_visit_object_sizes(
     KeyParser key_parser(key_type);
     for (const FileEntry& entry :
          FileTraversal(*posix_, storage_dir_ / entity::key_type_long_name(key_type), Refresher(storage_dir_))) {
-        const std::optional<VariantKey> maybe_key = key_parser(entry);
-        if (!maybe_key)
-            continue;
-        const VariantKey& key = *maybe_key;
-        struct stat st;
-        // TODO: This *could* be an fstatat. I have an open file descriptor to the dir during traversal.
-        if (posix_->stat((entry.root_path / entry.rel_path / entry.name).c_str(), &st) != 0) {
-            log::storage().info("Could not stat file {}: {}. Skipping", entry.name, std::strerror(errno));
-            continue;
+        if (std::optional<VariantKey> key = key_parser(entry)) {
+            struct stat st;
+            // TODO: This *could* be an fstatat. I have an open file descriptor to the dir during traversal.
+            if (posix_->stat((entry.root_path / entry.rel_path / entry.name).c_str(), &st) != 0) {
+                log::storage().info("Could not stat file {}: {}. Skipping", entry.name, std::strerror(errno));
+                continue;
+            }
+            if (prefix_matches(variant_key_id(*key)))
+                visitor(*key, st.st_size);
         }
-        if (prefix_matches(variant_key_id(key)))
-            visitor(key, st.st_size);
     }
 }
 
