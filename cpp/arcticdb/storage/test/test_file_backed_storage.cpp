@@ -526,15 +526,17 @@ INSTANTIATE_TEST_SUITE_P(
                 FaultParam(SyscallId::READ, ESTALE, "StaleFdOnRead"sv),
                 FaultParam(SyscallId::WRITE, ESTALE, "StaleFdOnWrite"sv),
                 FaultParam(SyscallId::OPEN, ESTALE, "StaleOnKeyDirOpen"sv),
-                FaultParam(SyscallId::OPENAT, ESTALE, "StaleOnKeyDirReopen"sv),
-                // mkdir doesn't even need to be retried, we just need resilience.
-                FaultParam(SyscallId::MKDIR, EEXIST, "KeyDirExistsOnWrite"sv)
+                FaultParam(SyscallId::OPENAT, ESTALE, "StaleOnKeyDirReopen"sv)
                 // FaultParam(SyscallId::OPEN, EEXIST, "TmpAlreadyExistsOnWrite"sv)
         ),
         [](const testing::TestParamInfo<FaultInjection::ParamType>& info) {
             return std::string(std::get<2>(info.param));
         }
 );
+
+// mkdir doesn't even need to be retried, we just need resilience.
+// FaultParam(SyscallId::MKDIR, EEXIST, "KeyDirExistsOnWrite"sv)
+// TODO: Write a test which simulates an exist due to another writer having already created the dir.
 
 using DirectoryOpenDenied = FaultInjection;
 

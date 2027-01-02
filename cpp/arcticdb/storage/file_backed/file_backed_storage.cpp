@@ -202,7 +202,8 @@ bool exists(const PosixInterface& posix, const fs::path& dir, const fs::path& su
 }
 
 int open_fd(
-        const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, int flags, mode_t mode
+        const PosixInterface& posix, const fs::path& pathname, int flags, mode_t mode,
+        const std::optional<Refresher>& refresher = std::nullopt
 ) {
     ARCTICDB_DEBUG_CHECK(
             ErrorCode::E_ASSERTION_FAILURE,
@@ -213,9 +214,8 @@ int open_fd(
     if (fd >= 0)
         return fd;
 
-    if (errno == ENOENT) {
-        // Only occurs without O_CREAT
-        refresh_ancestors(storage_dir, pathname);
+    if (errno == ENOENT && refresher) {
+        (*refresher)(pathname);
         fd = posix.open(pathname.c_str(), flags, mode);
         if (fd >= 0)
             return fd;
@@ -227,16 +227,34 @@ int open_fd(
 void create_directories(
         const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, mode_t mode
 ) {
-    std::vector<fs::path> missing;
+    // These will be ordered leaf first.
+    std::vector<fs::path> maybe_missing;
     for (fs::path current = pathname; current != storage_dir && current.has_parent_path();
          current = current.parent_path())
-        missing.push_back(current);
+        maybe_missing.push_back(current);
 
-    for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
-        // TODO: What about ESTALE?
-        if (posix.mkdir(it->c_str(), mode) == 0 || errno == EEXIST)
+    // e.g. we want to create key_type/stream_shard/content_shard.
+    // It's highly likely that key_type exists. It's also somewhat likely that stream_shard exists since that
+    // corresponds to writing/updating an existing StreamId. As an optimization for the long run, try to
+    // create shard2 -> shard1 -> key_type. Stop you create or if you discover the dir exists.
+    auto from_leaf_itr = maybe_missing.begin();
+    for (; from_leaf_itr != maybe_missing.end(); ++from_leaf_itr) {
+        if (posix.mkdir(from_leaf_itr->c_str(), mode) == 0)
+            break;
+        const int error = errno;
+        if (error == EEXIST)
+            break;
+        if (error != ENOENT)
+            raise_io_error(error, fmt::format("Failed to create directory {}", from_leaf_itr->c_str()));
+    }
+
+    // Whatever we created or discovered exists above, reverse the direction and mkdir what's left.
+    // e.g. if the above created key_type, this loop will create stream_shard and content_shard.
+    for (auto it = std::make_reverse_iterator(from_leaf_itr); it != maybe_missing.rend(); ++it) {
+        fmt::println("Creating {}", from_leaf_itr->c_str());
+        if (posix.mkdir(it->c_str(), mode) == 0)
             continue;
-        raise_io_error(errno, fmt::format("Failed to create directory {}", it->c_str()));
+        raise_io_error(errno, fmt::format("(second) Failed to create directory {}", it->c_str()));
     }
 }
 
@@ -245,16 +263,20 @@ int open_dir(
         std::optional<mode_t> mode_if_not_exist
 ) {
     const int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
-    try {
-        return open_fd(posix, storage_dir, pathname, flags, 0);
-    } catch (const FileNotFoundException&) {
-        // TODO: The need to create a directory is not that exceptional. There should be an exception-free
-        // fallback.
-        if (!mode_if_not_exist)
-            throw;
-        create_directories(posix, storage_dir, pathname, *mode_if_not_exist);
-        return open_fd(posix, storage_dir, pathname, flags, 0);
-    }
+    if (mode_if_not_exist) {
+        // If we intend to create the directory on missing, we don't delegate refreshing to open_fd.
+        // The mkdir fallback acts as a refresher because it's not susceptible to cached ENOENT responses.
+        try {
+            // Opportunistically try to open, the path might exist.
+            return open_fd(posix, pathname, flags, 0);
+        } catch (const FileNotFoundException&) {
+            // TODO: The need to create a directory is not that exceptional. There should be an exception-free
+            // fallback.
+            create_directories(posix, storage_dir, pathname, *mode_if_not_exist);
+            return open_fd(posix, pathname, flags, 0);
+        }
+    } else
+        return open_fd(posix, pathname, flags, 0, Refresher(storage_dir));
 }
 
 class FdHolder {
@@ -387,8 +409,9 @@ int openat_fd(const PosixInterface& posix, Directory& dir, const fs::path& pathn
 
 class File : public FdHolder {
   public:
-    File(const PosixInterface& posix, const fs::path& storage_dir, const fs::path& pathname, int flags, mode_t mode) :
-        FdHolder(posix, open_fd(posix, storage_dir, pathname, flags, mode)) {}
+    File(const PosixInterface& posix, const fs::path& pathname, int flags, mode_t mode,
+         const std::optional<Refresher>& refresher) :
+        FdHolder(posix, open_fd(posix, pathname, flags, mode, refresher)) {}
 
     File(const PosixInterface& posix, Directory& dir, const fs::path& pathname, int flags, mode_t mode) :
         FdHolder(posix, openat_fd(posix, dir, pathname, flags, mode)) {}
@@ -688,7 +711,7 @@ Segment read_impl(const PosixInterface& posix, const fs::path& storage_dir, cons
     const fs::path dest_path = storage_dir / storage::fs_layout::key_subpath(variant_key);
     return retry_on_estale([&]() {
         try {
-            File file(posix, storage_dir, dest_path, O_RDONLY | O_CLOEXEC, 0);
+            File file(posix, dest_path, O_RDONLY | O_CLOEXEC, 0, Refresher(storage_dir));
             Segment result = Segment::from_buffer(file.read_all());
             file.close();
             return result;
