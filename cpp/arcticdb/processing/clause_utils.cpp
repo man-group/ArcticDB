@@ -264,6 +264,18 @@ void check_column_presence(
     );
 }
 
+DataType input_column_type(FrameSchema& schema, const std::string& column_name) {
+    const auto& column_types = schema.column_types();
+    auto it = column_types.find(column_name);
+    if (it == column_types.end()) {
+        it = column_types.find(stream::mangled_name(column_name));
+    }
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            it != column_types.end(), "Column {} not found in the input schema", column_name
+    );
+    return it->second;
+}
+
 void check_is_timeseries(const StreamDescriptor& stream_descriptor, std::string_view clause_name) {
     schema::check<ErrorCode::E_UNSUPPORTED_INDEX_TYPE>(
             stream_descriptor.index().type() == IndexDescriptor::Type::TIMESTAMP &&

@@ -213,6 +213,9 @@ void check_column_presence(
         FrameSchema& schema, const std::unordered_set<std::string>& required_columns, std::string_view clause_name
 );
 
+// Also finds an inner MultiIndex level, which is stored as __idx__<name>, by its name
+DataType input_column_type(FrameSchema& schema, const std::string& column_name);
+
 void check_is_timeseries(const StreamDescriptor& stream_descriptor, std::string_view clause_name);
 
 } // namespace arcticdb

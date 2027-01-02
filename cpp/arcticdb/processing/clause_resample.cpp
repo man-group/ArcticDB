@@ -53,11 +53,11 @@ FrameSchema ResampleClause<closed_boundary>::modify_schema(FrameSchema&& schema)
     for (const auto& agg : aggregators_) {
         const auto& input_column_name = agg.get_input_column_name().value;
         const auto& output_column_name = agg.get_output_column_name().value;
-        const auto& input_column_type = schema.column_types()[input_column_name];
-        agg.check_aggregator_supported_with_data_type(input_column_type);
-        auto output_column_type = agg.generate_output_data_type(input_column_type);
+        const auto input_data_type = input_column_type(schema, input_column_name);
+        agg.check_aggregator_supported_with_data_type(input_data_type);
+        auto output_column_type = agg.generate_output_data_type(input_data_type);
         stream_desc.add_scalar_field(output_column_type, output_column_name);
-        const std::optional<Value>& default_value = agg.get_default_value(input_column_type);
+        const std::optional<Value>& default_value = agg.get_default_value(input_data_type);
         if (default_value) {
             schema.set_default_value_for_column(output_column_name, *default_value);
         }

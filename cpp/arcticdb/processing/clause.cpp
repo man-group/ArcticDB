@@ -532,15 +532,23 @@ FrameSchema AggregationClause::modify_schema(FrameSchema&& schema) const {
     schema.clear_default_values();
     const auto& input_stream_desc = schema.stream_descriptor();
     StreamDescriptor stream_desc(input_stream_desc.id());
-    stream_desc.add_field(input_stream_desc.field(*input_stream_desc.find_field(grouping_column_)));
+    auto grouping_field_pos = input_stream_desc.find_field(grouping_column_);
+    if (!grouping_field_pos) {
+        grouping_field_pos = input_stream_desc.find_field(stream::mangled_name(grouping_column_));
+    }
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            grouping_field_pos.has_value(), "Grouping column {} not found in the input schema", grouping_column_
+    );
+    // An inner MultiIndex level is stored as __idx__<name>; the output is named as the user asked for it
+    stream_desc.add_field(FieldRef{input_stream_desc.field(*grouping_field_pos).type(), grouping_column_});
     stream_desc.set_index({IndexDescriptorImpl::Type::ROWCOUNT, 0});
 
     for (const auto& agg : aggregators_) {
         const auto& input_column_name = agg.get_input_column_name().value;
         const auto& output_column_name = agg.get_output_column_name().value;
-        const auto& input_column_type = schema.column_types()[input_column_name];
+        const auto input_data_type = input_column_type(schema, input_column_name);
         auto agg_data = agg.get_aggregator_data();
-        agg_data.add_data_type(input_column_type);
+        agg_data.add_data_type(input_data_type);
         const DataType output_column_type = agg_data.get_output_data_type();
         stream_desc.add_scalar_field(output_column_type, output_column_name);
         const std::optional<Value>& default_value = agg_data.get_default_value();

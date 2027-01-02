@@ -49,6 +49,61 @@ def test_aggregate_float_columns_with_nans(lmdb_version_store_v1, any_output_for
     generic_aggregation_test(lib, symbol, df, "grouping_column", {"agg_column": aggregator})
 
 
+def multi_index_df():
+    index = pd.MultiIndex.from_arrays(
+        [pd.date_range("2024-01-01", periods=6), ["a", "b", "a", "c", "b", "a"]], names=["datetime", "level"]
+    )
+    return pd.DataFrame({"agg_column": [1, 2, 3, 4, 5, 6], "other": [6.0, 5.0, 4.0, 3.0, 2.0, 1.0]}, index=index)
+
+
+@pytest.mark.parametrize("lib_fixture", ("lmdb_version_store_v1", "lmdb_version_store_dynamic_schema_v1"))
+def test_group_on_multi_index_level(request, lib_fixture, any_output_format):
+    lib = request.getfixturevalue(lib_fixture)
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_group_on_multi_index_level"
+    df = multi_index_df()
+    lib.write(symbol, df)
+    generic_aggregation_test(lib, symbol, df, "level", {"agg_column": "sum", "other": "max"})
+
+
+def test_group_on_multi_index_level_column_sliced(in_memory_store_factory, any_output_format):
+    lib = in_memory_store_factory(column_group_size=1, segment_row_size=2)
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_group_on_multi_index_level_column_sliced"
+    df = multi_index_df()
+    lib.write(symbol, df)
+    generic_aggregation_test(lib, symbol, df, "level", {"other": "max"})
+
+
+@pytest.mark.parametrize("aggregator", ("sum", "min", "max", "mean", "count"))
+def test_aggregate_multi_index_level(lmdb_version_store_v1, any_output_format, aggregator):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_aggregate_multi_index_level"
+    index = pd.MultiIndex.from_arrays(
+        [pd.date_range("2024-01-01", periods=6), np.array([1, 2, 1, 3, 2, 1], dtype=np.int64)],
+        names=["datetime", "level"],
+    )
+    df = pd.DataFrame({"grouping_column": ["a", "b", "a", "c", "b", "a"]}, index=index)
+    lib.write(symbol, df)
+    # pandas cannot aggregate an index level, so the expected result is computed with the level as a column
+    generic_aggregation_test(lib, symbol, df.reset_index("level"), "grouping_column", {"level": aggregator})
+
+
+def test_filter_on_multi_index_level_then_group(lmdb_version_store_v1, any_output_format):
+    lib = lmdb_version_store_v1
+    lib._set_output_format_for_pipeline_tests(any_output_format)
+    symbol = "test_filter_on_multi_index_level_then_group"
+    df = multi_index_df()
+    df["grouping_column"] = ["x", "y", "x", "y", "x", "y"]
+    lib.write(symbol, df)
+    q = QueryBuilder()
+    q = q[q["level"] == "a"].groupby("grouping_column").agg({"agg_column": "sum"})
+    expected = df[df.index.get_level_values("level") == "a"].groupby("grouping_column").agg({"agg_column": "sum"})
+    received = lib.read(symbol, query_builder=q).data
+    assert_frame_equal(expected, received.sort_index(), check_dtype=False)
+
+
 def test_count_aggregation(lmdb_version_store_v1, any_output_format):
     lib = lmdb_version_store_v1
     lib._set_output_format_for_pipeline_tests(any_output_format)
