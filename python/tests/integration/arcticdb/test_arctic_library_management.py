@@ -8,9 +8,11 @@ As of the Change Date specified in that file, in accordance with the Business So
 
 import sys
 
+import numpy as np
 import pytest
 import pandas as pd
 
+from arcticdb import Lz4Compression, ZstdCompression
 from arcticdb_ext.storage import KeyType
 from arcticdb.exceptions import (
     ArcticDbNotYetImplemented,
@@ -25,6 +27,7 @@ from arcticdb.exceptions import (
 from arcticdb.arctic import Arctic
 from arcticdb.options import LibraryOptions, EnterpriseLibraryOptions
 from arcticdb.encoding_version import EncodingVersion
+from arcticc.pb2.encoding_pb2 import VariantCodec
 from arcticc.pb2.s3_storage_pb2 import Config as S3Config
 from arcticdb.storage_fixtures.api import (
     StorageFixture,
@@ -240,17 +243,16 @@ def data_keys_with_zstd(lib, symbol):
     return sum(ZSTD_FRAME_MAGIC in lt.read_to_segment(key).bytes for key in keys), len(keys)
 
 
-def test_modify_options_zstd_compression_level(lmdb_storage, lib_name):
+def test_modify_options_compression(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
     lib = ac.create_library(lib_name)
     df = pd.DataFrame({"x": range(1_000)}, index=pd.date_range("2024-01-01", periods=1_000, freq="s"))
     lib.write("before", df)
 
-    ac.modify_library_option(lib, ModifiableLibraryOption.ZSTD_COMPRESSION_LEVEL, 9)
+    ac.modify_library_option(lib, ModifiableLibraryOption.COMPRESSION, ZstdCompression(level=9))
 
-    assert lib.options().compression == "zstd"
-    assert lib.options().compression_level == 9
-    assert Arctic(ac.get_uri())[lib_name].options().compression_level == 9
+    assert lib.options().compression == ZstdCompression(level=9)
+    assert Arctic(ac.get_uri())[lib_name].options().compression == ZstdCompression(level=9)
     lib.write("after", df)
     assert data_keys_with_zstd(lib, "before") == (0, 1)
     assert data_keys_with_zstd(lib, "after") == (1, 1)
@@ -258,24 +260,51 @@ def test_modify_options_zstd_compression_level(lmdb_storage, lib_name):
     pd.testing.assert_frame_equal(lib.read("after").data, df, check_freq=False)
 
 
-def test_modify_options_zstd_compression_level_zero_switches_back_to_lz4(lmdb_storage, lib_name):
+def test_modify_options_compression_back_to_lz4(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
-    lib = ac.create_library(lib_name, LibraryOptions(compression="zstd", compression_level=9))
+    lib = ac.create_library(lib_name, LibraryOptions(compression=ZstdCompression(level=9)))
 
-    ac.modify_library_option(lib, ModifiableLibraryOption.ZSTD_COMPRESSION_LEVEL, 0)
+    ac.modify_library_option(lib, ModifiableLibraryOption.COMPRESSION, Lz4Compression())
 
-    assert lib.options().compression == "lz4"
-    assert lib.options().compression_level is None
+    assert lib.options().compression == Lz4Compression()
     assert not lib._nvs.lib_cfg().lib_desc.version.write_options.HasField("codec")
 
 
-@pytest.mark.parametrize("value", [-1, 23, True])
-def test_modify_options_zstd_compression_level_invalid(lmdb_storage, lib_name, value):
+@pytest.mark.parametrize("value", [9, True, "zstd", None])
+def test_modify_options_compression_invalid(lmdb_storage, lib_name, value):
     ac = lmdb_storage.create_arctic()
     lib = ac.create_library(lib_name)
     with pytest.raises(UnsupportedLibraryOptionValue):
-        ac.modify_library_option(lib, ModifiableLibraryOption.ZSTD_COMPRESSION_LEVEL, value)
-    assert lib.options().compression == "lz4"
+        ac.modify_library_option(lib, ModifiableLibraryOption.COMPRESSION, value)
+    assert lib.options().compression == Lz4Compression()
+
+
+def serialized_codec(**fields):
+    codec = VariantCodec()
+    for name, level in fields.items():
+        getattr(codec, name).SetInParent()
+        if level is not None:
+            getattr(codec, name).level = level
+    return codec.SerializeToString()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [9, serialized_codec(passthrough=None), serialized_codec(zstd=0), serialized_codec(zstd=23), b"not a codec"],
+)
+def test_library_manager_rejects_unsupported_codec(lmdb_storage, lib_name, value):
+    ac = lmdb_storage.create_arctic()
+    lib = ac.create_library(lib_name)
+    with pytest.raises(UnsupportedLibraryOptionValue):
+        ac._library_manager.modify_library_option(lib_name, ModifiableLibraryOption.COMPRESSION, value)
+    assert ac[lib_name].options().compression == Lz4Compression()
+
+
+def test_library_manager_rejects_codec_for_other_options(lmdb_storage, lib_name):
+    ac = lmdb_storage.create_arctic()
+    ac.create_library(lib_name)
+    with pytest.raises(UnsupportedLibraryOptionValue):
+        ac._library_manager.modify_library_option(lib_name, ModifiableLibraryOption.DEDUP, serialized_codec(zstd=3))
 
 
 def test_modify_options_cols_per_segment(lmdb_storage, lib_name):
@@ -474,52 +503,62 @@ def test_library_options_default_compression_is_lz4(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
     ac.create_library(lib_name)
     lib = ac[lib_name]
-    assert lib.options().compression == "lz4"
-    assert lib.options().compression_level is None
+    assert lib.options().compression == Lz4Compression()
     assert not lib._nvs._lib_cfg.lib_desc.version.write_options.HasField("codec")
+
+
+def test_library_options_explicit_lz4_is_the_default():
+    assert LibraryOptions(compression=Lz4Compression()) == LibraryOptions()
 
 
 def test_library_options_zstd_compression_round_trip(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
-    library_options = LibraryOptions(compression="zstd", compression_level=9)
-    ac.create_library(lib_name, library_options)
+    ac.create_library(lib_name, LibraryOptions(compression=ZstdCompression(level=9)))
     lib = ac[lib_name]
-    assert lib.options() == LibraryOptions(
-        compression="zstd", compression_level=9, encoding_version=ac._encoding_version
-    )
+    assert lib.options() == LibraryOptions(compression=ZstdCompression(level=9), encoding_version=ac._encoding_version)
     assert lib._nvs._lib_cfg.lib_desc.version.write_options.codec.zstd.level == 9
 
 
 def test_library_options_zstd_compression_default_level(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
-    ac.create_library(lib_name, LibraryOptions(compression="zstd"))
-    assert ac[lib_name].options().compression_level == 3
+    ac.create_library(lib_name, LibraryOptions(compression=ZstdCompression()))
+    assert ac[lib_name].options().compression == ZstdCompression(level=3)
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        dict(compression="gzip"),
-        dict(compression="lz4", compression_level=1),
-        dict(compression="zstd", compression_level=0),
-        dict(compression="zstd", compression_level=23),
-    ],
-)
-def test_library_options_invalid_compression(kwargs):
+def test_zstd_compression_accepts_numpy_integer_level():
+    compression = ZstdCompression(level=np.int64(5))
+    assert compression == ZstdCompression(level=5)
+    assert type(compression.level) is int
+
+
+@pytest.mark.parametrize("level", [0, 23, -1])
+def test_zstd_compression_level_out_of_range(level):
     with pytest.raises(ValueError):
-        LibraryOptions(**kwargs)
+        ZstdCompression(level=level)
+
+
+@pytest.mark.parametrize("level", [True, 3.0, "3", None])
+def test_zstd_compression_level_wrong_type(level):
+    with pytest.raises(TypeError):
+        ZstdCompression(level=level)
+
+
+@pytest.mark.parametrize("compression", ["zstd", "lz4", 9, ZstdCompression])
+def test_library_options_compression_wrong_type(compression):
+    with pytest.raises(TypeError):
+        LibraryOptions(compression=compression)
 
 
 def test_zstd_library_reads_back_and_is_smaller_than_lz4(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
     lz4_lib = ac.create_library(f"{lib_name}_lz4")
-    zstd_lib = ac.create_library(f"{lib_name}_zstd", LibraryOptions(compression="zstd", compression_level=9))
+    zstd_lib = ac.create_library(f"{lib_name}_zstd", LibraryOptions(compression=ZstdCompression(level=9)))
     n = 200_000
     df = pd.DataFrame(
         {
             "price": (100 + (pd.Series(range(n)) % 1_000) / 100).astype("float64"),
             "qty": (pd.Series(range(n)) % 50).astype("int32"),
-            "venue": pd.Series(["XEUR", "XETR", "XSTU", "XBER"] * (n // 4), dtype=object),
+            "venue": ["XEUR", "XETR", "XSTU", "XBER"] * (n // 4),
         },
         index=pd.date_range("2024-02-14 09:00", periods=n, freq="ms"),
     )
@@ -534,7 +573,7 @@ def test_zstd_library_reads_back_and_is_smaller_than_lz4(lmdb_storage, lib_name)
 
 def test_zstd_library_update_and_append_round_trip(lmdb_storage, lib_name):
     ac = lmdb_storage.create_arctic()
-    lib = ac.create_library(lib_name, LibraryOptions(compression="zstd", compression_level=5, rows_per_segment=1_000))
+    lib = ac.create_library(lib_name, LibraryOptions(compression=ZstdCompression(level=5), rows_per_segment=1_000))
     index = pd.date_range("2024-02-14", periods=10_000, freq="s")
     df = pd.DataFrame({"x": range(10_000), "s": [f"v{i % 7}" for i in range(10_000)]}, index=index)
     lib.write("sym", df)

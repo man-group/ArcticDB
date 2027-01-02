@@ -49,7 +49,7 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
             .value("COLUMNS_PER_SEGMENT", ModifiableLibraryOption::COLUMNS_PER_SEGMENT)
             .value("RECURSIVE_NORMALIZERS", ModifiableLibraryOption::RECURSIVE_NORMALIZERS)
             .value("PRUNE_PREVIOUS_VERSIONS", ModifiableLibraryOption::PRUNE_PREVIOUS_VERSIONS)
-            .value("ZSTD_COMPRESSION_LEVEL", ModifiableLibraryOption::ZSTD_COMPRESSION_LEVEL);
+            .value("COMPRESSION", ModifiableLibraryOption::COMPRESSION);
 
     py::enum_<ModifiableEnterpriseLibraryOption>(storage, "ModifiableEnterpriseLibraryOption", R"pbdoc(
          Enterprise library options that can be modified after library creation.
@@ -142,10 +142,25 @@ void register_bindings(py::module& storage, py::exception<arcticdb::ArcticExcept
                        std::string_view library_path,
                        std::variant<ModifiableLibraryOption, ModifiableEnterpriseLibraryOption>
                                option,
-                       std::variant<bool, int64_t>
+                       std::variant<bool, int64_t, py::bytes>
                                new_value) {
                         LibraryPath lib_path{library_path, '.'};
-                        return library_manager.modify_library_option(lib_path, option, new_value);
+                        // A codec arrives as a serialized VariantCodec
+                        auto value = util::variant_match(
+                                new_value,
+                                [](const py::bytes& serialized) -> LibraryOptionValue {
+                                    arcticdb::proto::encoding::VariantCodec codec;
+                                    if (!codec.ParseFromString(std::string(serialized))) {
+                                        throw UnsupportedLibraryOptionValue(
+                                                "Received bytes that are not a serialized codec. Not changing library "
+                                                "option."
+                                        );
+                                    }
+                                    return codec;
+                                },
+                                [](auto scalar) -> LibraryOptionValue { return scalar; }
+                        );
+                        return library_manager.modify_library_option(lib_path, option, std::move(value));
                     },
                     py::arg("library_path"),
                     py::arg("option"),

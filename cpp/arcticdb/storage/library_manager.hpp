@@ -22,10 +22,10 @@ enum class ModifiableLibraryOption {
     COLUMNS_PER_SEGMENT = 3,
     RECURSIVE_NORMALIZERS = 4,
     PRUNE_PREVIOUS_VERSIONS = 5,
-    ZSTD_COMPRESSION_LEVEL = 6
+    COMPRESSION = 6
 };
 enum class ModifiableEnterpriseLibraryOption { REPLICATION = 1, BACKGROUND_DELETION = 2 };
-using LibraryOptionValue = std::variant<bool, int64_t>;
+using LibraryOptionValue = std::variant<bool, int64_t, arcticdb::proto::encoding::VariantCodec>;
 
 struct UnknownLibraryOption : UserInputException {
     UnknownLibraryOption(std::string msg) : UserInputException(msg) {}
@@ -112,11 +112,24 @@ struct formatter<arcticdb::storage::ModifiableLibraryOption> {
             return fmt::format_to(ctx.out(), "RECURSIVE_NORMALIZERS");
         case arcticdb::storage::ModifiableLibraryOption::PRUNE_PREVIOUS_VERSIONS:
             return fmt::format_to(ctx.out(), "PRUNE_PREVIOUS_VERSIONS");
-        case arcticdb::storage::ModifiableLibraryOption::ZSTD_COMPRESSION_LEVEL:
-            return fmt::format_to(ctx.out(), "ZSTD_COMPRESSION_LEVEL");
+        case arcticdb::storage::ModifiableLibraryOption::COMPRESSION:
+            return fmt::format_to(ctx.out(), "COMPRESSION");
         default:
             arcticdb::util::raise_rte("Unrecognized modifiable option {}", int(o));
         }
+    }
+};
+
+template<>
+struct formatter<arcticdb::proto::encoding::VariantCodec> {
+    template<typename ParseContext>
+    constexpr auto parse(ParseContext& ctx) {
+        return ctx.begin();
+    }
+
+    template<typename FormatContext>
+    auto format(const arcticdb::proto::encoding::VariantCodec& codec, FormatContext& ctx) const {
+        return fmt::format_to(ctx.out(), "{}", codec.ShortDebugString());
     }
 };
 

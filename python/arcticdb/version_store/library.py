@@ -27,7 +27,13 @@ from arcticdb.exceptions import (
 )
 from numpy import datetime64
 
-from arcticdb.options import LibraryOptions, EnterpriseLibraryOptions, OutputFormat, ArrowOutputStringFormat
+from arcticdb.options import (
+    LibraryOptions,
+    EnterpriseLibraryOptions,
+    OutputFormat,
+    ArrowOutputStringFormat,
+    _compression_from_codec,
+)
 from arcticc.pb2.descriptors_pb2 import TypeDescriptor
 from arcticdb.preconditions import check
 from arcticdb.supported_types import Timestamp
@@ -1005,10 +1011,6 @@ class Library:
     def options(self) -> LibraryOptions:
         """Library options set on this library. See also `enterprise_options`."""
         write_options = self._nvs.lib_cfg().lib_desc.version.write_options
-        if write_options.codec.HasField("zstd"):
-            compression, compression_level = "zstd", write_options.codec.zstd.level
-        else:
-            compression, compression_level = "lz4", None
         return LibraryOptions(
             dynamic_schema=write_options.dynamic_schema,
             dedup=write_options.de_duplication,
@@ -1017,8 +1019,7 @@ class Library:
             encoding_version=self._nvs.lib_cfg().lib_desc.version.encoding_version,
             recursive_normalizers=write_options.recursive_normalizers,
             prune_previous_versions=write_options.prune_previous_version,
-            compression=compression,
-            compression_level=compression_level,
+            compression=_compression_from_codec(write_options),
         )
 
     def enterprise_options(self) -> EnterpriseLibraryOptions:

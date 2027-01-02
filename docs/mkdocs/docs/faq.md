@@ -148,14 +148,15 @@ By default every segment is compressed with LZ4, which is fast to write and read
 the library with ZSTD:
 
 ```python
-from arcticdb import LibraryOptions
-lib = ac.create_library("my_lib", LibraryOptions(compression="zstd", compression_level=9))
+from arcticdb import LibraryOptions, ZstdCompression
+lib = ac.create_library("my_lib", LibraryOptions(compression=ZstdCompression(level=9)))
 ```
 
 Levels go from 1 to 22 (default 3); higher levels compress better and write more slowly. Each block records the codec
 it was written with, so reading needs no setting, works with ArcticDB versions that predate this option, and a symbol
-may contain segments written with either codec. See the [documentation](api/arctic.md#arcticdb.LibraryOptions) for
-`compression` and `compression_level`.
+may contain segments written with either codec. An existing library can be switched with
+`ac.modify_library_option(lib, ModifiableLibraryOption.COMPRESSION, ZstdCompression(level=9))`, which affects only data
+written afterwards. See the [documentation](api/arctic.md#arcticdb.LibraryOptions) for `compression`.
 
 ### *How does ArcticDB handle streaming data?*
 

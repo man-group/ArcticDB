@@ -6,10 +6,13 @@ Use of this software is governed by the Business Source License 1.1 included in 
 As of the Change Date specified in that file, in accordance with the Business Source License, use of this software will be governed by the Apache License, version 2.0.
 """
 
+import numbers
 import os
+from dataclasses import dataclass
 from typing import Optional, Union
 from enum import Enum
 
+from arcticc.pb2.encoding_pb2 import VariantCodec
 from arcticdb.dependencies import _PYARROW_AVAILABLE, _POLARS_AVAILABLE
 from arcticdb.dependencies import pyarrow as pa
 from arcticdb.encoding_version import EncodingVersion
@@ -18,9 +21,69 @@ from arcticdb_ext.version_store import InternalArrowOutputStringFormat
 
 DEFAULT_ENCODING_VERSION = EncodingVersion.V1
 
-_COMPRESSIONS = ("lz4", "zstd")
-DEFAULT_ZSTD_COMPRESSION_LEVEL = 3
-_ZSTD_LEVEL_RANGE = range(1, 23)
+
+@dataclass(frozen=True)
+class Lz4Compression:
+    """
+    Compress segments with LZ4, the default. LZ4 is fast to compress and decompress.
+
+    See `LibraryOptions` for how to choose the compression of a library.
+    """
+
+
+@dataclass(frozen=True)
+class ZstdCompression:
+    """
+    Compress segments with ZSTD, which usually produces considerably smaller data than LZ4, at the cost of slower writes
+    and somewhat slower reads.
+
+    See `LibraryOptions` for how to choose the compression of a library.
+
+    Attributes
+    ----------
+    level: int, default 3
+        The compression level, between 1 and 22. Higher levels compress better and write more slowly.
+
+    Raises
+    ------
+    TypeError
+        If ``level`` is not an integer.
+    ValueError
+        If ``level`` is outside 1-22.
+    """
+
+    level: int = 3
+
+    def __post_init__(self):
+        if isinstance(self.level, bool) or not isinstance(self.level, numbers.Integral):
+            raise TypeError(f"ZSTD compression level must be an int, got {self.level!r}")
+        if not 1 <= self.level <= 22:
+            raise ValueError(f"ZSTD compression level must be between 1 and 22, got {self.level}")
+        object.__setattr__(self, "level", int(self.level))
+
+
+Compression = Union[Lz4Compression, ZstdCompression]
+
+
+def _compression_to_codec(compression: Compression) -> VariantCodec:
+    codec = VariantCodec()
+    if isinstance(compression, ZstdCompression):
+        codec.zstd.level = compression.level
+    elif isinstance(compression, Lz4Compression):
+        codec.lz4.SetInParent()
+    else:
+        raise TypeError(f"Expected Lz4Compression or ZstdCompression, got {compression!r}")
+    return codec
+
+
+def _compression_from_codec(write_options) -> Compression:
+    if not write_options.HasField("codec") or write_options.codec.HasField("lz4"):
+        return Lz4Compression()
+    if write_options.codec.HasField("zstd"):
+        return ZstdCompression(level=write_options.codec.zstd.level)
+    raise ValueError(
+        f"The library is configured with a codec that LibraryOptions cannot represent: {write_options.codec}"
+    )
 
 
 class LibraryOptions:
@@ -42,9 +105,7 @@ class LibraryOptions:
         See `__init__` for details.
     prune_previous_versions: bool
         See `__init__` for details.
-    compression: str
-        See `__init__` for details.
-    compression_level: Optional[int]
+    compression: Union[Lz4Compression, ZstdCompression]
         See `__init__` for details.
     """
 
@@ -58,8 +119,7 @@ class LibraryOptions:
         encoding_version: Optional[EncodingVersion] = None,
         recursive_normalizers: bool = False,
         prune_previous_versions: bool = False,
-        compression: str = "lz4",
-        compression_level: Optional[int] = None,
+        compression: Optional[Compression] = None,
     ):
         """
         Construct a `LibraryOptions` instance.
@@ -168,8 +228,9 @@ class LibraryOptions:
             This option can be changed after creation via ``Arctic.modify_library_option`` with
             ``ModifiableLibraryOption.PRUNE_PREVIOUS_VERSIONS``.
 
-        compression: str, default "lz4"
-            The codec used to compress the segments written to this library: ``"lz4"`` or ``"zstd"``.
+        compression: Optional[Union[Lz4Compression, ZstdCompression]], default None
+            How the segments written to this library are compressed: ``Lz4Compression()`` or
+            ``ZstdCompression(level=...)``. None means ``Lz4Compression()``.
 
             LZ4 is fast to compress and decompress. ZSTD usually produces considerably smaller data, at the cost of
             slower writes and somewhat slower reads.
@@ -178,35 +239,23 @@ class LibraryOptions:
             ArcticDB version, including versions that predate this option, and a symbol may contain segments written
             with different codecs. Clients that predate this option ignore it and keep writing LZ4 to the library.
 
-            The codec of an existing library can be changed via ``Arctic.modify_library_option`` with
-            ``ModifiableLibraryOption.ZSTD_COMPRESSION_LEVEL``: 1-22 selects ZSTD at that level, 0 switches back to
-            LZ4. Only data written afterwards is affected, and processes that already have the library open keep
-            their codec until they open it again.
-
-        compression_level: Optional[int], default None
-            The compression level. Only valid with ``compression="zstd"``, where it must be between 1 and 22; higher
-            levels compress better and write more slowly. Defaults to 3 for ZSTD.
+            This option can be changed after creation via ``Arctic.modify_library_option`` with
+            ``ModifiableLibraryOption.COMPRESSION``. Only data written afterwards is affected, and processes that
+            already have the library open keep their compression until they open it again.
 
         Raises
         ------
-        ValueError
-            If ``compression`` is not ``"lz4"`` or ``"zstd"``, if ``compression_level`` is given with ``"lz4"``, or if
-            it is outside 1-22 with ``"zstd"``.
+        TypeError
+            If ``compression`` is not None, an ``Lz4Compression`` or a ``ZstdCompression``.
 
         Examples
         --------
-        >>> ac.create_library("lib", LibraryOptions(compression="zstd", compression_level=9))
+        >>> ac.create_library("lib", LibraryOptions(compression=ZstdCompression(level=9)))
         """
-        if compression not in _COMPRESSIONS:
-            raise ValueError(f"Unknown compression {compression!r}, expected one of {_COMPRESSIONS}")
-        if compression == "lz4":
-            if compression_level is not None:
-                raise ValueError("compression_level is not supported with compression='lz4'")
-        else:
-            if compression_level is None:
-                compression_level = DEFAULT_ZSTD_COMPRESSION_LEVEL
-            if compression_level not in _ZSTD_LEVEL_RANGE:
-                raise ValueError(f"ZSTD compression_level must be between 1 and 22, got {compression_level}")
+        if compression is None:
+            compression = Lz4Compression()
+        elif not isinstance(compression, (Lz4Compression, ZstdCompression)):
+            raise TypeError(f"compression must be Lz4Compression() or ZstdCompression(level=...), got {compression!r}")
         self.dynamic_schema = dynamic_schema
         self.dedup = dedup
         self.rows_per_segment = rows_per_segment
@@ -215,7 +264,6 @@ class LibraryOptions:
         self.recursive_normalizers = recursive_normalizers
         self.prune_previous_versions = prune_previous_versions
         self.compression = compression
-        self.compression_level = compression_level
 
     def __eq__(self, right):
         if not isinstance(right, LibraryOptions):
@@ -229,7 +277,6 @@ class LibraryOptions:
             and self.recursive_normalizers == right.recursive_normalizers
             and self.prune_previous_versions == right.prune_previous_versions
             and self.compression == right.compression
-            and self.compression_level == right.compression_level
         )
 
     def __repr__(self):
@@ -239,7 +286,7 @@ class LibraryOptions:
             f" encoding_version={self.encoding_version if self.encoding_version is not None else 'Default'},"
             f" recursive_normalizers={self.recursive_normalizers},"
             f" prune_previous_versions={self.prune_previous_versions},"
-            f" compression={self.compression!r}, compression_level={self.compression_level})"
+            f" compression={self.compression!r})"
         )
 
 
