@@ -52,6 +52,45 @@ void check_output_bitset(
         );
     }
 }
+
+// Marks rows of row_to_segment that partition does not keep
+constexpr auto skip_segment = std::numeric_limits<uint8_t>::max();
+
+void mark_absent_rows(
+        const std::vector<uint8_t>& row_to_segment, const std::vector<std::shared_ptr<Column>>& output_columns,
+        size_t begin_row, size_t end_row
+) {
+    for (auto row = begin_row; row < end_row; ++row) {
+        if (const auto segment_idx = row_to_segment[row]; segment_idx != skip_segment) {
+            output_columns[segment_idx]->mark_absent_rows(1);
+        }
+    }
+}
+
+// Walks the set bits once rather than calling scalar_at per row, which rebuilds the rank index of the sparse map on
+// every call
+template<typename TDT>
+void partition_sparse_column(
+        const Column& column, const std::vector<uint8_t>& row_to_segment,
+        const std::vector<std::shared_ptr<Column>>& output_columns
+) {
+    internal::check<ErrorCode::E_ASSERTION_FAILURE>(
+            column.row_count() == column.sparse_map().count(),
+            "Sparse column has {} physical rows but its sparse map has {} bits set",
+            column.row_count(),
+            column.sparse_map().count()
+    );
+    size_t next_row = 0;
+    arcticdb::for_each_enumerated<TDT>(column, [&](auto enumerating_it) {
+        const auto row = static_cast<size_t>(enumerating_it.idx());
+        mark_absent_rows(row_to_segment, output_columns, next_row, row);
+        if (const auto segment_idx = row_to_segment[row]; segment_idx != skip_segment) {
+            output_columns[segment_idx]->push_back(enumerating_it.value());
+        }
+        next_row = row + 1;
+    });
+    mark_absent_rows(row_to_segment, output_columns, next_row, row_to_segment.size());
+}
 } // namespace
 
 bool SegmentInMemoryImpl::Location::has_value() const { return parent_->has_value_at(row_id_, column_id_); }
@@ -777,16 +816,7 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
                         output_columns.at(segment.index) = (*segment)->column_ptr(column.index);
                     }
                 }
-                for (const auto& segment_idx : folly::enumerate(row_to_segment)) {
-                    if (*segment_idx != std::numeric_limits<uint8_t>::max()) {
-                        auto opt_value = (*column)->scalar_at<typename type_info::RawType>(segment_idx.index);
-                        if (opt_value.has_value()) {
-                            output_columns[*segment_idx]->push_back(*opt_value);
-                        } else {
-                            output_columns[*segment_idx]->mark_absent_rows(1);
-                        }
-                    }
-                }
+                partition_sparse_column<typename type_info::TDT>(**column, row_to_segment, output_columns);
             } else {
                 std::vector<typename type_info::RawType*> output_ptrs{output.size(), nullptr};
                 for (const auto& segment : folly::enumerate(output)) {
@@ -802,7 +832,7 @@ std::vector<std::shared_ptr<SegmentInMemoryImpl>> SegmentInMemoryImpl::partition
                 }
                 auto row_to_segment_it = row_to_segment.cbegin();
                 arcticdb::for_each<typename type_info::TDT>(**column, [&row_to_segment_it, &output_ptrs](auto val) {
-                    if (ARCTICDB_LIKELY(*row_to_segment_it != std::numeric_limits<uint8_t>::max())) {
+                    if (ARCTICDB_LIKELY(*row_to_segment_it != skip_segment)) {
                         *(output_ptrs[*row_to_segment_it]++) = val;
                     }
                     ++row_to_segment_it;
