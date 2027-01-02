@@ -149,7 +149,8 @@ static void BM_partition(benchmark::State& state) {
             "test",
             num_rows,
             state.range(1),
-            missing_percentage == 0 ? std::nullopt : std::optional<float>(missing_percentage / 100.0f)
+            missing_percentage == 0 ? std::nullopt
+                                    : std::optional<float>(static_cast<float>(missing_percentage) / 100.0f)
     );
     constexpr int num_buckets = 16;
     std::mt19937 g(0);

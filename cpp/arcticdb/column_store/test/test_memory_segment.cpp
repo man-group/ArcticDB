@@ -14,6 +14,7 @@
 #include <arcticdb/stream/test/stream_test_common.hpp>
 #include <arcticdb/util/test/generators.hpp>
 #include <arcticdb/util/bitset.hpp>
+#include <arcticdb/column_store/column_algorithms.hpp>
 
 #include <folly/container/Enumerate.h>
 
@@ -535,6 +536,24 @@ TEST(MemSegment, Filter) {
     }
 }
 
+namespace {
+// Checks one output column of partition in a single pass: every value must come from a present input row and match
+// its expected value, and no present input row may be missing
+template<typename TDT, typename Present, typename Expected>
+void check_partitioned_column(
+        const arcticdb::Column& column, const std::vector<size_t>& input_rows, Present present, Expected expected
+) {
+    size_t num_values = 0;
+    arcticdb::for_each_enumerated<TDT>(column, [&](auto enumerating_it) {
+        const auto input_row = input_rows.at(static_cast<size_t>(enumerating_it.idx()));
+        ASSERT_TRUE(present(input_row)) << "unexpected value for input row " << input_row;
+        ASSERT_EQ(enumerating_it.value(), expected(input_row)) << "input row " << input_row;
+        ++num_values;
+    });
+    ASSERT_EQ(num_values, static_cast<size_t>(std::ranges::count_if(input_rows, present)));
+}
+} // namespace
+
 TEST(MemSegment, PartitionSparseColumns) {
     using namespace arcticdb;
     // More rows than one BitMagic block (65536 bits)
@@ -555,16 +574,26 @@ TEST(MemSegment, PartitionSparseColumns) {
             AllocationType::DYNAMIC,
             Sparsity::PERMITTED
     };
+    const auto always = [](size_t) { return true; };
+    const auto never = [](size_t) { return false; };
+    const auto has_mostly_present = [](size_t row) { return row % 50 != 0; };
+    const auto has_mostly_missing = [](size_t row) { return row % 7 == 0; };
+    const auto has_missing_tail = [](size_t row) { return row < num_rows / 2 && row % 3 != 0; };
+    const auto index_value = [](size_t row) { return static_cast<timestamp>(row); };
+    const auto mostly_present_value = [](size_t row) { return static_cast<double>(row) / 2; };
+    const auto mostly_missing_value = [](size_t row) { return static_cast<int64_t>(row) * 3; };
+    const auto missing_tail_value = [](size_t row) { return static_cast<uint32_t>(row); };
     for (size_t row = 0; row < num_rows; ++row) {
-        segment.column(0).set_scalar(row, static_cast<timestamp>(row));
-        if (row % 50 != 0) {
-            segment.column(1).set_scalar(row, static_cast<double>(row) / 2);
+        const auto pos = static_cast<ssize_t>(row);
+        segment.column(0).set_scalar(pos, index_value(row));
+        if (has_mostly_present(row)) {
+            segment.column(1).set_scalar(pos, mostly_present_value(row));
         }
-        if (row % 7 == 0) {
-            segment.column(2).set_scalar(row, static_cast<int64_t>(row) * 3);
+        if (has_mostly_missing(row)) {
+            segment.column(2).set_scalar(pos, mostly_missing_value(row));
         }
-        if (row < num_rows / 2 && row % 3 != 0) {
-            segment.column(3).set_scalar(row, static_cast<uint32_t>(row));
+        if (has_missing_tail(row)) {
+            segment.column(3).set_scalar(pos, missing_tail_value(row));
         }
     }
     segment.set_row_data(num_rows - 1);
@@ -587,19 +616,23 @@ TEST(MemSegment, PartitionSparseColumns) {
     for (size_t seg = 0; seg < num_segments; ++seg) {
         ASSERT_EQ(partitioned[seg].row_count(), segment_counts[seg]);
     }
-    std::vector<size_t> output_row(num_segments, 0);
+    std::vector<std::vector<size_t>> input_rows(num_segments);
     for (size_t row = 0; row < num_rows; ++row) {
-        const auto bucket = row_to_segment[row];
-        if (bucket == skip) {
-            continue;
+        if (const auto bucket = row_to_segment[row]; bucket != skip) {
+            input_rows[bucket].push_back(row);
         }
-        const auto& out = partitioned[bucket];
-        const auto out_row = static_cast<position_t>(output_row[bucket]++);
-        const auto in_row = static_cast<position_t>(row);
-        ASSERT_EQ(out.scalar_at<timestamp>(out_row, 0), segment.scalar_at<timestamp>(in_row, 0));
-        ASSERT_EQ(out.scalar_at<double>(out_row, 1), segment.scalar_at<double>(in_row, 1));
-        ASSERT_EQ(out.scalar_at<int64_t>(out_row, 2), segment.scalar_at<int64_t>(in_row, 2));
-        ASSERT_EQ(out.scalar_at<uint32_t>(out_row, 3), segment.scalar_at<uint32_t>(in_row, 3));
-        ASSERT_FALSE(out.scalar_at<double>(out_row, 4).has_value());
+    }
+    using IndexTDT = ScalarTagType<DataTypeTag<DataType::NANOSECONDS_UTC64>>;
+    using Float64TDT = ScalarTagType<DataTypeTag<DataType::FLOAT64>>;
+    using Int64TDT = ScalarTagType<DataTypeTag<DataType::INT64>>;
+    using UInt32TDT = ScalarTagType<DataTypeTag<DataType::UINT32>>;
+    for (size_t seg = 0; seg < num_segments; ++seg) {
+        const auto& out = partitioned[seg];
+        const auto& rows = input_rows[seg];
+        check_partitioned_column<IndexTDT>(out.column(0), rows, always, index_value);
+        check_partitioned_column<Float64TDT>(out.column(1), rows, has_mostly_present, mostly_present_value);
+        check_partitioned_column<Int64TDT>(out.column(2), rows, has_mostly_missing, mostly_missing_value);
+        check_partitioned_column<UInt32TDT>(out.column(3), rows, has_missing_tail, missing_tail_value);
+        check_partitioned_column<Float64TDT>(out.column(4), rows, never, mostly_present_value);
     }
 }
