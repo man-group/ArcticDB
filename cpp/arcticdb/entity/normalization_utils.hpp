@@ -48,7 +48,9 @@ bool is_pandas_input_type(const proto::descriptors::NormalizationMetadata& norm_
 /// * The new index must start at the point where the old one ends
 /// If the checks above pass update the new normalization index so that it spans the whole index (old + new).
 /// Repairs an old index step of 0, by adopting the new index's step.
-/// A no-op for input types that have no pandas index, such as an ndarray or a pickled object.
+/// The same start/step checks apply when a MultiIndex first level was written as a RangeIndex
+/// (`multi_index.step != 0`). A no-op for input types that have no pandas index, such as an ndarray
+/// or a pickled object.
 /// @throws In case the row-ranged indexes are incompatible
 void update_rowrange_norm_for_append(
         proto::descriptors::NormalizationMetadata& old_norm, proto::descriptors::NormalizationMetadata& new_norm,

@@ -24,11 +24,15 @@ void align_rowrange_norm_for_append(
         // If index types don't match `combine_schema` will raise later in the callstack
         return;
     }
-    // We need to update only for pandas rowrange.
+    // We need to update only for pandas rowrange, including a MultiIndex whose first level is a RangeIndex.
     const auto* existing_pandas = pandas_common(existing.norm_metadata_);
     const auto* incoming_pandas = pandas_common(incoming.norm_metadata_);
-    if (existing_pandas == nullptr || incoming_pandas == nullptr || !existing_pandas->has_index() ||
-        !incoming_pandas->has_index()) {
+    if (existing_pandas == nullptr || incoming_pandas == nullptr) {
+        return;
+    }
+    const bool both_index = existing_pandas->has_index() && incoming_pandas->has_index();
+    const bool both_multi_index = existing_pandas->has_multi_index() && incoming_pandas->has_multi_index();
+    if (!both_index && !both_multi_index) {
         return;
     }
     update_rowrange_norm_for_append(existing.norm_metadata_, incoming.norm_metadata_, existing_total_rows);

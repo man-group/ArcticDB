@@ -915,6 +915,11 @@ class _PandasNormalizer(Normalizer):
             index_norm.field_count = len(index.levels) - 1
             fields = list(range(1, len(index.levels)))
             names = [_column_name_to_strings(index.names[0])]
+            # Capture RangeIndex start/step before reset_index, which materializes the first level as
+            # a plain Int64Index on pandas 2. Only record them when the row values themselves form a
+            # RangeIndex; a RangeIndex level with repeated codes is not a contiguous row range.
+            first_level_values = index.get_level_values(0)
+            range_first_level = first_level_values if isinstance(first_level_values, RangeIndex) else None
             for f in fields:
                 current_index = index.levels[f]
                 if isinstance(current_index, DatetimeIndex) and current_index.tz is not None:
@@ -929,6 +934,15 @@ class _PandasNormalizer(Normalizer):
             df.index.names = names
             df.reset_index(fields, inplace=True)
             index = df.index
+            if range_first_level is not None:
+                index_norm.start = (
+                    range_first_level.start if _range_index_props_are_public else range_first_level._start
+                )
+                index_norm.step = range_first_level.step if _range_index_props_are_public else range_first_level._step
+            # MultiIndex levels are physically stored. If reset_index leaves a RangeIndex (pandas 3),
+            # materialize it so _normalize_single_index does not drop the first-level values.
+            if isinstance(index, RangeIndex):
+                index = Index(index, name=index.name)
         else:
             index_norm = pd_norm.index
             index_norm.is_physically_stored = not isinstance(index, RangeIndex) and not empty_df
