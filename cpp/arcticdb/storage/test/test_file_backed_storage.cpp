@@ -534,9 +534,82 @@ INSTANTIATE_TEST_SUITE_P(
         }
 );
 
-// mkdir doesn't even need to be retried, we just need resilience.
-// FaultParam(SyscallId::MKDIR, EEXIST, "KeyDirExistsOnWrite"sv)
-// TODO: Write a test which simulates an exist due to another writer having already created the dir.
+struct MkdirFaultParam {
+    std::vector<PosixError> fault_sequence;
+};
+
+static std::string mkdir_fault_param_to_string(MkdirFaultParam param) {
+    std::stringstream str;
+    bool first = true;
+    for (PosixError fault : param.fault_sequence) {
+        if (!first)
+            str << '_';
+        str << (fault == ENOENT ? "ENOENT" : "EEXIST");
+        first = false;
+    }
+    return str.str();
+}
+
+class MkdirFaults : public FileBackedStorageFixture, public ::testing::WithParamInterface<MkdirFaultParam> {
+    void SetUp() override {
+        // Trigger create_directories by refusing to open the leaf dir.
+        posix().inject_fault(SyscallId::OPEN, ENOENT);
+
+        const MkdirFaultParam& param = GetParam();
+        for (PosixError fault : param.fault_sequence)
+            posix().inject_fault(SyscallId::MKDIR, fault);
+    }
+};
+
+using MkdirSensibleFaults = MkdirFaults;
+
+TEST_P(MkdirSensibleFaults, Succeeds) {
+    // Exercises spurious ENOENT on opendir(). We will try to create the shards, but we will see two
+    // ENOENTs on ver/shard1/shard2 and ver/shard1, but then succeed to create ver.
+    // Then we may or may not get EEXIST on shard1 and shard2.
+    Segment segment{storage::get_test_segment()};
+    auto key = storage::get_test_key(STREAM_ID, entity::KeyType::VERSION);
+    storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone()));
+    ASSERT_TRUE(exists_in_store(storage(), STREAM_ID, entity::KeyType::VERSION));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+        FileStorageResilience, MkdirSensibleFaults,
+        testing::Values(
+                MkdirFaultParam{{ENOENT, ENOENT, ENOENT}}, MkdirFaultParam{{ENOENT, ENOENT, ENOENT, EEXIST}},
+                MkdirFaultParam{{ENOENT, ENOENT, ENOENT, EEXIST, EEXIST}},
+                MkdirFaultParam{{ENOENT, ENOENT, ENOENT, EEXIST, EEXIST, EEXIST}}
+        ),
+        [](const testing::TestParamInfo<MkdirFaults::ParamType>& info) {
+            return mkdir_fault_param_to_string(info.param);
+        }
+);
+
+using MkdirNonsenseFaults = MkdirFaults;
+
+TEST_P(MkdirNonsenseFaults, Throws) {
+    // We will fail if we get strange sequences of faults. e.g. from leaf to root, we saw nothing,
+    // but then on the way back to the leaf we get more ENOENTs suggesting someone deleted the directories
+    // behind us.
+    Segment segment{storage::get_test_segment()};
+    auto key = storage::get_test_key(STREAM_ID, entity::KeyType::VERSION);
+    ASSERT_THROW(
+            storage().write(storage::KeySegmentPair(entity::VariantKey{key}, segment.clone())),
+            UnexpectedFileStorageException
+    );
+}
+
+INSTANTIATE_TEST_SUITE_P(
+        FileStorageResilience, MkdirNonsenseFaults,
+        testing::Values(
+                MkdirFaultParam{{ENOENT, ENOENT, ENOENT, ENOENT}},
+                MkdirFaultParam{{ENOENT, ENOENT, ENOENT, EEXIST, ENOENT}},
+                MkdirFaultParam{{ENOENT, ENOENT, ENOENT, EEXIST, EEXIST, ENOENT}}
+        ),
+        [](const testing::TestParamInfo<MkdirFaults::ParamType>& info) {
+            return mkdir_fault_param_to_string(info.param);
+        }
+);
 
 using DirectoryOpenDenied = FaultInjection;
 
@@ -568,7 +641,6 @@ TEST_P(UnexpectedEnoent, WriteRaisesUnexpected) {
 INSTANTIATE_TEST_SUITE_P(
         FileStorageResilience, UnexpectedEnoent,
         testing::Values(
-                FaultParam(SyscallId::MKDIR, ENOENT, "StorageDirGoneOnMkdir"sv),
                 // TODO: Move to RetryableFault once commit_as() recovers from a lost rename reply.
                 FaultParam(SyscallId::RENAME, ENOENT, "LostRenameReply"sv)
         ),

@@ -251,10 +251,12 @@ void create_directories(
     // Whatever we created or discovered exists above, reverse the direction and mkdir what's left.
     // e.g. if the above created key_type, this loop will create stream_shard and content_shard.
     for (auto it = std::make_reverse_iterator(from_leaf_itr); it != maybe_missing.rend(); ++it) {
-        fmt::println("Creating {}", from_leaf_itr->c_str());
         if (posix.mkdir(it->c_str(), mode) == 0)
             continue;
-        raise_io_error(errno, fmt::format("(second) Failed to create directory {}", it->c_str()));
+        const int error = errno;
+        if (error == EEXIST)
+            continue;
+        raise_io_error(error, fmt::format("(second) Failed to create directory {}", it->c_str()));
     }
 }
 
